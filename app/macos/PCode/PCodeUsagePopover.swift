@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Color helper shared by the titlebar usage pill and the native usage popover.
+/// Color helper shared by the titlebar usage toggle and the Plan Usage meters.
 enum PCodeUsageStyle {
     /// Warning level for a window: by pace against its reset when that is known (80% used
     /// with a day left is fine, 50% on day one is not), else by how full it is.
@@ -37,7 +37,7 @@ enum PCodeUsageStyle {
     }
 }
 
-/// One provider's slice in the multi-provider titlebar usage pill.
+/// One recently used provider's windows, the input to `PCodeTitleBarCompactSummary`.
 struct PCodeTitleBarUsageEntry: Identifiable, Equatable {
     let provider: String
     let shortName: String
@@ -63,24 +63,9 @@ struct PCodeTitleBarUsageEntry: Identifiable, Equatable {
     }
 }
 
-/// How `PCodeTitleBarUsageButton` renders in the window title bar.
-/// Defaults to `.compact` so the title bar stays calm, while preserving an option to
-/// expand the multi-provider meter inline.
-enum PCodeTitleBarUsageDisplayMode: String, CaseIterable, Equatable {
-    case compact = "compact"
-    case inline = "inline"
 
-    static let storageKey = "pcode.titleBarUsageDisplayMode"
-
-    static func resolve(_ rawValue: String?) -> PCodeTitleBarUsageDisplayMode {
-        guard let rawValue, let mode = PCodeTitleBarUsageDisplayMode(rawValue: rawValue) else {
-            return .compact
-        }
-        return mode
-    }
-}
-
-/// Compact single-pill summary derived from the active/recent provider entries.
+/// The most urgent window on the active (else first recent) provider, which colors the
+/// titlebar usage toggle.
 struct PCodeTitleBarCompactSummary: Equatable {
     let providerShortName: String
     let provider: String
@@ -167,7 +152,7 @@ private struct UsageTrack: View {
             .overlay(alignment: .leading) {
                 if let tick = meter.tick {
                     Capsule().fill(Color.primary.opacity(0.8))
-                        .frame(width: 1.5, height: 9)
+                        .frame(width: 1.5, height: geo.size.height + 4)
                         .offset(x: max(0, min(width - 1.5, width * tick - 0.75)))
                 }
             }
@@ -176,180 +161,51 @@ private struct UsageTrack: View {
     }
 }
 
-/// Clickable titlebar pill showing a single compact usage indicator by default (opening
-/// the Plan Usage card on click), with an option to expand the multi-provider meter inline.
+/// Title-bar toggle for the Plan Usage panel. The panel is the meter; the icon only
+/// takes the warning color while the active plan runs ahead of pace.
 struct PCodeTitleBarUsageButton: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let clock: Date
     @Binding var isPopoverPresented: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
-    private var displayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
-    @State private var isHovered = false
-
-    private var displayMode: PCodeTitleBarUsageDisplayMode {
-        PCodeTitleBarUsageDisplayMode.resolve(displayModeRaw)
-    }
-
-    private var entries: [PCodeTitleBarUsageEntry] {
-        PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock)
-    }
-
-    private var compactSummary: PCodeTitleBarCompactSummary? {
-        PCodeTitleBarCompactSummary.make(entries: entries, now: clock)
+    private var summary: PCodeTitleBarCompactSummary? {
+        PCodeTitleBarCompactSummary.make(
+            entries: PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock),
+            now: clock)
     }
 
     var body: some View {
+        let summary = summary
+        let tint: Color? = switch summary?.pace ?? .onTrack {
+        case .wellOver: .red
+        case .over: .orange
+        case .onTrack: nil
+        }
         Button {
             isPopoverPresented.toggle()
         } label: {
-            Group {
-                if entries.isEmpty {
-                    compactIconLabel
-                } else if displayMode == .compact, let summary = compactSummary {
-                    ViewThatFits(in: .horizontal) {
-                        compactPillLabel(summary)
-                        meterLabel(summary.window, verbose: false, valueOnly: true)
-                            .opacity(summary.isStale ? 0.65 : 1)
-                        compactIconLabel.padding(.horizontal, 5)
-                    }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        multiProviderLabel(entries)
-                        if let first = entries.first, entries.count > 1 {
-                            singleProviderLabel(first, hiddenCount: entries.count - 1)
-                        }
-                        if let summary = compactSummary {
-                            compactPillLabel(summary)
-                        }
-                        compactIconLabel
-                    }
-                }
-            }
-            .padding(.horizontal, entries.isEmpty ? 7 : displayMode == .compact ? 0 : 5)
-            .padding(.vertical, entries.isEmpty ? 2.5 : 1)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(
-                        isPopoverPresented
-                            ? Color.accentColor.opacity(isHovered ? 0.18 : 0.14)
-                            : Color.primary.opacity(isHovered ? 0.10 : 0.045)
-                    )
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isPopoverPresented ? Color.accentColor.opacity(0.32) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Capsule())
+            Image(systemName: "gauge.medium")
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .contextMenu {
-            Button(displayMode == .inline ? "Use Compact Usage Pill" : "Expand Usage Inline in Title Bar") {
-                displayModeRaw = (displayMode == .inline
-                    ? PCodeTitleBarUsageDisplayMode.compact
-                    : PCodeTitleBarUsageDisplayMode.inline).rawValue
-            }
-        }
-        .help(usageHelp)
+        .buttonStyle(PCodeTitleBarButtonStyle(
+            active: isPopoverPresented, accented: tint != nil, tint: tint ?? .accentColor))
+        .help(help(summary))
         .accessibilityLabel("Plan usage")
-        .accessibilityValue(usageHelp)
+        .accessibilityValue(help(summary))
     }
 
-    private static var usageShortcutHelp: String {
-        "Plan usage (" + (PCodeShortcutAction.usage.hint.map { "\($0) / " } ?? "") + "/usage)"
-    }
-
-    private var usageHelp: String {
-        guard let summary = compactSummary else { return Self.usageShortcutHelp }
-        let window = summary.window
-        return ["\(summary.providerShortName) · \(window.popoverLabel) · \(summary.valueText)",
-                window.resetDescription(now: clock), window.paceDescription(now: clock),
-                summary.isStale ? "Stale usage" : nil, Self.usageShortcutHelp]
-            .compactMap { $0 }.joined(separator: "\n")
-    }
-
-    private func compactPillLabel(_ summary: PCodeTitleBarCompactSummary) -> some View {
-        meterLabel(summary.window, verbose: true)
-            .opacity(summary.isStale ? 0.65 : 1)
-    }
-
-    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool, valueOnly: Bool = false) -> some View {
-        HStack(spacing: 4) {
-            if !valueOnly, let label = window.titleBarLabel {
-                Text(label)
-                    .foregroundStyle(.primary.opacity(0.78))
-            }
-            Text(window.titleBarValue(verbose: verbose) + (window.isSpendLimit ? "" : " used"))
-                .fontWeight(.semibold)
-                .foregroundStyle(PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme) ?? .primary)
-            if !valueOnly, let remaining = window.titleBarTimeLeft(now: clock) {
-                Text("· \(remaining)").foregroundStyle(.primary.opacity(0.78))
-            }
-        }
-        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-        .padding(.horizontal, 6)
-        .frame(minWidth: window.isSpendLimit ? 86 : 68, minHeight: 17)
-        .lineLimit(1)
-        .fixedSize()
-        .help(window.rowTooltip(now: clock))
-    }
-
-    private var compactIconLabel: some View {
-        Image(systemName: "gauge.medium")
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(height: 14)
-    }
-
-    private func multiProviderLabel(_ items: [PCodeTitleBarUsageEntry]) -> some View {
-        HStack(spacing: 7) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
-                if index > 0 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.14))
-                        .frame(width: 1, height: 9)
-                }
-                entryView(entry, verbose: entry.isActive || items.count == 1)
-            }
-        }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func singleProviderLabel(_ entry: PCodeTitleBarUsageEntry, hiddenCount: Int) -> some View {
-        HStack(spacing: 5) {
-            entryView(entry, verbose: true)
-            if hiddenCount > 0 {
-                Text("+\(hiddenCount)")
-                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.65))
-            }
-        }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func entryView(_ entry: PCodeTitleBarUsageEntry, verbose: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(entry.shortName)
-                .font(.system(size: 10.5, weight: entry.isActive ? .semibold : .medium))
-                .foregroundStyle(entry.isActive ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.75))
-
-            ForEach(entry.windows) { window in
-                meterLabel(window, verbose: verbose)
-            }
-        }
-        .opacity(entry.isStale ? 0.65 : 1.0)
+    private func help(_ summary: PCodeTitleBarCompactSummary?) -> String {
+        let shortcut = "Plan usage (" + (PCodeShortcutAction.usage.hint.map { "\($0) / " } ?? "") + "/usage)"
+        guard let summary, summary.pace != .onTrack else { return shortcut }
+        return "\(summary.providerShortName) \(summary.window.popoverLabel): \(summary.valueText) used\n\(shortcut)"
     }
 }
 
-/// The drawer overlays the trailing edge, even when prose has a wide margin.
+/// The drawer rests in the trailing margin beside the transcript column, narrow enough
+/// to leave open: only prose that overhangs the column runs under it.
 enum PCodeUsagePanelLayout {
     struct Placement: Equatable {
         let width: CGFloat
@@ -357,17 +213,16 @@ enum PCodeUsagePanelLayout {
         let maxBodyHeight: CGFloat
     }
 
-    static let idealWidth: CGFloat = 210
+    static let idealWidth: CGFloat = 104
     static let defaultTopInset: CGFloat = 12
     /// Top inset when a right-side panel with its own top header bar (Inspector,
     /// Conductor, `/btw`, Global Browser, Task Board) is visible, keeping its header
     /// actions uncovered and clickable (Conductor and `/btw` headers run to y ≈ 51pt).
     static let clearPanelHeaderTopInset: CGFloat = 58
     static let bottomInset: CGFloat = 14
-    /// Approximate combined height of the panel header and status footer outside the
-    /// scrollable provider list.
-    static let chromeHeight: CGFloat = 102
-    static let minBodyHeight: CGFloat = 140
+    /// The meter list's own vertical padding.
+    static let chromeHeight: CGFloat = 14
+    static let minBodyHeight: CGFloat = 60
 
     static func resolve(
         detailSize: CGSize,
@@ -401,52 +256,15 @@ struct PCodeUsageCard: View {
             width: width,
             maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
-            .pcodeCardSurface(.current(ghostty.config), flushTrailing: true)
+            .pcodeCardSurface(.current(ghostty.config), elevation: .docked, flushTrailing: true)
     }
 }
 
-/// Quiet ghost icon button used inside the Usage panel header and provider rows.
-private struct PCodeUsageIconButton: View {
-    let systemImage: String
-    let label: String
-    var help: String? = nil
-    var iconSize: CGFloat = 10.5
-    var iconWeight: Font.Weight = .medium
-    var buttonSize: CGSize = CGSize(width: 22, height: 20)
-    var foregroundOpacity: Double = 0.85
-    var isDisabled: Bool = false
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: iconSize, weight: iconWeight))
-                .foregroundStyle(Color.secondary.opacity(foregroundOpacity))
-                .frame(width: buttonSize.width, height: buttonSize.height)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(isHovered && !isDisabled ? (isDark ? 0.09 : 0.06) : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.45 : 1)
-        .onHover { isHovered = $0 }
-        .help(help ?? label)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Native view displaying plan usage across all subscription providers.
+/// Slim plan usage meters: per plan, a name and one thin bar per limit window, in the
+/// style of the composer's context meter. Pace, budget, forecast and reset details live
+/// in each row's tooltip; refresh, profile and provider choices in the context menu.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
-    /// Redraw the hints that name a shortcut when the user rebinds it.
-    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
@@ -457,22 +275,15 @@ struct PCodeUsagePopoverView: View {
     let dismiss: () -> Void
 
     @State private var clock = Date()
-    @State private var showAntigravityClaudeGPT = false
-    @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
-    private var titleBarUsageDisplayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
-    private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
-
-    private var titleBarUsageDisplayMode: PCodeTitleBarUsageDisplayMode {
-        PCodeTitleBarUsageDisplayMode.resolve(titleBarUsageDisplayModeRaw)
-    }
-
-    private var isDark: Bool { colorScheme == .dark }
-
+    @State private var isHovered = false
+    @AppStorage("pcode.usageShowAntigravityClaudeGPT") private var showAntigravityClaudeGPT = false
     @AppStorage("PCodeUsagePinnedProfile") private var pin = ""
+    private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     private var sessionProfile: PCodeProfile { profileStore.profile(forProject: directory) }
     private var pinnedProfile: PCodeProfile? { profileStore.profiles.first { $0.id.uuidString == pin } }
     private var profile: PCodeProfile { pinnedProfile ?? sessionProfile }
+    private var followsSession: Bool { profile.id == sessionProfile.id }
     private var bucket: PCodeUsageStore.ProfileBucket { usageStore.displayBucket(for: profile.id) }
     private var loading: Set<String> { usageStore.loadingProviders(for: profile.id) }
     private var profileRefreshKey: String { "\(profile.id):\(directory)" }
@@ -483,81 +294,87 @@ struct PCodeUsagePopoverView: View {
         usageStore.refreshDrawer(profileID: profile.id, directory: directory, force: force)
     }
 
-    private var profilePicker: some View {
-        Menu {
-            Picker("Usage profile", selection: $pin) {
-                Label("Auto (follow session)", systemImage: "arrow.triangle.2.circlepath").tag("")
-                Divider()
-                ForEach(profileStore.profiles) { item in
-                    Label(item.name, systemImage: "pin").tag(item.id.uuidString)
-                }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Label(pinnedProfile == nil ? "Auto · \(profile.name)" : profile.name,
-                  systemImage: pinnedProfile == nil ? "arrow.triangle.2.circlepath" : "pin.fill")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
-        .controlSize(.small)
-        .help("Usage for \(profile.name). Selecting a profile pins only this drawer.")
+    private func error(_ provider: String) -> String? {
+        bucket.errorByProvider[provider].flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Canonical order with hidden providers moved to the bottom (no other reordering).
+    /// Providers with something to show. One you are not logged in to stays out of the way;
+    /// hidden ones come back from the context menu.
     private var providers: [String] {
-        usageStore.popoverProviders
+        PCodeUsageStore.orderedProviders.filter { provider in
+            guard !usageStore.isHidden(provider) else { return false }
+            if bucket.usageByProvider[provider] != nil { return true }
+            guard let error = error(provider) else { return false }
+            return !PCodeUsageStore.isLoggedOutError(error)
+        }
     }
 
-    private var hairlineColor: Color {
-        Color.primary.opacity(isDark ? 0.07 : 0.08)
+    private struct Plan: Identifiable {
+        let id: String
+        let title: String
+        let windows: [PCodeUsageWindow]
+        let isActive: Bool
+    }
+
+    /// One plan per provider, except Antigravity's per-family quota groups.
+    private func plans(for provider: String, usage: PCodeProviderUsage) -> [Plan] {
+        let providerActive = followsSession && provider == PCodeUsageStore.provider(forModel: activeModel)
+        let name = PCodeUsageStore.shortName(for: provider)
+        guard provider == "antigravity", let groups = usage.groups, !groups.isEmpty else {
+            return [Plan(id: provider, title: name, windows: usage.windows, isActive: providerActive)]
+        }
+        let activeGroup = providerActive ? usage.group(forModel: activeModel)?.id : nil
+        return groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT }.map { group in
+            // "Gemini models" -> "AGY Gemini": the suffix only costs width.
+            let family = group.name.replacingOccurrences(
+                of: #"\s+models?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            return Plan(id: "\(provider)/\(group.id)", title: "\(name) \(family)",
+                 windows: group.windows, isActive: group.id == activeGroup)
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 7) {
-                header
-                profilePicker
+        let list = VStack(alignment: .leading, spacing: 7) {
+            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
+                Label(profile.name, systemImage: pinnedProfile == nil ? "person.crop.circle" : "pin.fill")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-
-            Rectangle()
-                .fill(hairlineColor)
-                .frame(height: 1)
-
-            let list = VStack(alignment: .leading, spacing: 8) {
-                ForEach(providers, id: \.self) { provider in
-                    providerSection(provider)
-                }
+            let providers = providers
+            if providers.isEmpty {
+                caption(loading.isEmpty ? "No plan usage" : "Checking usage…")
             }
-            .padding(7)
+            ForEach(providers, id: \.self) { provider in
+                providerSection(provider)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(width: width, alignment: .leading)
 
+        Group {
             if let maxBodyHeight {
-                ScrollView(.vertical) {
-                    list
-                }
-                .scrollIndicators(.automatic)
-                .frame(maxHeight: maxBodyHeight)
-                .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) { list }
+                    .scrollIndicators(.never)
+                    .frame(maxHeight: maxBodyHeight)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 list
             }
-
-            Rectangle()
-                .fill(hairlineColor)
-                .frame(height: 1)
-
-            footer
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
         }
-        .frame(width: width)
+        .overlay(alignment: .topTrailing) {
+            if isHovered { closeButton }
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu { menu }
         .onAppear { refresh() }
         .onChange(of: profileRefreshKey) { refresh() }
         .onChange(of: profileStore.profiles) {
             if pinnedProfile == nil && !pin.isEmpty { pin = "" }
         }
-        .onChange(of: windowOnScreen) { onScreen in
+        .onChange(of: windowOnScreen) { _, onScreen in
             if onScreen { refresh() }
         }
         .onReceive(Self.clockTimer) { _ in
@@ -565,300 +382,146 @@ struct PCodeUsagePopoverView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "gauge.medium")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary.opacity(0.85))
-
-            Text("Plan Usage")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.92))
-                .lineLimit(1)
-                .layoutPriority(1)
-
-            Spacer(minLength: 4)
-
-            PCodeUsageIconButton(
-                systemImage: "arrow.clockwise",
-                label: "Refresh all providers",
-                help: "Refresh all providers",
-                iconSize: 10.5,
-                iconWeight: .medium,
-                isDisabled: !loading.isEmpty
-            ) {
-                refresh(force: true)
-            }
-
-            PCodeUsageIconButton(
-                systemImage: "xmark",
-                label: "Close",
-                help: PCodeShortcutAction.usage.help("Close"),
-                iconSize: 9.5,
-                iconWeight: .semibold,
-                action: dismiss
-            )
+    private var closeButton: some View {
+        Button(action: dismiss) {
+            Image(systemName: "xmark")
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 15, height: 15)
+                .background(Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09)))
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .padding(4)
+        .help(PCodeShortcutAction.usage.help("Close"))
+        .accessibilityLabel("Close Plan Usage")
     }
 
-    private var footer: some View {
-        HStack(spacing: 5) {
-            if !loading.isEmpty {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.6)
-                    .frame(width: 10, height: 10)
-                Text("Updating…")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary.opacity(0.8))
-            } else if let updated = PCodeUsageStyle.relativeUpdatedText(from: bucket.lastUpdatedByProvider.values.max(), now: clock) {
-                Circle()
-                    .fill(Color.secondary.opacity(0.42))
-                    .frame(width: 4.5, height: 4.5)
-                Text(updated)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary.opacity(0.76))
-                    .lineLimit(1)
-            } else {
-                Text("Auto-refreshes")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary.opacity(0.65))
-            }
-
-            Spacer(minLength: 6)
-
-            Button {
-                titleBarUsageDisplayModeRaw = (titleBarUsageDisplayMode == .inline
-                    ? PCodeTitleBarUsageDisplayMode.compact
-                    : PCodeTitleBarUsageDisplayMode.inline).rawValue
-            } label: {
-                Text(titleBarUsageDisplayMode == .inline ? "Compact bar" : "Expand bar")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.secondary.opacity(0.75))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(0.05))
-                    )
-            }
-            .buttonStyle(.plain)
-            .help(
-                titleBarUsageDisplayMode == .inline
-                    ? "Collapse title bar usage meter into a compact pill"
-                    : "Show multi-provider usage inline in the title bar"
-            )
-
-            Text(PCodeShortcutAction.usage.label)
-                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                .foregroundStyle(.secondary.opacity(0.45))
+    @ViewBuilder private var menu: some View {
+        Button("Refresh") { refresh(force: true) }
+            .disabled(!loading.isEmpty)
+        if !loading.isEmpty {
+            Text("Updating…")
+        } else if let updated = PCodeUsageStyle.relativeUpdatedText(
+            from: bucket.lastUpdatedByProvider.values.max(), now: clock) {
+            Text(updated)
         }
-    }
-
-    private func providerSection(_ provider: String) -> some View {
-        let followsSession = profile.id == sessionProfile.id
-        let isActive = followsSession && provider == PCodeUsageStore.provider(forModel: activeModel)
-        let isHidden = usageStore.isHidden(provider)
-        let isLoading = loading.contains(provider)
-        let usage = bucket.usageByProvider[provider]
-        let stale = usageStore.isStale(provider: provider, profileID: profile.id, now: clock)
-        let summary = PCodeTitleBarCompactSummary.make(
-            entries: PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock),
-            now: clock)
-        let selected = followsSession && profile.id == usageStore.activeProfileID && summary?.provider == provider ? summary?.window : nil
-        let error = bucket.errorByProvider[provider]
-        let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-
-        let cardFill: Color = isActive
-            ? Color.accentColor.opacity(isDark ? 0.075 : 0.05)
-            : Color.primary.opacity(isDark ? 0.032 : 0.025)
-        let cardBorder: Color = isActive
-            ? Color.accentColor.opacity(isDark ? 0.24 : 0.18)
-            : Color.primary.opacity(isDark ? 0.055 : 0.06)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    if isActive {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 5.5, height: 5.5)
-                    }
-
-                    Text(PCodeUsageStore.displayName(for: provider))
-                        .help(bucket.emailByProvider[provider] ?? usage?.displayEmail ?? PCodeUsageStore.displayName(for: provider))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(isHidden ? Color.secondary : Color.primary.opacity(0.92))
-                        .lineLimit(1)
-
-                    if isActive {
-                        Text("Active")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.14))
-                            )
-                    }
-
-                    Spacer(minLength: 6)
-
-                    if isLoading {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.7)
-                    }
-
-                    if provider == "antigravity", usage?.groups?.contains(where: \.isClaudeOrGPT) == true {
-                        PCodeUsageIconButton(
-                            systemImage: showAntigravityClaudeGPT ? "chevron.down" : "chevron.right",
-                            label: showAntigravityClaudeGPT ? "Hide Claude / GPT usage" : "Show Claude / GPT usage",
-                            iconSize: 9,
-                            buttonSize: CGSize(width: 20, height: 18)
-                        ) {
-                            showAntigravityClaudeGPT.toggle()
-                        }
-                    }
-
-                    PCodeUsageIconButton(
-                        systemImage: isHidden ? "eye.slash" : "eye",
-                        label: isHidden
-                            ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar"
-                            : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar",
-                        help: isHidden ? "Show in titlebar" : "Hide from titlebar",
-                        iconSize: 10,
-                        iconWeight: .regular,
-                        buttonSize: CGSize(width: 20, height: 18),
-                        foregroundOpacity: isHidden ? 0.55 : 0.8
-                    ) {
-                        usageStore.toggleHidden(provider)
-                    }
-                }
-
-                if stale && usage != nil {
-                    Text("Stale usage").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-
-            if let usage {
-                if provider == "antigravity", let groups = usage.groups, !groups.isEmpty {
-                    let model = usageStore.usageModel(forProvider: provider, activeModel: activeModel)
-                    let selectedGroup = usage.group(forModel: model)?.id
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT }) { group in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(group.name)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary.opacity(0.85))
-                                ForEach(group.windows) { window in
-                                    windowRow(window, selected: group.id == selectedGroup && selected == window, stale: stale)
-                                }
-                            }
-                        }
-                    }
-                } else if !usage.windows.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(usage.windows) { window in
-                            windowRow(window, selected: selected == window, stale: stale)
-                        }
-                    }
-                } else {
-                    Text("No limits reported for this login.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-
-                if let error, !error.isEmpty {
-                    Text("Refresh failed: \(error)")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary.opacity(0.8))
-                        .lineLimit(2)
-                }
-            } else if isLoading {
-                Text("Checking usage…")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            } else if let error, !error.isEmpty {
-                Text(error)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            } else {
-                Text("No usage data yet.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+        Divider()
+        Picker("Profile", selection: $pin) {
+            Text("Auto (\(sessionProfile.name))").tag("")
+            Divider()
+            ForEach(profileStore.profiles) { item in
+                Text(item.name).tag(item.id.uuidString)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(cardShape.fill(cardFill))
-        .overlay(
-            cardShape
-                .strokeBorder(cardBorder, lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .opacity(isHidden ? 0.72 : 1.0)
+        Divider()
+        ForEach(PCodeUsageStore.orderedProviders, id: \.self) { provider in
+            Toggle(PCodeUsageStore.displayName(for: provider), isOn: Binding(
+                get: { !usageStore.isHidden(provider) },
+                set: { _ in usageStore.toggleHidden(provider) }))
+        }
+        if bucket.usageByProvider["antigravity"]?.groups?.contains(where: \.isClaudeOrGPT) == true {
+            Toggle("Antigravity Claude / GPT", isOn: $showAntigravityClaudeGPT)
+        }
+        Divider()
+        Button("Close", action: dismiss)
     }
 
-    private func windowRow(_ window: PCodeUsageWindow, selected: Bool, stale: Bool) -> some View {
-        let warning = PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme)
-        let resetText = window.resetDescription(now: clock)
-        let detailText = window.spendDescription
-
-        return VStack(alignment: .leading, spacing: 4.5) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if selected {
-                    Capsule().fill(Color.accentColor).frame(width: 3, height: 10)
-                        .accessibilityLabel("Shown in compact meter")
-                }
-                Text(window.popoverLabel)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.84))
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Text("\(window.isEstimated ? "~" : "")\(window.usedPercent)% used")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .fixedSize()
-                    .foregroundStyle(warning ?? .primary)
-            }
-
-            UsageTrack(window: window, now: clock).frame(height: 5)
-
-            VStack(alignment: .leading, spacing: 2) {
-                let pace = window.paceDescription(now: clock)?.replacingOccurrences(of: "even pace", with: "pace")
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        if let pace { Text(pace).foregroundStyle(warning ?? .secondary) }
-                        if let resetText { Spacer(minLength: 0); Text(resetText) }
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let pace { Text(pace).foregroundStyle(warning ?? .secondary) }
-                        if let resetText { Text(resetText) }
-                    }
-                }
-                if !stale {
-                    if let budget = window.budgetDescription(now: clock) { Text(budget) }
-                    if let forecast = window.forecastDescription(now: clock) {
-                        Text(forecast).foregroundStyle(warning ?? .secondary)
-                    }
-                }
-                if let detailText { Text(detailText) }
-            }
-            .font(.system(size: 10).monospacedDigit())
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5))
             .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(text)
+    }
+
+    @ViewBuilder
+    private func providerSection(_ provider: String) -> some View {
+        let stale = usageStore.isStale(provider: provider, profileID: profile.id, now: clock)
+        let isLoading = loading.contains(provider)
+        let error = error(provider)
+        if let usage = bucket.usageByProvider[provider] {
+            ForEach(plans(for: provider, usage: usage)) { plan in
+                VStack(alignment: .leading, spacing: 4) {
+                    planHeader(plan.title, isActive: plan.isActive, isLoading: isLoading,
+                               error: error, email: bucket.emailByProvider[provider] ?? usage.displayEmail)
+                    if plan.windows.isEmpty {
+                        caption("No limits reported")
+                    }
+                    ForEach(plan.windows) { window in
+                        meterRow(window, stale: stale)
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                planHeader(PCodeUsageStore.shortName(for: provider), isActive: false,
+                           isLoading: isLoading, error: nil, email: nil)
+                caption(error ?? "No usage data yet")
+            }
+        }
+    }
+
+    private func planHeader(_ title: String, isActive: Bool, isLoading: Bool, error: String?, email: String?)
+        -> some View
+    {
+        HStack(spacing: 4) {
+            if isActive {
+                Circle().fill(Color.accentColor).frame(width: 4.5, height: 4.5)
+                    .accessibilityLabel("Active")
+            }
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isActive ? Color.primary.opacity(0.85) : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if isLoading {
+                ProgressView().controlSize(.mini).scaleEffect(0.5).frame(width: 8, height: 8)
+            } else if let error {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 8))
+                    .foregroundStyle(.secondary)
+                    .help("Refresh failed: \(error)")
+            }
+        }
+        .help(email ?? title)
+    }
+
+    private func meterRow(_ window: PCodeUsageWindow, stale: Bool) -> some View {
+        let warning = PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme)
+        let tooltip = window.meterTooltip(now: clock) + (stale ? "\nStale usage" : "")
+        let label = Text(window.meterLabel).foregroundStyle(.secondary)
+        let value = Text(window.titleBarValue(verbose: false))
+            .fontWeight(.semibold)
+            .foregroundStyle(warning ?? .primary)
+        return VStack(alignment: .leading, spacing: 2.5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    label
+                    value
+                    Spacer(minLength: 2)
+                    if let left = window.meterTimeLeft(now: clock) {
+                        Text(left).foregroundStyle(.tertiary)
+                    }
+                }
+                HStack(spacing: 4) {
+                    label
+                    value
+                    Spacer(minLength: 0)
+                }
+                value
+            }
+            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            UsageTrack(window: window, now: clock).frame(height: 3)
         }
         .opacity(stale ? 0.65 : 1)
-        // On the whole row: the 5pt bar alone is too thin a hover target.
+        // On the whole row: the 3pt bar alone is too thin a hover target.
         .contentShape(Rectangle())
-        .help(window.rowTooltip(now: clock))
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(window.rowTooltip(now: clock))
+        .help(tooltip)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.popoverLabel)
+        .accessibilityValue(tooltip)
     }
 }

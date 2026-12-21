@@ -112,17 +112,23 @@ struct PCodeChromeTests {
         }
     }
 
-    @Test func usagePillDistinguishesWindowFromTimeLeft() {
+    @Test func usageMeterRowDistinguishesWindowFromTimeLeft() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let weekly = PCodeUsageWindow(key: "weekly", label: "7d", usedPercent: 42,
                                       resetAt: now.timeIntervalSince1970 + 84 * 3600)
-        #expect(weekly.titleBarLabel == "Weekly")
-        #expect(weekly.titleBarTimeLeft(now: now) == "3d 12h left")
-        #expect(weekly.titleBarTimeLeft(now: now.addingTimeInterval(83 * 3600)) == "1h left")
-        #expect(weekly.titleBarTimeLeft(now: now.addingTimeInterval(84 * 3600)) == nil)
+        #expect(weekly.meterLabel == "Week")
+        #expect(weekly.meterTimeLeft(now: now) == "3d12h")
+        #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(83 * 3600)) == "1h")
+        #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(84 * 3600)) == nil)
+        // The tooltip carries what the slim row leaves out.
+        let tooltip = weekly.meterTooltip(now: now)
+        #expect(tooltip.hasPrefix("Weekly: 42% used\nResets in 3d 12h"))
+        #expect(tooltip.contains("even pace"))
+        #expect(tooltip.contains("left"))
         let session = makeWindow(key: "5h", label: "5h", usedPercent: 20)
-        #expect(session.titleBarLabel == "Session")
-        #expect(session.titleBarTimeLeft(now: now) == nil)
+        #expect(session.meterLabel == "5h")
+        #expect(session.meterTimeLeft(now: now) == nil)
+        #expect(session.meterTooltip(now: now) == "Session (5h): 20% used\n80% left")
     }
 
     @Test func compactUsageSkipsExpiredWindow() {
@@ -189,13 +195,6 @@ struct PCodeChromeTests {
         let wide = snap(PCodeTypography.maxProseWidth)
         #expect(PCodeNativeSessionPaneContent.cardWidth(for: wide)
             == PCodeTranscriptDocumentView.readingMeasures(for: wide).prose + 28)
-    }
-
-    @Test func titleBarUsageDisplayModeDefaultsToCompact() {
-        #expect(PCodeTitleBarUsageDisplayMode.resolve(nil) == .compact)
-        #expect(PCodeTitleBarUsageDisplayMode.resolve("unknown") == .compact)
-        #expect(PCodeTitleBarUsageDisplayMode.resolve("compact") == .compact)
-        #expect(PCodeTitleBarUsageDisplayMode.resolve("inline") == .inline)
     }
 
     @Test func compactUsageSummaryPrefersActiveProviderAndHighestSeverityWindow() throws {

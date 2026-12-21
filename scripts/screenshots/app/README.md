@@ -45,7 +45,7 @@ touches your own Pcode.app, its sessions, or its logins.
   - The model picker catalog (`pcode.models.model_catalog`) is narrowed to 7
     curated models across Claude Code, OpenAI Codex, and Antigravity so all
     three providers fit together in one picker frame.
-  - Title-bar usage meters and the Plan Usage panel answer `--usage-json` from
+  - The Plan Usage panel and title-bar gauge answer `--usage-json` from
     fictional fixtures in `script.USAGE` (with `dev@acme.example`).
   - Settings > Profiles answers `--profile-auth status` with fictional signed-in
     statuses for Claude, OpenAI Codex, and Antigravity.

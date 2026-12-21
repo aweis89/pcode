@@ -80,7 +80,7 @@ def install_catalog() -> None:
 
 
 def usage_json(argv: list[str]) -> int:
-    """`--usage-json PROVIDER`: the title bar's quota meters, from `script.USAGE`.
+    """`--usage-json PROVIDER`: the Plan Usage meters, from `script.USAGE`.
 
     The app runs this instead of asking a provider, so no account is read.
     """

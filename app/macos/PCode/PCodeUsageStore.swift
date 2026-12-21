@@ -428,24 +428,37 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         countdownLabel(now: now) ?? label
     }
 
-    /// Prefix label shown before `titleBarValue` in the titlebar pill (omitted for spend limits,
-    /// where `$5.23/$800` is already self-explanatory).
-    var titleBarLabel: String? {
-        if isSpendLimit { return nil }
+    /// Short name before the value in a Plan Usage meter row.
+    var meterLabel: String {
         switch key {
-        case "weekly": return "Weekly"
-        case "5h": return "Session"
+        case "5h": return "5h"
+        case "weekly": return "Week"
+        case "monthly": return "Month"
+        case "extra_usage": return "Extra"
         default: return label
         }
     }
 
-    func titleBarTimeLeft(now: Date) -> String? {
-        guard !isSpendLimit, let resetAt,
-              let duration = Self.readableDuration(resetAt - now.timeIntervalSince1970) else { return nil }
-        return "\(duration) left"
+    /// Compact time until reset at the end of a meter row (e.g. `3d12h`).
+    func meterTimeLeft(now: Date) -> String? {
+        guard let resetAt else { return nil }
+        return Self.compactDuration(resetAt - now.timeIntervalSince1970)
     }
 
-    /// Primary value shown in the titlebar pill (`$5.23/$800` / `$5/$800` for spend limits, else `N%` or `~N%`).
+    /// Everything the slim meter row leaves out, one fact per line, for its tooltip.
+    func meterTooltip(now: Date) -> String {
+        let used = spendDescription ?? "\(isEstimated ? "~" : "")\(usedPercent)% used"
+        var lines = ["\(popoverLabel): \(used)"]
+        let reset = resetDescription(now: now).map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        lines += [reset, paceDescription(now: now),
+                  budgetDescription(now: now), forecastDescription(now: now)].compactMap { $0 }
+        if let syncedPercent {
+            lines.append("Estimated from pcode usage since the last sync (\(syncedPercent)%)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Primary value in a meter row (`$5.23/$800` / `$5/$800` for spend limits, else `N%` or `~N%`).
     func titleBarValue(verbose: Bool) -> String {
         guard isSpendLimit, let usedAmount, let limitAmount else {
             return isEstimated ? "~\(usedPercent)%" : "\(usedPercent)%"

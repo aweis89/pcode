@@ -852,8 +852,9 @@ struct PCodeHostStateTests {
         #expect(monthly.isSpendLimit)
         #expect(monthly.popoverLabel == "Monthly limit")
         #expect(monthly.spendDescription == "$5.23 of $800.00")
-        #expect(monthly.titleBarLabel == nil)
-        #expect(monthly.titleBarTimeLeft(now: dec1UTC) == nil)
+        #expect(monthly.meterLabel == "Month")
+        #expect(monthly.meterTimeLeft(now: dec1UTC) == "30d3h")
+        #expect(monthly.meterTooltip(now: dec1UTC).hasPrefix("Monthly limit: $5.23 of $800.00\nResets "))
         #expect(monthly.titleBarValue(verbose: true) == "$5.23/$800")
         #expect(monthly.titleBarValue(verbose: false) == "$5/$800")
         #expect(abs(monthly.fillRatio - (5.23 / 800.0)) < 1e-6)
@@ -989,15 +990,15 @@ struct PCodeHostStateTests {
         for width: CGFloat in [0, -1, 600, 1600] {
             let size = CGSize(width: width, height: 600)
             let drawer = PCodeUsagePanelLayout.resolve(detailSize: size)
-            #expect(drawer.width == 210)
+            #expect(drawer.width == PCodeUsagePanelLayout.idealWidth)
             #expect(drawer.topInset == 12)
             let overlay = PCodeUsagePanelLayout.resolve(detailSize: size, hasRightPanelHeader: true)
             #expect(overlay.width == drawer.width)
             #expect(overlay.topInset == 58)
             #expect(overlay.maxBodyHeight + overlay.topInset == drawer.maxBodyHeight + drawer.topInset)
         }
-        let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 200, height: 180))
-        #expect(small.width == 200)
+        let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 80, height: 90))
+        #expect(small.width == 80)
         #expect(small.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
     }
 

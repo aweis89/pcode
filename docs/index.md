@@ -81,8 +81,8 @@ Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prom
 [Providers and models →](providers.md){ .pcode-feature-row__link }
 </div>
 <div class="pcode-feature-row__media" markdown>
-![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
-![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
+![Slim Plan Usage panel showing Claude, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
+![Slim Plan Usage panel showing Claude, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
 </div>
 </div>
 

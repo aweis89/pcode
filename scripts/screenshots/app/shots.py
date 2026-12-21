@@ -202,7 +202,7 @@ def seed_tasks(fix_session_id: str = "") -> None:
 
 
 def seed_usage_cache() -> None:
-    """Have the title bar show all three providers' meters from the first launch.
+    """Mark all three providers recently used from the first launch.
 
     It shows the active session's provider plus any used in the last 14 days,
     which the app remembers in this cache. The numbers themselves come from
@@ -385,7 +385,6 @@ def serve_site() -> None:
 # should be and need a look on the first foreground run (`shots.py g hit X Y`).
 SIDEBAR_W = 250  # seen
 TITLE_H = 32  # seen
-USAGE_PILL = (1170, 16)  # seen: "Claude 34% ... AGY 12%"
 CONDUCTOR_TOGGLE = (1392, 16)  # seen
 INSPECTOR_TOGGLE = (1418, 16)  # seen
 COMPOSER = (470, 770, 750, 130)  # seen without the inspector: strip + input + pills
@@ -498,7 +497,6 @@ def capture(args: argparse.Namespace) -> None:
     snap(f"sidebar-overview{suffix}", rect=(0, 0, 252, 900))
     snap(f"sidebar-inbox{suffix}", rect=(0, 0, 252, 900))
     snap(f"inspector-files-diff{suffix}")
-    snap(f"usage{suffix}", rect=(720, 0, 720, 46))
 
     click(1345, 86)  # Source mode
     time.sleep(0.8)
@@ -523,10 +521,10 @@ def capture(args: argparse.Namespace) -> None:
     snap(f"transcript{suffix}", rect=(SIDEBAR_W, TITLE_H, 1440 - SIDEBAR_W, 900 - TITLE_H))
     snap(f"composer{suffix}", rect=(450, 750, 800, 150))
 
-    click(*USAGE_PILL)
+    keys("cmd+shift+u")  # Plan Usage panel
     time.sleep(0.8)
-    snap(f"usage-popover{suffix}", rect=(948, 0, 492, 760))
-    click(*USAGE_PILL)
+    snap(f"usage-popover{suffix}", rect=(1200, 0, 240, 300))
+    keys("cmd+shift+u")
     time.sleep(0.4)
 
     click(1025, 795)  # Plan 4/4 pill -> docked Plan gutter card

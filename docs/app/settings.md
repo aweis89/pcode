@@ -1,6 +1,6 @@
 # Settings, profiles and usage
 
-**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. Right in the title bar, live **Plan Usage** meters (`⇧⌘U`) track your Claude, Codex, and Antigravity subscription limits side by side.
+**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. A slim **Plan Usage** panel (`⇧⌘U`) tracks your Claude, Codex, and Antigravity subscription limits and can stay open beside the transcript.
 
 Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Pick a result to open its pane and highlight the control.
 
@@ -73,23 +73,18 @@ Each profile uses its own quota data, and the app keeps syncing it while the win
 
 ## Live Plan Usage meters (`⇧⌘U`)
 
-Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) side by side in the title bar and in the **Plan Usage** drawer (`⇧⌘U` or bare `/usage`).
+Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) in the slim **Plan Usage** panel (`⇧⌘U`, bare `/usage`, or the gauge icon in the title bar). It is narrow enough to rest in the margin beside the transcript, so you can leave it open: only prose that runs wider than the column passes under it.
 
-Choose **Auto (follow session)** to see the active session’s profile, or pick a profile to pin its usage in the drawer across sessions and app restarts. The title bar still follows the active session. Pinning doesn’t change credentials or routing. Deleting the pinned profile returns the drawer to Auto.
-
-![Title-bar close-up showing +10 -1 change chip and Claude, Codex, and AGY usage meters side by side](../assets/screenshots/app/usage-light.png#only-light){ .shot-medium }
-![Title-bar close-up showing +10 -1 change chip and Claude, Codex, and AGY usage meters side by side](../assets/screenshots/app/usage-dark.png#only-dark){ .shot-medium }
-
-*The title bar keeps Claude, Codex, and Antigravity (AGY) session and weekly limits visible at a glance.*
-
-The title-bar pill keeps providers in a fixed order (**Claude**, **Codex**, **AGY**) so numbers never jump around as you switch sessions, bolding the active session's provider with its window labels (`5h`, `wk`, reset countdown, or dollar spend on spend-capped plans). Colors reflect **spending pace** against the reset window rather than raw percentage alone: neutral while on track (or below 25%), orange at 5+ points ahead of even pace, and red at 15+ points ahead or at the limit (falling back to 75% and 90% if no reset time is available). Between 5-minute syncs, pcode projects usage locally with a `~` prefix and triggers a fresh sync if usage crosses 80% or drifts 10 points.
+Each plan gets a name and one thin bar per limit window (`5h`, `Week`, or a monthly spend cap), with the percent used and the time until reset. The active session's plan carries an accent dot. Hover a row for the rest: the exact usage or spend, reset time, pace, remaining budget per hour or day, and a run-out forecast.
 
 ![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
 ![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
 
-*Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks and reset countdowns.*
+*Press ⇧⌘U or click the title-bar gauge to show or hide Plan Usage.*
 
-Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the pace summary and reset countdown. You can hide individual providers from the title bar per card. In Auto mode, switching projects also switches the drawer to the new project’s profile.
+Each bar carries a tick mark where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Colors reflect that **spending pace** rather than raw percentage alone: neutral while on track (or below 25%), orange at 5+ points ahead of even pace, and red at 15+ points ahead or at the limit (falling back to 75% and 90% if no reset time is available). The title-bar gauge takes the same orange or red while the active plan runs ahead, so you get the warning even with the panel closed. Between 5-minute syncs, pcode projects usage locally with a `~` prefix and triggers a fresh sync if usage crosses 80% or drifts 10 points.
+
+Right-click the panel to refresh, see when it last updated, hide or show providers, or choose a profile. **Auto** follows the active session’s profile (switching projects switches the panel too); picking a profile pins its usage across sessions and app restarts without changing credentials or routing. Deleting the pinned profile returns the panel to Auto. A non-default or pinned profile shows its name at the top of the panel.
 
 ## General, Browser, and Advanced
 
