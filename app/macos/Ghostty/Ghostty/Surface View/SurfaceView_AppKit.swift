@@ -718,10 +718,7 @@ extension Ghostty {
 
             // If our window/app is already focused, then this click is only
             // being used to transfer split focus.
-            // Not under a shown pcode dock, which takes the keyboard back
-            // after every click: the transcript would never get a click through.
             suppressLeftMouseUntilRelease = NSApp.isActive && window.isKeyWindow
-                && !PCodeHooks.shared.clicksThroughOnFocus(self)
 
             // Make ourselves the first responder
             window.makeFirstResponder(self)
@@ -943,8 +940,6 @@ extension Ghostty {
         }
 
         override func mouseUp(with event: NSEvent) {
-            // pcode: after the release (and its selection) is handled.
-            defer { PCodeHooks.shared.didMouseUp(self) }
             // If this mouse-up corresponds to a focus-only click transfer,
             // suppress it so we don't emit a release without a press.
             if suppressLeftMouseUntilRelease {
@@ -1139,7 +1134,6 @@ extension Ghostty {
         }
 
         override func keyDown(with event: NSEvent) {
-            PCodeHooks.shared.willKeyDown(self, event)
             guard let surface = self.surface else {
                 self.interpretKeyEvents([event])
                 return

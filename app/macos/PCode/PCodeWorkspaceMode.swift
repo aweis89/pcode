@@ -13,8 +13,7 @@ import UniformTypeIdentifiers
 /// tabs or windows: every one lives in this window, and switching only swaps
 /// which pane is shown, so a hidden session keeps running.
 ///
-/// pcode runs
-/// as `$PCODE_COMMAND` (default `pcode`) through the user's login shell,
+/// pcode runs as `$PCODE_COMMAND` (default `pcode`) through the user's login shell,
 /// resumed with `-c <id>` in the session's own directory.
 enum PCodeWorkspaceMode {
     /// Always on: the workspace window is Pcode.app's only window since the app

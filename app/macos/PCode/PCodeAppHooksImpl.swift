@@ -8,7 +8,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     var appDisplayName: String { "Pcode" }
 
-
     func applicationWillFinishLaunching() {
         PCodeHangWatchdog.shared.start()
         MainActor.assumeIsolated {
@@ -65,7 +64,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     var configOverrideFilePath: String? {
-        return PCodeTypography.shared.syncGhosttyOverrideFile()
+        PCodeTypography.shared.syncGhosttyOverrideFile()
     }
 
     var enablesAutoFillHeuristicController: Bool {
@@ -106,8 +105,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         PCodeWorkspaceController.show(ghostty)
     }
 
-    // AppKit calls both on the main thread.
-
+    // AppKit calls this on the main thread.
     func restart() {
         MainActor.assumeIsolated {
             PCodeRestart.begin(workspace: PCodeWorkspaceController.existing?.workspace)
@@ -182,26 +180,11 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         view.isPCodeOverlay
     }
 
-    // Dead since session panes run no terminal (no docked editor card to clip);
-    // the hook goes once the patch series drops its call site.
-    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat? { nil }
-
-    // Dead for the same reason as `clickableHeight`.
-    func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool {
-        false
-    }
-
     func ignoresMouse(_ view: Ghostty.SurfaceView) -> Bool { view.pcodeIgnoresMouse }
 
     func allowsMouseFocus(_ view: Ghostty.SurfaceView) -> Bool { view.pcodeAllowsMouseFocus }
 
     func didBecomeFirstResponder(_ view: Ghostty.SurfaceView) { view.pcodeDidFocus() }
-
-    // Dead for the same reason as `clickableHeight`.
-    func didMouseUp(_ view: Ghostty.SurfaceView) {}
-
-    // Dead: nothing watched the key-press notification it posted.
-    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent) {}
 
     func restorableSession(_ view: Ghostty.SurfaceView) -> String? { view.pcodeSession }
 

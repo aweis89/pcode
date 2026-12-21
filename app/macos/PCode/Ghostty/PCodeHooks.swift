@@ -13,7 +13,6 @@ import SwiftUI
 protocol PCodeAppHooks: AnyObject {
     // MARK: App
 
-
     /// End of `applicationWillFinishLaunching`: the last point to install Apple
     /// event handlers that must catch the event that launched the app.
     func applicationWillFinishLaunching()
@@ -30,7 +29,6 @@ protocol PCodeAppHooks: AnyObject {
 
     /// File > New Window.
     func newWindow(_ ghostty: Ghostty.App)
-
 
     /// App menu > Restart.
     func restart()
@@ -68,8 +66,6 @@ protocol PCodeAppHooks: AnyObject {
 
     // MARK: Window actions
 
-
-
     /// An overlay terminal with the keyboard in `window`, which close and
     /// reset act on instead of the window's focused surface.
     func keyboardOverlay(in window: NSWindow?) -> Ghostty.SurfaceView?
@@ -89,12 +85,6 @@ protocol PCodeAppHooks: AnyObject {
     /// Hide the resize size pill for `view`.
     func suppressesResizeOverlay(_ view: Ghostty.SurfaceView) -> Bool
 
-    /// Height from the bottom of `view` that takes clicks; nil for all of it.
-    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat?
-
-    /// Skip upstream's "first click only focuses" for `view`.
-    func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool
-
     /// Drop mouse movement over `view` (no cursor shape or mouse report).
     func ignoresMouse(_ view: Ghostty.SurfaceView) -> Bool
 
@@ -102,8 +92,6 @@ protocol PCodeAppHooks: AnyObject {
     func allowsMouseFocus(_ view: Ghostty.SurfaceView) -> Bool
 
     func didBecomeFirstResponder(_ view: Ghostty.SurfaceView)
-    func didMouseUp(_ view: Ghostty.SurfaceView)
-    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent)
 
     /// The session `view` showed, saved with window state.
     func restorableSession(_ view: Ghostty.SurfaceView) -> String?
