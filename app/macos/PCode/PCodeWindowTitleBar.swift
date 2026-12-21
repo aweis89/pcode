@@ -709,19 +709,28 @@ struct PCodeUsageCardHost: View {
                             directory: NSHomeDirectory(),
                             width: placement.width,
                             maxBodyHeight: placement.maxBodyHeight,
+                            attached: placement.attached,
                             dismiss: { workspace.usagePopoverShown = false })
                             .padding(.top, placement.topInset)
+                            .transition(Self.transition(placement, reduceMotion: reduceMotion))
                     }
                 }
-                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        // The attached panel slides down from under the title bar, never over it.
+        .clipped()
         .allowsHitTesting(visible)
         .animation(
             PCodeMotion.panel(reduceMotion: reduceMotion),
             value: visible
         )
+    }
+
+    /// Attached, the panel drops out of the title bar; lower down, it slides in from the side.
+    static func transition(_ placement: PCodeUsagePanelLayout.Placement, reduceMotion: Bool) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        return .move(edge: placement.attached ? .top : .trailing).combined(with: .opacity)
     }
 }
 
@@ -760,6 +769,8 @@ private struct PCodeActivePaneUsageCard: View {
         )
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         let layout = placement
         PCodeUsageCard(
@@ -768,8 +779,10 @@ private struct PCodeActivePaneUsageCard: View {
             directory: pane.projectPath,
             width: layout.width,
             maxBodyHeight: layout.maxBodyHeight,
+            attached: layout.attached,
             dismiss: { workspace.usagePopoverShown = false })
             .padding(.top, layout.topInset)
+            .transition(PCodeUsageCardHost.transition(layout, reduceMotion: reduceMotion))
     }
 }
 

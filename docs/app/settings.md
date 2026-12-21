@@ -73,7 +73,7 @@ Each profile uses its own quota data, and the app keeps syncing it while the win
 
 ## Live Plan Usage meters (`⇧⌘U`)
 
-Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) in the slim **Plan Usage** panel (`⇧⌘U`, bare `/usage`, or the gauge icon in the title bar). It is narrow enough to rest in the margin beside the transcript, so you can leave it open: only prose that runs wider than the column passes under it.
+Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) in the slim **Plan Usage** panel (`⇧⌘U`, bare `/usage`, or the gauge icon in the title bar). It hangs from the title bar into the margin beside the transcript, narrow enough to leave open: only prose that runs wider than the column passes under it.
 
 Each plan gets a name and one thin bar per limit window (`5h`, `Week`, or a monthly spend cap), with the percent used and the time until reset. The active session's plan carries an accent dot. Hover a row for the rest: the exact usage or spend, reset time, pace, remaining budget per hour or day, and a run-out forecast.
 

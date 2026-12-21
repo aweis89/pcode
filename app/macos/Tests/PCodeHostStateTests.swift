@@ -999,13 +999,16 @@ struct PCodeHostStateTests {
             let size = CGSize(width: width, height: 600)
             let drawer = PCodeUsagePanelLayout.resolve(detailSize: size)
             #expect(drawer.width == PCodeUsagePanelLayout.idealWidth)
-            #expect(drawer.topInset == 12)
+            // Hangs straight off the title bar unless a right panel's header needs clearing.
+            #expect(drawer.topInset == 0)
+            #expect(drawer.attached)
             let overlay = PCodeUsagePanelLayout.resolve(detailSize: size, hasRightPanelHeader: true)
             #expect(overlay.width == drawer.width)
             #expect(overlay.topInset == 58)
+            #expect(!overlay.attached)
             #expect(overlay.maxBodyHeight + overlay.topInset == drawer.maxBodyHeight + drawer.topInset)
         }
-        let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 80, height: 90))
+        let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 80, height: 70))
         #expect(small.width == 80)
         #expect(small.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
     }
