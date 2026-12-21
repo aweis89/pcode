@@ -1038,6 +1038,10 @@ final class PCodePeekController: ObservableObject {
     // Stopping or turning away still closes at the next check after hoverCloseGrace.
     static let aimCloseMaxGrace: TimeInterval = 1.55
     static let aimClosePollInterval: TimeInterval = 0.06
+    /// How far the pointer must travel before a card held through a list change follows it again:
+    /// more than a nudge while reading, less than a row.
+    static let holdReleaseDistance: CGFloat = 16
+    static let holdPollInterval: TimeInterval = 0.06
     /// Pointer position in screen points; replaceable for tests.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
     /// Monotonic time source (seconds); replaceable for deterministic tests.
@@ -1052,6 +1056,10 @@ final class PCodePeekController: ObservableObject {
     }
     private var pointerTrail: [PointerSample] = []
     private var recentSwitches: [TimeInterval] = []
+    /// Set while the open card is held because the list moved under a resting pointer.
+    /// Row hovers then only note the row, until the pointer leaves this point for real.
+    private var holdPoint: CGPoint?
+    private var holdWork: DispatchWorkItem?
     /// Short-lived cache of `PCodeSessionSeed` warmed off the main thread during hover dwell.
     private var prefetchedSeeds: [String: (seed: PCodeSessionSeed, loadedAt: TimeInterval)] = [:]
     private var inFlightSeedKeys: Set<String> = []
@@ -1166,8 +1174,9 @@ final class PCodePeekController: ObservableObject {
             show(hoveredRow, pinned: false)
             return
         }
-        // Whatever row the pointer came to rest on starts an ordinary dwell.
-        rowHoverChanged(hoveredRow, hovering: true)
+        // Whatever row the pointer came to rest on starts an ordinary dwell. The pointer is
+        // still, but the user moved the list, so this must not count as a row moving on its own.
+        followRowHover(hoveredRow, hovering: true, at: now())
     }
 
     func stopMonitoring() {
@@ -1244,6 +1253,64 @@ final class PCodePeekController: ObservableObject {
         if target != nil && !pinned {
             _ = recordPointerSample(at: current)
         }
+        if holdsForMovedRow(rowTarget, hovering: hovering) {
+            if hovering {
+                hoveredRow = rowTarget
+            } else if hoveredRow == rowTarget {
+                hoveredRow = nil
+            }
+            return
+        }
+        followRowHover(rowTarget, hovering: hovering, at: current)
+    }
+
+    /// True when the row changed under a resting pointer (rows reorder, appear and leave as
+    /// sessions change state), so the card being read must stay put.
+    private func holdsForMovedRow(_ rowTarget: PCodePeekTarget, hovering: Bool) -> Bool {
+        guard let target, !pinned, !isScrolling, !hoveringOverlay else { return false }
+        // Back on the peeked session's own row, wherever it moved to: nothing to hold.
+        if hovering, target == rowTarget
+            || target.matches(paneID: rowTarget.paneID, sessionID: rowTarget.sessionID) { return false }
+        if holdPoint != nil { return true }
+        // A close or swap already underway came from the pointer itself.
+        guard closeWork == nil, pendingOpenRow == nil, let latest = pointerTrail.last,
+              pointerTrail.allSatisfy({
+                  hypot($0.point.x - latest.point.x, $0.point.y - latest.point.y) <= Self.restDistance
+              })
+        else { return false }
+        holdPoint = latest.point
+        scheduleHoldCheck()
+        return true
+    }
+
+    /// Polled because the pointer can leave the list, or the window, without another row event.
+    private func scheduleHoldCheck() {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let holdPoint = self.holdPoint else { return }
+            let current = self.now()
+            let point = self.recordPointerSample(at: current)
+            guard hypot(point.x - holdPoint.x, point.y - holdPoint.y) > Self.holdReleaseDistance else {
+                self.scheduleHoldCheck()
+                return
+            }
+            self.endHold()
+            if let row = self.hoveredRow {
+                self.followRowHover(row, hovering: true, at: current)
+            } else {
+                self.scheduleClose(allowAimExtension: true)
+            }
+        }
+        holdWork = work
+        scheduleAfter(Self.holdPollInterval, work)
+    }
+
+    private func endHold() {
+        holdPoint = nil
+        holdWork?.cancel()
+        holdWork = nil
+    }
+
+    private func followRowHover(_ rowTarget: PCodePeekTarget, hovering: Bool, at current: TimeInterval) {
         if hovering {
             hoveredRow = rowTarget
             // Rows sliding under the pointer must not reset the split's close timer.
@@ -1473,7 +1540,9 @@ final class PCodePeekController: ObservableObject {
         }
     }
 
+    /// Every explicit change to Peek starts here, so it also ends a hold.
     private func cancelPendingOpen() {
+        endHold()
         openWork?.cancel()
         openWork = nil
         pendingOpenRow = nil
