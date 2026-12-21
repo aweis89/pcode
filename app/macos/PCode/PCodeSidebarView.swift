@@ -74,7 +74,7 @@ struct PCodeSidebarView: View {
                 }
             }
             .buttonStyle(PCodeSidebarActionRowStyle(
-                active: workspace.showingConductor || workspace.isConductorPoppedOut))
+                active: workspace.conductor.isShowing || workspace.conductor.isPoppedOut))
             .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
         }
     }

@@ -281,7 +281,7 @@ struct PCodeWindowTitleBar: View {
     /// Shell and Inspector act on the visible session, so they only appear with one.
     @ViewBuilder
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
-        let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
+        let conductorDocked = workspace.conductor.isDockedVisible
         titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle the shell under this session")) {
             workspace.toggleShell()
         }

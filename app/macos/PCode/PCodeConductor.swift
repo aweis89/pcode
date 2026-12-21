@@ -762,7 +762,7 @@ enum PCodeConductorWorkspaceRPC {
         let profileName = profileStore.profile(id: profileID)?.name ?? PCodeProfile.defaultProfile.name
         let focusedProjectPath = workspace.conductorFocusedProjectPath(profileStore: profileStore) ?? ""
         let focusedProjectName = workspace.conductorFocusedProjectName(profileStore: profileStore) ?? ""
-        let scopedProjectPath = (workspace.conductorScope == .currentProject && !focusedProjectPath.isEmpty)
+        let scopedProjectPath = (workspace.conductor.scope == .currentProject && !focusedProjectPath.isEmpty)
             ? focusedProjectPath
             : nil
         let fleet = PCodeConductorFleetSummary.capture(
@@ -1127,8 +1127,8 @@ enum PCodeConductorWorkspaceRPC {
             return ["ok": false, "error": "Provide a session_id."]
         }
         let preserveConductorFocus = !dismissConductor
-            && workspace.showingConductor
-            && !workspace.isConductorPoppedOut
+            && workspace.conductor.isShowing
+            && !workspace.conductor.isPoppedOut
         if let pane = resolveOpenPane(selector: selector, in: workspace) {
             workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
                 workspace.select(pane)
@@ -1221,8 +1221,8 @@ enum PCodeConductorWorkspaceRPC {
             return ["ok": false, "error": "Cannot open Conductor's own host as a project pane."]
         }
         let preserveConductorFocus = !dismissConductor
-            && workspace.showingConductor
-            && !workspace.isConductorPoppedOut
+            && workspace.conductor.isShowing
+            && !workspace.conductor.isPoppedOut
         guard let pane = workspace.withSelectFocusSuppressed(when: preserveConductorFocus, {
             workspace.openHost(
                 hostID: hostID,
@@ -1564,7 +1564,7 @@ struct PCodeConductorHeader: View {
             .fixedSize()
 
             // Scope chip ("All projects ▾" / specific project in the active profile)
-            let effectivelyAll = workspace.conductorScope == .all || activeProjectPath == nil
+            let effectivelyAll = workspace.conductor.scope == .all || activeProjectPath == nil
             Menu {
                 Button {
                     workspace.selectConductorProject(nil)
@@ -1574,7 +1574,7 @@ struct PCodeConductorHeader: View {
                 if !profileProjects.isEmpty {
                     Divider()
                     ForEach(profileProjects) { group in
-                        let isSelected = workspace.conductorScope == .currentProject
+                        let isSelected = workspace.conductor.scope == .currentProject
                             && activeProjectPath == group.path
                         Button {
                             workspace.selectConductorProject(group.path)
@@ -2258,7 +2258,7 @@ struct PCodeConductorSidePanel: View {
     }
 
     private var isVisible: Bool {
-        workspace.showingConductor && !workspace.isConductorPoppedOut
+        workspace.conductor.isDockedVisible
     }
 
     /// Far enough past the trailing edge that the card and its shadow are fully clipped.
@@ -2317,7 +2317,7 @@ struct PCodeConductorSidePanel: View {
             // reopening only moves an already laid-out layer. Only the offset and opacity are
             // animated; the card's own content never inherits the slide's transaction.
             // Unmounted while popped out, since the detached window hosts the same pane.
-            if !workspace.isConductorPoppedOut, let pane = workspace.conductorPane {
+            if !workspace.conductor.isPoppedOut, let pane = workspace.conductorPane {
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
@@ -2331,7 +2331,7 @@ struct PCodeConductorSidePanel: View {
                 .background(cardSurface)
                 .background(
                     PCodeConductorCardBoundsTracker { view in
-                        workspace.conductorCardBoundsView = view
+                        workspace.conductor.cardBoundsView = view
                     }
                     .allowsHitTesting(false)
                 )
@@ -2387,10 +2387,10 @@ struct PCodeConductorSidePanel: View {
 
     private var resizeStrip: some View {
         func saveWidth(_ width: CGFloat) {
-            workspace.conductorWidthFraction = PCodeConductorLayout.clampedDragFraction(
+            workspace.conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
                 proposed: width / max(1, totalWidth), in: totalWidth, isOverlay: isOverlay
             )
-            PCodeConductorLayout.saveFraction(workspace.conductorWidthFraction)
+            PCodeConductorLayout.saveFraction(workspace.conductor.widthFraction)
         }
         return PCodeResizeStrip(dragging: dragStart != nil)
             .modifier(PCodeDividerControls(
@@ -2409,7 +2409,7 @@ struct PCodeConductorSidePanel: View {
                         let start = dragStart ?? (cardWidth / totalWidth)
                         dragStart = start
                         let next = start - gesture.translation.width / totalWidth
-                        workspace.conductorWidthFraction = PCodeConductorLayout.clampedDragFraction(
+                        workspace.conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
                             proposed: next,
                             in: totalWidth,
                             isOverlay: isOverlay
@@ -2417,7 +2417,7 @@ struct PCodeConductorSidePanel: View {
                     }
                     .onEnded { _ in
                         dragStart = nil
-                        PCodeConductorLayout.saveFraction(workspace.conductorWidthFraction)
+                        PCodeConductorLayout.saveFraction(workspace.conductor.widthFraction)
                     }
             )
             .offset(x: -5)
@@ -2567,7 +2567,7 @@ private struct PCodeConductorCardBody: View {
                 )
             }
 
-            if (isPoppedOut || workspace.showingConductor), workspace.conductorScope == .currentProject,
+            if (isPoppedOut || workspace.conductor.isShowing), workspace.conductor.scope == .currentProject,
                let path = workspace.conductorFocusedProjectPath,
                profileStore.profile(forProject: path).id == workspace.effectiveConductorProfileID() {
                 let profileID = workspace.effectiveConductorProfileID()
@@ -2787,7 +2787,7 @@ final class PCodeConductorMenu: NSObject, NSMenuItemValidation {
                 menuItem.state = .off
                 return false
             }
-            menuItem.state = (workspace.showingConductor || workspace.isConductorPoppedOut) ? .on : .off
+            menuItem.state = (workspace.conductor.isShowing || workspace.conductor.isPoppedOut) ? .on : .off
             return true
         }
     }

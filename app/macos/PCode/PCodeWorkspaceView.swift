@@ -322,7 +322,7 @@ struct PCodeWorkspaceView: View {
                                         workspace: workspace,
                                         pane: workspace.selectedPane,
                                         detailSize: proxy.size,
-                                        conductorVisible: workspace.showingConductor && !workspace.isConductorPoppedOut
+                                        conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
                                 if PCodeWorkspaceController.existing?.workspace === workspace {
@@ -591,7 +591,7 @@ struct PCodeWorkspaceView: View {
     private var sessionsPane: some View {
         GeometryReader { proxy in
             let totalWidth = proxy.size.width
-            let conductorVisible = workspace.showingConductor && !workspace.isConductorPoppedOut
+            let conductorVisible = workspace.conductor.isDockedVisible
             let conductorUseOverlay = PCodeConductorLayout.shouldUseOverlay(totalWidth: totalWidth)
             let conductorIsSplit = conductorVisible && !conductorUseOverlay
             let conductorIsOverlay = conductorVisible && conductorUseOverlay
@@ -599,7 +599,7 @@ struct PCodeWorkspaceView: View {
             // so a closing overlay card keeps its width and shadow while it slides out.
             let conductorCardWidth = PCodeConductorLayout.cardWidth(
                 in: totalWidth,
-                fraction: workspace.conductorWidthFraction,
+                fraction: workspace.conductor.widthFraction,
                 isOverlay: conductorUseOverlay
             )
 

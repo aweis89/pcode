@@ -236,61 +236,16 @@ final class PCodeWorkspace: ObservableObject {
     /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
     @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
     var browserWindowTerminateObserver: NSObjectProtocol?
-    /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
-    /// Even a hidden docked card stays mounted. Only its presenter may expose
-    /// the pane to SwiftUI. The conversation itself survives a window close.
-    private(set) var conductorPane: PCodeSessionPane? {
-        get { resources.conductorPresenter === self ? resources.conductorPane : nil }
-        set {
-            resources.conductorPane = newValue
-            syncKeepAwake()
-        }
-    }
-    private var conductorHost: PCodeWorkspace { resources.conductorPresenter ?? serviceOwner }
-
-    @MainActor
-    private func claimConductor() {
-        guard resources.conductorPresenter !== self else { return }
-        resources.conductorPresenter?.releaseConductor()
-        resources.conductorPresenter = self
-        resources.objectWillChange.send()
-    }
-
-    @MainActor
-    func releaseConductor() {
-        guard resources.conductorPresenter === self else { return }
-        dismissConductor(recordHistory: false)
-        if let controller = conductorWindowController {
-            conductorWindowController = nil
-            controller.closeProgrammatically()
-        }
-        isConductorPoppedOut = false
-        resources.conductorPresenter = nil
-        objectWillChange.send()
-    }
-    /// When true (and not popped out), shows the Conductor side card in `detailPane`.
-    @Published var showingConductor = false
-    /// When true, Conductor is hosted in its own detached macOS window.
-    @Published var isConductorPoppedOut = false
-    /// Width fraction of the docked Conductor side card (persisted across drags/launches).
-    @Published var conductorWidthFraction: CGFloat = PCodeConductorLayout.loadFraction()
-    /// Passthrough view tracking the docked Conductor card's bounds for Full Keyboard Access focus checks.
-    weak var conductorCardBoundsView: NSView?
+    /// This window's Conductor presentation (shown, docked or popped out, scope).
+    let conductor = PCodeConductorPresentation()
+    private var conductorSubscription: AnyCancellable?
     /// Temporarily suppresses `select(_:)` auto-focus when a Conductor RPC switches sessions in split mode.
-    private var suppressNextSelectFocus = false
-    /// Active scope for Conductor queries (`All projects` vs `Current project`).
-    @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
-    /// Explicitly chosen project path in Conductor's project dropdown (scoped to `conductorProfileID`).
-    @Published var conductorSelectedProjectPath: String?
-    /// Project whose activity disclosure is open in the docked or popped-out Conductor.
-    @Published var expandedCoordinationPath: String?
+    var suppressNextSelectFocus = false
     /// Account profile ID used by Conductor (defaults to Default profile).
     var conductorProfileID: UUID {
         get { resources.conductorProfileID }
         set { resources.conductorProfileID = newValue }
     }
-    private var conductorWindowController: PCodeConductorWindowController?
-    private weak var conductorPreviousResponder: NSResponder?
     /// Shared discovery and recent page of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
     /// others (`remainingRecentCounts` counts the rest).
@@ -601,6 +556,9 @@ final class PCodeWorkspace: ObservableObject {
         self.ghostty = ghostty
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         resourceSubscription = resources.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        conductorSubscription = conductor.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         projectGroupsCache.observe(resources.objectWillChange)
@@ -1214,13 +1172,13 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor private func navigationLocation() -> PCodeNavigationLocation? {
         let pane = selectedPane
         let board = showingBoard ? effectiveBoardProjectPath : nil
-        let conductor = showingConductor && !isConductorPoppedOut
-            ? PCodeNavigationLocation.Conductor(profile: conductorProfileID, scope: conductorScope,
-                                                project: conductorSelectedProjectPath) : nil
-        guard pane != nil || board != nil || conductor != nil else { return nil }
+        let conductorLocation = conductor.isDockedVisible
+            ? PCodeNavigationLocation.Conductor(profile: conductorProfileID, scope: conductor.scope,
+                                                project: conductor.selectedProjectPath) : nil
+        guard pane != nil || board != nil || conductorLocation != nil else { return nil }
         let inspector = pane.map { PCodeNavigationLocation.Inspector($0) }
         let title: String
-        if conductor != nil {
+        if conductorLocation != nil {
             title = "Conductor"
         } else if let board {
             title = "Board · \((board as NSString).lastPathComponent)"
@@ -1231,7 +1189,7 @@ final class PCodeWorkspace: ObservableObject {
             title = pane.map { displayTitle(for: $0) } ?? "Session"
         }
         return .init(paneID: pane?.id, sessionID: pane?.sessionID, board: board,
-                     boardSearch: showingBoard ? boardSearch : "", conductor: conductor,
+                     boardSearch: showingBoard ? boardSearch : "", conductor: conductorLocation,
                      inspector: inspector, position: pane?.navigationPosition?(), title: title,
                      responder: window?.firstResponder as? NSView, alongsideID: alongsidePane?.id)
     }
@@ -1251,7 +1209,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor private func canRestore(_ location: PCodeNavigationLocation) -> Bool {
         if let board = location.board { return !board.isEmpty && includesProject(board) && PCodeTaskBoardVisibility.shared.enabled }
-        if location.conductor != nil { return !isConductorPoppedOut }
+        if location.conductor != nil { return !conductor.isPoppedOut }
         let pane = navigationPane(location)
         if let pane {
             guard includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil else { return false }
@@ -1321,10 +1279,10 @@ final class PCodeWorkspace: ObservableObject {
         } else {
             if showingBoard { spaceLayout.activate(.sessions) }
         }
-        if let conductor = location.conductor {
-            setConductorProfile(conductor.profile)
-            conductorSelectedProjectPath = conductor.project
-            setConductorScope(conductor.scope)
+        if let saved = location.conductor {
+            setConductorProfile(saved.profile)
+            conductor.selectedProjectPath = saved.project
+            setConductorScope(saved.scope)
             showConductor()
         }
         let generation = navigationGeneration
@@ -1577,722 +1535,6 @@ final class PCodeWorkspace: ObservableObject {
         spaceLayout.remove(.browser)
     }
 
-    // MARK: Global Conductor
-
-    /// Active profile ID for Conductor, falling back to Default if the saved profile no longer exists.
-    @MainActor
-    func effectiveConductorProfileID(profileStore: PCodeProfileStore = .shared) -> UUID {
-        profileStore.profile(id: conductorProfileID)?.id ?? PCodeProfile.defaultID
-    }
-
-    /// Sidebar project groups belonging to Conductor's active profile.
-    @MainActor
-    func conductorProjectGroups(profileStore: PCodeProfileStore = .shared) -> [PCodeProjectGroup] {
-        PCodeConductor.filterProjects(
-            projectGroups,
-            forProfile: conductorProfileID,
-            profileStore: profileStore
-        )
-    }
-
-    /// Sidebar project groups belonging to Conductor's active profile (using the shared profile store).
-    @MainActor
-    var conductorProjectGroups: [PCodeProjectGroup] {
-        conductorProjectGroups(profileStore: .shared)
-    }
-
-    /// Normalized path of the active project for Conductor within its selected profile, if any.
-    @MainActor
-    func conductorFocusedProjectPath(profileStore: PCodeProfileStore = .shared) -> String? {
-        conductorFocusedProjectPath(in: conductorProjectGroups(profileStore: profileStore))
-    }
-
-    /// `conductorFocusedProjectPath` among already-built Conductor project `groups`.
-    @MainActor
-    private func conductorFocusedProjectPath(in groups: [PCodeProjectGroup]) -> String? {
-        PCodeConductor.resolveFocusedProject(
-            eligible: groups,
-            explicitPath: conductorSelectedProjectPath,
-            selectedPanePath: selectedPane.map { projectPath(for: $0) },
-            boardPath: showingBoard ? effectiveBoardProjectPath : nil
-        )
-    }
-
-    /// Normalized path of the currently focused project in Conductor's active profile, if any.
-    @MainActor
-    var conductorFocusedProjectPath: String? {
-        conductorFocusedProjectPath(profileStore: .shared)
-    }
-
-    /// Display name of the currently focused project in Conductor's active profile, if any.
-    @MainActor
-    func conductorFocusedProjectName(profileStore: PCodeProfileStore = .shared) -> String? {
-        let groups = conductorProjectGroups(profileStore: profileStore)
-        return Self.conductorProjectName(
-            path: conductorFocusedProjectPath(in: groups),
-            in: groups,
-            profileName: { profileStore.profile(id: $0)?.name })
-    }
-
-    /// Display name for a Conductor project `path`: its group's name, else centralized project display name.
-    static func conductorProjectName(
-        path: String?,
-        in groups: [PCodeProjectGroup],
-        profileName: (UUID) -> String? = { _ in nil }
-    ) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        if let group = groups.first(where: { $0.path == path }) {
-            return group.name
-        }
-        return PCodeProjectGroup.displayName(forPath: path, profileName: profileName)
-    }
-
-    /// Conductor's projects, focused project and scoped fleet counts from a single
-    /// `conductorProjectGroups` build, for views that would otherwise build it repeatedly.
-    @MainActor
-    func conductorScopeSnapshot(profileStore: PCodeProfileStore = .shared) -> PCodeConductorScopeSnapshot {
-        let groups = conductorProjectGroups(profileStore: profileStore)
-        let path = conductorFocusedProjectPath(in: groups)
-        let isProjectScope = conductorScope == .currentProject
-        return PCodeConductorScopeSnapshot(
-            projects: groups,
-            focusedProjectPath: path,
-            focusedProjectName: Self.conductorProjectName(
-                path: path,
-                in: groups,
-                profileName: { profileStore.profile(id: $0)?.name }),
-            isProjectScope: isProjectScope,
-            fleet: .capture(from: self, groups: groups, projectPath: isProjectScope ? path : nil)
-        )
-    }
-
-    /// Display name of the currently focused project in Conductor's active profile, if any.
-    @MainActor
-    var conductorFocusedProjectName: String? {
-        conductorFocusedProjectName(profileStore: .shared)
-    }
-
-    var isConductorRunning: Bool {
-        resources.conductorPane?.activity == .running || resources.conductorPane?.composer?.isBusy == true
-    }
-
-    func unreadCount(in group: PCodeProjectGroup) -> Int {
-        group.unreadCount(unseenIDs)
-    }
-
-    func setConductorScope(_ scope: PCodeConductorScope) {
-        if scope == .all {
-            conductorSelectedProjectPath = nil
-        }
-        conductorScope = scope
-        PCodeConductor.saveScope(scope)
-    }
-
-    /// Scope Conductor to a specific project path, or `nil` for all projects in the active profile.
-    @MainActor
-    func selectConductorProject(_ path: String?, recordHistory: Bool = true) {
-        if recordHistory, showingConductor,
-           path.map(Self.normalizePath) != conductorSelectedProjectPath || (path == nil && conductorScope != .all) {
-            leaveNavigationLocation()
-        }
-        if let raw = path, !raw.isEmpty {
-            conductorSelectedProjectPath = Self.normalizePath(raw)
-            setConductorScope(.currentProject)
-        } else {
-            conductorSelectedProjectPath = nil
-            setConductorScope(.all)
-        }
-    }
-
-    /// Normalized path of the project currently displayed in the main window (the open Board's
-    /// project when visible, otherwise the selected session pane's project).
-    var activeWindowProjectPath: String? {
-        PCodeConductor.resolveActiveWindowProject(
-            showingBoard: showingBoard,
-            boardPath: showingBoard ? effectiveBoardProjectPath : nil,
-            selectedPanePath: selectedPane.map { projectPath(for: $0) }
-        )
-    }
-
-    /// Open Conductor pre-scoped to `projectPath` and its resolved account profile.
-    @MainActor
-    func openConductor(forProject projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
-        guard !normalized.isEmpty else {
-            showConductor(followActiveProject: true)
-            return
-        }
-        PCodeProfileStore.shared.reload()
-        let targetProfileID = PCodeProfileStore.shared.profile(forProject: normalized).id
-        let switching = targetProfileID != conductorProfileID
-        if switching { setConductorProfile(targetProfileID, recordHistory: true) }
-        selectConductorProject(normalized, recordHistory: !switching)
-        showConductor()
-    }
-
-    @MainActor
-    func setConductorProfile(_ profileID: UUID, recordHistory: Bool = false) {
-        let resolved = PCodeProfileStore.shared.profile(id: profileID)?.id ?? PCodeProfile.defaultID
-        guard resolved != conductorProfileID else { return }
-        claimConductor()
-        if recordHistory && showingConductor { leaveNavigationLocation() }
-        conductorProfileID = resolved
-        PCodeConductor.saveProfileID(resolved)
-        conductorSelectedProjectPath = nil
-        let nextScope = PCodeConductor.resolveScopeAfterProfileSwitch(
-            currentScope: conductorScope,
-            activeWindowProjectPath: activeWindowProjectPath,
-            targetProfileID: resolved,
-            config: PCodeProfileStore.shared.config
-        )
-        if nextScope != conductorScope {
-            setConductorScope(nextScope)
-        }
-        resources.conductorProfileSwitchGeneration &+= 1
-        let generation = resources.conductorProfileSwitchGeneration
-        resources.conductorPendingStopSessionID = nil
-
-        let hadPaneOrVisible = conductorPane != nil || showingConductor || isConductorPoppedOut
-        if let existing = conductorPane {
-            let oldHostID = existing.hostID ?? existing.launchHostID
-            let oldSessionID = existing.sessionID
-            existing.composer?.stop()
-            resources.conductorCancellable = nil
-            conductorPane = nil
-
-            if let oldSessionID, !oldSessionID.isEmpty {
-                resources.conductorStoppingSessionIDs.insert(oldSessionID)
-            }
-            if oldHostID != nil || oldSessionID != nil {
-                DispatchQueue.global(qos: .userInitiated).async { [weak owner = serviceOwner] in
-                    let pids = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
-                    let deadline = Date().addingTimeInterval(5)
-                    while Date() < deadline, pids.contains(where: { kill($0, 0) == 0 }) {
-                        usleep(50_000)
-                    }
-                    guard let oldSessionID, !oldSessionID.isEmpty else { return }
-                    DispatchQueue.main.async { [weak owner] in
-                        guard let self = owner?.conductorHost else { return }
-                        self.resources.conductorStoppingSessionIDs.remove(oldSessionID)
-                        if self.resources.conductorPendingStopSessionID == oldSessionID {
-                            self.resources.conductorPendingStopSessionID = nil
-                        }
-                        let waiters = self.resources.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
-                        for waiter in waiters { waiter() }
-                    }
-                }
-            }
-        }
-        guard hadPaneOrVisible else { return }
-
-        let activateFreshPane: () -> Void = { [weak owner = serviceOwner] in
-            guard let self = owner?.resources.conductorPresenter,
-                  self.resources.conductorProfileSwitchGeneration == generation else { return }
-            self.resources.conductorPendingStopSessionID = nil
-            let fresh = self.ensureConductorPane(attachExistingHost: false)
-            if self.showingConductor || self.isConductorPoppedOut {
-                DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
-                }
-            }
-        }
-
-        // Only wait for a background stop if we're switching right back to a session currently stopping.
-        if let nextSaved = PCodeConductor.loadSessionID(forProfile: resolved),
-           resources.conductorStoppingSessionIDs.contains(nextSaved)
-        {
-            resources.conductorPendingStopSessionID = nextSaved
-            resources.conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
-        } else {
-            activateFreshPane()
-        }
-    }
-
-    /// Lazily create and start the persistent global Conductor pane.
-    @MainActor
-    @discardableResult
-    func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
-        claimConductor()
-        if let existing = conductorPane { return existing }
-        let profileID = effectiveConductorProfileID()
-        let directory = PCodeConductor.ensureDirectoryExists(profileID: profileID)
-        var savedSessionID = PCodeConductor.loadSessionID(forProfile: profileID)
-        if let sid = savedSessionID {
-            let sessionDir = PCodeSessionInfo.root.appendingPathComponent(sid, isDirectory: true)
-            let infoURL = sessionDir.appendingPathComponent("session.json", isDirectory: false)
-            var validForProfile = FileManager.default.fileExists(atPath: sessionDir.path)
-            if validForProfile,
-               let data = try? Data(contentsOf: infoURL),
-               let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data)
-            {
-                validForProfile = PCodeProfilesConfig.normalizedPath(info.workspace)
-                    == PCodeProfilesConfig.normalizedPath(directory)
-            }
-            if !validForProfile {
-                savedSessionID = nil
-                PCodeConductor.saveSessionID(nil, forProfile: profileID)
-            }
-        }
-        let existingHostID = attachExistingHost
-            ? savedSessionID.flatMap { sid in
-                PCodeSessionInfo.liveHostTarget(forSessionID: sid)?.hostID
-            }
-            : nil
-        let launchHostID = existingHostID ?? Self.newHostID()
-        let seed = PCodeConductor.makeSeed(profileID: profileID)
-        let session = PCodeComposerSession(
-            directory: directory,
-            resumeSessionID: savedSessionID,
-            launchHostID: launchHostID,
-            existingHostID: existingHostID,
-            projectPath: nil,
-            seed: seed,
-            isConductor: true,
-            conductorProfileID: profileID
-        )
-        let pane = PCodeSessionPane(
-            composer: session,
-            directory: directory,
-            projectPath: nil,
-            sessionID: savedSessionID,
-            restoringHost: existingHostID != nil
-        )
-        pane.launchHostID = launchHostID
-        session.onSessionReported = { [weak pane] sessionID, hostID in
-            if let hostID, !hostID.isEmpty {
-                pane?.hostID = hostID
-                pane?.lastHostID = hostID
-            }
-            if let sessionID, !sessionID.isEmpty {
-                pane?.sessionID = sessionID
-                PCodeConductor.saveSessionID(sessionID, forProfile: profileID)
-            }
-        }
-        session.onConversationReset = { [weak pane, weak session] in
-            PCodeConductor.saveSessionID(nil, forProfile: profileID)
-            if let pane, let session, !session.hasSentInput {
-                pane.resetToBlank()
-            } else {
-                pane?.sessionID = nil
-            }
-        }
-        session.onCloseRequested = { [weak owner = serviceOwner] in
-            Task { @MainActor [weak owner] in
-                owner?.conductorHost.dismissConductor()
-            }
-        }
-        // The docked card stays mounted off-screen while hidden; hold focus requests until
-        // it is showing (or popped out) rather than focusing an invisible composer.
-        session.canTakeFocus = { [weak owner = serviceOwner] in
-            guard let self = owner?.conductorHost else { return false }
-            return MainActor.assumeIsolated { self.showingConductor || self.isConductorPoppedOut }
-        }
-        session.onEscape = { [weak owner = serviceOwner] in
-            guard let self = owner?.conductorHost else { return false }
-            return MainActor.assumeIsolated {
-                guard self.canDismissConductorOnEscape(
-                    in: self.window,
-                    isOverlay: self.isConductorSplitOverlay,
-                    requireConductorFocus: false
-                ) else { return false }
-                self.dismissConductor()
-                return true
-            }
-        }
-        session.conductorContextProvider = { [weak owner = serviceOwner] in
-            guard let self = owner?.conductorHost else { return [:] }
-            return MainActor.assumeIsolated {
-                PCodeConductorWorkspaceRPC.contextPayload(for: self)
-            }
-        }
-        session.onWorkspaceAction = { [weak owner = serviceOwner, weak session] action, params, completion in
-            DispatchQueue.main.async { [weak owner, weak session] in
-                guard let self = owner?.conductorHost else {
-                    completion(["ok": false, "error": "Pcode.app workspace is no longer available."])
-                    return
-                }
-                guard let session, self.conductorPane?.composer === session else {
-                    completion(["ok": false, "error": "Conductor switched profiles; action ignored."])
-                    return
-                }
-                let result = PCodeConductorWorkspaceRPC.handle(
-                    action: action,
-                    params: params,
-                    workspace: self
-                )
-                completion(result)
-            }
-        }
-        pane.onActivityChange = { [weak owner = serviceOwner] in
-            owner?.syncKeepAwake()
-        }
-        resources.conductorCancellable = Publishers.Merge(
-            pane.objectWillChange,
-            session.objectWillChange
-        )
-        .receive(on: DispatchQueue.main)
-        .sink { [weak owner = serviceOwner] _ in
-            owner?.conductorHost.objectWillChange.send()
-        }
-        conductorPane = pane
-        session.start()
-        return pane
-    }
-
-    @MainActor
-    func toggleConductor() {
-        if isConductorPoppedOut, let controller = conductorWindowController {
-            if controller.window?.isKeyWindow == true {
-                controller.window?.performClose(nil)
-            } else {
-                controller.present()
-            }
-            return
-        }
-        if showingConductor && spaceLayout.visible.contains(.sessions) {
-            dismissConductor()
-        } else {
-            showConductor(followActiveProject: true)
-        }
-    }
-
-    @MainActor
-    func showConductor(followActiveProject: Bool = false) {
-        claimConductor()
-        if isConductorPoppedOut, let controller = conductorWindowController {
-            controller.present()
-            return
-        }
-        spaceLayout.activate(.sessions)
-        if !showingConductor {
-            leaveNavigationLocation()
-            conductorPreviousResponder = window?.firstResponder
-        }
-        PCodeProfileStore.shared.reload()
-        if followActiveProject {
-            let target = PCodeConductor.resolveGlobalOpenTarget(
-                currentProfileID: conductorProfileID,
-                activeWindowProjectPath: activeWindowProjectPath,
-                isConductorRunning: isConductorRunning,
-                config: PCodeProfileStore.shared.config
-            )
-            if target.profileID != conductorProfileID {
-                setConductorProfile(target.profileID)
-            }
-            if target.scopeToAllProjects {
-                setConductorScope(.all)
-            }
-        } else if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
-            setConductorProfile(PCodeProfile.defaultID)
-        }
-        peek.dismiss(restoreFocus: false)
-        // Docked Conductor takes the right edge the `/btw` side card uses (Ctrl+Q reopens it).
-        if let composer = selectedPane?.composer, composer.btwDrawer.isOpen {
-            composer.closeBtw()
-        }
-        showingConductor = true
-        // Never attach to or race a Conductor host for this profile that is still stopping in the background
-        // (e.g. when `setConductorProfile` returned early because `conductorPane` was nil while hidden).
-        if resources.conductorPendingStopSessionID == nil,
-           conductorPane == nil,
-           let nextSaved = PCodeConductor.loadSessionID(forProfile: effectiveConductorProfileID()),
-           resources.conductorStoppingSessionIDs.contains(nextSaved)
-        {
-            resources.conductorProfileSwitchGeneration &+= 1
-            let generation = resources.conductorProfileSwitchGeneration
-            resources.conductorPendingStopSessionID = nextSaved
-            resources.conductorStopWaiters[nextSaved, default: []].append { [weak owner = serviceOwner] in
-                guard let self = owner?.resources.conductorPresenter,
-                      self.resources.conductorProfileSwitchGeneration == generation else { return }
-                self.resources.conductorPendingStopSessionID = nil
-                guard self.showingConductor || self.isConductorPoppedOut else { return }
-                let fresh = self.ensureConductorPane(attachExistingHost: false)
-                DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
-                }
-            }
-            return
-        }
-        guard resources.conductorPendingStopSessionID == nil else { return }
-        let pane = ensureConductorPane()
-        DispatchQueue.main.async { [weak pane] in
-            pane?.composer?.focus()
-        }
-    }
-
-    /// Run `body` while suppressing `select(_:)` auto-focus when `condition` is true.
-    func withSelectFocusSuppressed<T>(when condition: Bool, _ body: () -> T) -> T {
-        guard condition else { return body() }
-        let previous = suppressNextSelectFocus
-        suppressNextSelectFocus = true
-        defer { suppressNextSelectFocus = previous }
-        return body()
-    }
-
-    /// Only a focused Sessions pane gives its narrow overlay keyboard priority.
-    var isConductorSplitOverlay: Bool {
-        spaceLayout.focused == .sessions && showingConductor && !isConductorPoppedOut
-            && detailSize.width > 0
-            && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
-    }
-
-    /// True while keyboard focus is inside the docked Conductor card (composer, transcript,
-    /// or any header/empty-state control focused via Full Keyboard Access).
-    var isConductorFocused: Bool {
-        guard spaceLayout.focused == .sessions, showingConductor, !isConductorPoppedOut,
-              let pane = conductorPane,
-              let responder = window?.firstResponder
-        else { return false }
-        if pane.ownsFocus(responder) { return true }
-        if let view = responder as? NSView,
-           let cardView = conductorCardBoundsView,
-           view.window === cardView.window,
-           !view.isHiddenOrHasHiddenAncestor,
-           selectedPane?.ownsFocus(view) != true
-        {
-            let cardFrame = cardView.convert(cardView.bounds, to: nil)
-            let viewFrame = view.convert(view.bounds, to: nil)
-            let center = NSPoint(x: viewFrame.midX, y: viewFrame.midY)
-            return cardFrame.contains(center)
-        }
-        return false
-    }
-
-    /// True when pressing Escape in `window` should dismiss docked Conductor.
-    ///
-    /// In side-by-side split mode, Escape only dismisses Conductor when focus is inside
-    /// Conductor (so pressing Escape in the active session on the left never closes it).
-    /// In narrow overlay mode, Escape closes Conductor regardless of focus.
-    @MainActor
-    func canDismissConductorOnEscape(
-        in window: NSWindow?,
-        isOverlay: Bool,
-        requireConductorFocus: Bool = true
-    ) -> Bool {
-        let hasMarkedText = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-        let hasAttachedSheetOrChildWindow = window.map {
-            $0.attachedSheet != nil || ($0.childWindows?.contains(where: { $0.isVisible }) == true)
-        } ?? false
-        let hasKeyboardPickerOrOverlay = window.map {
-            PCode.keyboardPicker(in: $0) != nil || PCode.keyboardOverlay(in: $0) != nil
-        } ?? false
-        let hasBlockingWorkspaceOverlay = showingDirectoryPicker
-            || showingQuickAddTask
-            || editingTask != nil
-            || peek.isShowing
-            || sessionSearchOwnsEscape
-            || hasKeyboardPickerOrOverlay
-        let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
-        let hasFindBarOrTranscriptSelection: Bool = {
-            guard let scroll = conductorPane?.transcriptScrollView else { return false }
-            if scroll.isFindBarVisible { return true }
-            let doc = scroll.transcriptDocumentView
-            return window?.firstResponder === doc && doc.selection != nil
-        }()
-        return PCodeConductorEscapePolicy.shouldDismiss(
-            showingConductor: showingConductor,
-            isPoppedOut: isConductorPoppedOut,
-            isOverlay: isOverlay,
-            requireConductorFocus: requireConductorFocus,
-            isConductorFocused: isConductorFocused,
-            hasMarkedText: hasMarkedText,
-            hasAttachedSheetOrChildWindow: hasAttachedSheetOrChildWindow,
-            hasBlockingWorkspaceOverlay: hasBlockingWorkspaceOverlay,
-            hasActiveConductorPopoverOrMenu: hasActiveConductorPopoverOrMenu,
-            hasFindBarOrTranscriptSelection: hasFindBarOrTranscriptSelection
-        )
-    }
-
-    @MainActor
-    func dismissConductor(recordHistory: Bool = true) {
-        guard showingConductor else { return }
-        if recordHistory { leaveNavigationLocation() }
-        let wasConductorFocused = isConductorFocused
-        let conductorResponder = wasConductorFocused ? window?.firstResponder : nil
-        showingConductor = false
-        let previous = conductorPreviousResponder
-        conductorPreviousResponder = nil
-        // If focus is already live outside Conductor (e.g. user pressed ⌥⌘K while working
-        // in the active session beside Conductor), keep their current responder intact.
-        if !wasConductorFocused,
-           let responder = window?.firstResponder as? NSView,
-           !responder.isHiddenOrHasHiddenAncestor,
-           conductorPane?.ownsFocus(responder) != true
-        {
-            return
-        }
-        let showingSessionPane = spaceLayout.focused == .sessions
-        if let previous,
-           let window,
-           let prevView = previous as? NSView,
-           prevView.window === window,
-           !prevView.isHiddenOrHasHiddenAncestor,
-           (!showingSessionPane || selectedPane == nil || selectedPane?.ownsFocus(prevView) == true),
-           previous !== window.firstResponder,
-           window.makeFirstResponder(previous)
-        {
-            return
-        }
-        if showingSessionPane {
-            selectedPane?.focusInput()
-        }
-        // The docked card stays mounted off-screen while hidden, so never leave typing
-        // going into its invisible composer.
-        if let window, let responder = window.firstResponder,
-           responder === conductorResponder || conductorPane?.ownsFocus(responder) == true
-        {
-            window.makeFirstResponder(nil)
-        }
-    }
-
-    /// `PCodeConductorBtwPolicy`: whether `pane`'s `/btw` side card may open now.
-    @MainActor
-    func btwWillOpen(in pane: PCodeSessionPane, explicit: Bool) -> Bool {
-        let paneVisible = spaceLayout.focused == .sessions && selectedPane === pane
-        switch PCodeConductorBtwPolicy.decision(
-            conductorDocked: showingConductor && !isConductorPoppedOut,
-            paneVisible: paneVisible,
-            explicit: explicit
-        ) {
-        case .open:
-            return true
-        case .dismissConductorThenOpen:
-            dismissConductor()
-            return true
-        case .skip:
-            return false
-        }
-    }
-
-    @MainActor
-    func dismissDockedConductorIfNeeded() {
-        if showingConductor && !isConductorPoppedOut {
-            dismissConductor(recordHistory: false)
-        }
-    }
-
-    @MainActor
-    func popOutConductor() {
-        _ = ensureConductorPane()
-        showingConductor = false
-        conductorPreviousResponder = nil
-        isConductorPoppedOut = true
-        if let existing = conductorWindowController {
-            existing.present()
-            return
-        }
-        let controller = PCodeConductorWindowController(
-            workspace: self,
-            ghostty: ghostty
-        ) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.conductorWindowDidClose()
-            }
-        }
-        conductorWindowController = controller
-        controller.present()
-    }
-
-    @MainActor
-    func dockConductor() {
-        if let controller = conductorWindowController {
-            conductorWindowController = nil
-            controller.closeProgrammatically()
-        }
-        isConductorPoppedOut = false
-        showConductor()
-    }
-
-    @MainActor
-    private func conductorWindowDidClose() {
-        conductorWindowController = nil
-        isConductorPoppedOut = false
-    }
-
-    @MainActor
-    func newConductorConversation(prompt: String? = nil) {
-        claimConductor()
-        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
-        let profileID = effectiveConductorProfileID()
-        if let existing = conductorPane, let composer = existing.composer {
-            // Check `.failed` before `isBusy` so a failed host with a queued outbox can still recover.
-            if case .failed = composer.connection {
-                let oldHostID = existing.hostID ?? existing.launchHostID
-                let oldSessionID = existing.sessionID
-                composer.stop()
-                resources.conductorCancellable = nil
-                conductorPane = nil
-                PCodeConductor.saveSessionID(nil, forProfile: profileID)
-                if oldHostID != nil || oldSessionID != nil {
-                    DispatchQueue.global(qos: .utility).async {
-                        _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
-                    }
-                }
-                let fresh = ensureConductorPane(attachExistingHost: false)
-                if let nextPrompt {
-                    _ = fresh.composer?.submitPrompt(nextPrompt)
-                }
-                DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
-                }
-                return
-            }
-            if composer.isBusy {
-                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
-                return
-            }
-            if nextPrompt != nil, !composer.state.startupError.isEmpty {
-                composer.showToast("Fix the startup error before starting a new conversation.")
-                return
-            }
-            if let nextPrompt {
-                composer.resetConversationAndSubmit(nextPrompt)
-            } else {
-                composer.sendSessionCommand("/new")
-            }
-            composer.focus()
-            return
-        }
-        PCodeConductor.saveSessionID(nil, forProfile: profileID)
-        let fresh = ensureConductorPane()
-        if let nextPrompt {
-            _ = fresh.composer?.submitPrompt(nextPrompt)
-        }
-    }
-
-    @MainActor
-    func submitConductorPrompt(_ prompt: String, forProject projectPath: String? = nil) {
-        if let projectPath, !projectPath.isEmpty {
-            openConductor(forProject: projectPath)
-        } else if !showingConductor && !isConductorPoppedOut {
-            showConductor()
-        }
-        if let pendingID = resources.conductorPendingStopSessionID {
-            let generation = resources.conductorProfileSwitchGeneration
-            resources.conductorStopWaiters[pendingID, default: []].append { [weak self] in
-                guard let self, self.resources.conductorProfileSwitchGeneration == generation,
-                      let pane = self.conductorPane
-                else { return }
-                _ = pane.composer?.submitPrompt(prompt)
-                pane.composer?.focus()
-            }
-            return
-        }
-        let pane = ensureConductorPane()
-        _ = pane.composer?.submitPrompt(prompt)
-        pane.composer?.focus()
-    }
-
-    /// Ask Conductor to inspect Inbox sessions and report which are actually done vs need attention.
-    @MainActor
-    func summarizeInbox(projectName: String? = nil, projectPath: String? = nil) {
-        submitConductorPrompt(
-            PCodeConductor.summarizeInboxPrompt(projectName: projectName),
-            forProject: projectPath
-        )
-    }
-
     // MARK: Session Attention & Notifications (`notify_user`)
 
     private func showTraffic(_ event: PCodeSessionTraffic) {
@@ -2506,54 +1748,6 @@ final class PCodeWorkspace: ObservableObject {
         }
         if sessionAttention[sessionID]?.id == current.id { dismissAttention(for: sessionID) }
         return true
-    }
-
-    @MainActor
-    func markAllSessionsReadFromConductor(projectPath: String? = nil) {
-        var params: [String: Any] = ["all": true, "unread": false]
-        if let projectPath, !projectPath.isEmpty {
-            params["project_path"] = projectPath
-        }
-        let result = PCodeConductorWorkspaceRPC.handle(
-            action: "mark_read",
-            params: params,
-            workspace: self
-        )
-        let count = (result["updated_count"] as? Int) ?? 0
-        let msg = count == 0
-            ? "No unread sessions."
-            : "Marked \(count) session\(count == 1 ? "" : "s") read."
-        conductorPane?.composer?.showToast(msg)
-    }
-
-    /// Apply a Conductor model or effort change made in Settings to a live Conductor session.
-    @MainActor
-    func applyConductorDefaults(model: String? = nil, effort: String? = nil) {
-        guard let composer = resources.conductorPane?.composer else { return }
-        if let model, !model.isEmpty {
-            composer.selectModel(model)
-        }
-        if let effort, !effort.isEmpty {
-            composer.setEffort(effort)
-        }
-    }
-
-    @MainActor
-    func teardownConductor() {
-        resources.conductorPresenter?.releaseConductor()
-        if let controller = conductorWindowController {
-            conductorWindowController = nil
-            controller.closeProgrammatically()
-        }
-        resources.conductorCancellable = nil
-        resources.conductorProfileSwitchGeneration &+= 1
-        resources.conductorPendingStopSessionID = nil
-        resources.conductorStopWaiters.removeAll()
-        resources.conductorStoppingSessionIDs.removeAll()
-        showingConductor = false
-        isConductorPoppedOut = false
-        resources.conductorPane?.composer?.stop()
-        conductorPane = nil
     }
 
     @MainActor
@@ -3060,7 +2254,7 @@ final class PCodeWorkspace: ObservableObject {
         return false
     }
 
-    private func syncKeepAwake() {
+    func syncKeepAwake() {
         let working = hasActiveRunningSession
         if Thread.isMainThread {
             MainActor.assumeIsolated {
@@ -5695,7 +4889,7 @@ final class PCodeWorkspace: ObservableObject {
                     return
                 }
                 guard self.selectedPane === pane else { return }
-                if self.showingConductor || !destination.isVisible(in: pane) {
+                if self.conductor.isShowing || !destination.isVisible(in: pane) {
                     self.leaveNavigationLocation()
                 }
             }
@@ -5773,6 +4967,10 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     // MARK: Unread responses
+
+    func unreadCount(in group: PCodeProjectGroup) -> Int {
+        group.unreadCount(unseenIDs)
+    }
 
     /// Whether the user is looking at `pane`: it is the one shown, in the key
     /// window (no window is key while the app is in the background), and that
@@ -6808,7 +6006,7 @@ final class PCodeWorkspace: ObservableObject {
             let detail = total - self.effectiveSidebarWidth(in: total) - PCodeChromeStyle.panelOuterInset
             width = self.spaceLayout.width(of: .sessions, in: detail, fraction: self.spaceFraction)
         }
-        if self.showingConductor && !self.isConductorPoppedOut,
+        if self.conductor.isDockedVisible,
            PCodeConductorLayout.shouldUseOverlay(totalWidth: width) {
             self.dismissConductor(recordHistory: false)
         }
@@ -6890,10 +6088,10 @@ final class PCodeWorkspace: ObservableObject {
         }
         selected = pane.id
         pendingSelection.settle()
-        conductorPreviousResponder = nil
+        conductor.previousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).
-        if showingConductor && !isConductorPoppedOut,
+        if conductor.isDockedVisible,
            let composer = pane.composer, composer.btwDrawer.isOpen {
             composer.closeBtw()
         }
@@ -7186,7 +6384,7 @@ final class PCodeWorkspace: ObservableObject {
                     selected = fallback.id
                     statusGroupSticky = statusPosition(for: fallback)
                     pendingSelection.settle()
-                    conductorPreviousResponder = nil
+                    conductor.previousResponder = nil
                     saveSelected()
                     syncOcclusion()
                     schedulePresize()
@@ -7210,7 +6408,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            if showingConductor && !isConductorPoppedOut {
+            if conductor.isDockedVisible {
                 dismissConductor()
                 // If Inspector was already open (just suppressed by docked Conductor),
                 // dismissing Conductor reveals it without toggling it back off.

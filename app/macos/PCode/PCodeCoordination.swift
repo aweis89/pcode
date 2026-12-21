@@ -661,7 +661,7 @@ struct PCodeCoordinationView: View {
             } else if !active.isEmpty {
                 Button {
                     workspace.openConductor(forProject: path)
-                    workspace.expandedCoordinationPath = path
+                    workspace.conductor.expandedCoordinationPath = path
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: PCodeConductor.systemImage).foregroundStyle(Color.accentColor)
@@ -713,10 +713,10 @@ struct PCodeCoordinationView: View {
 
     @ViewBuilder
     private func disclosure(_ activity: PCodeProjectActivity, header: PCodeProjectActivity, now: Date) -> some View {
-        let expanded = workspace.expandedCoordinationPath == path
+        let expanded = workspace.conductor.expandedCoordinationPath == path
         let failing = header.unresolvedFailures > 0
         Button {
-            workspace.expandedCoordinationPath = expanded ? nil : path
+            workspace.conductor.expandedCoordinationPath = expanded ? nil : path
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
