@@ -143,8 +143,10 @@ class TestBuildScript:
     def checkout(self, tmp_path: Path, name: str) -> Path:
         root = tmp_path / name
         (root / "app/scripts").mkdir(parents=True)
-        for script in ("build.sh", "build_slot.py"):
+        for script in ("build.sh", "build_slot.py", "test_sources.py"):
             shutil.copy(SCRIPTS / script, root / "app/scripts")
+        (root / "scripts").mkdir()
+        shutil.copy(SCRIPTS.parent.parent / "scripts/swift_boundaries.py", root / "scripts")
         kit = root / "app/scripts/ghosttykit.sh"
         kit.write_text("#!/bin/sh\nln -sfn /kit app/macos/GhosttyKit\n")
         kit.chmod(0o755)

@@ -212,6 +212,12 @@ for dir in "$HOME/Library/Developer/Xcode/DerivedData"/Pcode-*; do
     fi
 done
 
+# With ONLY=, compile just the test files it needs (and fail now if it names none).
+test_sources=""
+if [ "$mode" = "test" ]; then
+    test_sources=$(/usr/bin/python3 app/scripts/test_sources.py "$@")
+fi
+
 # Before taking a slot: a zig build is long, and queues on a lock of its own.
 app/scripts/ghosttykit.sh
 
@@ -375,6 +381,10 @@ if [ "$mode" = "test" ]; then
     # instead of the virtual display (Tests/PCodeTestDisplay.swift).
     if [ -n "${PCODE_TESTS_VISIBLE:-}" ]; then
         export TEST_RUNNER_PCODE_TESTS_VISIBLE="$PCODE_TESTS_VISIBLE"
+    fi
+    # The PcodeTests target leaves out every test file but these, when given.
+    if [ -n "$test_sources" ]; then
+        set -- "PCODE_TESTS_LEFT_OUT=*.swift" "PCODE_TESTS_COMPILED=$test_sources" "$@"
     fi
     run_xcodebuild test -configuration Debug "$@"
     exit 0
