@@ -5065,8 +5065,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///   holds the scroll origin with `bottomSlack`; the phase stays at the bottom of that
     ///   slack rather than jumping up into it, and later growth fills the gap above it first.
     /// - Growth while a glide is catching up would push it below the viewport until the glide
-    ///   brought it back; it waits at the viewport's bottom edge instead, as long as that
-    ///   keeps clear of the last row.
+    ///   brought it back; it waits at its resting spot instead, as long as that keeps clear
+    ///   of the last row (so only small growth is absorbed; a big chunk still carries it
+    ///   down until the glide catches up).
     private var turnPhaseY: CGFloat {
         let height = Self.turnPhaseHeight
         let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
@@ -5075,7 +5076,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewportBottom = clip.maxY - scrollView.contentInsets.bottom
         let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
         let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
-        return min(atEnd, max(viewportBottom - height, clearOfRows))
+        // Wait where it rests once the glide lands, so landing (or a shrink resetting the
+        // slack mid-glide) never lifts it.
+        return min(atEnd, max(viewportBottom - Self.baseBottomPadding - height, clearOfRows))
     }
 
     /// Least gap kept between the last row and the phase while it waits for a glide.
@@ -5850,6 +5853,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             lastClipOriginY = originY
             trimBottomSlackAfterUserScroll(in: scrollView)
+            // A wheel scroll while pinned moves the viewport edge the phase may be waiting at.
+            if turnPhaseView != nil { positionResultFooter() }
             // Ordinary (non-streaming) scrolling also shows/hides the pill by distance.
             refreshJumpToBottomVisibility()
         }
@@ -7207,8 +7212,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             frame.size = CGSize(width: clipView.bounds.width, height: targetHeight)
         }
         CATransaction.commit()
-        positionResultFooter()
+        // Unpin at the answer first, so the phase is placed for the state it ends in.
         if let heldAnswer { holdAtAnswer(heldAnswer) }
+        positionResultFooter()
     }
 
     private func distanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
@@ -7360,7 +7366,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     desiredY = limit.originY
                     heldAnswer = limit.messageID
                 }
-                defer { if let heldAnswer { holdAtAnswer(heldAnswer) } }
+                defer {
+                    if let heldAnswer {
+                        holdAtAnswer(heldAnswer)
+                        positionResultFooter()
+                    }
+                }
                 let clamped = clipView.constrainBoundsRect(
                     CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: desiredY), size: clipView.bounds.size))
                 if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / scale) {

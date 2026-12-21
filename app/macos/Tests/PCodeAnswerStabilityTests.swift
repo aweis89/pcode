@@ -560,6 +560,20 @@ extension PCodeTranscriptTests {
         #expect(phaseScreenY() >= start - 0.5)
         #expect(phase.frame.minY >= lastRowBottom())
         #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+
+        // With a command running, a short line lands and then the command settles above it:
+        // the phase never rises on screen.
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        var lowest = phaseScreenY()
+        doc.upsertItem(Self.prose("line", "One more line."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= lowest - 0.5)
+        lowest = max(lowest, phaseScreenY())
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= lowest - 0.5)
+        #expect(phase.frame.minY >= lastRowBottom())
     }
 
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
