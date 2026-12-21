@@ -9,7 +9,7 @@ import Combine
 /// still update. Changes to anything that decides whether the global store is on screen
 /// call `visibilityInputsChanged`, which the workspace hands to the registry.
 final class PCodeGlobalBrowserPresentation: ObservableObject {
-    /// `PCodeWorkspace.globalBrowserStore` is hosted in its own detached macOS window.
+    /// When true, `PCodeWorkspace.globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isPoppedOut = false {
         didSet { if oldValue != isPoppedOut { visibilityInputsChanged() } }
     }
