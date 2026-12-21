@@ -5319,6 +5319,7 @@ class SessionController:
             if saved is not None:
                 prev_saved_model = saved.info.model
                 prev_saved_fallback = saved.info.rate_limit_fallback_from
+                prev_saved_served = saved.info.served_model
                 saved.info.model = model
                 saved.info.rate_limit_fallback_from = from_spec
                 saved.info.served_model = None
@@ -5327,6 +5328,7 @@ class SessionController:
                 except OSError:
                     saved.info.model = prev_saved_model
                     saved.info.rate_limit_fallback_from = prev_saved_fallback
+                    saved.info.served_model = prev_saved_served
             self.runtime.replace_agent(agent)
             self.runtime.session_factory = factory
             self._pending_failover_model = None
@@ -5406,6 +5408,7 @@ class SessionController:
             if saved is not None:
                 previous_model = saved.info.model
                 previous_fallback = saved.info.rate_limit_fallback_from
+                previous_served = saved.info.served_model
                 saved.info.model = model
                 saved.info.rate_limit_fallback_from = None
                 saved.info.served_model = None
@@ -5414,6 +5417,7 @@ class SessionController:
                 except OSError:
                     saved.info.model = previous_model
                     saved.info.rate_limit_fallback_from = previous_fallback
+                    saved.info.served_model = previous_served
                     raise
             self.runtime.replace_agent(agent)
             self.runtime.session_factory = factory
@@ -5495,26 +5499,29 @@ class SessionController:
         """Show which model answered when it is not the session's, and when it is again."""
         from pcode.accounts import strip_profile
         from pcode.fallback_chains import is_chain_spec
-        from pcode.models import is_swapped
 
         # A `$MODEL` turn runs on its own choice, which says nothing about the session's.
         if not self.model or not event.model or self.borrowed_turn is not None:
             return
         if not is_chain_spec(self.model):
-            own = strip_profile(self.model).partition(":")[2]
-            # A response still in flight when /model switched away.
-            if is_swapped(event.provider, own, event.requested or event.model):
+            # A swap of the model /model just switched away from, still in flight.
+            asked = f"{event.provider}:{event.requested}"
+            if event.requested and asked != strip_profile(self.model):
                 return
         served = f"{event.provider}:{event.model}" if event.requested else None
-        if served == self.served_model:
-            return
-        self._served = (self.model, served)
+        # Checked apart from what is shown: a new session's file starts without it.
         saved = getattr(self.runtime, "session", None)
-        if saved is not None and saved.info.model == self.model:
+        if (
+            saved is not None
+            and saved.info.model == self.model
+            and saved.info.served_model != served
+        ):
             saved.info.served_model = served
             with suppress(OSError):
                 saved.save_info(touch=False)
-        self.view.session_changed()
+        if served != self.served_model:
+            self._served = (self.model, served)
+            self.view.session_changed()
 
     def _model_note(self, model: str) -> str:
         team = self.team
@@ -6409,6 +6416,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.activity.failed_auth_provider = ""
         self._cancel_auth_watch()
+        self._served = (None, None)
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
             self.view.note(
@@ -6447,6 +6455,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.activity.failed_auth_provider = ""
         self._cancel_auth_watch()
+        self._served = (None, None)
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")

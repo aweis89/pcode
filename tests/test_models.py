@@ -418,6 +418,10 @@ def test_other_specs_are_not_aliases(spec):
         ("google", "gemini-flash-latest", "gemini-4-neon", False),
         ("openrouter", "anthropic/claude-opus-5-6", "claude-opus-5.6", False),
         ("claude", "claude-opus-5-6", "", False),
+        ("claude", "claude-opus-5-6", "<synthetic>", False),
+        ("anthropic", "claude-opus-5-6", "us.anthropic.claude-opus-5-6-v1:0", False),
+        ("openai", "my-alias", "gpt-5.6-sol", False),
+        ("openai", "gpt-5", "gpt-5-mini", True),
     ],
 )
 def test_a_swapped_model_is_told_from_an_alias_or_snapshot(provider, requested, served, swapped):

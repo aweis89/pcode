@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import warnings
 from collections.abc import AsyncIterator, Callable
@@ -1916,7 +1917,13 @@ class AgentRuntime:
                         # meets an event kind it cannot decode.
                         if saved:
                             saved.event(event, run_id=run_id)
-                        self.response_ended(event)
+                        # Showing which model answered must never end the turn.
+                        try:
+                            self.response_ended(event)
+                        except Exception:
+                            logging.getLogger(__name__).warning(
+                                "Could not show the served model", exc_info=True
+                            )
                         continue
                     if saved:
                         saved.event(event, run_id=run_id)

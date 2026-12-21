@@ -154,10 +154,17 @@ def test_the_session_shows_the_model_that_answered_until_its_own_does(tmp_path):
         # Another choice clears it, and a late answer for the old one is not news.
         model.served = "claude-haiku-5-5"
         await ask()
-        controller.model = "claude:claude-opus-5-5"
-        assert controller.served_model is None
+        for other in ("claude:claude-opus-5-5", "claude:opus", "openai:gpt-6.3-astra"):
+            controller.model = other
+            assert controller.served_model is None
+            await ask()
+            assert controller.served_model is None
+        # Shown already, but missing from a new session's file: still saved.
+        controller.model = "claude:claude-opus-5-6"
         await ask()
-        assert controller.served_model is None
+        session.info.served_model = None
+        await ask()
+        assert read_info(session.directory).served_model == "claude:claude-haiku-5-5"
         runtime.close()
         return session
 

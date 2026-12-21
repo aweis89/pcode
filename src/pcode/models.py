@@ -451,10 +451,16 @@ def is_swapped(provider: str, requested: str, served: str) -> bool:
     asked, answered = _undated(requested), _undated(served)
     if asked == answered:
         return False
-    if provider in ("anthropic", "claude"):
-        return asked.startswith("claude-")  # not Claude Code's `opus`
-    # OpenAI's short names stand for a variant: `gpt-5.6` is `gpt-5.6-sol`.
-    return not answered.startswith(f"{asked}-")
+    # Only the vendor's own IDs compare: not Claude Code's `opus`, a gateway's
+    # `anthropic/claude-...`, or a proxy's alias.
+    own = "claude-" if provider in ("anthropic", "claude") else "gpt-"
+    if not (asked.startswith(own) and answered.startswith(own)):
+        return False
+    if own == "gpt-" and answered.startswith(f"{asked}-"):
+        # OpenAI's short names stand for a variant (`gpt-5.6` is `gpt-5.6-sol`),
+        # but never for a smaller model.
+        return answered.removeprefix(f"{asked}-") in ("mini", "nano")
+    return True
 
 
 def with_latest(specs: Iterable[str]) -> set[str]:
