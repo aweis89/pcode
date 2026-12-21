@@ -59,9 +59,11 @@ final class PCodeComposerTextView: NSTextView {
     var onAction: ((Action) -> Bool)?
     /// Dictation sees every key first (`PCodeDictation.handleKey`); true when it took it.
     var onDictationKey: ((_ event: NSEvent, _ keyEquivalent: Bool) -> Bool)?
-    /// The composer that owns this editor: what the dictation hold key dictates into when
-    /// this view has the keyboard.
-    weak var composerSession: PCodeComposerSession?
+    /// What the dictation hold key dictates into when this view has the keyboard: the
+    /// composer or side chat that owns this editor. Nil where dictation isn't offered.
+    weak var dictationTarget: (any PCodeDictationTarget)?
+    /// ⌘W, for an editor in a card of its own (the /btw side chat) that closes before the pane.
+    var onClose: (() -> Void)?
     /// Whether the completion menu is open (it takes Tab, arrows, Escape, Ctrl+L/N/P).
     var isMenuOpen: () -> Bool = { false }
     /// Paste or drop of an image or files (`PCodePastedImage`). True when taken.
@@ -274,6 +276,12 @@ final class PCodeComposerTextView: NSTextView {
         let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
         let shortcuts = PCodeShortcutStore.shared
         if window?.firstResponder === self, onDictationKey?(event, true) == true { return true }
+        if let onClose, window?.firstResponder === self, !hasMarkedText(),
+           mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w"
+        {
+            onClose()
+            return true
+        }
         if window?.firstResponder === self, !hasMarkedText(),
            mods == .control || shortcuts.matches(.insertFile, event) || shortcuts.matches(.togglePlan, event),
            let action = Self.action(
@@ -671,6 +679,31 @@ final class PCodeComposerEditorView: NSScrollView {
     @objc private func textChanged() { reportHeight() }
 
     func reportHeight() { onContentHeightChange?(contentHeight) }
+
+    /// Replace the whole draft, caret at the end.
+    func replaceText(with text: String) {
+        textView.string = text
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        textView.didChangeText()
+        reportHeight()
+    }
+
+    /// Empty the draft. `undoable` (Ctrl+C) goes through the text system, so ⌘Z
+    /// brings the text back; a send just resets it.
+    func clearText(undoable: Bool = false) {
+        let all = NSRange(location: 0, length: (textView.string as NSString).length)
+        if undoable, all.length > 0, textView.shouldChangeText(in: all, replacementString: "") {
+            textView.replaceCharacters(in: all, with: "")
+        } else {
+            textView.string = ""
+        }
+        textView.didChangeText()
+        textView.resetViMode()
+        contentView.scroll(to: .zero)
+        reflectScrolledClipView(contentView)
+        textView.sizeToFit()
+        reportHeight()
+    }
 
     override func layout() {
         super.layout()

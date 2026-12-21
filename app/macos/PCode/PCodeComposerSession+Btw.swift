@@ -4,7 +4,7 @@ import Foundation
 /// The `/btw` side chat for a native-composer pane: opens immediately on `/btw QUESTION`,
 /// on bare `/btw` or Ctrl+Q (empty, ready for a first question, when there are no threads
 /// yet), or when an answer arrives in the background.
-/// Follow-ups go through the side chat's dedicated mini-composer so the main composer
+/// Follow-ups go through the side chat's own composer (`PCodeBtwInput`) so the main composer
 /// always stays dedicated to the main conversation.
 extension PCodeComposerSession {
     /// The side questions oldest first, as the host keeps them.
@@ -34,6 +34,7 @@ extension PCodeComposerSession {
         let thread = wanted ?? Self.latestThread(current) ?? Self.newBtwThread
         let changed = !btwDrawer.isOpen || btwDrawer.thread?.thread != thread
         btwError = nil
+        if changed { btwInput.threadChanged(to: thread) }
         btwDrawer.show(
             host: host,
             thread: thread,
@@ -52,6 +53,7 @@ extension PCodeComposerSession {
         btwCompletion.catalog = PCodeCommandCatalog.btw(
             hasThread: hasThread,
             models: completion.catalog.snapshot.models)
+        btwInput.refreshCommandMark()
     }
 
     /// The side chat's "no thread yet" state: what it sends starts a new `/btw` thread.
@@ -139,6 +141,7 @@ extension PCodeComposerSession {
     func closeBtw() {
         btwError = nil
         btwCompletion.close()
+        btwInput.cancelPendingFocus()
         if btwDrawer.thread != nil { btwDrawer.close() }
         refreshBtwCompletionCatalog()
     }

@@ -90,6 +90,8 @@ Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to
 
 When there's room, Peek opens on the left and your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
 
+Peek also stays on the session you're reading when the sidebar reorders under your pointer, for example because another session finished. Move the pointer to another row and Peek follows it again.
+
 In a narrow composer, the row above the editor shortens its labels to symbols, then moves the less urgent controls into its `…` menu. The model, the plan and **Stop** always stay in view.
 
 Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
