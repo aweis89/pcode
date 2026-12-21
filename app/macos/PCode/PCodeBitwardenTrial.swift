@@ -79,7 +79,7 @@ final class PCodeBitwardenSession {
             settings = tab.settings
             id = tab.historyProfileID
             data = tab.dataStore
-            start = Self.siteRoot(tab.committedURL)
+            start = Self.startPage(tab.committedURL)
             scoped = true
         }
 
@@ -98,18 +98,17 @@ final class PCodeBitwardenSession {
             self.settings = settings
             self.id = id
             data = tab.dataStore
-            start = Self.siteRoot(tab.committedURL)
+            start = Self.startPage(tab.committedURL)
         }
 
-        /// Do not replay form submissions, callbacks, URL credentials or tokens.
-        static func siteRoot(_ url: URL?) -> URL? {
-            guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        /// The page the user explicitly opened Bitwarden (or chose Done) on, reloaded as a
+        /// plain GET: the same as pressing reload. Only HTTPS, and never a URL carrying
+        /// credentials in its userinfo.
+        static func startPage(_ url: URL?) -> URL? {
+            guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.scheme?.lowercased() == "https", parts.host?.isEmpty == false,
                   parts.user == nil, parts.password == nil else { return nil }
-            parts.path = "/"
-            parts.query = nil
-            parts.fragment = nil
-            return parts.url
+            return url
         }
     }
 
@@ -528,6 +527,8 @@ final class PCodeBitwardenBrowser: ObservableObject {
             throw PCodeBitwardenSession.Failure.access
         }
         if !slot.manual { login?.destination = trial.store }
+        // A manual sign-in reopens the user's own page. An agent pause starts at the
+        // requested origin, so an agent never picks the exact URL the vault view loads.
         let url = slot.manual ? trial.sites?.start : login?.origin
         if let url { trial.store.activeTab.open(url) }
         pendingPopup = trial.store.activeTab
@@ -632,14 +633,15 @@ final class PCodeBitwardenBrowser: ObservableObject {
         }
     }
 
-    /// Only an explicit Done navigates the original tab. Never replay a POST,
-    /// an OAuth callback, or a protected page's path, query or fragment.
+    /// Only an explicit Done navigates the original tab: to the page the user ended
+    /// on in the protected view, falling back to where they started.
     func finish(in store: PCodeInspectorBrowserStore) {
         pruneClosedSlots()
         guard let (id, slot) = slots.first(where: { $0.value.session?.store === store || (!$0.value.manual && reviewBrowser === store) }) else { return }
         let tab = slot.source
         let sites = slot.session?.sites
-        let root = (slot.manual ? nil : login?.origin) ?? sites?.start ?? PCodeBitwardenSession.Sites.siteRoot(store.activeTab.committedURL)
+        let root = PCodeBitwardenSession.Sites.startPage(store.activeTab.committedURL)
+            ?? (slot.manual ? nil : login?.origin) ?? sites?.start
         let shared = sites?.valid == true || reviewBrowser === store
         end(sourceID: id)
         guard shared, let tab, !tab.isClosed, tab.documentSerial == slot.serial, let root else { return }

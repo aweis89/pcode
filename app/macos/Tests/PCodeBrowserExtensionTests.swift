@@ -715,9 +715,9 @@ struct PCodeBrowserExtensionTests {
         defer { privateTab.teardown() }
         #expect(PCodeBitwardenSession.Sites(privateTab) == nil)
         let sites = try #require(PCodeBitwardenSession.Sites(original))
-        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "https://example.test:8443/auth/callback?x=1#test"))?.absoluteString == "https://example.test:8443/")
-        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "http://example.test/login")) == nil)
-        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "https://user@example.test/")) == nil)
+        #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "https://example.test:8443/oauth/authorize?x=1#test"))?.absoluteString == "https://example.test:8443/oauth/authorize?x=1#test")
+        #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "http://example.test/login")) == nil)
+        #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "https://user@example.test/")) == nil)
         let vault = UUID()
         let session = try PCodeBitwardenSession(profile: vault, sites: sites)
         defer { session.close() }
@@ -740,16 +740,23 @@ struct PCodeBrowserExtensionTests {
         await PCodeBitwardenBrowser.clearStorage(vault)
     }
 
-    /// Serve a fresh document for the HTTPS root without a network request.
+    /// Serve a fresh document for the HTTPS login page without a network request.
     /// The document, not the test harness, decides whether it sees a login.
     private final class SignInFixture: NSObject, WKNavigationDelegate {
         var loads = 0
+        /// Web views loading the fixture's own document, which must not be intercepted again.
+        private var serving = Set<ObjectIdentifier>()
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url, url.path == "/", url.scheme == "https" else { return .allow }
+            guard !serving.contains(ObjectIdentifier(webView)), let url = navigationAction.request.url,
+                  url.path == "/login", url.scheme == "https" else { return .allow }
             loads += 1
+            serving.insert(ObjectIdentifier(webView))
             webView.loadHTMLString("<script>document.title = document.cookie.includes('fixture=active') ? 'Signed in' : 'Signed out'</script>",
-                                   baseURL: url.appendingPathComponent("home"))
+                                   baseURL: url)
             return .cancel
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            serving.remove(ObjectIdentifier(webView))
         }
     }
 
@@ -769,7 +776,7 @@ struct PCodeBrowserExtensionTests {
         try #require(original.historyProfileID == PCodeBrowserProfile.defaultID)
         try #require(original.dataStore === WKWebsiteDataStore.default())
         let sites = try #require(PCodeBitwardenSession.Sites(sharing: original))
-        try #require(sites.start?.absoluteString == base + "/")
+        try #require(sites.start?.absoluteString == base + "/login?state=fixture")
         let id = UUID()
         let prompts = PromptCounter(answer: true)
         let session = try PCodeBitwardenSession(profile: id, sites: sites, prompter: prompts.prompter)

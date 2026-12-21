@@ -18,6 +18,14 @@ struct PCodeBitwardenProfileSetting: View {
                     Text("Choose Done in each protected tab")
                 } else {
                     Button(profile.profileID == nil ? "Set up…" : "Open Bitwarden") {
+                        // Prefer the page the user was last on, wherever it is shown.
+                        if let page = PCodeBrowserWebView.lastFocused, let window = page.window,
+                           let tab = page.browserTab, !tab.isClosed, tab.webView === page,
+                           !tab.settings.isBitwardenIsolated {
+                            window.makeKeyAndOrderFront(nil)
+                            profile.openProfile(from: tab)
+                            return
+                        }
                         guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
                         workspace.presentGlobalBrowser()
                         profile.openProfile(from: workspace.displayedBrowserStore.activeTab)

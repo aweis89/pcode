@@ -98,6 +98,16 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
         Selector(("delete:")),
     ]
 
+    /// The page the user last focused, in any window. Settings opens Bitwarden for this
+    /// tab, not whichever tab the main Browser happens to show.
+    static weak var lastFocused: PCodeBrowserWebView?
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { Self.lastFocused = self }
+        return became
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil, #available(macOS 15.4, *), let tab = browserTab {
