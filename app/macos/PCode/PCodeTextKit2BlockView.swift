@@ -197,16 +197,21 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         let endX = line.locationForCharacter(at: 1).x
         let left = origin.x + bounds.minX + min(startX, endX)
         let right = origin.x + bounds.minX + max(startX, endX)
-        // A 1pt stroke on a whole point covers whole pixels at 1x and 2x.
-        let x = ((left + right) / 2).rounded(.down) + 0.5
-        let top = origin.y
-        let bottom = origin.y + layoutFragmentFrame.height
+        // Snap to device pixels, wherever the view sits: adjacent rows then meet on the same
+        // pixel edge (no anti-aliased seam), and the 1pt stroke covers whole pixels.
+        func snapped(_ point: CGPoint) -> CGPoint {
+            let device = context.convertToDeviceSpace(point)
+            return context.convertToUserSpace(CGPoint(x: device.x.rounded(), y: device.y.rounded()))
+        }
+        let x = snapped(CGPoint(x: (left + right) / 2 - 0.5, y: 0)).x + 0.5
+        let top = snapped(CGPoint(x: 0, y: origin.y)).y
+        let bottom = snapped(CGPoint(x: 0, y: origin.y + layoutFragmentFrame.height)).y
         let path = CGMutablePath()
         path.move(to: CGPoint(x: x, y: top))
         if (paragraph.string as NSString).character(at: 0) == 0x2570 {  // ╰
             let font = paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
             let baseline = origin.y + bounds.minY + line.glyphOrigin.y
-            let armY = (baseline - (font.map(Self.connectorArmHeight) ?? 0)).rounded(.down) + 0.5
+            let armY = snapped(CGPoint(x: 0, y: baseline - (font.map(Self.connectorArmHeight) ?? 0) - 0.5)).y + 0.5
             let radius = max(0, min(right - x, armY - top, 4))
             path.addLine(to: CGPoint(x: x, y: armY - radius))
             path.addQuadCurve(to: CGPoint(x: x + radius, y: armY), control: CGPoint(x: x, y: armY))

@@ -2377,9 +2377,9 @@ struct PCodeTranscriptTests {
             let px = Int(x * scale)
             return (px - 1...px + 1).contains { (rep.colorAt(x: $0, y: Int(y * scale))?.alphaComponent ?? 0) > 0.05 }
         }
-        // Down through every row (including the gaps between them) to the elbow's middle.
+        // Down through every row and across each boundary between them into the elbow's row.
         let x = top.midX
-        let gaps = stride(from: top.minY + 0.5, to: bottom.midY - 1, by: 0.5).filter { !inked(x, $0) }
+        let gaps = stride(from: top.minY + 0.5, to: bottom.minY + 2, by: 0.5).filter { !inked(x, $0) }
         #expect(gaps.isEmpty, "connector breaks at y \(gaps)")
         // The elbow turns right toward the output text.
         let turn = stride(from: bottom.minY, to: bottom.maxY, by: 0.5).filter { inked(bottom.maxX - 1, $0) }
