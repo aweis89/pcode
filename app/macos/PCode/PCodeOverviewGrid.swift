@@ -1,55 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// Card natural height tagged with whether the card was folded when measured, so a fold/unfold
-/// transition never applies a 32pt folded height to a newly opened card (or vice versa).
-struct PCodeOverviewCardMeasurement: Equatable {
-    let height: CGFloat
-    let folded: Bool
-    static let empty = Self(height: 0, folded: false)
-}
-
-/// Short cards shrink to their content without resizing the enclosing split.
-struct PCodeOverviewCardHeightKey: PreferenceKey {
-    static let defaultValue: PCodeOverviewCardMeasurement = .empty
-    static func reduce(value: inout PCodeOverviewCardMeasurement, nextValue: () -> PCodeOverviewCardMeasurement) {
-        let next = nextValue()
-        if next.height > value.height { value = next }
-    }
-}
-
 /// Cards own their scroll views. The overview scrolls only when another row won't fit,
 /// and then it takes the wheel from the cards: see `PCodeOverviewScrollRouter`.
 /// Keep the same subviews when zooming, so a live transcript never has to replay on focus.
 struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
     let items: [Item]
     let focusedID: Item.ID?
-    /// Folded cards (e.g. finished workers while others still run) group into compact rows
-    /// below the open cards so they never leave a tall blank column beside a live card.
+    /// Folded cards (finished workers) group into compact rows below the open cards.
     var foldedIDs: Set<Item.ID> = []
     @ViewBuilder let card: (Item) -> Card
     @State private var position = ScrollPosition()
-    @State private var measuredHeights: [Item.ID: PCodeOverviewCardMeasurement] = [:]
 
     var body: some View {
         GeometryReader { geometry in
             let focus = items.firstIndex { $0.id == focusedID }
-            let layout = makeLayout(viewport: geometry.size, focus: focus)
+            let layout = PCodeOverviewLayout(
+                viewport: geometry.size, folded: items.map { foldedIDs.contains($0.id) }, focus: focus)
             ScrollView(.vertical) {
                 layout {
                     ForEach(items) { item in
                         let visible = focus == nil || item.id == focusedID
-                        let isFolded = foldedIDs.contains(item.id)
                         card(item)
-                            .onPreferenceChange(PCodeOverviewCardHeightKey.self) { measurement in
-                                guard measurement.height > 0, measurement.folded == isFolded else { return }
-                                let previous = measuredHeights[item.id]
-                                if previous?.folded != measurement.folded
-                                    || abs((previous?.height ?? 0) - measurement.height) > 0.5
-                                {
-                                    measuredHeights[item.id] = measurement
-                                }
-                            }
                             .opacity(visible ? 1 : 0)
                             .allowsHitTesting(visible)
                             .disabled(!visible)
@@ -59,17 +31,6 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
                 .background(PCodeOverviewScrollRouter())
             }
             .scrollPosition($position)
-            .onChange(of: items.map(\.id)) { _, ids in
-                let keep = Set(ids)
-                if measuredHeights.keys.contains(where: { !keep.contains($0) }) {
-                    measuredHeights = measuredHeights.filter { keep.contains($0.key) }
-                }
-            }
-            .onChange(of: foldedIDs) { previous, current in
-                for id in previous.symmetricDifference(current) {
-                    measuredHeights.removeValue(forKey: id)
-                }
-            }
             .onChange(of: focusedID) { previous, newID in
                 // During zoom-out the native card still has its focused frame. Target
                 // its destination row, not the old view's position at the top.
@@ -77,25 +38,6 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
                 position.scrollTo(y: layout.frame(at: index).minY)
             }
         }
-    }
-
-    private func makeLayout(viewport: CGSize, focus: Int?) -> PCodeOverviewLayout {
-        let folded = items.map { foldedIDs.contains($0.id) }
-        if measuredHeights.isEmpty && foldedIDs.isEmpty {
-            return PCodeOverviewLayout(viewport: viewport, count: items.count, focus: focus)
-        }
-        let heights = items.map { item -> CGFloat in
-            let isFolded = foldedIDs.contains(item.id)
-            if let entry = measuredHeights[item.id], entry.folded == isFolded, entry.height > 0 {
-                return entry.height
-            }
-            return isFolded ? PCodeOverviewLayout.foldedFloor : PCodeOverviewLayout.floor
-        }
-        return PCodeOverviewLayout(
-            viewport: viewport,
-            heights: heights,
-            folded: folded,
-            focus: focus)
     }
 }
 
@@ -425,26 +367,22 @@ struct PCodeOverviewScrollRouter: NSViewRepresentable {
     }
 }
 
-/// Adaptive grid that fits cards to their content and the available width instead of
-/// leaving empty quarters: 1 card spans full width, 2 sit side by side, 3 span 3 columns
-/// on wide panes (or 2+1 when narrower), 4 form a balanced 2×2, and a short last row
-/// shares the full width. Folded finished cards pack into compact rows below open cards.
+/// Tiles the open cards evenly over the viewport: 1 card takes the whole height, 2 sit side
+/// by side, 3 span 3 columns on wide panes (or 2+1 when narrower), 4 form a balanced 2×2, and
+/// a short last row shares the full width. Sizes depend only on the viewport and the team, so
+/// neighbours line up and streaming output never resizes a card. Folded finished cards pack
+/// into compact rows below, on the same left and right edges.
 struct PCodeOverviewLayout: Layout {
     static let gap: CGFloat = 10
     static let minimumCardWidth: CGFloat = 280
     // Keep previews readable on large displays. Explicit focus still fills the viewport.
     static let maximumCardWidth: CGFloat = 760
-    static let maximumCardHeight: CGFloat = 440
     static let minimumFoldedWidth: CGFloat = 260
     static let maxColumns = 3
-    /// Floor for a row forced to share space with other rows; past this the grid scrolls.
+    /// Floor for an open row; past this the grid scrolls.
     static let minimumRowHeight: CGFloat = 140
-    /// Placeholder height before a card measures itself.
-    static let floor: CGFloat = 88
-    /// Placeholder height for a folded header bar before its geometry reports.
-    static let foldedFloor: CGFloat = 32
-    /// Smallest docked tray body (`PCodeAgentOverviewSize`) keeps at least one readable row.
-    static let minimumHeight: CGFloat = minimumRowHeight
+    /// A folded card is just its header bar.
+    static let foldedHeight: CGFloat = 32
     let viewport: CGSize
     let count: Int
     let columns: Int
@@ -453,132 +391,65 @@ struct PCodeOverviewLayout: Layout {
     private let frames: [CGRect]
     private let rowsHeight: CGFloat
 
+    /// How many cards at least `minimum` wide fit side by side in `width`.
+    private static func capacity(width: CGFloat, minimum: CGFloat) -> Int {
+        min(maxColumns, max(1, Int((width + gap) / (minimum + gap))))
+    }
+
     /// Adaptive column count for `count` open cards in `width`.
     static func columnCount(for count: Int, width: CGFloat) -> Int {
         guard count > 1 else { return 1 }
-        let capacity = min(maxColumns, max(1, Int((width + gap) / (minimumCardWidth + gap))))
+        let capacity = capacity(width: width, minimum: minimumCardWidth)
         if count == 4 && capacity >= 2 { return 2 }
         return min(count, capacity)
     }
 
-    private static func cardWidth(in viewport: CGSize, count: Int) -> CGFloat {
-        min(maximumCardWidth, max(0, (viewport.width + gap) / CGFloat(count) - gap))
+    /// The width shared by every row: the viewport, unless `columns` cards would get too wide.
+    private static func blockWidth(in width: CGFloat, columns: Int) -> CGFloat {
+        min(max(0, width), CGFloat(columns) * (maximumCardWidth + gap) - gap)
     }
 
-    /// Fallback layout when callers do not report per-card natural heights (e.g. raw transcript tests).
-    init(viewport: CGSize, count: Int, focus: Int? = nil) {
+    init(viewport: CGSize, folded: [Bool], focus: Int? = nil) {
         self.viewport = viewport
-        self.count = count
+        self.count = folded.count
         self.focus = focus
-        let cols = Self.columnCount(for: count, width: viewport.width)
-        self.columns = cols
-        let rowCount = count == 0 ? 0 : (count + cols - 1) / cols
-        self.rows = max(1, rowCount)
-        guard count > 0 else {
-            self.frames = []
-            self.rowsHeight = 0
-            return
-        }
-        let visibleRows = min(rowCount, 2)
-        let share = (viewport.height + Self.gap) / CGFloat(visibleRows) - Self.gap
-        let rowHeight = min(Self.maximumCardHeight, max(Self.minimumRowHeight, share))
-        var rects: [CGRect] = []
-        rects.reserveCapacity(count)
-        for index in 0..<count {
-            let row = index / cols
-            let inRow = row == rowCount - 1 ? count - row * cols : cols
-            let width = Self.cardWidth(in: viewport, count: inRow)
-            rects.append(CGRect(
-                x: CGFloat(index % cols) * (width + Self.gap),
-                y: CGFloat(row) * (rowHeight + Self.gap),
-                width: width,
-                height: rowHeight))
-        }
-        self.frames = rects
-        self.rowsHeight = CGFloat(rowCount) * (rowHeight + Self.gap) - Self.gap
-    }
+        let open = folded.indices.filter { !folded[$0] }
+        let closed = folded.indices.filter { folded[$0] }
+        let openColumns = Self.columnCount(for: open.count, width: viewport.width)
+        // Folded cards alone set the block's width; under open cards they fit inside theirs.
+        let available = open.isEmpty ? viewport.width : Self.blockWidth(in: viewport.width, columns: openColumns)
+        let foldedColumns = max(1, min(
+            closed.count, Self.capacity(width: available, minimum: Self.minimumFoldedWidth)))
+        self.columns = open.isEmpty ? foldedColumns : openColumns
 
-    /// Content-driven layout. Each card passes its natural height; rows shrink to fit when
-    /// everything fits inside `limit`, or water-fill down to `minimumRowHeight` and scroll.
-    init(viewport: CGSize, heights: [CGFloat], folded: [Bool] = [], limit: CGFloat? = nil, focus: Int? = nil) {
-        self.viewport = viewport
-        self.count = heights.count
-        self.focus = focus
-        guard !heights.isEmpty else {
-            self.columns = 1
-            self.rows = 1
-            self.frames = []
-            self.rowsHeight = 0
-            return
-        }
-        let openIndices = heights.indices.filter { index in
-            index >= folded.count || !folded[index]
-        }
-        let foldedIndices = heights.indices.filter { index in
-            index < folded.count && folded[index]
-        }
-        let openCols = Self.columnCount(for: openIndices.count, width: viewport.width)
-        let foldedCapacity = min(Self.maxColumns, max(1, Int((viewport.width + Self.gap) / (Self.minimumFoldedWidth + Self.gap))))
-        let foldedCols = foldedIndices.isEmpty ? 1 : min(foldedIndices.count, foldedCapacity)
-        self.columns = openIndices.isEmpty ? foldedCols : openCols
+        let openRows = Self.chunks(open, by: openColumns)
+        let foldedRows = Self.chunks(closed, by: foldedColumns)
+        self.rows = max(1, openRows.count + foldedRows.count)
 
-        var rowGroups: [[Int]] = []
-        if !openIndices.isEmpty {
-            for start in stride(from: 0, to: openIndices.count, by: openCols) {
-                rowGroups.append(Array(openIndices[start..<min(openIndices.count, start + openCols)]))
-            }
-        }
-        if !foldedIndices.isEmpty {
-            for start in stride(from: 0, to: foldedIndices.count, by: foldedCols) {
-                rowGroups.append(Array(foldedIndices[start..<min(foldedIndices.count, start + foldedCols)]))
-            }
-        }
-        self.rows = max(1, rowGroups.count)
+        let foldedSpace = CGFloat(foldedRows.count) * (Self.foldedHeight + Self.gap)
+        let share = (viewport.height - foldedSpace + Self.gap) / CGFloat(max(1, openRows.count)) - Self.gap
+        let openHeight = max(Self.minimumRowHeight, share)
 
-        let wanted = rowGroups.map { group in
-            min(Self.maximumCardHeight, group.map { max(1, heights[$0]) }.max() ?? Self.floor)
-        }
-        let effectiveLimit = max(0, limit ?? viewport.height)
-        let allocated = Self.fit(wanted, into: effectiveLimit)
-
-        var rects = Array(repeating: CGRect.zero, count: heights.count)
+        let block = Self.blockWidth(in: viewport.width, columns: columns)
+        let left = (viewport.width - block) / 2
+        var rects = Array(repeating: CGRect.zero, count: folded.count)
         var y: CGFloat = 0
-        for (rowIndex, group) in rowGroups.enumerated() {
-            let rowHeight = allocated[rowIndex]
-            let inRow = max(1, group.count)
-            let width = Self.cardWidth(in: viewport, count: inRow)
-            for (col, itemIndex) in group.enumerated() {
-                let cardHeight = min(max(1, heights[itemIndex]), rowHeight)
-                rects[itemIndex] = CGRect(
-                    x: CGFloat(col) * (width + Self.gap),
-                    y: y,
-                    width: width,
-                    height: cardHeight)
+        for (row, height) in openRows.map({ ($0, openHeight) }) + foldedRows.map({ ($0, Self.foldedHeight) }) {
+            let width = max(0, (block + Self.gap) / CGFloat(row.count) - Self.gap)
+            for (column, item) in row.enumerated() {
+                rects[item] = CGRect(
+                    x: left + CGFloat(column) * (width + Self.gap), y: y, width: width, height: height)
             }
-            y += rowHeight + Self.gap
+            y += height + Self.gap
         }
         self.frames = rects
         self.rowsHeight = max(0, y - Self.gap)
     }
 
-    /// Share `limit` across rows: short rows keep what they want, tall rows split what is
-    /// left evenly down to `minimumRowHeight` (or `limit`, if smaller), scrolling past that.
-    static func fit(_ wanted: [CGFloat], into limit: CGFloat) -> [CGFloat] {
-        guard !wanted.isEmpty else { return [] }
-        let totalGap = gap * CGFloat(wanted.count - 1)
-        var room = max(0, limit - totalGap)
-        guard wanted.reduce(0, +) > room else { return wanted }
-        var level = CGFloat.infinity
-        for (index, height) in wanted.sorted().enumerated() {
-            let share = room / CGFloat(wanted.count - index)
-            if height > share {
-                level = share
-                break
-            }
-            room -= height
+    private static func chunks(_ items: [Int], by size: Int) -> [[Int]] {
+        stride(from: 0, to: items.count, by: size).map {
+            Array(items[$0..<min(items.count, $0 + size)])
         }
-        level = max(level, min(minimumRowHeight, limit))
-        return wanted.map { min($0, level) }
     }
 
     var contentSize: CGSize {

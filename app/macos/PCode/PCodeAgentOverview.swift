@@ -158,7 +158,7 @@ final class PCodeAgentOverviewState: ObservableObject {
 
 struct PCodeAgentOverviewSize {
     static let bar: CGFloat = 30
-    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumHeight + PCodeOverviewLayout.gap
+    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumRowHeight + PCodeOverviewLayout.gap
     let height: CGFloat
     let maximum: CGFloat
     let docked: CGFloat
@@ -400,19 +400,15 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             }
             Spacer(minLength: 0)
             if !expanded {
-                Button {
+                let showing = state.composerVisibleWhileDocked
+                PCodeOverviewBarButton(
+                    title: showing ? "Hide composer" : (composerHasDraft ? "Composer (draft)" : "Composer"),
+                    systemImage: showing ? "keyboard.chevron.compact.down" : "square.and.pencil",
+                    isOn: showing || composerHasDraft
+                ) {
                     state.toggleComposerWhileDocked()
                     if state.composerVisibleWhileDocked { pane.focusInput() }
-                } label: {
-                    let showing = state.composerVisibleWhileDocked
-                    let title = showing ? "Hide composer" : (composerHasDraft ? "Composer (draft)" : "Composer")
-                    Label(title,
-                          systemImage: showing ? "keyboard.chevron.compact.down" : "square.and.pencil")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle((showing || composerHasDraft) ? Color.accentColor : .primary)
                 }
-                .buttonStyle(.borderless)
-                .padding(.trailing, 4)
                 .help(state.composerVisibleWhileDocked
                       ? "Hide main composer to show more of the conversation"
                       : (composerHasDraft
@@ -420,15 +416,12 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                          : "Show main composer to message the lead session"))
             }
             if !cards.isEmpty {
-                Button {
+                PCodeOverviewBarButton(
+                    title: state.threadID == nil ? "Threads" : "Cards",
+                    systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2"
+                ) {
                     state.threadID = state.threadID == nil ? state.focusedID ?? waiting.first?.id ?? cards.first?.id : nil
-                } label: {
-                    Label(state.threadID == nil ? "Threads" : "Cards",
-                          systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2")
-                        .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.borderless)
-                .padding(.trailing, 2)
                 .help(state.threadID == nil ? "Show worker conversations" : "Return to worker cards")
                 PCodeInspectorIconButton(systemImage: "list.bullet.rectangle", label: "Inspect in Activity") {
                     if expanded { state.toggleExpanded() }
@@ -483,5 +476,36 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                             })
                 }
             }
+    }
+}
+
+/// A titled button for the Sub-agents bar, matching the tint, height and hover of the
+/// `PCodeInspectorIconButton`s beside it.
+private struct PCodeOverviewBarButton: View {
+    let title: String
+    let systemImage: String
+    var isOn = false
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                Text(title)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(isOn ? Color.accentColor : Color.secondary.opacity(hovered ? 1 : 0.78))
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(
+                Color.primary.opacity(hovered ? 0.07 : 0),
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
     }
 }
