@@ -227,6 +227,14 @@ enum PCodeSettingsSearch {
                 Entry(.shortcuts, Anchor.shortcut(action), action.title, in: action.group.rawValue,
                       shortcutWords + [action.defaultShortcut.label])
             }
+            let quickWords = shortcutWords + ["quick keys", "leader", "prefix", "which-key", "modifier tap", "sequence"]
+            rows += [
+                Entry(.shortcuts, "shortcuts.quickKeysTrigger", "Tap to start", in: "Quick Keys",
+                      quickWords + ["control", "command", "option"]),
+                Entry(.shortcuts, "shortcuts.quickKeysDelay", "Show the panel", in: "Quick Keys", quickWords + ["delay", "popup"]),
+                Entry(.shortcuts, "shortcuts.quickKeysHints", "Show key hints", in: "Quick Keys", quickWords + ["title bar"]),
+                Entry(.shortcuts, "shortcuts.quickKeysBindings", "Change keys", in: "Quick Keys", quickWords),
+            ]
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if PCodeWorkspaceMode.enabled {
                 rows += PCodeSurface.allCases.map { space in

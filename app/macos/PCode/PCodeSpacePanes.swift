@@ -80,7 +80,8 @@ struct PCodeSpaceClick: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                if let self, event.window === self.window, self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                if let self, event.window === self.window,
+                   !MainActor.assumeIsolated({ PCodeQuickKeys.shared.covers(event) }), self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
                     self.focus?(event)
                 }
                 return event

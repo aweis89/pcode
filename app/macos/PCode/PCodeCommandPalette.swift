@@ -48,7 +48,7 @@ struct PCodeCommandPalette: Equatable {
 
         /// Every command, in the order an empty list shows them.
         static let all: [Command] = [.newSession]
-            + PCodeShortcutAction.allCases.filter { $0 != .commandPalette }.map(Command.shortcut)
+            + PCodeShortcutAction.allCases.filter { $0 != .commandPalette && $0 != .quickKeys }.map(Command.shortcut)
             + [.archivedSessions]
 
         var title: String {
@@ -92,6 +92,7 @@ struct PCodeCommandPalette: Equatable {
                 case .insertFile: return "at"
                 case .dictate: return "mic"
                 case .commandPalette: return "command"
+                case .quickKeys: return "keyboard"
                 case .toggleShell, .showTerminal: return "terminal"
                 case .toggleSidebarAutoHide: return "sidebar.left"
                 case .toggleInspector, .expandInspector: return "sidebar.right"
@@ -464,6 +465,7 @@ extension PCodeWorkspace {
             if action == .insertFile { composer.openFilePicker() }
             else { PCodeDictation.shared.toggle(composer) }
         case .commandPalette: toggleCommandPalette()
+        case .quickKeys: if canStartQuickKeys { PCodeQuickKeys.shared.begin(in: self, immediately: true) }
         case .toggleShell: toggleShell()
         case .toggleSidebarAutoHide: sidebar.toggleAutoHide()
         case .toggleInspector: toggleInspector()
@@ -812,10 +814,16 @@ private struct PCodeCommandPaletteRow: View {
         }
     }
 
-    /// A command's chord, so the palette teaches the shortcuts.
+    /// A command's Quick Keys and chord, so the palette teaches both.
     private var trailing: String? {
-        guard case .command(.shortcut(let action)) = item else { return nil }
-        let label = PCodeShortcutStore.shared.label(action)
-        return label.isEmpty ? nil : label
+        guard case .command(let command) = item else { return nil }
+        let labels: [String?]
+        switch command {
+        case .shortcut(let action): labels = [PCodeQuickKeysStore.shared.label(for: .app(action)), action.hint]
+        case .newSession: labels = [PCodeQuickKeysStore.shared.label(for: .quick(.newSession)), "⌘N"]
+        case .archivedSessions: labels = [PCodeQuickKeysStore.shared.label(for: .quick(.archivedSessions))]
+        }
+        let shown = labels.compactMap { $0 }
+        return shown.isEmpty ? nil : shown.joined(separator: "    ")
     }
 }

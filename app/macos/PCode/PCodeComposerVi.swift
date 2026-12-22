@@ -144,6 +144,12 @@ enum PCodeViLeaderBindings {
         return merged(object)
     }
 
+    /// Only what the user bound with `/bind`: Quick Keys lists these under `x`.
+    static func custom(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        let bindings = load(environment: environment)
+        return bindings.filter { defaults[$0.key] != $0.value && $0.key.count == 1 }
+    }
+
     /// `s send mode · l model · …`: what the leader can do here, for a hint.
     static func hint(_ bindings: [String: String]) -> String {
         bindings.keys.sorted().compactMap { key in
