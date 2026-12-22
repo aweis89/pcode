@@ -810,15 +810,15 @@ struct PCodeParkedTranscriptTests {
         let doc = p.scroll.transcriptDocumentView
         p.scroll.layoutSubtreeIfNeeded()
         doc.measureOffscreenRows(budget: 10)
-        let cachedCost = doc.attributedCacheCost
+        let cachedCost = doc.attributedCache.cost
         #expect(cachedCost > 0)
         let shownIDs = Set(doc.items.map(\.id).filter { doc.mountedRow(forItemID: $0) != nil })
         #expect(!shownIDs.isEmpty && shownIDs.count < doc.items.count)
 
         #expect(cache.park(p.entry))
-        #expect(doc.attributedCacheCost < cachedCost)
+        #expect(doc.attributedCache.cost < cachedCost)
         #expect(doc.mountedRowCount == 0)
-        #expect(doc.items.allSatisfy { shownIDs.contains($0.id) || doc.cachedAttributedString(for: $0.id) == nil })
+        #expect(doc.items.allSatisfy { shownIDs.contains($0.id) || doc.attributedCache.value(for: $0.id) == nil })
 
         p.scroll.frame.size.width = 560
         p.scroll.layoutSubtreeIfNeeded()

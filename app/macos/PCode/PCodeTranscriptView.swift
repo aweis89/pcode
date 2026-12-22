@@ -571,19 +571,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
     /// joins a window again, which remounts the rows in view.
     private(set) var isParkedUnmounted = false
-    /// Width-independent row text (parsed Markdown, tool and note strings) by item ID, so
-    /// remounting a row or rewrapping at a new width only re-runs layout. Entries are dropped
-    /// when their item changes (`removeAttributedCache`) or the look does (`clearAttributedCache`).
-    private var attributedCache: [String: (value: NSAttributedString, seq: UInt64)] = [:]
-    /// Insertion order for eviction; an entry whose `seq` no longer matches the cache is stale.
-    private var attributedCacheOrder: [(id: String, seq: UInt64)] = []
-    private var attributedCacheOrderHead = 0
-    private var attributedCacheSeq: UInt64 = 0
-    private(set) var attributedCacheCost = 0
-    /// The newest row too big for the budget (`attributedCacheCost`), held outside it so a giant
-    /// answer on screen is parsed once rather than on every remount and rewrap. The next
-    /// oversized row replaces it.
-    private var oversizedAttributed: (id: String, value: NSAttributedString)?
+    /// Parsed row text by item ID. Entries are dropped when their item changes
+    /// (`removeAttributedCache`) or the look does (`clearAttributedCache`).
+    let attributedCache = PCodeAttributedStringCache()
     /// Collapsed tool rows' trailing metadata (`"j7 · 12 lines"`) by item ID and revision, so
     /// remounting skips the output line count and summary regex.
     private var toolTrailingMetaCache: [String: (revision: UInt64, isExpanded: Bool, meta: String?)] = [:]
@@ -593,11 +583,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
     private var naturalWidthCache: [String: (revision: UInt64, typography: PCodeTypographySnapshot, measure: NaturalMeasure)] = [:]
-    /// What the attributed cache may hold, in UTF-16 units plus a per-entry overhead
-    /// (`attributedCacheEntryOverhead`): room for every row of a long transcript, so a width
-    /// change re-lays out text without re-parsing it, while bounding a huge one.
-    static let attributedCacheCostLimit = 1_500_000
-    static let attributedCacheEntryOverhead = 64
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
@@ -776,21 +761,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastReportedContentHeight: CGFloat = -1
     /// Invoked whenever the turn visible near the top of the viewport changes (drives Tree scroll-spy).
     var onVisibleTurnChanged: ((String?) -> Void)?
-    /// Restores context before `turnID` and puts its prompt in the composer to edit & fork.
-    var onEditAndForkTurn: ((String) -> Void)?
-    /// Restores context after `turnID` so the next message branches from there.
-    var onBranchFromTurn: ((String) -> Void)?
-    /// Switches the active branch to `targetNodeID` (from the inline sibling branch switcher).
-    var onSwitchBranchTarget: ((String) -> Void)?
-    /// Opens the Fork-into-new-session sheet anchored to `turnID`.
-    var onForkSessionFromTurn: ((_ turnID: String, _ turnNumber: Int?, _ promptExcerpt: String) -> Void)?
     /// False while a live Peek shows this transcript: a click there must not take the
     /// keyboard from the selected session.
     var focusesOnClick = true
-    /// Opens the Conversation Tree popup focused on `turnID`.
-    var onShowTurnInTree: ((String) -> Void)?
-    /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag).
-    private(set) var treeSnapshot = PCodeTranscriptTreeSnapshot()
+    /// Right-click menu and the turn actions on rows, with the callbacks and tree state behind them.
+    private(set) lazy var menus = PCodeTranscriptMenus(view: .init(
+        copyText: { [weak self] text in self?.copyToPasteboard(text) },
+        openLink: { [weak self] url, disposition in self?.openLink(url, disposition: disposition) },
+        promptStyle: { [weak self] in self?.promptStyle ?? PCodeTranscriptPreferences.shared.promptStyle },
+        setPromptStyle: { [weak self] style in self?.promptStyle = style },
+        groupTools: { [weak self] in self?.groupTools ?? PCodeTranscriptPreferences.shared.groupTools },
+        setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
     private(set) var lastNotifiedVisibleTurnID: String?
     /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
     private var taggedTurnIndices: [(index: Int, turnID: String)] = []
@@ -1340,8 +1321,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastMountedRange = 0..<0
 
         layoutEngine.backingScale = window?.backingScaleFactor ?? 2
+        let estimator = heightEstimator
         let estimates = items.map { item in
-            (id: item.id, estimatedHeight: estimatedHeight(for: item), spacingAfter: item.spacingAfter)
+            (id: item.id, estimatedHeight: estimator.height(for: item), spacingAfter: item.spacingAfter)
         }
         layoutEngine.reset(items: estimates)
         answerStartedAt = nil
@@ -1578,8 +1560,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Apply the latest conversation tree snapshot (sibling branches, HEAD turn, busy state)
     /// and refresh mounted prompt and answer-action rows once.
     func applyTreeSnapshot(_ snapshot: PCodeTranscriptTreeSnapshot) {
-        let snapshotChanged = treeSnapshot != snapshot
-        treeSnapshot = snapshot
+        let snapshotChanged = menus.treeSnapshot != snapshot
+        menus.treeSnapshot = snapshot
         let reconciled = reconcilePromptTurnIDsCore(
             snapshot.activePromptTurnIDs,
             continuationsByPromptTurnID: snapshot.continuationsByPromptTurnID)
@@ -1607,206 +1589,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if invalidated, !isReloadingHistory {
             mountViews(in: pcodeClipViewportRect)
         }
-    }
-
-    private var hasAnyTurnAction: Bool {
-        onEditAndForkTurn != nil
-            || onBranchFromTurn != nil
-            || onForkSessionFromTurn != nil
-            || onShowTurnInTree != nil
-    }
-
-    /// Resolve the conversation turn owning `items[index]`, if it belongs to a main turn with a `turnID`.
-    /// Walks backward to the nearest prompt so side turns (`/btw`), `!command` shell rows, and
-    /// untagged in-flight turns never inherit an earlier turn's ID.
-    func owningTurn(forItemAt index: Int) -> (turnID: String, promptText: String, isPromptRow: Bool)? {
-        guard items.indices.contains(index) else { return nil }
-        if case .prompt(_, let text, let isSide) = items[index].payload {
-            guard !isSide, items[index].isMainTurnPrompt, let tid = items[index].turnID, !tid.isEmpty else {
-                return nil
-            }
-            return (tid, text, true)
-        }
-        var continuationTurnID: String?
-        if case .continuation = items[index].payload {
-            guard let tid = items[index].turnID, !tid.isEmpty else { return nil }
-            continuationTurnID = tid
-        }
-        var cursor = index - 1
-        while cursor >= 0 {
-            let item = items[cursor]
-            if case .continuation = item.payload {
-                if continuationTurnID == nil {
-                    guard let tid = item.turnID, !tid.isEmpty else { return nil }
-                    continuationTurnID = tid
-                }
-                cursor -= 1
-                continue
-            }
-            if case .prompt(_, let text, let isSide) = item.payload {
-                if isSide {
-                    if continuationTurnID != nil {
-                        cursor -= 1
-                        continue
-                    }
-                    return nil
-                }
-                if !item.isMainTurnPrompt {
-                    // `!command` runs outside a turn; mid-turn steering continues the enclosing turn.
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
-                        if continuationTurnID != nil {
-                            cursor -= 1
-                            continue
-                        }
-                        return nil
-                    }
-                    cursor -= 1
-                    continue
-                }
-                guard let tid = continuationTurnID ?? item.turnID, !tid.isEmpty else {
-                    return nil
-                }
-                return (tid, text, false)
-            }
-            cursor -= 1
-        }
-        if let tid = continuationTurnID {
-            return (tid, "", false)
-        }
-        return nil
-    }
-
-    private func buildTurnRowActions(
-        forItemAt index: Int,
-        copyMarkdown: String? = nil
-    ) -> PCodeTurnRowActions? {
-        guard hasAnyTurnAction, let turn = owningTurn(forItemAt: index) else { return nil }
-        let turnID = turn.turnID
-        let promptText = turn.promptText
-        let isPromptRow = turn.isPromptRow
-        let isHead = (treeSnapshot.activeHeadTurnID == turnID)
-        let isBusy = treeSnapshot.isBusy
-        return PCodeTurnRowActions(
-            turnID: turnID,
-            promptText: promptText,
-            isActiveHead: isHead,
-            isBusy: isBusy,
-            onEditAndFork: onEditAndForkTurn.map { cb in { cb(turnID) } },
-            onBranchFromHere: onBranchFromTurn.map { cb in { cb(turnID) } },
-            onBuildMoreMenu: { [weak self] in
-                self?.buildTurnMoreMenu(
-                    turnID: turnID,
-                    promptText: promptText,
-                    answerMarkdown: copyMarkdown,
-                    isPromptRow: isPromptRow)
-            })
-    }
-
-    private func buildPromptSiblingActions(for turnID: String?) -> PCodePromptSiblingActions? {
-        guard let turnID,
-              !turnID.isEmpty,
-              let info = treeSnapshot.siblingInfoByTurnID[turnID],
-              let onSwitchBranchTarget
-        else { return nil }
-        return PCodePromptSiblingActions(
-            info: info,
-            isBusy: treeSnapshot.isBusy,
-            onSelectTarget: onSwitchBranchTarget)
-    }
-
-    /// Overflow menu (`⋯`) anchored to a prompt or assistant answer's action row.
-    func buildTurnMoreMenu(
-        turnID: String,
-        promptText: String,
-        answerMarkdown: String?,
-        isPromptRow: Bool
-    ) -> NSMenu? {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let isBusy = treeSnapshot.isBusy
-        let isHead = (treeSnapshot.activeHeadTurnID == turnID)
-        let busyTip = "Wait for or cancel the current turn before branching"
-
-        var addedBranchSection = false
-        if isPromptRow {
-            if !promptText.isEmpty, onEditAndForkTurn != nil {
-                let item = NSMenuItem(
-                    title: "Edit Prompt",
-                    action: #selector(editAndForkTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = turnID
-                item.isEnabled = !isBusy
-                item.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
-                menu.addItem(item)
-                addedBranchSection = true
-            }
-        } else {
-            if !isHead, onBranchFromTurn != nil {
-                let item = NSMenuItem(
-                    title: "Branch from Here",
-                    action: #selector(branchFromTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = turnID
-                item.isEnabled = !isBusy
-                item.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
-                menu.addItem(item)
-                addedBranchSection = true
-            }
-        }
-        if onForkSessionFromTurn != nil {
-            let item = NSMenuItem(
-                title: "Fork into New Session…",
-                action: #selector(forkSessionFromTurnFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = TurnForkMenuPayload(
-                turnID: turnID,
-                turnNumber: treeSnapshot.turnNumberByID[turnID],
-                promptExcerpt: PCodeConversationTurnNode.singleLineExcerpt(promptText, limit: 120))
-            item.isEnabled = true
-            menu.addItem(item)
-            addedBranchSection = true
-        }
-
-        if isPromptRow {
-            if !promptText.isEmpty {
-                if addedBranchSection { menu.addItem(.separator()) }
-                let item = NSMenuItem(
-                    title: "Copy Prompt",
-                    action: #selector(copyAnswerMarkdown(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = promptText
-                item.isEnabled = true
-                menu.addItem(item)
-            }
-        } else if let answerMarkdown, !answerMarkdown.isEmpty {
-            if addedBranchSection { menu.addItem(.separator()) }
-            let item = NSMenuItem(
-                title: "Copy Answer as Markdown",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = answerMarkdown
-            item.isEnabled = true
-            menu.addItem(item)
-        }
-
-        if onShowTurnInTree != nil {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            let item = NSMenuItem(
-                title: "Show in Tree",
-                action: #selector(showTurnInTreeFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = turnID
-            item.isEnabled = true
-            menu.addItem(item)
-        }
-
-        return menu.items.isEmpty ? nil : menu
     }
 
     /// Look up a canonical (ungrouped) item's index by its stable `id` (`O(1)`).
@@ -2894,7 +2676,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let targetIdx = insertAt.map { min(max(0, $0), items.count) } ?? items.count
-        let estHeight = estimatedHeight(for: item)
+        let estHeight = heightEstimator.height(for: item)
         if targetIdx == items.count {
             items.append(item)
             indexDisplayItem(item, at: targetIdx)
@@ -3433,7 +3215,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     layoutEngine.insert(
                         at: idx,
                         id: it.id,
-                        height: estimatedHeight(for: it),
+                        height: heightEstimator.height(for: it),
                         spacingAfter: it.spacingAfter,
                         measured: false)
                 }
@@ -3481,7 +3263,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 runningToolIDs.remove(it.id)
             }
             if revealNewIDs.contains(it.id) {
-                enqueueRevealIfNeeded(for: it, estimatedHeight: estimatedHeight(for: it))
+                enqueueRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
             }
         }
         syncLiveRunningTimer()
@@ -3965,7 +3747,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
-            let estHeight = estimatedHeight(for: item)
+            let estHeight = heightEstimator.height(for: item)
             let idx = items.count
             items.append(item)
             itemIndexByID[item.id] = idx
@@ -4333,7 +4115,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
-            let estHeight = estimatedHeight(for: item)
+            let estHeight = heightEstimator.height(for: item)
             let idx = items.count
             items.append(item)
             itemIndexByID[item.id] = idx
@@ -4616,7 +4398,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     noteRawItemsMutation(from: rawItems.count)
                     rawItems.append(actionsItem)
                     rawItemIndexByID[actionsItem.id] = rawIdx
-                    let estHeight = estimatedHeight(for: actionsItem)
+                    let estHeight = heightEstimator.height(for: actionsItem)
                     let idx = items.count
                     items.append(actionsItem)
                     itemIndexByID[actionsItem.id] = idx
@@ -6384,8 +6166,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// One unmounted row view per kind, used only to lay out rows nobody can see yet.
     private var measuringViews: [PCodeTranscriptItem.Kind: any PCodeTranscriptRowHosting] = [:]
     private var isOffscreenMeasuringScheduled = false
-    /// Set while `measureOffscreenRows` configures rows, so it doesn't churn the attributed cache.
-    private var isMeasuringOffscreen = false
     /// Main-thread time one idle slice may spend measuring.
     static let offscreenMeasureBudget: TimeInterval = 0.004
     /// Default row radius above and below the viewport that background idle slices pre-measure.
@@ -6511,7 +6291,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // pull the clip back and move the rows on screen. Leave those rows to mounting then.
         let skipAbove = bottomSlack > 0
             && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
-        isMeasuringOffscreen = true
+        attributedCache.isMeasuringOffscreen = true
         while above >= lowerLimit || below < upperLimit {
             if measuredCount > 0 && Date() >= deadline {
                 windowExhausted = false
@@ -6564,7 +6344,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             measuredCount += 1
         }
-        isMeasuringOffscreen = false
+        attributedCache.isMeasuringOffscreen = false
         if windowExhausted && lowerLimit == 0 && upperLimit == items.count {
             layoutEngine.mayHaveUnmeasured = false
         }
@@ -6818,8 +6598,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 isSide: sideTint,
                 promptSource: item.promptSource)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
-            let actions = isSide ? nil : buildTurnRowActions(forItemAt: index)
-            let siblings = isSide ? nil : buildPromptSiblingActions(for: item.turnID)
+            let actions = isSide ? nil : menus.turnRowActions(forItemAt: index, in: items)
+            let siblings = isSide ? nil : menus.promptSiblingActions(for: item.turnID)
             return view.configure(
                 attributedText: attr,
                 isSidePrompt: sideTint,
@@ -6846,7 +6626,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 indent: indent)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             let actions = showCopyButton
-                ? buildTurnRowActions(forItemAt: index, copyMarkdown: copyMarkdown)
+                ? menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
                 : nil
             return view.configure(
                 attributedText: attr,
@@ -6860,7 +6640,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = pasteboard
-            let actions = buildTurnRowActions(forItemAt: index, copyMarkdown: copyMarkdown)
+            let actions = menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
             return view.configure(
                 copyMarkdown: copyMarkdown,
                 width: width,
@@ -7882,33 +7662,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
         }
-        if item.action == #selector(copyAnswerMarkdown(_:)) {
-            return (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(editAndForkTurnFromMenu(_:)) {
-            return !treeSnapshot.isBusy && onEditAndForkTurn != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(branchFromTurnFromMenu(_:)) {
-            return !treeSnapshot.isBusy && onBranchFromTurn != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(forkSessionFromTurnFromMenu(_:)) {
-            return onForkSessionFromTurn != nil && (item as? NSMenuItem)?.representedObject is TurnForkMenuPayload
-        }
-        if item.action == #selector(showTurnInTreeFromMenu(_:)) {
-            return onShowTurnInTree != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(setPromptStyleFromMenu(_:)) {
-            if let menuItem = item as? NSMenuItem {
-                menuItem.state = menuItem.representedObject as? String == promptStyle.rawValue ? .on : .off
-            }
-            return true
-        }
-        if item.action == #selector(toggleGroupToolsFromMenu(_:)) {
-            if let menuItem = item as? NSMenuItem {
-                menuItem.state = groupTools ? .on : .off
-            }
-            return true
-        }
         if item.action == #selector(performFindPanelAction(_:)),
            let finder = textFinder,
            let action = NSTextFinder.Action(rawValue: item.tag)
@@ -8031,8 +7784,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             toggleNarrationExpansion(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
-            pasteboard.clearContents()
-            pasteboard.setString(copyMarkdown, forType: .string)
+            copyToPasteboard(copyMarkdown)
             if let actionRow = mountedViews[id] as? PCodeAnswerActionsRowView {
                 actionRow.copyButton.flashCopied()
             }
@@ -8044,401 +7796,63 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Plain-text string for the current selection (used by `copy(_:)` and unit tests).
     func selectedPlainText() -> String {
         guard let selection, !selection.isEmpty else { return "" }
-        // Rendered Markdown keeps a code block or hard break in one paragraph by
-        // breaking lines with U+2028; pasted into a shell or editor it must be `\n`.
-        return selection.extractText(
-            itemCount: items.count,
-            separatorBetween: { prev, next in
-                if let g1 = items[prev].codeBlockGroupID,
-                   let g2 = items[next].codeBlockGroupID,
-                   g1 == g2
-                {
-                    return "\n"
-                }
-                return "\n\n"
-            },
-            textForItem: { idx in
-                plainTextForCopy(at: idx)
-            },
-            wholeItemText: { idx in
-                if case .narration(let note) = items[idx].payload, !note.isExpanded {
-                    return fullPlainTextForNarration(id: items[idx].id, note: note)
-                }
-                // A whole note copies as written, so a shortened sign-in link copies whole.
-                if case .note(let text, _) = items[idx].payload {
-                    return text
-                }
-                return nil
-            })
-            .replacingOccurrences(of: "\u{2028}", with: "\n")
-    }
-
-    /// Plain text for a collapsed note's full message, matching what copying its expanded rows yields.
-    private func fullPlainTextForNarration(id: String, note: PCodeNarrationPayload) -> String? {
-        var out = ""
-        var prevCodeGroup: String?
-        var hasPart = false
-        for raw in rawItems where narrationIDByRawItemID[raw.id] == id {
-            let piece: String
-            let codeGroup: String?
-            switch raw.payload {
-            case .prose(let markdown, let refDefs, _, _, let indent, _):
-                piece = PCodeTranscriptMarkdown.attributedString(
-                    forProse: markdown,
-                    referenceDefinitions: refDefs,
-                    indent: indent,
+        return PCodeTranscriptCopyText.text(
+            of: selection,
+            in: items,
+            textForItem: { plainTextForCopy(at: $0) },
+            wholeNoteText: { id, note in
+                PCodeTranscriptCopyText.wholeText(
+                    of: note,
+                    parts: rawItems.lazy.filter { self.narrationIDByRawItemID[$0.id] == id },
                     typography: typography,
-                    theme: theme).string
-                codeGroup = nil
-            case .codeBlock(_, let code, _, _, let groupID, _):
-                piece = code
-                codeGroup = groupID
-            case .table(let table):
-                piece = table.plainText
-                codeGroup = nil
-            default:
-                continue
-            }
-            if hasPart {
-                let sameCode = (prevCodeGroup != nil && prevCodeGroup == codeGroup)
-                out.append(sameCode ? "\n" : "\n\n")
-            }
-            out.append(piece)
-            prevCodeGroup = codeGroup
-            hasPart = true
-        }
-        if hasPart { return out }
-        return note.markdown.isEmpty ? nil : note.markdown
+                    theme: theme)
+            })
     }
 
     @objc func copy(_ sender: Any?) {
         let copied = selectedPlainText()
         guard !copied.isEmpty else { return }
+        copyToPasteboard(copied)
+    }
+
+    private func copyToPasteboard(_ text: String) {
         pasteboard.clearContents()
-        pasteboard.setString(copied, forType: .string)
+        pasteboard.setString(text, forType: .string)
     }
 
-    /// Right-click menu: Copy for the selection, the whole answer's Markdown when the
-    /// pointer is on an answer's prose, and Select All.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = NSMenu()
-        let clickPoint = convert(event.locationInWindow, from: nil)
-        if let url = linkURL(at: clickPoint), PCodeBrowserLinkTarget.isWebLink(url) {
-            addLinkItems(for: url, to: menu)
-            menu.addItem(.separator())
+        let point = convert(event.locationInWindow, from: nil)
+        var click = PCodeTranscriptMenus.Click()
+        if let url = linkURL(at: point), PCodeBrowserLinkTarget.isWebLink(url) {
+            click.link = .init(url: url, opensInPcode: webLinks.enabled(), hasSession: webLinks.session != nil)
         }
-        if let groupView = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
-            .first(where: { $0.hasInspectAction && $0.frame.contains(clickPoint) })
-        {
-            let inspectItem = NSMenuItem(
-                title: groupView.inspectButton.toolTip ?? "Show in Activity",
-                action: #selector(inspectToolGroupFromMenu(_:)),
-                keyEquivalent: "")
-            inspectItem.target = self
-            inspectItem.representedObject = groupView
-            menu.addItem(inspectItem)
-            menu.addItem(.separator())
-        }
-        let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-        copyItem.target = self
-        menu.addItem(copyItem)
-        if let quote = quoteCopyText(at: clickPoint) {
-            let quoteItem = NSMenuItem(
-                title: "Copy Quote",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            quoteItem.target = self
-            quoteItem.representedObject = quote
-            menu.addItem(quoteItem)
-        }
-        if let markdown = answerMarkdown(at: clickPoint) {
-            let answerItem = NSMenuItem(
-                title: "Copy Answer as Markdown",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            answerItem.target = self
-            answerItem.representedObject = markdown
-            menu.addItem(answerItem)
-        }
-        if hasAnyTurnAction, let turn = turnInfo(at: clickPoint) {
-            if turn.isPromptRow, !turn.promptText.isEmpty {
-                let copyPromptItem = NSMenuItem(
-                    title: "Copy Prompt",
-                    action: #selector(copyAnswerMarkdown(_:)),
-                    keyEquivalent: "")
-                copyPromptItem.target = self
-                copyPromptItem.representedObject = turn.promptText
-                menu.addItem(copyPromptItem)
-            }
-            let isBusy = treeSnapshot.isBusy
-            let isHead = (treeSnapshot.activeHeadTurnID == turn.turnID)
-            let busyTip = "Wait for or cancel the current turn before branching"
-            var turnItems: [NSMenuItem] = []
-            if turn.isPromptRow {
-                if !turn.promptText.isEmpty, onEditAndForkTurn != nil {
-                    let editItem = NSMenuItem(
-                        title: "Edit Prompt",
-                        action: #selector(editAndForkTurnFromMenu(_:)),
-                        keyEquivalent: "")
-                    editItem.target = self
-                    editItem.representedObject = turn.turnID
-                    editItem.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
-                    turnItems.append(editItem)
-                }
-            } else {
-                if !isHead, onBranchFromTurn != nil {
-                    let branchItem = NSMenuItem(
-                        title: "Branch from Here",
-                        action: #selector(branchFromTurnFromMenu(_:)),
-                        keyEquivalent: "")
-                    branchItem.target = self
-                    branchItem.representedObject = turn.turnID
-                    branchItem.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
-                    turnItems.append(branchItem)
-                }
-            }
-            if onForkSessionFromTurn != nil {
-                let forkItem = NSMenuItem(
-                    title: "Fork into New Session…",
-                    action: #selector(forkSessionFromTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                forkItem.target = self
-                forkItem.representedObject = TurnForkMenuPayload(
-                    turnID: turn.turnID,
-                    turnNumber: treeSnapshot.turnNumberByID[turn.turnID],
-                    promptExcerpt: PCodeConversationTurnNode.singleLineExcerpt(turn.promptText, limit: 120))
-                turnItems.append(forkItem)
-            }
-            if onShowTurnInTree != nil {
-                let treeItem = NSMenuItem(
-                    title: "Show in Tree",
-                    action: #selector(showTurnInTreeFromMenu(_:)),
-                    keyEquivalent: "")
-                treeItem.target = self
-                treeItem.representedObject = turn.turnID
-                turnItems.append(treeItem)
-            }
-            if !turnItems.isEmpty {
-                menu.addItem(.separator())
-                for item in turnItems {
-                    menu.addItem(item)
-                }
-            }
-        }
-        menu.addItem(.separator())
-        let selectAllItem = NSMenuItem(title: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
-        selectAllItem.target = self
-        menu.addItem(selectAllItem)
-        menu.addItem(.separator())
-        let groupItem = NSMenuItem(
-            title: "Group Tool Calls",
-            action: #selector(toggleGroupToolsFromMenu(_:)),
-            keyEquivalent: "")
-        groupItem.target = self
-        groupItem.state = groupTools ? .on : .off
-        menu.addItem(groupItem)
-        let styleMenu = NSMenu()
-        for style in PCodePromptStyle.allCases {
-            let item = NSMenuItem(
-                title: style.title,
-                action: #selector(setPromptStyleFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = style.rawValue
-            item.state = style == promptStyle ? .on : .off
-            styleMenu.addItem(item)
-        }
-        let styleItem = NSMenuItem(title: "Prompt Style", action: nil, keyEquivalent: "")
-        styleItem.submenu = styleMenu
-        menu.addItem(styleItem)
-        return menu
+        click.toolGroup = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
+            .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
+        click.quote = quoteCopyText(at: point)
+        click.answerMarkdown = answerMarkdown(at: point)
+        click.turn = rowIndex(under: point).flatMap { PCodeTranscriptRowTurn.owning(itemAt: $0, in: items) }
+        return menus.contextMenu(for: click, textResponder: self)
     }
 
-    @objc func setPromptStyleFromMenu(_ sender: Any?) {
-        guard let raw = (sender as? NSMenuItem)?.representedObject as? String,
-              let style = PCodePromptStyle(rawValue: raw)
-        else { return }
-        PCodeTranscriptPreferences.shared.promptStyle = style
-        promptStyle = style
-    }
-
-    @objc func toggleGroupToolsFromMenu(_ sender: Any?) {
-        let next = !groupTools
-        PCodeTranscriptPreferences.shared.groupTools = next
-        if groupTools != next {
-            groupTools = next
-        }
-    }
-
-    @objc private func inspectToolGroupFromMenu(_ sender: Any?) {
-        guard let groupView = (sender as? NSMenuItem)?.representedObject as? PCodeToolGroupCardView else {
-            return
-        }
-        groupView.triggerInspect()
-    }
-
-    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any
-    /// (including trailing slices or nested code blocks of a split blockquote).
-    func quoteCopyText(at docPoint: CGPoint) -> String? {
+    /// The row at `docPoint`. `itemIndex(atY:)` clamps to the nearest row; the point must be on it.
+    private func rowIndex(under docPoint: CGPoint) -> Int? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx),
               layoutEngine.entries.indices.contains(idx),
               docPoint.y >= layoutEngine.entries[idx].yOffset,
               docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
         else { return nil }
-        switch items[idx].payload {
-        case .prose(_, _, _, _, let indent, let quoteCopyText):
-            if let quoteCopyText, !quoteCopyText.isEmpty {
-                return quoteCopyText
-            }
-            guard indent.quoteDepth > 0 else { return nil }
-        case .codeBlock(_, _, _, _, _, let indent):
-            guard indent.quoteDepth > 0 else { return nil }
-        default:
-            return nil
-        }
-        // Walk back through contiguous rows belonging to the same split blockquote to find its
-        // entry row's `quoteCopyText`.
-        var cursor = idx - 1
-        while cursor >= 0 {
-            switch items[cursor].payload {
-            case .prose(_, _, _, _, let indent, let quoteCopyText):
-                guard indent.quoteDepth > 0 else { return nil }
-                if let quoteCopyText, !quoteCopyText.isEmpty {
-                    return quoteCopyText
-                }
-            case .codeBlock(_, _, _, _, _, let indent):
-                guard indent.quoteDepth > 0 else { return nil }
-            default:
-                return nil
-            }
-            cursor -= 1
-        }
-        return nil
+        return idx
+    }
+
+    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any.
+    func quoteCopyText(at docPoint: CGPoint) -> String? {
+        rowIndex(under: docPoint).flatMap { PCodeTranscriptCopyText.quote(at: $0, in: items) }
     }
 
     /// The Markdown source of the answer whose prose or footer is at `docPoint`, if any.
     func answerMarkdown(at docPoint: CGPoint) -> String? {
-        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
-              items.indices.contains(idx),
-              // `itemIndex(atY:)` clamps to the nearest row; the point must be on it.
-              layoutEngine.entries.indices.contains(idx),
-              docPoint.y >= layoutEngine.entries[idx].yOffset,
-              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
-        else { return nil }
-        switch items[idx].payload {
-        case .prose(_, _, let copyMarkdown, _, _, _):
-            guard let copyMarkdown, !copyMarkdown.isEmpty else { return nil }
-            return copyMarkdown
-        case .answerActions(let copyMarkdown):
-            return copyMarkdown.isEmpty ? nil : copyMarkdown
-        case .narration(let note):
-            // A collapsed note copies the whole message, not just the lines it shows.
-            return (note.isExpanded || note.markdown.isEmpty) ? nil : note.markdown
-        default:
-            return nil
-        }
-    }
-
-    private final class LinkMenuPayload: NSObject {
-        let url: URL
-        let disposition: PCodeLinkDisposition?
-        init(url: URL, disposition: PCodeLinkDisposition?) {
-            self.url = url
-            self.disposition = disposition
-        }
-    }
-
-    /// Where a web link can go, with the click that does the same as each.
-    private func addLinkItems(for url: URL, to menu: NSMenu) {
-        func add(_ title: String, _ action: Selector, _ payload: Any, key: String = "") {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.representedObject = payload
-            if !key.isEmpty { item.toolTip = key }
-            menu.addItem(item)
-        }
-        let inPcode = webLinks.enabled()
-        add("Open Link", #selector(openLinkFromMenu(_:)), LinkMenuPayload(url: url, disposition: nil))
-        if inPcode, webLinks.session != nil {
-            add("Open in Background Tab", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .background), key: "⌘-click")
-            add("Open in Browser", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .fullWidth), key: "⇧-click")
-            add("Open in Session Sidepanel", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .sessionPreview), key: "⌥-click")
-        }
-        if inPcode {
-            add("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url)
-        }
-        add("Copy Link", #selector(copyAnswerMarkdown(_:)), url.absoluteString)
-    }
-
-    @objc private func openLinkFromMenu(_ sender: Any?) {
-        guard let payload = (sender as? NSMenuItem)?.representedObject as? LinkMenuPayload else { return }
-        openLink(payload.url, disposition: payload.disposition)
-    }
-
-    @objc private func openLinkInDefaultBrowserFromMenu(_ sender: Any?) {
-        guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        // With Pcode the default browser, NSWorkspace would hand it straight back.
-        if PCodeSystemURLHandler.isDefaultBrowser {
-            PCodeSystemURLHandler.openInOtherBrowser(url)
-        } else {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc func copyAnswerMarkdown(_ sender: Any?) {
-        guard let markdown = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(markdown, forType: .string)
-    }
-
-    private final class TurnForkMenuPayload: NSObject {
-        let turnID: String
-        let turnNumber: Int?
-        let promptExcerpt: String
-
-        init(turnID: String, turnNumber: Int?, promptExcerpt: String) {
-            self.turnID = turnID
-            self.turnNumber = turnNumber
-            self.promptExcerpt = promptExcerpt
-        }
-    }
-
-    private func turnInfo(at docPoint: CGPoint) -> (turnID: String, promptText: String, isPromptRow: Bool)? {
-        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
-              items.indices.contains(idx),
-              layoutEngine.entries.indices.contains(idx),
-              docPoint.y >= layoutEngine.entries[idx].yOffset,
-              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
-        else { return nil }
-        return owningTurn(forItemAt: idx)
-    }
-
-    @objc func editAndForkTurnFromMenu(_ sender: Any?) {
-        guard !treeSnapshot.isBusy,
-              let turnID = (sender as? NSMenuItem)?.representedObject as? String
-        else { return }
-        onEditAndForkTurn?(turnID)
-    }
-
-    @objc func branchFromTurnFromMenu(_ sender: Any?) {
-        guard !treeSnapshot.isBusy,
-              let turnID = (sender as? NSMenuItem)?.representedObject as? String
-        else { return }
-        onBranchFromTurn?(turnID)
-    }
-
-    @objc func forkSessionFromTurnFromMenu(_ sender: Any?) {
-        guard let payload = (sender as? NSMenuItem)?.representedObject as? TurnForkMenuPayload else { return }
-        onForkSessionFromTurn?(payload.turnID, payload.turnNumber, payload.promptExcerpt)
-    }
-
-    @objc func showTurnInTreeFromMenu(_ sender: Any?) {
-        guard let turnID = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        onShowTurnInTree?(turnID)
+        rowIndex(under: docPoint).flatMap { PCodeTranscriptCopyText.answerMarkdown(of: items[$0]) }
     }
 
     override func selectAll(_ sender: Any?) {
@@ -8570,81 +7984,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    // MARK: - Attributed String Cache & Height Estimates
-
-    private static func attributedCacheCost(of value: NSAttributedString) -> Int {
-        value.length + attributedCacheEntryOverhead
-    }
-
-    func cachedAttributedString(for id: String) -> NSAttributedString? {
-        if let oversized = oversizedAttributed, oversized.id == id { return oversized.value }
-        return attributedCache[id]?.value
-    }
-
-    private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
-        let cost = Self.attributedCacheCost(of: value)
-        // One string bigger than the whole budget would evict everything else, then itself:
-        // it gets the single oversized slot instead.
-        guard cost <= Self.attributedCacheCostLimit / 4 else {
-            removeCachedAttributedValue(for: id)
-            // A sweep over rows nobody sees doesn't take the slot from one being read.
-            if !isMeasuringOffscreen || oversizedAttributed == nil { oversizedAttributed = (id, value) }
-            return
-        }
-        if oversizedAttributed?.id == id { oversizedAttributed = nil }
-        if let old = attributedCache[id] {
-            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
-        } else if isMeasuringOffscreen, attributedCacheCost + cost > Self.attributedCacheCostLimit {
-            // A sweep over the whole transcript fills free room only; evicting would drop the
-            // rows near the viewport for rows nobody is looking at.
-            return
-        }
-        attributedCacheSeq &+= 1
-        attributedCache[id] = (value, attributedCacheSeq)
-        attributedCacheOrder.append((id, attributedCacheSeq))
-        attributedCacheCost += cost
-        while attributedCacheCost > Self.attributedCacheCostLimit, attributedCacheOrderHead < attributedCacheOrder.count {
-            let oldest = attributedCacheOrder[attributedCacheOrderHead]
-            attributedCacheOrderHead += 1
-            guard let entry = attributedCache[oldest.id], entry.seq == oldest.seq else { continue }
-            attributedCache.removeValue(forKey: oldest.id)
-            attributedCacheCost -= Self.attributedCacheCost(of: entry.value)
-        }
-        compactAttributedCacheOrderIfNeeded()
-    }
-
-    /// Drop stale order entries once they outnumber live ones, keeping the order list linear in the cache.
-    private func compactAttributedCacheOrderIfNeeded() {
-        let stale = attributedCacheOrder.count - attributedCache.count
-        guard stale > 1024, stale > attributedCache.count else { return }
-        attributedCacheOrder = attributedCacheOrder[attributedCacheOrderHead...].filter { entry in
-            attributedCache[entry.id]?.seq == entry.seq
-        }
-        attributedCacheOrderHead = 0
-    }
+    // MARK: - Row Text Caches
 
     private func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
         toolTrailingMetaCache.removeValue(forKey: id)
-        removeCachedAttributedValue(for: id)
+        attributedCache.remove(for: id)
     }
 
-    private func removeCachedAttributedValue(for id: String) {
-        if oversizedAttributed?.id == id { oversizedAttributed = nil }
-        if let old = attributedCache.removeValue(forKey: id) {
-            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
-            compactAttributedCacheOrderIfNeeded()
-        }
-    }
-
-    private func clearAttributedCache(keepingCapacity: Bool = true) {
-        attributedCache.removeAll(keepingCapacity: keepingCapacity)
-        attributedCacheOrder.removeAll(keepingCapacity: keepingCapacity)
-        attributedCacheOrderHead = 0
-        attributedCacheCost = 0
-        oversizedAttributed = nil
-        naturalWidthCache.removeAll(keepingCapacity: keepingCapacity)
-        toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
+    private func clearAttributedCache() {
+        attributedCache.removeAll(keepingCapacity: true)
+        naturalWidthCache.removeAll(keepingCapacity: true)
+        toolTrailingMetaCache.removeAll(keepingCapacity: true)
     }
 
     /// Kept off screen for later (`PCodeParkedTranscripts`): let go of what a few parked
@@ -8654,12 +8005,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// again remounts the same rows at the same place (`viewDidMoveToWindow`), re-parsing
     /// nothing at the same width since the rows that were on screen keep their parsed text.
     func releaseCachesForParking() {
-        let shownIDs = Set(mountedViews.keys)
-        let keptText = shownIDs.compactMap { id in attributedCache[id].map { (id, $0.value) } }
-        let keptOversized = oversizedAttributed.flatMap { shownIDs.contains($0.id) ? $0 : nil }
-        clearAttributedCache(keepingCapacity: false)
-        for (id, value) in keptText { storeAttributedCache(value, for: id) }
-        oversizedAttributed = keptOversized
+        attributedCache.removeAll(except: Set(mountedViews.keys))
+        naturalWidthCache.removeAll(keepingCapacity: false)
+        toolTrailingMetaCache.removeAll(keepingCapacity: false)
         widthSettleWorkItem?.cancel()
         widthSettleWorkItem = nil
         for view in mountedViews.values {
@@ -8688,115 +8036,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return meta
     }
 
-    private static func utf8LineCount(of text: String, cap: Int = Int.max) -> Int {
-        var lines = 1
-        for byte in text.utf8 where byte == 0x0A {
-            lines += 1
-            if lines >= cap { return cap }
-        }
-        return lines
-    }
-
-    /// Characters of `scale`-sized prose that fit on one line of the reading column. The
-    /// measure is `typography.proseWidth` characters (114 by default) whenever the pane is
-    /// wide enough, fewer in a narrow one. Estimates used to assume 72, so every long
-    /// paragraph started up to ~1.6× too tall and the document shrank as rows were measured.
-    func estimatedCharsPerLine(scale: CGFloat = 1) -> CGFloat {
-        var chars = CGFloat(typography.proseWidth)
-        if bounds.width > 0 {
-            let measure = Self.readingMeasures(for: typography).prose
-            let column = columnMetrics(forAvailableWidth: bounds.width)
-            // A prose row's text sits inside `textInsetX` on both sides.
-            let textWidth = column.proseWidth - PCodeProseRowView.textInsetX * 2
-            if measure > 0 { chars *= min(1, textWidth / measure) }
-        }
-        return max(16, chars / max(0.5, scale))
-    }
-
-    /// Lines `text` wraps to at `charsPerLine`, line by line, so lists and short lines each
-    /// take a line of their own; a blank line (paragraph break) counts as half a line, about
-    /// what paragraph spacing adds. Counts Unicode scalars, with East Asian wide ones (CJK,
-    /// Hangul, fullwidth forms, emoji) as two columns. A trailing newline adds nothing.
-    static func estimatedLineCount(of text: String, charsPerLine: CGFloat, cap: Int) -> Int {
-        let perLine = max(1, Int(charsPerLine))
-        let capHalves = cap * 2
-        var halfLines = 0
-        var run = 0
-        func wrappedHalves() -> Int { 2 * ((run + perLine - 1) / perLine) }
-        for scalar in text.unicodeScalars {
-            if scalar.value == 0x0A {
-                halfLines += run == 0 ? 1 : wrappedHalves()
-                run = 0
-                if halfLines >= capHalves { return cap }
-            } else {
-                run += isWideScalar(scalar) ? 2 : 1
-                // A huge single line needn't be scanned to the end once it fills the cap.
-                if halfLines + wrappedHalves() >= capHalves { return cap }
-            }
-        }
-        if run > 0 { halfLines += wrappedHalves() }
-        return max(1, min(cap, (halfLines + 1) / 2))
-    }
-
-    /// Scalars that take two columns in prose fonts (East Asian wide and fullwidth, emoji).
-    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
-             0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
-        switch item.payload {
-        case .tool: return PCodeToolRowHeader.height
-        case .toolGroup(let payload):
-            let rows = payload.windowEntries.count
-            guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
-            return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
-        case .note(_, let tone) where tone.isHeading:
-            return PCodeToolRowHeader.height
-        case .note(let text, _):
-            let lines = Self.estimatedLineCount(
-                of: text, charsPerLine: estimatedCharsPerLine(scale: PCodeNoteRowView.fontScale), cap: 40)
-            return 2 + CGFloat(lines) * typography.lineHeight(scale: PCodeNoteRowView.fontScale)
-        case .status: return 24
-        case .continuation: return PCodeContinuationRowView.estimatedHeight
-        case .answerActions: return PCodeAnswerActionsRowView.rowHeight
-        case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
-        case .prompt(let label, let text, let isSide):
-            if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) { return 32 }
-            let newlineLines = Self.utf8LineCount(of: text, cap: 28)
-            let wrappedLines = text.utf8.count / 68 + 1
-            let lines = max(1, min(28, max(newlineLines, wrappedLines)))
-            let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
-                ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
-                : 0
-            return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra
-        case .prose(let markdown, _, _, _, _, _):
-            let lines = Self.estimatedLineCount(of: markdown, charsPerLine: estimatedCharsPerLine(), cap: 40)
-            // Plus the row's own `textInsetY` above and below its text, which every prose row has.
-            return CGFloat(lines) * typography.lineHeight() + PCodeProseRowView.textInsetY * 2
-        case .codeBlock(_, let code, _, let showHeader, _, _):
-            let lineCount = Self.utf8LineCount(of: code)
-            return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
-        case .table(let table):
-            return PCodeTableBlockView.estimatedHeight(for: table, typography: typography)
-        case .diff(let diff, let isExpanded):
-            guard isExpanded else { return PCodeDiffCardView.headerHeight }
-            let lineCount = Self.utf8LineCount(of: diff.patch, cap: 200)
-            return PCodeDiffCardView.headerHeight + 40 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
-        case .thinking(let thinking):
-            // Always shown in full, so long thoughts need an honest estimate.
-            let lines = Self.estimatedLineCount(
-                of: thinking.text,
-                charsPerLine: estimatedCharsPerLine(scale: PCodeThinkingCardView.bodyScale),
-                cap: 400)
-            return PCodeThinkingCardView.verticalPadding * 2
-                + CGFloat(lines) * typography.lineHeight(scale: PCodeThinkingCardView.bodyScale)
-        }
+    /// Reads the view's own width, look and row state for estimating unmeasured heights.
+    var heightEstimator: PCodeTranscriptHeightEstimator {
+        PCodeTranscriptHeightEstimator(
+            width: bounds.width,
+            typography: typography,
+            toggledEventIDs: toggledEventIDs,
+            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
     }
 
     private func cachedProseAttributedString(
@@ -8805,7 +8051,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         referenceDefinitions: String,
         indent: PCodeMarkdownIndent
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeTranscriptMarkdown.attributedString(
@@ -8814,7 +8060,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             indent: indent,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8825,7 +8071,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isSide: Bool,
         promptSource: String = ""
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         // The event header already owns the source label and worker ID.
@@ -8884,7 +8130,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     inlineCodeFill: codePillFill))
             }
         }
-        storeAttributedCache(out, for: id)
+        attributedCache.store(out, for: id)
         return out
     }
 
@@ -8893,7 +8139,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         call: PCodePeekToolCall,
         isExpanded: Bool
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeToolCardView.attributedText(
@@ -8901,7 +8147,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             isExpanded: isExpanded,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8909,14 +8155,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeToolGroupPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeToolGroupCardView.attributedText(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8925,7 +8171,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         text: String,
         tone: PCodeNoteTone
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeNoteRowView.attributedText(
@@ -8933,7 +8179,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             tone: tone,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8941,14 +8187,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         status: PCodePeekTurn.Status
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeStatusRowView.attributedText(
             for: status,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8956,14 +8202,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         kind: PCodeContinuationKind
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeContinuationRowView.attributedText(
             for: kind,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8971,14 +8217,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeDiffPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeDiffCardView.attributedPatch(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8986,14 +8232,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         thinking: PCodeThinkingPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeThinkingCardView.attributedText(
             for: thinking,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -9001,14 +8247,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeNarrationPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeNarrationRowView.attributedText(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 }

@@ -1041,7 +1041,7 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
-        scrollView.transcriptDocumentView.onForkSessionFromTurn = onForkSessionFromTurn
+        scrollView.transcriptDocumentView.menus.onForkSessionFromTurn = onForkSessionFromTurn
         let initialThinking = PCodeThinkingVisibility.initialVisibility(
             sessionID: sessionID.isEmpty ? nil : sessionID,
             hostID: nil)
@@ -1071,7 +1071,7 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
         let coord = context.coordinator
         let snap = typography.snapshot
         let typoID = ObjectIdentifier(typography)
-        nsView.transcriptDocumentView.onForkSessionFromTurn = onForkSessionFromTurn
+        nsView.transcriptDocumentView.menus.onForkSessionFromTurn = onForkSessionFromTurn
 
         if coord.lastTypographyObjectID != typoID {
             coord.lastTypographyObjectID = typoID

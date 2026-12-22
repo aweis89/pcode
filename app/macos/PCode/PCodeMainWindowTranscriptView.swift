@@ -445,16 +445,16 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 }
             }
         }
-        scrollView.transcriptDocumentView.onEditAndForkTurn = { turnID in
+        scrollView.transcriptDocumentView.menus.onEditAndForkTurn = { turnID in
             navigateFromTranscript(turnID, true, true)
         }
-        scrollView.transcriptDocumentView.onBranchFromTurn = { turnID in
+        scrollView.transcriptDocumentView.menus.onBranchFromTurn = { turnID in
             navigateFromTranscript(turnID, false, true)
         }
-        scrollView.transcriptDocumentView.onSwitchBranchTarget = { targetID in
+        scrollView.transcriptDocumentView.menus.onSwitchBranchTarget = { targetID in
             navigateFromTranscript(targetID, false, false)
         }
-        scrollView.transcriptDocumentView.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
+        scrollView.transcriptDocumentView.menus.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 guard let workspace = pane.commandWorkspace,
@@ -467,7 +467,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 workspace.presentForkSheet(target)
             }
         }
-        scrollView.transcriptDocumentView.onShowTurnInTree = { [weak scrollView] turnID in
+        scrollView.transcriptDocumentView.menus.onShowTurnInTree = { [weak scrollView] turnID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 let workspace = pane.commandWorkspace
@@ -506,7 +506,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     pane.treeStore.setSessionID(sid)
                 }
                 let snapshot = pane.treeStore.currentTranscriptSnapshot()
-                if docView?.treeSnapshot != snapshot {
+                if docView?.menus.treeSnapshot != snapshot {
                     docView?.applyTreeSnapshot(snapshot)
                 }
             }

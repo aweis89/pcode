@@ -686,10 +686,10 @@ struct PCodeConversationTreeTests {
         var branchedTurn: String?
         var forkedTurn: String?
         var shownInTree: String?
-        doc.onEditAndForkTurn = { editedTurn = $0 }
-        doc.onBranchFromTurn = { branchedTurn = $0 }
-        doc.onForkSessionFromTurn = { turnID, _, _ in forkedTurn = turnID }
-        doc.onShowTurnInTree = { shownInTree = $0 }
+        doc.menus.onEditAndForkTurn = { editedTurn = $0 }
+        doc.menus.onBranchFromTurn = { branchedTurn = $0 }
+        doc.menus.onForkSessionFromTurn = { turnID, _, _ in forkedTurn = turnID }
+        doc.menus.onShowTurnInTree = { shownInTree = $0 }
 
         doc.reloadHistory {
             doc.beginStreamingTurn(prompt: "First prompt", isSide: false, turnID: "t1", forcePin: false, reveal: false)
@@ -729,11 +729,9 @@ struct PCodeConversationTreeTests {
         #expect(!headAnswer.moreButton.isHidden)
 
         // Answer overflow menu stays answer-scoped (no prompt editing or Copy Prompt).
-        let answerMoreMenu = try #require(doc.buildTurnMoreMenu(
-            turnID: "t1",
-            promptText: "First prompt",
-            answerMarkdown: "First answer.",
-            isPromptRow: false))
+        let answerMoreMenu = try #require(doc.menus.turnMoreMenu(
+            for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
+            answerMarkdown: "First answer."))
         let answerTitles = answerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(answerTitles == [
             "Branch from Here",
@@ -742,17 +740,15 @@ struct PCodeConversationTreeTests {
             "Show in Tree",
         ])
 
-        doc.forkSessionFromTurnFromMenu(answerMoreMenu.items.first { $0.title == "Fork into New Session…" })
+        doc.menus.forkSessionFromTurnFromMenu(answerMoreMenu.items.first { $0.title == "Fork into New Session…" })
         #expect(forkedTurn == "t1")
-        doc.showTurnInTreeFromMenu(answerMoreMenu.items.first { $0.title == "Show in Tree" })
+        doc.menus.showTurnInTreeFromMenu(answerMoreMenu.items.first { $0.title == "Show in Tree" })
         #expect(shownInTree == "t1")
 
         // HEAD answer overflow menu omits redundant Branch from Here.
-        let headAnswerMoreMenu = try #require(doc.buildTurnMoreMenu(
-            turnID: "t2",
-            promptText: "Second prompt",
-            answerMarkdown: "Second answer.",
-            isPromptRow: false))
+        let headAnswerMoreMenu = try #require(doc.menus.turnMoreMenu(
+            for: .init(turnID: "t2", promptText: "Second prompt", isPromptRow: false),
+            answerMarkdown: "Second answer."))
         let headAnswerTitles = headAnswerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(headAnswerTitles == [
             "Fork into New Session…",
@@ -761,11 +757,9 @@ struct PCodeConversationTreeTests {
         ])
 
         // Prompt overflow menu stays prompt-scoped (Edit Prompt, no Branch from Here).
-        let promptMoreMenu = try #require(doc.buildTurnMoreMenu(
-            turnID: "t1",
-            promptText: "First prompt",
-            answerMarkdown: nil,
-            isPromptRow: true))
+        let promptMoreMenu = try #require(doc.menus.turnMoreMenu(
+            for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
+            answerMarkdown: nil))
         let promptTitles = promptMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(promptTitles == [
             "Edit Prompt",
@@ -773,7 +767,7 @@ struct PCodeConversationTreeTests {
             "Copy Prompt",
             "Show in Tree",
         ])
-        doc.editAndForkTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
+        doc.menus.editAndForkTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
         #expect(editedTurn == "t1")
 
         // Busy state disables mutating buttons and context-menu items.
@@ -801,8 +795,12 @@ struct PCodeConversationTreeTests {
         #expect(answerContextMenu.items.first { $0.title == "Copy Prompt" } == nil)
         let branchMenuItem = try #require(answerContextMenu.items.first { $0.title == "Branch from Here" })
         let forkMenuItem = try #require(answerContextMenu.items.first { $0.title == "Fork into New Session…" })
-        #expect(!doc.validateUserInterfaceItem(branchMenuItem))
-        #expect(doc.validateUserInterfaceItem(forkMenuItem))
+        #expect(!doc.menus.validateUserInterfaceItem(branchMenuItem))
+        #expect(doc.menus.validateUserInterfaceItem(forkMenuItem))
+        // AppKit asks the items' own target when the menu opens.
+        answerContextMenu.update()
+        #expect(!branchMenuItem.isEnabled)
+        #expect(forkMenuItem.isEnabled)
 
         let promptRows = doc.subviews
             .compactMap { $0 as? PCodePromptRowView }
@@ -824,28 +822,24 @@ struct PCodeConversationTreeTests {
         #expect(promptContextMenu.items.first { $0.title == "Copy Prompt" } != nil)
         #expect(promptContextMenu.items.first { $0.title == "Copy Answer as Markdown" } == nil)
         #expect(promptContextMenu.items.first { $0.title == "Branch from Here" } == nil)
-        #expect(!doc.validateUserInterfaceItem(editMenuItem))
+        #expect(!doc.menus.validateUserInterfaceItem(editMenuItem))
 
         // Busy state also disables mutating items directly in overflow menus.
-        let busyAnswerMore = try #require(doc.buildTurnMoreMenu(
-            turnID: "t1",
-            promptText: "First prompt",
-            answerMarkdown: "First answer.",
-            isPromptRow: false))
+        let busyAnswerMore = try #require(doc.menus.turnMoreMenu(
+            for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
+            answerMarkdown: "First answer."))
         #expect(busyAnswerMore.items.first { $0.title == "Branch from Here" }?.isEnabled == false)
         #expect(busyAnswerMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
-        let busyPromptMore = try #require(doc.buildTurnMoreMenu(
-            turnID: "t1",
-            promptText: "First prompt",
-            answerMarkdown: nil,
-            isPromptRow: true))
+        let busyPromptMore = try #require(doc.menus.turnMoreMenu(
+            for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
+            answerMarkdown: nil))
         #expect(busyPromptMore.items.first { $0.title == "Edit Prompt" }?.isEnabled == false)
         #expect(busyPromptMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
 
         // HEAD answer context menu omits Branch from Here and never emits double separators
         // even when fork/tree callbacks are nil.
-        doc.onForkSessionFromTurn = nil
-        doc.onShowTurnInTree = nil
+        doc.menus.onForkSessionFromTurn = nil
+        doc.menus.onShowTurnInTree = nil
         let headPoint = CGPoint(x: headAnswer.frame.minX + 12, y: headAnswer.frame.midY)
         let headEvent = try #require(NSEvent.mouseEvent(
             with: .rightMouseDown,
@@ -910,23 +904,23 @@ struct PCodeConversationTreeTests {
         }
 
         // Main 1 and its post-steering answer belong to uuid-1; steering prompt itself is not a turn root.
-        #expect(doc.owningTurn(forItemAt: indexOf("Main 1"))?.turnID == "uuid-1")
-        #expect(doc.owningTurn(forItemAt: indexOf("Steer mid-turn")) == nil)
-        #expect(doc.owningTurn(forItemAt: indexOf("Main 1 answer."))?.turnID == "uuid-1")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Main 1"), in: doc.items)?.turnID == "uuid-1")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Steer mid-turn"), in: doc.items) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Main 1 answer."), in: doc.items)?.turnID == "uuid-1")
 
         // Side turn and !command rows must not inherit uuid-1.
-        #expect(doc.owningTurn(forItemAt: indexOf("Quick side?")) == nil)
-        #expect(doc.owningTurn(forItemAt: indexOf("Side answer.")) == nil)
-        #expect(doc.owningTurn(forItemAt: indexOf("!ls")) == nil)
-        #expect(doc.owningTurn(forItemAt: indexOf("Shell output.")) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Quick side?"), in: doc.items) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Side answer."), in: doc.items) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("!ls"), in: doc.items) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Shell output."), in: doc.items) == nil)
 
         // Main 2 got uuid-2 (not shifted by steering/side/!ls).
-        #expect(doc.owningTurn(forItemAt: indexOf("Main 2"))?.turnID == "uuid-2")
-        #expect(doc.owningTurn(forItemAt: indexOf("Main 2 answer."))?.turnID == "uuid-2")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Main 2"), in: doc.items)?.turnID == "uuid-2")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Main 2 answer."), in: doc.items)?.turnID == "uuid-2")
 
         // Live 3 is untagged and must not inherit uuid-2.
-        #expect(doc.owningTurn(forItemAt: indexOf("Live 3")) == nil)
-        #expect(doc.owningTurn(forItemAt: indexOf("Live 3 streaming.")) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Live 3"), in: doc.items) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: indexOf("Live 3 streaming."), in: doc.items) == nil)
     }
 
     @Test @MainActor func unhoveredPromptActionBarDoesNotStealClicksAndStaysWithinBounds() {
