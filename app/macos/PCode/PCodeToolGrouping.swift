@@ -92,8 +92,9 @@ enum PCodeAutoExpand: String, CaseIterable, Sendable {
         }
     }
 
+    /// Nothing opens by itself until the user picks a category: edits fold like other calls.
     static func load(_ defaults: UserDefaults = .standard) -> Set<Self> {
-        guard let saved = defaults.stringArray(forKey: key) else { return [.edits] }
+        guard let saved = defaults.stringArray(forKey: key) else { return [] }
         return Set(saved.compactMap(Self.init(rawValue:)))
     }
 
@@ -1156,7 +1157,7 @@ enum PCodeToolGrouper {
             let trailingSpacing = rawItems[members[members.count - 1].upperBound - 1].spacingAfter
             let groupID = "tool-group-\(rawItems[members[0].lowerBound].id)"
             let isExpanded = expandedGroupIDs.contains(groupID)
-            // Auto-expand lifts matching calls (edits by default) out as their own rows and
+            // Auto-expand lifts matching calls (none by default) out as their own rows and
             // leaves the rest of the run folded, rather than opening every row around one edit.
             let liftsMatches = !isExpanded && expansion.opens(groupID, when: true)
 

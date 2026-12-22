@@ -3482,11 +3482,11 @@ struct PCodeTranscriptTests {
         #expect(reloaded.groupTools == false)
     }
 
-    @Test func autoExpandDefaultsToEditsAndPersistsEmptySelection() {
+    @Test func autoExpandDefaultsToNothingAndPersistsSelection() {
         let scratch = PCodeScratchDefaults("autoExpand")
         defer { scratch.remove() }
         let prefs = PCodeTranscriptPreferences(defaults: scratch.defaults)
-        #expect(prefs.autoExpand == [.edits])
+        #expect(prefs.autoExpand.isEmpty)
         prefs.autoExpand = [.search, .reads]
         #expect(PCodeTranscriptPreferences(defaults: scratch.defaults).autoExpand == [.search, .reads])
         prefs.autoExpand = []
