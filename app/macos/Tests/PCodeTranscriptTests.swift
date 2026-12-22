@@ -3428,6 +3428,20 @@ struct PCodeTranscriptTests {
         #expect(pasteboard.string(forType: .string) == markdown)
     }
 
+    @Test @MainActor func linkMenuItemsAreEnabledWhenTheMenuOpens() throws {
+        let doc = PCodeTranscriptDocumentView(
+            typography: PCodeTypography.shared.snapshot,
+            theme: PCodeTranscriptTheme.make(background: .black, foreground: .white))
+        let url = try #require(URL(string: "https://example.com"))
+        let menu = doc.menus.contextMenu(
+            for: .init(link: .init(url: url, opensInPcode: true, hasSession: true)), textResponder: doc)
+        // What AppKit does as a menu opens: ask each item's target whether it applies.
+        menu.update()
+        let linkItems = menu.items.prefix { !$0.isSeparatorItem }
+        #expect(linkItems.count > 2)
+        #expect(linkItems.filter { !$0.isEnabled }.map(\.title) == [])
+    }
+
     @Test @MainActor func composerFocusStillCopiesTheTranscriptSelection() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

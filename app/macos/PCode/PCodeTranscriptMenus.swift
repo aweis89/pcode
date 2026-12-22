@@ -358,6 +358,10 @@ final class PCodeTranscriptMenus: NSObject, NSUserInterfaceValidations {
         case #selector(toggleGroupToolsFromMenu(_:)):
             menuItem?.state = view.groupTools() ? .on : .off
             return true
+        case #selector(openLinkFromMenu(_:)), #selector(openLinkInDefaultBrowserFromMenu(_:)),
+             #selector(inspectToolGroupFromMenu(_:)):
+            // Only offered over a link or a tool group that can be opened.
+            return true
         default:
             return false
         }
