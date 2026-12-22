@@ -84,26 +84,17 @@ struct PCodeSessionSplitTests {
         #expect(!split.zoomed && split.paneIDs == [a, c, b])
     }
 
-    @Test func resizingMovesOneDividerAndRespectsTheMinimum() {
-        var split = split(a, b, c)
-        func widths(_ total: CGFloat = 1816) -> [CGFloat] {
-            PCodeSessionSplit.widths(of: split.columns, in: total, gap: 8).map { $0.rounded() }
-        }
-        #expect(widths() == [600, 600, 600])
-        split.resize(split.columns, after: 0, to: 800, in: 1816, gap: 8)
-        #expect(widths() == [800, 400, 600])
-        split.resize(split.columns, after: 0, to: 5000, in: 1816, gap: 8)
-        #expect(widths() == [860, 340, 600])
-        // Too tight for the minimum: share what there is.
-        #expect(widths(616) == [200, 200, 200])
-        #expect(widths(1300).allSatisfy { $0 >= 340 } && abs(widths(1300).reduce(0, +) - 1284) <= 2)
-        split.equalize()
-        #expect(widths() == [600, 600, 600])
+    @Test func columnsOnScreenAlwaysShareTheWidthEqually() {
+        #expect(PCodeSessionSplit.columnWidth(count: 3, in: 1816, gap: 8) == 600)
+        #expect(PCodeSessionSplit.columnWidth(count: 2, in: 1208, gap: 8) == 600)
+        #expect(PCodeSessionSplit.columnWidth(count: 3, in: 616, gap: 8) == 200)
+        #expect(PCodeSessionSplit.columnWidth(count: 1, in: 900, gap: 8) == 900)
+        #expect(PCodeSessionSplit.columnWidth(count: 3, in: 0, gap: 8) == 0)
     }
 
     @Test func restoringDropsDuplicatesAndFallsBackToTheSelection() {
-        let restored = PCodeSessionSplit.restored([(a, 2), (b, 1), (a, 1)], selected: b)
-        #expect(restored.paneIDs == [a, b] && restored.neighbour(-1) == a && restored.weights == [2, 1])
-        #expect(PCodeSessionSplit.restored([(a, 1), (c, 1)], selected: b).paneIDs == [b])
+        let restored = PCodeSessionSplit.restored([a, b, a], selected: b)
+        #expect(restored.paneIDs == [a, b] && restored.neighbour(-1) == a)
+        #expect(PCodeSessionSplit.restored([a, c], selected: b).paneIDs == [b])
     }
 }

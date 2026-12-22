@@ -5,17 +5,15 @@ import Foundation
 /// window title always follow the column being used.
 ///
 /// A column keeps its `id` while the session in it changes or it moves, which lets its
-/// views (transcript, terminal, web view) stay mounted.
+/// views (transcript, terminal, web view) stay mounted. Columns on screen are always the
+/// same width.
 struct PCodeSessionSplit: Equatable {
     struct Column: Identifiable, Equatable {
         let id: UUID
         fileprivate(set) var paneID: UUID
-        /// Its share of the width, relative to the other columns'.
-        fileprivate(set) var weight: CGFloat = 1
     }
 
     static let maxColumns = 3
-    static let minWidth: CGFloat = 340
     /// Characters of prose a column needs room for before another one may show beside it.
     /// Only decides how many columns fit; it never narrows the text in one.
     static let comfortableCharacters: Double = 72
@@ -53,8 +51,7 @@ struct PCodeSessionSplit: Equatable {
         if columns.count >= Self.maxColumns, let index = columns.lastIndex(where: { $0.id != focusedID }) {
             columns[index].paneID = paneID
         } else {
-            let average = columns.map(\.weight).reduce(0, +) / CGFloat(columns.count)
-            columns.append(Column(id: UUID(), paneID: paneID, weight: average))
+            columns.append(Column(id: UUID(), paneID: paneID))
         }
     }
 
@@ -104,10 +101,6 @@ struct PCodeSessionSplit: Equatable {
 
     mutating func toggleZoom() { zoomed = isSplit && !zoomed }
 
-    mutating func equalize() {
-        for index in columns.indices { columns[index].weight = 1 }
-    }
-
     // MARK: Layout
 
     /// The columns on screen in `width`: always the focused one, plus as many as fit at
@@ -123,53 +116,21 @@ struct PCodeSessionSplit: Equatable {
         return shown
     }
 
-    /// Widths for `shown` in `total`, less `gap` between each pair.
-    static func widths(of shown: [Column], in total: CGFloat, gap: CGFloat) -> [CGFloat] {
-        guard !shown.isEmpty else { return [] }
-        let count = CGFloat(shown.count)
-        let available = max(0, total - gap * (count - 1))
-        let floor = min(minWidth, available / count)
-        let sum = shown.map(\.weight).reduce(0, +)
-        // Give each its minimum, then share out what's left by how far past it each wants to be.
-        let wanted = shown.map { max(0, available * $0.weight / sum - floor) }
-        let spare = available - floor * count
-        let wantedSum = wanted.reduce(0, +)
-        return wanted.map { floor + (wantedSum > 0 ? spare * $0 / wantedSum : spare / count) }
-    }
-
-    /// Move the divider after `shown[index]` so that column is `width` wide. Only the two
-    /// columns beside the divider change.
-    mutating func resize(_ shown: [Column], after index: Int, to width: CGFloat, in total: CGFloat, gap: CGFloat) {
-        let widths = Self.widths(of: shown, in: total, gap: gap)
-        guard widths.indices.contains(index + 1) else { return }
-        let pair = widths[index] + widths[index + 1]
-        let floor = min(Self.minWidth, pair / 2)
-        let left = min(pair - floor, max(floor, width))
-        var next = widths
-        next[index] = left
-        next[index + 1] = pair - left
-        let sum = next.reduce(0, +)
-        guard sum > 0 else { return }
-        // Hidden columns keep their weights on the same scale as the ones on screen.
-        let scale = shown.map(\.weight).reduce(0, +)
-        for (column, width) in zip(shown, next) {
-            guard let at = columns.firstIndex(where: { $0.id == column.id }) else { continue }
-            columns[at].weight = scale * width / sum
-        }
+    /// The width each of `count` columns gets in `total`, less `gap` between each pair.
+    static func columnWidth(count: Int, in total: CGFloat, gap: CGFloat) -> CGFloat {
+        let count = CGFloat(max(1, count))
+        return max(0, total - gap * (count - 1)) / count
     }
 
     // MARK: Saving
 
-    var weights: [CGFloat] { columns.map(\.weight) }
-
     /// Rebuild a saved split around the already selected session. Sessions that no longer
     /// resolve are left out.
-    static func restored(_ saved: [(paneID: UUID, weight: CGFloat)], selected: UUID) -> Self {
+    static func restored(_ saved: [UUID], selected: UUID) -> Self {
         var split = Self()
         var seen = Set<UUID>()
-        for entry in saved where seen.insert(entry.paneID).inserted && split.columns.count < maxColumns {
-            split.columns.append(Column(
-                id: UUID(), paneID: entry.paneID, weight: entry.weight.isFinite ? max(0.05, entry.weight) : 1))
+        for paneID in saved where seen.insert(paneID).inserted && split.columns.count < maxColumns {
+            split.columns.append(Column(id: UUID(), paneID: paneID))
         }
         guard split.contains(selected) else {
             split = Self()

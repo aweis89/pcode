@@ -488,7 +488,6 @@ private struct PCodeSpaceLayoutMenu: View {
                     command(.moveSplitLeft)
                     command(.moveSplitRight)
                     command(.zoomSplit)
-                    Button("Equal Session Widths") { workspace.equalizeSessionColumns() }
                     Button("Remove Focused Session from Split") { workspace.closeFocusedColumn() }
                 }
                 Divider()

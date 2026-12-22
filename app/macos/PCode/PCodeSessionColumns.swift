@@ -14,18 +14,15 @@ struct PCodeSessionColumns: View {
     let conductorIsOverlay: Bool
     let peekOverlay: PCodePeekOverlay
 
-    @State private var hoveredDivider: UUID?
-    @State private var dragStart: CGFloat?
     @State private var dropTarget: UUID?
 
     private static let gap = PCodeChromeStyle.panelChannelWidth
 
     var body: some View {
         let shown = workspace.sessionColumns(in: width)
-        let widths = PCodeSessionSplit.widths(of: shown, in: width, gap: Self.gap)
-        HStack(spacing: 0) {
+        let columnWidth = PCodeSessionSplit.columnWidth(count: shown.count, in: width, gap: Self.gap)
+        HStack(spacing: Self.gap) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, column in
-                if index > 0 { divider(after: index - 1, shown: shown, widths: widths) }
                 if let pane = workspace.panes.first(where: { $0.id == column.paneID }) {
                     VStack(spacing: 0) {
                         if workspace.sessionSplit.isSplit {
@@ -34,10 +31,10 @@ struct PCodeSessionColumns: View {
                                 hiddenCount: index == shown.count - 1
                                     ? workspace.sessionSplit.columns.count - shown.count : 0)
                         }
-                        session(pane, width: widths[index], alone: shown.count == 1, first: index == 0)
+                        session(pane, width: columnWidth, alone: shown.count == 1, first: index == 0)
                     }
                     // A lone column fills the space, so panel animations beside it stay smooth.
-                    .frame(width: shown.count > 1 ? widths[index] : nil)
+                    .frame(width: shown.count > 1 ? columnWidth : nil)
                     .frame(maxWidth: shown.count > 1 ? nil : .infinity, maxHeight: .infinity)
                     .overlay {
                         if dropTarget == column.id {
@@ -51,7 +48,7 @@ struct PCodeSessionColumns: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: shown.map(\.id))
         .onDrop(of: [PCodeSessionColumnDrop.dragType], delegate: PCodeSessionColumnDrop(
-            workspace: workspace, columns: shown, widths: widths, gap: Self.gap, target: $dropTarget))
+            workspace: workspace, columns: shown, stride: columnWidth + Self.gap, target: $dropTarget))
         .onChange(of: shown.map(\.paneID)) { _ in workspace.syncOcclusion() }
     }
 
@@ -107,32 +104,6 @@ struct PCodeSessionColumns: View {
             guard pane.ownsFocus(content.hitTest(point)) else { return }
         }
         workspace.focusSessionColumn(pane, clicked: true)
-    }
-
-    private func divider(after index: Int, shown: [PCodeSessionSplit.Column], widths: [CGFloat]) -> some View {
-        let id = shown[index].id
-        func resize(_ proposed: CGFloat) {
-            workspace.sessionSplit.resize(shown, after: index, to: proposed, in: width, gap: Self.gap)
-        }
-        return PCodeResizeHandle(
-            orientation: .horizontal,
-            onHover: { hoveredDivider = $0 ? id : nil },
-            onDoubleClick: { workspace.equalizeSessionColumns() },
-            onDragStart: { dragStart = widths[index] },
-            onDragChanged: { delta in resize((dragStart ?? widths[index]) + delta) },
-            onDragEnded: {
-                dragStart = nil
-                workspace.saveSpacePresentation()
-            }
-        )
-        .frame(width: 12)
-        .frame(width: Self.gap)
-        .overlay { PCodeResizeGrip(hovered: hoveredDivider == id, dragging: dragStart != nil && hoveredDivider == id) }
-        .zIndex(1)
-        .modifier(PCodeDividerControls(
-            label: "Session divider, left session", size: widths[index], actionTitle: "Equal widths",
-            action: { workspace.equalizeSessionColumns() }, resize: resize
-        ))
     }
 }
 
@@ -210,8 +181,8 @@ private struct PCodeSessionColumnDrop: DropDelegate {
 
     let workspace: PCodeWorkspace
     let columns: [PCodeSessionSplit.Column]
-    let widths: [CGFloat]
-    let gap: CGFloat
+    /// From one column's left edge to the next's.
+    let stride: CGFloat
     @Binding var target: UUID?
 
     private var dragged: UUID? {
@@ -219,12 +190,8 @@ private struct PCodeSessionColumnDrop: DropDelegate {
     }
 
     private func column(at x: CGFloat) -> UUID? {
-        var edge: CGFloat = 0
-        for (column, width) in zip(columns, widths) {
-            edge += width + gap
-            if x < edge { return column.id }
-        }
-        return columns.last?.id
+        guard !columns.isEmpty, stride > 0 else { return nil }
+        return columns[min(columns.count - 1, max(0, Int(x / stride)))].id
     }
 
     func validateDrop(info: DropInfo) -> Bool { dragged != nil }
@@ -288,8 +255,8 @@ extension PCodeWorkspace {
     func sessionColumnWidth(of paneID: UUID, in total: CGFloat) -> CGFloat {
         let available = sessionColumnsWidth(in: total)
         let shown = sessionColumns(in: available)
-        guard let index = shown.firstIndex(where: { $0.paneID == paneID }) else { return available }
-        return PCodeSessionSplit.widths(of: shown, in: available, gap: PCodeChromeStyle.panelChannelWidth)[index]
+        guard shown.contains(where: { $0.paneID == paneID }) else { return available }
+        return PCodeSessionSplit.columnWidth(count: shown.count, in: available, gap: PCodeChromeStyle.panelChannelWidth)
     }
 
     /// Show `pane` in a new column, leaving focus where it is.
@@ -367,11 +334,6 @@ extension PCodeWorkspace {
 
     @MainActor func moveSessionColumn(_ id: UUID, onto target: UUID) {
         sessionSplit.move(id, onto: target)
-        sessionColumnsChanged()
-    }
-
-    @MainActor func equalizeSessionColumns() {
-        sessionSplit.equalize()
         sessionColumnsChanged()
     }
 

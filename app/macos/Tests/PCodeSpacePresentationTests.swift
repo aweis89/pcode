@@ -114,7 +114,6 @@ struct PCodeSpacePresentationTests {
         var saved = PCodeSpacePresentation()
         saved.selection = PCodeSpacePane(panes[0])
         saved.columns = [PCodeSpacePane(panes[1]), PCodeSpacePane(panes[0])]
-        saved.columnWeights = [2, 1]
         saved.terminal = PCodeSpacePane(panes[2])
         resources.spacePresentations[two] = saved
         first.presentedSpaceID = one
