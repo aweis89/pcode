@@ -725,7 +725,7 @@ class _Client:
         return {"ok": True, "draft": draft}
 
     def cancel_asides(self) -> None:
-        self.host.controller.cancel_asides()
+        self.host.controller.side_questions.cancel()
 
     def dismiss_auth_retry(self) -> None:
         self.host.controller.dismiss_auth_retry()
@@ -764,7 +764,7 @@ class _Client:
 
     def asides_read(self, identities) -> None:
         """The terminal showed these answers; no terminal needs telling they are ready."""
-        for aside in self.host.controller.asides.items:
+        for aside in self.host.controller.side_questions.asides.items:
             if aside.id in identities and not aside.read:
                 aside.read = True
                 self.host.emit_aside(aside)
@@ -1028,7 +1028,9 @@ class HostView:
             return
         controller = self._host.controller
         try:
-            await controller.keep_thread(request.thread, request.action, request.instructions)
+            await controller.side_questions.keep_thread(
+                request.thread, request.action, request.instructions
+            )
         except Exception as error:
             controller.command_failed("/btw", error)
 
@@ -1539,7 +1541,7 @@ class SessionHost:
         counted = False
         try:
             self.observers.add(peer)
-            asides = self.controller.asides.items
+            asides = self.controller.side_questions.asides.items
             peer.notify("asides", [self.aside_state(aside) for aside in asides])
             # Counted from hello on, as every connection; no longer once it is a drawer.
             self.connections -= 1
@@ -1773,7 +1775,9 @@ class SessionHost:
             "pid": os.getpid(),
             "session": self._state,
             "activity": self.activity.session_fields(),
-            "asides": [self.aside_state(aside) for aside in self.controller.asides.items],
+            "asides": [
+                self.aside_state(aside) for aside in self.controller.side_questions.asides.items
+            ],
             "settled_end": self.settled_end,
             "forked_from": getattr(session, "forked_from", None) or "",
             "fork_requested": getattr(session, "fork_requested", False),
@@ -1819,7 +1823,7 @@ class SessionHost:
             if jobs_reg is not None
             else []
         )
-        asides = controller.asides
+        asides = controller.side_questions.asides
         return {
             "id": self.entry.id,
             "session_id": self.entry.session_id,
@@ -2344,7 +2348,10 @@ class SessionHost:
                 getattr(controller.runtime, "has_provider_work", lambda: False)(),
                 "the model has background work running",
             ),
-            (controller.asides.running or self._host_asides, "a side question is running"),
+            (
+                controller.side_questions.asides.running or self._host_asides,
+                "a side question is running",
+            ),
             # A thread brought into the conversation from it would be lost.
             (self.view.viewers, "a side-answer viewer is open"),
             # A title asked for beside the first turn, or a name /rename asked for, would be lost.
@@ -2560,9 +2567,9 @@ class SessionHost:
         await asyncio.gather(
             *self.tasks, *viewers, *reads, *controller.tasks(), return_exceptions=True
         )
-        await controller.asides.close()
+        await controller.side_questions.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.
-        await controller.side_records_settled()
+        await controller.side_questions.records_settled()
         await controller.names.stop_naming()
         if self.server is not None:
             self.server.close()

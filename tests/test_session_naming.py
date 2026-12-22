@@ -309,7 +309,7 @@ def test_bare_rename_asks_the_conversation_for_a_name_beside_it(tmp_path, monkey
         assert flashed == ["Asking the model for a name…", "Session named: Parser fix"]
         # Nothing joins the conversation, and it is no /btw thread either.
         assert app.runtime.history == history
-        assert app.controller.asides.items == []
+        assert app.controller.side_questions.asides.items == []
     finally:
         saved.close()
 

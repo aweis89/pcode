@@ -399,11 +399,11 @@ def test_an_effort_reaches_the_request_on_the_conversations_model_and_another(
 
     async def run():
         [event async for event in runtime.stream("Main task")]
-        await app.controller.start_aside(
+        await app.controller.side_questions.start(
             "low?", [SideTarget(effort="low"), SideTarget("openai:x", "xhigh")]
         )
         await settled()
-        await app.controller.start_aside("default?", [SideTarget(effort="default")])
+        await app.controller.side_questions.start("default?", [SideTarget(effort="default")])
         await settled()
         [event async for event in runtime.stream("Next")]
 
@@ -437,10 +437,10 @@ def test_btw_refuses_an_effort_on_a_model_without_effort_control():
         runtime=AgentRuntime(Agent(TestModel())),
         console=Console(file=StringIO()),
     )
-    start = app.controller.start_aside = AsyncMock()
+    start = app.controller.side_questions.start = AsyncMock()
 
     def btw(argument):
-        asyncio.run(app.controller.aside(argument))
+        asyncio.run(app.controller.side_questions.ask(argument))
 
     with pytest.raises(ValueError, match="Effort control requires.*test:local is not one"):
         btw("+low why?")
@@ -465,10 +465,10 @@ def test_btw_judges_anthropic_effort_the_way_effort_does():
         runtime=AgentRuntime(Agent(model)),
         console=Console(file=StringIO()),
     )
-    start = app.controller.start_aside = AsyncMock()
+    start = app.controller.side_questions.start = AsyncMock()
 
     def btw(argument):
-        asyncio.run(app.controller.aside(argument))
+        asyncio.run(app.controller.side_questions.ask(argument))
 
     with pytest.raises(ValueError, match="claude-haiku-4-5 has no effort control"):
         btw("+low why?")
@@ -523,7 +523,7 @@ def test_several_models_run_in_parallel_and_fail_independently(monkeypatch):
     app.asides.on_failure = lambda aside, error: failures.append(aside.model)
 
     async def run():
-        await app.controller.start_aside(
+        await app.controller.side_questions.start(
             "second opinions?", targets("p:own", "p:broken", "groq:other")
         )
         await asyncio.sleep(0)
@@ -555,7 +555,7 @@ def test_the_conversations_model_named_explicitly_is_the_default_path(monkeypatc
     app, output = fan_out_app(monkeypatch, runtime)
 
     async def run():
-        await app.controller.start_aside("why?", targets("p:own"))
+        await app.controller.side_questions.start("why?", targets("p:own"))
         await asyncio.sleep(0)
         runtime.release.set()
         await app.asides.close()
@@ -578,7 +578,7 @@ def test_an_unusable_model_fails_the_command_before_anything_starts(monkeypatch)
 
     async def run():
         with pytest.raises(ValueError, match="Cannot use bad:model"):
-            await app.controller.start_aside("why?", targets("q:fine", "bad:model"))
+            await app.controller.side_questions.start("why?", targets("q:fine", "bad:model"))
 
     asyncio.run(run())
     assert app.asides.items == []
@@ -590,15 +590,15 @@ def test_btw_command_parses_models_and_explains_its_syntax():
         runtime=AgentRuntime(Agent(TestModel())),
         console=Console(file=StringIO()),
     )
-    start = app.controller.start_aside = AsyncMock()
+    start = app.controller.side_questions.start = AsyncMock()
     app.read_asides = AsyncMock(return_value=None)
-    asyncio.run(app.controller.aside("$openai:x $xai:y $openai:x is it right?"))
+    asyncio.run(app.controller.side_questions.ask("$openai:x $xai:y $openai:x is it right?"))
     start.assert_awaited_once_with("is it right?", [SideTarget("openai:x"), SideTarget("xai:y")])
     with pytest.raises(ValueError, match=r"Usage: /btw \[\$PROVIDER:MODEL\[\+EFFORT\]"):
-        asyncio.run(app.controller.aside("$openai:x"))
+        asyncio.run(app.controller.side_questions.ask("$openai:x"))
     # Bare /btw still opens the viewer.
     app.asides.items.append(Aside(question="earlier"))
-    asyncio.run(app.controller.aside(""))
+    asyncio.run(app.controller.side_questions.ask(""))
     app.read_asides.assert_awaited_once()
     assert start.await_count == 1
 

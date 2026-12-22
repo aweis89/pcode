@@ -272,6 +272,52 @@ def _proxy(state: dict, controller: "RemoteController") -> Command:
     )
 
 
+class RemoteSideQuestions:
+    """The host's side questions, as an attached terminal asks for and shows them.
+
+    Stands in for `pcode.side_questions.SideQuestions` on a `RemoteController`.
+    """
+
+    # A summary runs in the host, and a hosted session never hands off again.
+    summarizing = False
+
+    def __init__(self, controller: "RemoteController") -> None:
+        self.controller = controller
+        # Mirrors of the host's records.
+        self.asides = Asides()
+
+    def cancel(self) -> None:
+        # The answers run in the host; this terminal's records only mirror them.
+        self.controller.peer.notify("cancel_asides")
+
+    def check_bridge(self, thread: str, action: str = "merge"):
+        """What the side-answer viewer checks before offering to merge; the host checks again."""
+        activity = self.controller.activity
+        if action == "merge" and (activity.busy or activity.queued):
+            raise ValueError("Merging into the conversation waits for the running turn")
+        return self.asides.follows(thread)
+
+    def follow_up(self, thread: str, question: str) -> None:
+        self.asides.follows(thread)  # Refuses here what the host would refuse.
+
+        async def ask() -> None:
+            try:
+                await self.controller.query("follow_up_aside", thread, question)
+            except (ValueError, RemoteError) as error:
+                self.controller.view.warning(str(error))
+            except ConnectionError:
+                # Unretrieved, it would reach the loop's exception handler, whose
+                # prompt_toolkit "Press ENTER" prompt swallows the next line typed.
+                self.controller.view.warning("The follow-up did not reach the session host.")
+
+        task = asyncio.create_task(ask())
+        _serving.add(task)
+        task.add_done_callback(_serving.discard)
+
+    async def keep_thread(self, thread: str, action: str, instructions: str = "") -> None:
+        await self.controller.query("keep_thread", thread, action, instructions)
+
+
 class RemoteController:
     """A session host's controller, as seen from an attached terminal."""
 
@@ -298,8 +344,8 @@ class RemoteController:
         self.runtime: HostedSession | None = None
         self.running = True
         self.registry = CommandRegistry()
-        self.asides = Asides()
-        self.activity.asides = self.asides.items
+        self.side_questions = RemoteSideQuestions(self)
+        self.activity.asides = self.side_questions.asides.items
         self.arguments: dict[str, list[str]] = {}
         self.state: dict = {}
         self.model: str | None = None
@@ -544,15 +590,17 @@ class RemoteController:
             self.runtime.follow(state)
 
     def apply_aside(self, state: dict) -> Aside:
-        aside = next((item for item in self.asides.items if item.id == state["id"]), None)
+        aside = next(
+            (item for item in self.side_questions.asides.items if item.id == state["id"]), None
+        )
         new = aside is None
         if new:
             aside = Aside(question=state["question"], id=state["id"])
-            self.asides.items.append(aside)
+            self.side_questions.asides.items.append(aside)
         apply_state(aside, state)
         if new:
             # The host dropped its oldest settled threads the same way.
-            self.asides._trim()
+            self.side_questions.asides._trim()
         return aside
 
     async def _read_asides(self, *args):
@@ -573,7 +621,7 @@ class RemoteController:
         finally:
             if args:
                 self.view.command_finished()
-            read = [aside.id for aside in self.asides.items if aside.read]
+            read = [aside.id for aside in self.side_questions.asides.items if aside.read]
             if read and self.peer is not None:
                 self.peer.notify("asides_read", read)
 
@@ -633,10 +681,6 @@ class RemoteController:
     def stop_jobs(self, job_ids) -> None:
         self.peer.notify("stop_jobs", job_ids)
 
-    def cancel_asides(self) -> None:
-        # The answers run in the host; this terminal's records only mirror them.
-        self.peer.notify("cancel_asides")
-
     def asides_seen(self, identities: list[str]) -> None:
         """Answers this terminal showed outside the viewer, read as `_read_asides` reports."""
         if self.peer is not None:
@@ -670,37 +714,8 @@ class RemoteController:
     def model_suggestions(self) -> list[str]:
         return self.state.get("models") or []
 
-    # A summary runs in the host, and a hosted session never hands off again.
-    summarizing = False
-
-    def check_bridge(self, thread: str, action: str = "merge"):
-        """What the side-answer viewer checks before offering to merge; the host checks again."""
-        if action == "merge" and (self.activity.busy or self.activity.queued):
-            raise ValueError("Merging into the conversation waits for the running turn")
-        return self.asides.follows(thread)
-
-    def follow_up_aside(self, thread: str, question: str) -> None:
-        self.asides.follows(thread)  # Refuses here what the host would refuse.
-
-        async def ask() -> None:
-            try:
-                await self.query("follow_up_aside", thread, question)
-            except (ValueError, RemoteError) as error:
-                self.view.warning(str(error))
-            except ConnectionError:
-                # Unretrieved, it would reach the loop's exception handler, whose
-                # prompt_toolkit "Press ENTER" prompt swallows the next line typed.
-                self.view.warning("The follow-up did not reach the session host.")
-
-        task = asyncio.create_task(ask())
-        _serving.add(task)
-        task.add_done_callback(_serving.discard)
-
     async def navigate_tree(self, identity: str | None, *, edit: bool = False) -> str:
         return await self.query("navigate_tree", identity, edit)
-
-    async def keep_thread(self, thread: str, action: str, instructions: str = "") -> None:
-        await self.query("keep_thread", thread, action, instructions)
 
 
 @dataclass

@@ -197,7 +197,7 @@ def test_host_ask_aside_does_not_wait_for_turn_and_counts_as_busy(tmp_path):
                 assert result["host_id"] == "aside1"
                 assert result["answer"] == "aside answer: 42"
                 assert host._host_asides == 0
-                assert host.controller.asides.items == []
+                assert host.controller.side_questions.asides.items == []
                 assert host.entry.unseen is True
 
                 # Release the main turn so teardown is clean.
@@ -216,7 +216,7 @@ def test_host_ask_aside_does_not_wait_for_turn_and_counts_as_busy(tmp_path):
                 assert reason == "a side question is running"
                 aside_gate.set()
                 await asyncio.wait_for(aside_task2, timeout=5.0)
-                assert host.controller.asides.items == []
+                assert host.controller.side_questions.asides.items == []
                 # The aside never added itself to history (only the main turn did).
                 assert len(host.controller.runtime.history) > len(before_history)
 

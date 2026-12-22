@@ -55,14 +55,14 @@ def seeded_app(*, terminal: bool = True) -> tuple[PreviewApp, list[tuple[str, st
     app = PreviewApp(console=console)
     first = answered("first?", "One.")
     second = answered("second?", "Two.")
-    app.controller.asides.items.extend([first, second])
+    app.controller.side_questions.asides.items.extend([first, second])
     asked: list[tuple[str, str]] = []
 
     def follow_up(thread, question):
-        app.controller.asides.follows(thread)
+        app.controller.side_questions.asides.follows(thread)
         asked.append((thread, question))
 
-    app.controller.follow_up_aside = follow_up
+    app.controller.side_questions.follow_up = follow_up
     return app, asked
 
 
@@ -137,21 +137,21 @@ def test_threads_cycle_newest_first_and_wrap():
 
 def test_bare_btw_shows_a_lone_thread_at_once():
     app, _ = seeded_app()
-    del app.controller.asides.items[0]
-    newest = app.controller.asides.items[-1]
+    del app.controller.side_questions.asides.items[0]
+    newest = app.controller.side_questions.asides.items[-1]
     assert asyncio.run(app.read_asides()) is None
     assert app.activity.btw_thread == newest.thread
 
 
 def test_asking_btw_opens_the_new_thread_at_once_even_with_older_unread_threads():
     app, _ = seeded_app()
-    first, second = app.controller.asides.items
+    first, second = app.controller.side_questions.asides.items
     first.read = False
     second.read = False
     # Asking a new question passes its thread id and opens straight onto it,
     # skipping the multi-thread picker and older unread answers.
     running = Aside(question="third?", status="running")
-    app.controller.asides.items.append(running)
+    app.controller.side_questions.asides.items.append(running)
     assert asyncio.run(app.read_asides(thread=running.thread)) is None
     assert app.activity.btw_thread == running.thread
 
@@ -174,7 +174,7 @@ def stub_popup(monkeypatch, app) -> None:
 @pytest.mark.parametrize("choose", [True, False])
 def test_bare_btw_picks_among_several_threads(monkeypatch, choose):
     app, _ = seeded_app()
-    first, second = app.controller.asides.items
+    first, second = app.controller.side_questions.asides.items
     opened = []
 
     class Browser:
@@ -200,10 +200,10 @@ def test_the_picker_starts_on_the_list_and_enter_picks_the_selection(keys, picks
     from pcode.aside_ui import AsideBrowser
 
     app, _ = seeded_app()
-    items = app.controller.asides.items
+    items = app.controller.side_questions.asides.items
     with create_pipe_input() as pipe:
         browser = AsideBrowser(
-            app.controller.asides,
+            app.controller.side_questions.asides,
             selected=items[-1].id,
             pick=True,
             key_prefix="ctrl",
@@ -224,7 +224,7 @@ def queue_auto_open(app, generation: int = 3) -> None:
 
 def test_an_answer_that_opens_by_itself_never_takes_a_thread_or_a_draft():
     app, _ = seeded_app()
-    first, second = app.controller.asides.items
+    first, second = app.controller.side_questions.asides.items
     queue_auto_open(app)
     open_thread(app.activity, first.thread)
     assert not app.auto_open_asides()
@@ -251,7 +251,7 @@ def test_a_typed_btw_after_an_auto_open_in_the_drawer_still_picks(monkeypatch):
     and lists the threads; it is not one more auto-open to skip.
     """
     app, _ = seeded_app()
-    first, second = app.controller.asides.items
+    first, second = app.controller.side_questions.asides.items
     picks = []
 
     class Browser:
@@ -278,7 +278,7 @@ def test_auto_opens_are_counted_per_generation_and_ctrl_c_forgets_them(monkeypat
     app.controller.command = lambda text, tag: queued.append((text, tag))
     app.controller.cancel = lambda: None
     monkeypatch.setattr(app, "auto_open_asides", lambda: True)
-    _, second = app.controller.asides.items
+    _, second = app.controller.side_questions.asides.items
     app.aside_answered(second)
     app.aside_answered(second)
     assert queued == [("/btw", 0), ("/btw", 0)] and app._auto_opens_pending == 2
@@ -293,7 +293,7 @@ def test_auto_opens_are_counted_per_generation_and_ctrl_c_forgets_them(monkeypat
 
 def test_ctrl_q_toggles_and_ctrl_backslash_moves_between_threads():
     app, _ = seeded_app()
-    first, second = app.controller.asides.items
+    first, second = app.controller.side_questions.asides.items
     app.btw_key()
     assert app.activity.btw_thread == second.thread
     app.btw_key()
@@ -311,14 +311,14 @@ def test_ctrl_q_toggles_and_ctrl_backslash_moves_between_threads():
     assert app.activity.btw_thread == first.thread  # The thread last shown.
     app.close_btw()
     assert app.activity.btw_thread is None
-    app.controller.asides.items.clear()
+    app.controller.side_questions.asides.items.clear()
     app.btw_key()
     assert app.activity.btw_thread is None
 
 
 def test_the_editor_replies_to_the_open_thread():
     app, asked = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     # With the conversation shown, the editor is the conversation's.
     assert app.btw_submit("hello") is None
     open_thread(app.activity, second.thread)
@@ -350,13 +350,13 @@ def test_the_editor_replies_to_the_open_thread():
 
 def test_merge_from_the_thread_keeps_it_and_goes_back():
     app, _ = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     kept = []
 
     async def keep_thread(thread, action, instructions=""):
         kept.append((thread, action, instructions))
 
-    app.controller.keep_thread = keep_thread
+    app.controller.side_questions.keep_thread = keep_thread
 
     async def run():
         open_thread(app.activity, second.thread)
@@ -364,7 +364,7 @@ def test_merge_from_the_thread_keeps_it_and_goes_back():
         assert app.btw_submit("/merge") is True  # Refused mid-turn, draft kept.
         app.activity.busy = False
         # A preview has no tree to keep it in; pretend it does.
-        app.controller.check_bridge = lambda thread, action="merge": second
+        app.controller.side_questions.check_bridge = lambda thread, action="merge": second
         assert app.btw_submit("/summarize\nkeep decisions") is False
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -378,7 +378,7 @@ def test_merge_from_the_thread_keeps_it_and_goes_back():
         async def fail_keep(thread, action, instructions=""):
             raise ValueError("thread vanished")
 
-        app.controller.keep_thread = fail_keep
+        app.controller.side_questions.keep_thread = fail_keep
         open_thread(app.activity, second.thread)
         assert app.btw_submit("/summarize") is False
         await asyncio.sleep(0)
@@ -398,7 +398,7 @@ def test_the_threads_own_commands_complete_only_while_it_is_shown():
     from pcode.ui import create_prompt
 
     app, _ = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     registry = CommandRegistry()
     registry.register(Command("/stop", "Stop the running turn", lambda _: None))
     registry.register(Command("/model", "Choose a model", lambda _: None))
@@ -438,7 +438,7 @@ def test_copy_reads_the_open_thread(monkeypatch):
     monkeypatch.setattr(
         clipboard, "copy", lambda text, output=None: (copied.append(text), (True, False))[1]
     )
-    first = app.controller.asides.items[0]
+    first = app.controller.side_questions.asides.items[0]
     open_thread(app.activity, first.thread)
     asyncio.run(app.choose_copy(output=None, session=None))
     assert copied == ["One."]
@@ -446,7 +446,7 @@ def test_copy_reads_the_open_thread(monkeypatch):
 
 def test_paths_are_questions_and_shell_commands_go_back_to_the_conversation():
     app, asked = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     open_thread(app.activity, second.thread)
     # A path is a question, not a command.
     assert app.btw_submit("/etc/hosts has what?") is False
@@ -494,7 +494,7 @@ def test_the_popup_shows_threads_without_a_drawer_and_off_a_terminal(monkeypatch
         "Session", (), {"app": type("App", (), {"output": None, "style": None})()}
     )()
     assert asyncio.run(app.read_asides()) is None
-    assert opened == [app.controller.asides.items[-1].id]
+    assert opened == [app.controller.side_questions.asides.items[-1].id]
     assert app.activity.btw_thread is None
 
 
@@ -627,7 +627,7 @@ def test_btw_prompt_prefix_and_word_wrap_width_follow_open_thread():
     from pcode.word_wrap import WordWrapProcessor
 
     app, _ = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
 
     async def check() -> None:
         with create_pipe_input() as pipe:
@@ -674,7 +674,7 @@ def test_btw_header_and_busy_strip_render_and_size_correctly(monkeypatch):
     from pcode.ui import PromptLayout, create_prompt
 
     app, _ = seeded_app()
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     second.model = "anthropic:claude-haiku"
     second.label = "haiku"
 
@@ -743,7 +743,7 @@ def test_btw_toolbar_shows_btw_reply_and_thread_model():
 
     app, _ = seeded_app()
     app.model = "sonnet"
-    second = app.controller.asides.items[-1]
+    second = app.controller.side_questions.asides.items[-1]
     second.model = "anthropic:claude-haiku"
     second.label = "haiku"
     assert "steering" in fragment_list_to_text(app.toolbar())
@@ -765,7 +765,7 @@ def test_btw_toolbar_shows_btw_reply_and_thread_model():
     follow = answered("more?", "Yes.", thread=second.thread)
     follow.model = "openai:gpt-5"
     follow.label = "gpt-5"
-    app.controller.asides.items.append(follow)
+    app.controller.side_questions.asides.items.append(follow)
     assert "gpt-5" in fragment_list_to_text(app.toolbar())
 
     close(app.activity)

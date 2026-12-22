@@ -385,23 +385,23 @@ def test_the_app_refuses_a_bridge_it_cannot_make_yet(tmp_path):
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         root = app.asides.items[0]
         assert root.base == app.runtime.tree.active
         assert root.conversation == app.runtime.conversation_id
         with pytest.raises(ValueError, match="Wait for this answer first"):
-            app.controller.check_bridge(root.thread)
+            app.controller.side_questions.check_bridge(root.thread)
         await settle(app)
-        assert app.controller.check_bridge(root.thread) is root
+        assert app.controller.side_questions.check_bridge(root.thread) is root
         app.activity.busy = True
         with pytest.raises(ValueError, match="waits for the running turn"):
-            app.controller.check_bridge(root.thread)
+            app.controller.side_questions.check_bridge(root.thread)
         # A summary goes as a message, so a running turn does not stop it.
-        assert app.controller.check_bridge(root.thread, "summary") is root
+        assert app.controller.side_questions.check_bridge(root.thread, "summary") is root
         app.activity.busy = False
         root.conversation = "another"
         with pytest.raises(ValueError, match="another conversation"):
-            app.controller.check_bridge(root.thread)
+            app.controller.side_questions.check_bridge(root.thread)
 
     asyncio.run(run())
 
@@ -411,12 +411,12 @@ def test_the_app_merges_a_thread_and_shows_it(tmp_path):
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         root = app.asides.items[0]
-        app.controller.follow_up_aside(root.thread, "And then?")
+        app.controller.side_questions.follow_up(root.thread, "And then?")
         await settle(app)
-        await app.controller.merge_thread(root.thread)
+        await app.controller.side_questions.merge_thread(root.thread)
         tree = app.runtime.tree
         assert [tree.nodes[i].prompt for i in tree.path(tree.active)] == [
             "Main task",
@@ -437,18 +437,18 @@ def test_a_thread_read_back_from_the_tree_takes_follow_ups(tmp_path):
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         root = app.asides.items[0]
-        app.controller.follow_up_aside(root.thread, "And then?")
+        app.controller.side_questions.follow_up(root.thread, "And then?")
         await settle(app)
-        await app.controller.side_records_settled()
+        await app.controller.side_questions.records_settled()
         asked = [(aside.id, aside.question, aside.answer) for aside in app.asides.items]
         assert all(aside.recorded for aside in app.asides.items)
 
         # As after a resume: nothing in memory, the tree holds the thread.
         app.asides.items.clear()
-        app.controller.restore_side_threads()
+        app.controller.side_questions.restore()
         assert [(a.id, a.question, a.answer) for a in app.asides.items] == asked
         first, second = app.asides.items
         assert (first.thread, second.thread) == (root.thread, root.thread)
@@ -456,10 +456,10 @@ def test_a_thread_read_back_from_the_tree_takes_follow_ups(tmp_path):
         assert all(a.status == "answered" and a.read and a.reply is None for a in (first, second))
         assert app.asides.follows(root.thread) is second
         # Restoring again adds nothing.
-        app.controller.restore_side_threads()
+        app.controller.side_questions.restore()
         assert len(app.asides.items) == 2
 
-        app.controller.follow_up_aside(root.thread, "Third?")
+        app.controller.side_questions.follow_up(root.thread, "Third?")
         await settle(app)
         third = app.asides.items[-1]
         assert third.answer == "Side answer to Third?"
@@ -467,7 +467,7 @@ def test_a_thread_read_back_from_the_tree_takes_follow_ups(tmp_path):
         sent = prompts(requests[-1])
         assert sent[-1] == framed_follow_up("Third?")
         assert framed("Why?") in sent and framed_follow_up("And then?") in sent
-        await app.controller.side_records_settled()
+        await app.controller.side_questions.records_settled()
         assert app.runtime.tree.nodes[third.id].parent == second.id
 
     asyncio.run(run())
@@ -479,16 +479,16 @@ def test_a_journaled_answer_releases_its_history_and_follow_ups_read_it_back(tmp
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
-        await app.controller.side_records_settled()
+        await app.controller.side_questions.records_settled()
         root = app.asides.items[0]
         # Journaled, so the answer a follow-up continues from holds no copy.
         assert root.recorded and root.reply is not None and root.reply.messages == []
         assert root.continuable
-        app.controller.follow_up_aside(root.thread, "And then?")
+        app.controller.side_questions.follow_up(root.thread, "And then?")
         await settle(app)
-        await app.controller.side_records_settled()
+        await app.controller.side_questions.records_settled()
         second = app.asides.items[-1]
         assert second.answer == "Side answer to And then?"
         assert root.reply is None and second.reply.messages == []
@@ -529,15 +529,15 @@ def test_a_summary_sent_mid_turn_steers_it(tmp_path):
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         root = app.asides.items[0]
         app.controller.submit = lambda text, mode, **kw: sent_on.append(
             (text, mode, kw.get("source", ""))
         )
         app.activity.busy = True
-        app.controller.start_summary(Bridge(root.thread, "summary", ""))
-        await asyncio.gather(*app.controller._summaries)
+        app.controller.side_questions.start_summary(Bridge(root.thread, "summary", ""))
+        await asyncio.gather(*app.controller.side_questions._summaries)
 
     asyncio.run(run())
     assert sent_on == [(summary_message("Summary: the parser is LL(1)."), "steering", "side")]
@@ -557,7 +557,7 @@ def test_a_summary_that_is_stopped_or_has_lost_its_conversation_sends_nothing(tm
 
     async def run():
         await turn(app.runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         root = app.asides.items[0]
         controller = app.controller
@@ -565,17 +565,17 @@ def test_a_summary_that_is_stopped_or_has_lost_its_conversation_sends_nothing(tm
         app.runtime.summarize_aside = held
 
         async def summarize():
-            controller.start_summary(Bridge(root.thread, "summary", ""))
+            controller.side_questions.start_summary(Bridge(root.thread, "summary", ""))
             await asyncio.sleep(0.01)
-            assert controller.summarizing
-            return list(controller._summaries)
+            assert controller.side_questions.summarizing
+            return list(controller.side_questions._summaries)
 
         # /stop in the thread, or Ctrl+C with nothing else running.
         tasks = await summarize()
-        assert controller.cancel_asides() == 1
-        assert controller.cancel_asides() == 0  # Already stopping: not counted twice.
+        assert controller.side_questions.cancel() == 1
+        assert controller.side_questions.cancel() == 0  # Already stopping: not counted twice.
         await asyncio.gather(*tasks, return_exceptions=True)
-        assert not controller.summarizing
+        assert not controller.side_questions.summarizing
 
         # Ctrl+C on a running turn stops it too: it would start a turn after the stop.
         tasks = await summarize()
@@ -583,7 +583,7 @@ def test_a_summary_that_is_stopped_or_has_lost_its_conversation_sends_nothing(tm
         controller.cancel()
         await asyncio.gather(*tasks, controller.live_task, return_exceptions=True)
         controller.live_task = None
-        assert not controller.summarizing
+        assert not controller.side_questions.summarizing
 
         # /new or /resume while it was written leaves it nowhere to go.
         tasks = await summarize()
@@ -609,7 +609,7 @@ def test_btw_summarizes_a_thread_into_the_conversation_from_the_viewer(tmp_path)
 
     async def run():
         await turn(runtime, "Main task")
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         thread = app.asides.items[0].thread
 

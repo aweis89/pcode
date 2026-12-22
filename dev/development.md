@@ -85,7 +85,10 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
   plus a batched terminal writer for committed Markdown blocks.
 - `src/pcode/prompt_keys.py`: the editor's key bindings and leader-key shortcuts.
 - `src/pcode/controller.py`: `SessionController`, the session's queues, turns and
-  slash commands; `src/pcode/logins.py` holds its provider sign-in and sign-out.
+  slash commands. Its collaborators each own one area and its state: `logins.py`
+  (sign-in and sign-out), `side_questions.py` (`/btw`), `mcp_servers.py` (`/mcp`),
+  `session_names.py` (titles and `/rename`), `session_overview.py` (`/status`) and
+  `command_jobs.py` (slow commands).
 - `src/pcode/commands.py`: registry shared by dispatch, help, and completion.
 - `src/pcode/file_refs.py`: cached workspace file listing behind `@` completion.
 - `src/pcode/inspection.py`: bounded inspection projection and lazy journal index.

@@ -2559,7 +2559,7 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
         agent=controller.runtime.agent,
         model=None,
     )
-    controller.asides.items.append(pre_failover_aside)
+    controller.side_questions.asides.items.append(pre_failover_aside)
 
     async def run():
         in_failover = asyncio.Event()
@@ -2589,8 +2589,10 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             assert controller.runtime.agent.model is claude_m
 
             # 1. Default `/btw` (empty target) resolves the failover model + its saved effort.
-            started = await controller.start_aside("any new findings?")
-            await asyncio.wait_for(controller.asides._tasks[started[0].id], timeout=5)
+            started = await controller.side_questions.start("any new findings?")
+            await asyncio.wait_for(
+                controller.side_questions.asides._tasks[started[0].id], timeout=5
+            )
             assert started[0].status == "answered"
             assert started[0].answer == "answered on failover"
             assert side_calls[0] == (
@@ -2614,14 +2616,14 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             monkeypatch.setattr(
                 controller.runtime, "side_history", lambda _aside_id: asyncio.sleep(0, result=[])
             )
-            restored = await controller.side_reply(Aside("old question"))
+            restored = await controller.side_questions.side_reply(Aside("old question"))
             assert restored.model is not None
             assert restored.model.model is created_side_models[-1]
 
             # 4. Pre-failover in-memory thread: explicit `$<failover>` escapes the stale agent,
             #    summarize_thread runs on the failover model and retires its temp reply,
             #    and a plain follow-up runs on the failover model.
-            assert controller.follow_up_target(
+            assert controller.side_questions.follow_up_target(
                 pre_failover_aside, SideTarget("antigravity:gemini-4-neon")
             ) == SideTarget("", "")
 
@@ -2630,15 +2632,17 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             async def fake_send_summary(_follows, text: str) -> None:
                 sent_summaries.append(text)
 
-            monkeypatch.setattr(controller, "send_side_summary", fake_send_summary)
+            monkeypatch.setattr(controller.side_questions, "send_summary", fake_send_summary)
             retired_before_summary = len(retired_models)
-            await controller.summarize_thread(pre_failover_aside, "")
+            await controller.side_questions.summarize_thread(pre_failover_aside, "")
             assert sent_summaries == ["answered on failover"]
             assert len(retired_models) == retired_before_summary + 1
 
-            controller.follow_up_aside(pre_failover_aside.thread, "follow up after failover")
-            follow_up = controller.asides.items[-1]
-            await asyncio.wait_for(controller.asides._tasks[follow_up.id], timeout=5)
+            controller.side_questions.follow_up(
+                pre_failover_aside.thread, "follow up after failover"
+            )
+            follow_up = controller.side_questions.asides.items[-1]
+            await asyncio.wait_for(controller.side_questions.asides._tasks[follow_up.id], timeout=5)
             assert follow_up.status == "answered"
             assert follow_up.answer == "answered on failover"
 
@@ -2673,8 +2677,8 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
         finally:
             release_turn.set()
             await asyncio.wait_for(turn_task, timeout=5)
-            await controller.side_records_settled()
-            await controller.asides.close()
+            await controller.side_questions.records_settled()
+            await controller.side_questions.asides.close()
             if controller.names.naming_task is not None and not controller.names.naming_task.done():
                 controller.names.naming_task.cancel()
                 await asyncio.gather(controller.names.naming_task, return_exceptions=True)

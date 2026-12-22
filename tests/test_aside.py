@@ -221,7 +221,7 @@ def test_a_failed_side_question_writes_its_frames_to_errors_log(tmp_path):
     )
 
     async def run():
-        await app.controller.start_aside("why this file?")
+        await app.controller.side_questions.start("why this file?")
         await asyncio.sleep(0.05)
         failed = app.asides.items[0]
         assert failed.status == "failed"
@@ -231,7 +231,7 @@ def test_a_failed_side_question_writes_its_frames_to_errors_log(tmp_path):
         assert "ValueError: provider refused" in log
         assert "Traceback" in log
         # Stopping on purpose is not a defect worth a traceback.
-        await app.controller.start_aside("stop me")
+        await app.controller.side_questions.start("stop me")
         await asyncio.sleep(0)
         app.asides.cancel()
         await app.asides.close()
@@ -398,9 +398,9 @@ def test_running_side_questions_get_muted_spinner_rows_above_the_editor():
 def test_btw_command_requires_a_question_or_an_answer_to_read():
     preview = PreviewApp(console=Console(file=StringIO()))
     with pytest.raises(ValueError, match="No side threads yet"):
-        asyncio.run(preview.controller.aside(""))
+        asyncio.run(preview.controller.side_questions.ask(""))
     with pytest.raises(ValueError, match="local UI preview"):
-        asyncio.run(preview.controller.aside("why"))
+        asyncio.run(preview.controller.side_questions.ask("why"))
 
     app = PreviewApp(
         model="test:local",
@@ -410,7 +410,7 @@ def test_btw_command_requires_a_question_or_an_answer_to_read():
     # Unavailable commands are refused while working; this one is the exception.
     app.activity.busy = True
     app.activity.queued = 1
-    start = app.controller.start_aside = AsyncMock()
+    start = app.controller.side_questions.start = AsyncMock()
     app.read_asides = AsyncMock(return_value=None)
     asyncio.run(app.controller.dispatch("/btw  why this file?  ", idle=False))
     start.assert_awaited_once_with("why this file?", [])
@@ -439,7 +439,7 @@ def test_btw_runs_in_the_background_and_reports_in_the_footer_and_transcript():
             runtime=Runtime(),
             console=Console(file=output, color_system=None, width=140),
         )
-        await app.controller.start_aside("why")
+        await app.controller.side_questions.start("why")
         await asyncio.sleep(0)
         assert app.asides.running == 1
         # A side question is not "working": input and the queue stay untouched.
@@ -1163,7 +1163,7 @@ def test_side_is_an_alias_for_btw():
         console=Console(file=StringIO()),
     )
     app.activity.busy = True
-    start = app.controller.start_aside = AsyncMock()
+    start = app.controller.side_questions.start = AsyncMock()
     asyncio.run(app.controller.dispatch("/side why this file?", idle=False))
     start.assert_awaited_once_with("why this file?", [])
 

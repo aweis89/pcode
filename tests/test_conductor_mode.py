@@ -1604,9 +1604,9 @@ async def test_conductor_omits_and_rejects_btw() -> None:
     assert "/btw" not in names
 
     with pytest.raises(ValueError, match="not supported in Conductor"):
-        await controller.aside("")
+        await controller.side_questions.ask("")
     with pytest.raises(ValueError, match="not supported in Conductor"):
-        await controller.aside("why did this fail?")
+        await controller.side_questions.ask("why did this fail?")
 
     # Saved side nodes from an earlier session are not restored into Conductor's asides.
     side_node = SimpleNamespace(
@@ -1621,8 +1621,8 @@ async def test_conductor_omits_and_rejects_btw() -> None:
         tree=SimpleNamespace(nodes={"side-1": side_node}),
         conversation_id="conv-1",
     )
-    controller.restore_side_threads()
-    assert controller.asides.items == []
+    controller.side_questions.restore()
+    assert controller.side_questions.asides.items == []
 
     # Remote terminal attached to Conductor omits /btw from slash completion
     # while keeping inline $MODEL / +EFFORT completion in regular prompts.

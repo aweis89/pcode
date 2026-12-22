@@ -158,7 +158,7 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
     sent_on = []
 
     async def run():
-        await app.controller.start_aside("Why?")
+        await app.controller.side_questions.start("Why?")
         await settle(app)
         root = app.asides.items[0]
         app.controller.submit = lambda text, mode, **kw: sent_on.append(
@@ -166,9 +166,9 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
         )
         # An ordinary answer sends nothing.
         assert sent_on == [] and not root.bridged
-        app.controller.follow_up_aside(root.thread, "send it to main please")
+        app.controller.side_questions.follow_up(root.thread, "send it to main please")
         await settle(app)
-        await asyncio.gather(*app.controller._summaries)
+        await asyncio.gather(*app.controller.side_questions._summaries)
 
     asyncio.run(run())
     assert sent_on == [(summary_message(SENT), "steering", "side")]
@@ -189,11 +189,11 @@ def test_a_fan_out_sends_only_the_first_summary(tmp_path):
     async def run():
         app.controller.submit = lambda text, mode, **_: sent_on.append(text)
         app.controller.target_options = _same_model
-        await app.controller.start_aside(
+        await app.controller.side_questions.start(
             "send it to main", [SideTarget("test:a"), SideTarget("test:b")]
         )
         await settle(app)
-        await asyncio.gather(*app.controller._summaries)
+        await asyncio.gather(*app.controller.side_questions._summaries)
 
     asyncio.run(run())
     assert sent_on == [summary_message(SENT)]

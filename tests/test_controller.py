@@ -125,7 +125,7 @@ class Session:
                 jobs.release()
 
         self.controller = SessionController(self, self.activity, SimpleNamespace(jobs=Jobs()))
-        self.controller.asides.cancel = lambda: asides
+        self.controller.side_questions.asides.cancel = lambda: asides
 
     def release(self) -> None:
         self.released += 1

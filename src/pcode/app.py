@@ -663,7 +663,7 @@ class PreviewApp:
     save_sessions = _controller_attribute("save_sessions")
     resuming = _controller_attribute("resuming")
     extensions = _controller_attribute("extensions")
-    asides = _controller_attribute("asides")
+    asides = property(lambda self: self.controller.side_questions.asides)
     running = _controller_attribute("running")
     _startup_pending = _controller_attribute("startup_pending")
     _startup_error = _controller_attribute("startup_error")
@@ -2024,7 +2024,7 @@ class PreviewApp:
             or self.activity.queued_prompts
             or self.controller.working()
             or self.asides.running
-            or self.controller.summarizing
+            or self.controller.side_questions.summarizing
         ):
             return (
                 "This session runs in this terminal, so what it is doing can't move to a "
@@ -2914,8 +2914,8 @@ class PreviewApp:
         if selected is None and latest is not None:
             selected = latest.id
         _, request = await self._browse_asides(
-            ask=self.controller.follow_up_aside,
-            check_bridge=self.controller.check_bridge,
+            ask=self.controller.side_questions.follow_up,
+            check_bridge=self.controller.side_questions.check_bridge,
             selected=selected,
             edit=not auto,
         )
@@ -2931,7 +2931,7 @@ class PreviewApp:
             async with self.popup(output, session, title="Side threads") as surface:
                 browser = AsideBrowser(
                     self.asides,
-                    stop=self.controller.cancel_asides,
+                    stop=self.controller.side_questions.cancel,
                     rich_theme=self.transcript.rich_theme,
                     code_theme=self.transcript.code_theme,
                     color_system=self.transcript.console.color_system,
@@ -3061,7 +3061,7 @@ class PreviewApp:
         # `/etc/hosts …` is a path, so a question, as in the popup's editor.
         if not text.startswith("/") or "/" in name[1:]:
             try:
-                self.controller.follow_up_aside(thread, text)
+                self.controller.side_questions.follow_up(thread, text)
             except ValueError as error:
                 self.transcript.flash(str(error))
                 return True
@@ -3070,20 +3070,22 @@ class PreviewApp:
             self.close_btw()
             return False
         if name == "/stop":
-            if not self.controller.cancel_asides() and not self.hosted:
+            if not self.controller.side_questions.cancel() and not self.hosted:
                 self.transcript.flash("No side question is running.")
             return False
         if name in ("/merge", "/summarize"):
             action = "merge" if name == "/merge" else "summary"
             try:
-                self.controller.check_bridge(thread, action)
+                self.controller.side_questions.check_bridge(thread, action)
             except ValueError as error:
                 self.transcript.flash(str(error))
                 return True
 
             async def keep() -> None:
                 try:
-                    await self.controller.keep_thread(thread, action, argument.strip())
+                    await self.controller.side_questions.keep_thread(
+                        thread, action, argument.strip()
+                    )
                 except ValueError as error:
                     if self.activity.btw_thread is not None:
                         self.transcript.flash(str(error))
@@ -4205,9 +4207,9 @@ class PreviewApp:
         for task in loops:
             task.cancel()
         # Side questions outlive turns, not the terminal; nor does a title request.
-        await controller.asides.close()
+        await controller.side_questions.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.
-        await controller.side_records_settled()
+        await controller.side_questions.records_settled()
         await controller.names.stop_naming()
         for task in controller.tasks():
             if not task.done() and not task.cancelling():
