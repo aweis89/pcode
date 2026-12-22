@@ -4871,7 +4871,7 @@ final class PCodeWorkspace: ObservableObject {
 }
 
 extension PCodeWorkspace: PCodeSidebarAutoHideHost {
-    var sidebarHideBlocked: Bool { MainActor.assumeIsolated { sessionSearch.isActive } || peek.isShowing }
+    var sidebarHideBlocked: Bool { MainActor.assumeIsolated { sessionSearch.isActive || PCodeQuickKeys.shared.isJumping(in: self) } || peek.isShowing }
 
     func sidebarAutoHideWillTurnOn() {
         MainActor.assumeIsolated { endSessionSearch() }

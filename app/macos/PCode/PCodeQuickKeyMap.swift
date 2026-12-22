@@ -18,7 +18,7 @@ enum PCodeQuickCommand: Hashable {
 
 enum PCodeQuickAction: String, CaseIterable {
     // Workspace
-    case newSession, lastSession, nextSession, previousSession, archivedSessions, settings, shortcutSettings
+    case jump, newSession, lastSession, nextSession, previousSession, archivedSessions, settings, shortcutSettings
     // Panes and windows
     case zoomPane, onlyPane, closePane, swapPanes, equalPanes, widerPane, narrowerPane, nextWindow, previousSpace
     // Session
@@ -139,6 +139,7 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.workspace, "t", .app(.showTerminal), "Terminal"),
         .init(.workspace, "b", .app(.showBrowser), "Browser"),
         .init(.workspace, "k", .app(.showBoard), "Board"),
+        .init(.workspace, "j", .quick(.jump), "Jump to session…"),
         .init(.workspace, "n", .quick(.newSession), "New session"),
         .init(.workspace, "p", .app(.openProject), "New session in project…"),
         .init(.workspace, "h", .app(.focusLeftSpace), "Focus left"),
@@ -187,7 +188,7 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.sessions), "d", .app(.toggleShell), "Shell drawer"),
         .init(.surface(.sessions), "y", .app(.forkSession), "Fork session…"),
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
-        .init(.surface(.sessions), "j", .app(.togglePlan), "Plan"),
+        .init(.surface(.sessions), "v", .app(.togglePlan), "Plan"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
 
         .init(.surface(.sessions), "ii", .app(.toggleInspector), "Show or hide"),
@@ -214,7 +215,6 @@ struct PCodeQuickKeyMap: Equatable {
 
     private static let browser: [PCodeQuickBinding] = [
         .init(.surface(.browser), "a", .quick(.newBrowserTab), "New tab…"),
-        .init(.surface(.browser), "j", .app(.findBrowserTab), "Find tab…"),
         .init(.surface(.browser), "e", .quick(.editAddress), "Edit address"),
         .init(.surface(.browser), "f", .quick(.findOnPage), "Find on page"),
         .init(.surface(.browser), "r", .quick(.reloadPage), "Reload"),

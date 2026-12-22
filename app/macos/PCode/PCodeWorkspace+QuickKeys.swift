@@ -108,6 +108,7 @@ extension PCodeWorkspace {
     private func quickTitle(_ binding: PCodeQuickBinding, map: PCodeQuickKeyMap, card: PCodeBoardCard?) -> String {
         switch binding.command {
         case .quick(.newSession): return quickProjectName.map { "New session in \($0)" } ?? "New session…"
+        case .quick(.jump): return browserOwnsSidebar ? "Jump to tab…" : binding.title
         case .quick(.zoomPane):
             return spaceLayout.maximized || sessionSplit.zoomed ? "Restore split" : "Zoom"
         case .quick(.swapPanes): return quickColumns ? "Rotate sessions" : "Swap sides"
@@ -158,7 +159,7 @@ extension PCodeWorkspace {
         let shells = quickTerminalPane?.shells.count ?? 0
         let page = displayedBrowserStore.activeTab
         switch action {
-        case .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
+        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
         case .lastSession: return previousSelection != nil
         case .nextSession, .previousSession: return sidebarRows.contains { $0.key != selectedRowKey }
         case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
@@ -221,6 +222,7 @@ extension PCodeWorkspace {
     private func performQuick(_ action: PCodeQuickAction) {
         let page = displayedBrowserStore.activeTab
         switch action {
+        case .jump: PCodeQuickKeys.shared.startJump(in: self)
         case .newSession:
             if let path = quickProjectPath { newSession(directory: path) } else { openDirectoryPicker() }
         case .lastSession: selectPreviousSession()
@@ -289,6 +291,12 @@ extension PCodeWorkspace {
 
     private static var quickWindows: [NSWindow] {
         NSApp.orderedWindows.filter { $0.windowController is PCodeWorkspaceController && $0.isVisible }
+    }
+
+    /// Open a browser tab from its letter. Unlike a click, that has to move the keyboard too.
+    func jumpToBrowserTab(_ open: () -> Void) {
+        open()
+        if spaceLayout.focused == .browser { focusSurfaceInput() }
     }
 
     private func focusSurfaceInput() {
