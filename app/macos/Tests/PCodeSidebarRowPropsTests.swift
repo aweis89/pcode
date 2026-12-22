@@ -175,7 +175,7 @@ struct PCodeSidebarRowPropsTests {
             Issue.record("dormant row should have session content")
             return
         }
-        #expect(title == PCodeWorkspace.displayTitle(paneTitle: "Live title", savedLabel: "Saved label"))
+        #expect(title == PCodeSidebarRowFacts.displayTitle(paneTitle: "Live title", savedLabel: "Saved label"))
     }
 
     @Test func hostedRowUsesTheHostedTitleAndDate() throws {
@@ -798,7 +798,7 @@ struct PCodeSidebarRowPropsTests {
         #expect(PCodeSessionInfo.isPlaceholderTitle(""))
         #expect(PCodeSessionInfo.isPlaceholderTitle("  "))
         #expect(!PCodeSessionInfo.isPlaceholderTitle("Fix CI"))
-        #expect(PCodeWorkspace.displayTitle(paneTitle: "", savedLabel: nil) == PCodeSessionInfo.newSessionLabel)
+        #expect(PCodeSidebarRowFacts.displayTitle(paneTitle: "", savedLabel: nil) == PCodeSessionInfo.newSessionLabel)
     }
 
     @Test func paneTitleSignalFiresOnRetitleNotOnSubscribeOrRepeats() {

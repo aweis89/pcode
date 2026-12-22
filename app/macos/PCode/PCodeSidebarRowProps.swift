@@ -241,7 +241,7 @@ struct PCodeSidebarRowProps: Equatable {
         case .dormant(let info):
             let host = source.hostStatus(forSession: info.id)
             content = session(
-                PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
+                PCodeSidebarRowFacts.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
                 updated: info.updatedDate)
         case .hosted(let hosted):
             content = session(hosted.title, updated: showsProject ? hosted.info.updatedDate : hosted.updatedDate)

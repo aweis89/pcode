@@ -258,7 +258,7 @@ struct PCodePaneRow<Actions: View>: View {
                 onHoverChange: onHoverChange,
                 actions: actions)
         } else {
-            let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
+            let title = PCodeSidebarRowFacts.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
             let responseDate = pane.lastResponseDate(saved: info)
             let effectiveNow = PCodeSidebarRowProps.effectiveNow(
                 clockNow: now, responseDate: responseDate, activitySince: activitySince)

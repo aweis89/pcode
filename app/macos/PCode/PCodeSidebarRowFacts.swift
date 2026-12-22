@@ -92,14 +92,45 @@ struct PCodeSidebarRowFacts {
             ?? hosts[sessionID]?.forkedFrom
     }
 
+    private static func normalizeTitle(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// Resolve the best display title for an open pane, preferring live terminal
+    /// titles (e.g. after `/rename` or auto-titling) while falling back to the
+    /// saved `session.json` label when the terminal still has Ghostty's placeholder
+    /// or an OSC 0 120-char truncation prefix of a longer saved label.
+    static func displayTitle(paneTitle: String, savedLabel: String?) -> String {
+        let normalizedLive = normalizeTitle(paneTitle)
+        let isPlaceholder = normalizedLive.isEmpty || normalizedLive == "👻"
+        let normalizedSaved = savedLabel.map(normalizeTitle)
+        let validSaved = (normalizedSaved?.isEmpty == false) ? normalizedSaved : nil
+
+        if !isPlaceholder {
+            // `TabTitle` truncates OSC 0 to 120 Python chars (Unicode scalars); keep the
+            // full saved label only when the live title actually hit that 120-char boundary,
+            // so `/rename` to a shorter prefix still takes effect immediately.
+            if let validSaved,
+               validSaved.unicodeScalars.count > 120,
+               normalizedLive.unicodeScalars.count >= 120,
+               validSaved.hasPrefix(normalizedLive) {
+                return validSaved
+            }
+            return normalizedLive
+        }
+        return validSaved ?? PCodeSessionInfo.newSessionLabel
+    }
+
     /// Display title for any sidebar row (used for fork tooltips and Fork sheet headers).
     func displayTitle(for row: PCodeSidebarRow) -> String {
         switch row {
         case .pane(let pane):
-            return PCodeWorkspace.displayTitle(
+            return Self.displayTitle(
                 paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info(for: pane)))
         case .dormant(let info):
-            return PCodeWorkspace.displayTitle(paneTitle: hosts[info.id]?.title ?? "", savedLabel: info.label)
+            return Self.displayTitle(paneTitle: hosts[info.id]?.title ?? "", savedLabel: info.label)
         case .hosted(let hosted):
             return hosted.title
         case .recent(let info):

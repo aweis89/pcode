@@ -304,7 +304,6 @@ final class PCodeWorkspace: ObservableObject {
     private static let openBackupKey = "PCodeWorkspaceOpenSessions.backupPreExpiry"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
 
-
     /// The sidebar lists only unread sessions, flat. Not kept across launches.
     @Published var unreadFilterOn = false {
         didSet { if unreadFilterOn != oldValue { unreadFilterSticky = nil } }
@@ -382,14 +381,6 @@ final class PCodeWorkspace: ObservableObject {
         terminals.shownTabChanged = { [weak self] in self?.syncOcclusion() }
         terminals.lastTabClosed = { [weak self] pane, hadFocus in
             self?.lastShellTabClosed(in: pane, hadFocus: hadFocus)
-        }
-        if sharedOwner == nil {
-            let history = resources.sessionHistory
-            resources.readState.unseenChanged = { [weak history] in history?.publish() }
-            resources.readState.acknowledgedFailuresChanged = { [weak history] in
-                history?.invalidateActiveDisk()
-                history?.publish()
-            }
         }
         globalBrowserSubscription = globalBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -1382,6 +1373,11 @@ final class PCodeWorkspace: ObservableObject {
         history.inputs = { [weak self] in self?.historyInputs ?? .init() }
         history.didPublish = { [weak self] in self?.syncActivityTracker() }
         history.reload = { [weak self] in self?.reloadHistory() }
+        resources.readState.unseenChanged = { [weak history] in history?.publish() }
+        resources.readState.acknowledgedFailuresChanged = { [weak history] in
+            history?.invalidateActiveDisk()
+            history?.publish()
+        }
     }
 
     private var historyInputs: PCodeHistoryStore.Inputs {
@@ -1826,7 +1822,7 @@ final class PCodeWorkspace: ObservableObject {
         PCodePeekTarget(
             sessionID: info.id,
             // As its sidebar row is titled: a host still holding the session may have a newer name.
-            title: Self.displayTitle(paneTitle: hostStatus(forSession: info.id)?.title ?? "", savedLabel: info.label),
+            title: PCodeSidebarRowFacts.displayTitle(paneTitle: hostStatus(forSession: info.id)?.title ?? "", savedLabel: info.label),
             subtitle: info.worktreeName ?? PCodeTime.relative(info.updatedDate),
             directory: info.workspace,
             turnsHint: info.turns,
@@ -1857,39 +1853,8 @@ final class PCodeWorkspace: ObservableObject {
     @Published var trafficLightClearance: CGFloat = 78
 
     /// Collapse runs of whitespace and newlines to single spaces, matching `terminal_notify.title`.
-    private static func normalizeTitle(_ text: String) -> String {
-        text.components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-    }
-
-    /// Resolve the best display title for an open pane, preferring live terminal
-    /// titles (e.g. after `/rename` or auto-titling) while falling back to the
-    /// saved `session.json` label when the terminal still has Ghostty's placeholder
-    /// or an OSC 0 120-char truncation prefix of a longer saved label.
-    static func displayTitle(paneTitle: String, savedLabel: String?) -> String {
-        let normalizedLive = normalizeTitle(paneTitle)
-        let isPlaceholder = normalizedLive.isEmpty || normalizedLive == "👻"
-        let normalizedSaved = savedLabel.map(normalizeTitle)
-        let validSaved = (normalizedSaved?.isEmpty == false) ? normalizedSaved : nil
-
-        if !isPlaceholder {
-            // `TabTitle` truncates OSC 0 to 120 Python chars (Unicode scalars); keep the
-            // full saved label only when the live title actually hit that 120-char boundary,
-            // so `/rename` to a shorter prefix still takes effect immediately.
-            if let validSaved,
-               validSaved.unicodeScalars.count > 120,
-               normalizedLive.unicodeScalars.count >= 120,
-               validSaved.hasPrefix(normalizedLive) {
-                return validSaved
-            }
-            return normalizedLive
-        }
-        return validSaved ?? PCodeSessionInfo.newSessionLabel
-    }
-
     func displayTitle(for pane: PCodeSessionPane) -> String {
-        Self.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info(for: pane)))
+        PCodeSidebarRowFacts.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info(for: pane)))
     }
 
     func projectName(for pane: PCodeSessionPane) -> String {
@@ -1901,7 +1866,7 @@ final class PCodeWorkspace: ObservableObject {
     func peekTarget(for pane: PCodeSessionPane) -> PCodePeekTarget {
         let saved = info(for: pane)
         if let saved, otherOwner(of: pane) != nil { return peekTarget(for: saved) }
-        let title = Self.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: saved))
+        let title = PCodeSidebarRowFacts.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: saved))
         let responseDate = pane.lastResponseDate(saved: saved)
         return PCodePeekTarget(
             sessionID: pane.sessionID,
@@ -2470,7 +2435,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Build a fork target for a saved session info (dormant, hosted, or recent).
     func forkTarget(for info: PCodeSessionInfo) -> PCodeForkTarget {
         let host = hostStatus(forSession: info.id)
-        let title = Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label)
+        let title = PCodeSidebarRowFacts.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label)
         let directory = PCodeForkWorkspaceProbe.resolveExistingDirectory(
             info.workspace,
             fallback: info.normalizedProjectPath
@@ -3038,7 +3003,8 @@ final class PCodeWorkspace: ObservableObject {
 
     func saveBoardDecisions(_ decisions: [String: PCodeBoardDecision], project: String) {
         guard PCodeBoardDecision.save(decisions, project: project) else { return }
-        objectWillChange.send()
+        // Through the store, so a board open in another window redraws too.
+        resources.taskBoard.objectWillChange.send()
     }
 
     func setSessionDone(_ done: Bool, card: PCodeBoardCard, project: String) {

@@ -1173,7 +1173,7 @@ struct PCodeHostedSession: Identifiable, Equatable {
     var id: String { info.id }
 
     var title: String {
-        PCodeWorkspace.displayTitle(paneTitle: host.title, savedLabel: info.label)
+        PCodeSidebarRowFacts.displayTitle(paneTitle: host.title, savedLabel: info.label)
     }
 
     var updatedDate: Date? {

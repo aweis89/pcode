@@ -74,6 +74,20 @@ struct PCodeSpacePresentationTests {
 
     /// Use the test host's one Ghostty instance. Neither presentation starts
     /// application services, attaches to a host, or creates an NSWindow.
+    @Test @MainActor func aBoardDecisionRedrawsEveryWindow() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        let project = PCodePaths.normalize("/tmp/board-\(UUID())")
+        defer { UserDefaults.standard.removeObject(forKey: PCodeBoardDecision.key(project)) }
+        var redraws = 0
+        let subscription = second.objectWillChange.sink { redraws += 1 }
+        defer { subscription.cancel() }
+        first.saveBoardDecisions(
+            ["done": PCodeBoardDecision(sessionID: "done", date: Date(), reason: "Finished")], project: project)
+        #expect(redraws == 1)
+    }
+
     @Test @MainActor func overlappingSpacesReserveLivePanesBeforeChoosingFallbacks() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let first = PCodeWorkspace(ghostty: ghostty)
