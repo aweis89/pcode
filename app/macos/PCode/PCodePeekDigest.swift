@@ -84,10 +84,11 @@ struct PCodePeekDigest: Equatable, Sendable {
             lines[index].turn = mainTurns.count - 1
         }
 
-        // Newest first, until a turn on the selected branch turns out to have an answer, and on
-        // through what the session continued by itself to the turn the user started: all of it
-        // replies to one request.
+        // Newest first, back to the user's own request whose answer turns up, through whatever the
+        // session continued by itself and requests that failed: the grouping needs all of it.
         var foundAnswer = false
+        /// A report that came in by itself, an answer only if the request before it finished.
+        var foundReport = false
         let path = tree.activePathSet()
         var upper = lines.count
         while upper > 0 {
@@ -114,25 +115,32 @@ struct PCodePeekDigest: Equatable, Sendable {
                 let text = object["markdown"] as? String ?? ""
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastMessage = index }
             }
-            var responseOpen = false
+            // A tool call right after a message or a mid-turn question changes what it was.
+            var toolMatters = false
             for index in lower..<upper {
                 switch lines[index].kind {
                 case .message:
                     guard let object = messages[index] else { continue }
                     tree.consume(record: object)
-                    responseOpen = true
+                    toolMatters = true
                 case .boundary:
                     guard let object = own(lines[index]) else { continue }
                     tree.consume(record: object)
-                    responseOpen = false
+                    if object["kind"] as? String == "steering" { toolMatters = true }
                 case .toolLike:
-                    guard responseOpen || index > lastMessage, let object = own(lines[index]) else { continue }
+                    guard toolMatters || index > lastMessage, let object = own(lines[index]) else { continue }
                     tree.consume(record: object)
+                    if (object["parent_call_id"] as? String ?? "").isEmpty { toolMatters = false }
                 case .structure, .plan: continue
                 }
             }
             guard let node = tree.nodesByID[id] else { continue }
-            if node.finalAnswer != nil { foundAnswer = true }
+            if node.drivesRequest {
+                if node.finalAnswer != nil || (foundReport && node.status == .completed) { foundAnswer = true }
+                foundReport = false
+            } else if node.finalAnswer != nil {
+                foundReport = true
+            }
             if foundAnswer, !node.continuation, !node.isAutomatic { break }
         }
 

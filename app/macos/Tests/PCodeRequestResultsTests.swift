@@ -38,6 +38,7 @@ struct PCodeRequestResultsTests {
         let digest = PCodeSessionResults.build(tree: PCodePeekDigest.parse(journalData: data).tree)
         #expect(digest.latest == whole.latest)
         #expect(digest.unanswered == whole.unanswered)
+        #expect(digest.pending == whole.pending)
         return whole
     }
 
@@ -88,6 +89,58 @@ struct PCodeRequestResultsTests {
         #expect(latest.markdown == "Fixed.")
         #expect(latest.earlierReplies.map(\.question) == ["Does it\n\nscale?"])
         #expect(latest.earlierReplies.map(\.markdown) == ["Yes, it's linear."])
+    }
+
+    @Test func aWriteUpAfterMoreWorkIsNotTheReplyToAMidTurnMessage() throws {
+        let latest = try #require(try Self.results(
+            [Self.start("a", nil, "Fix it"), Self.tool("a"), Self.steer("a", "Check the docs too"), Self.tool("a")]
+                + Self.say("a", Self.writeUp) + Self.say("a", "All green.") + [Self.end("a")]).latest)
+        #expect(latest.fuller?.markdown == Self.writeUp)
+        #expect(latest.earlierReplies.isEmpty)
+    }
+
+    @Test func anotherSessionsMessageIsNotTheUsers() throws {
+        var message = Self.steer("a", "Status?")
+        message["source"] = "conductor"
+        let latest = try #require(try Self.results(
+            [Self.start("a", nil, "Fix it"), message] + Self.say("a", "Halfway.", calls: 1) + [Self.tool("a")]
+                + Self.say("a", "Fixed.") + [Self.end("a")]).latest)
+        #expect(latest.earlierReplies.map(PCodeResultReplies.label) == ["Conductor: Status?"])
+    }
+
+    @Test func everyMessageOfAStopIsKept() throws {
+        let latest = try #require(try Self.results(
+            [Self.start("a", nil, "Look"), ["kind": "Message", "run_id": "a", "markdown": "One"]]
+                + Self.say("a", "Two") + Self.say("a", "Three") + [Self.end("a")]).latest)
+        #expect(latest.earlierReplies.map(\.markdown) == ["One", "Two"])
+    }
+
+    @Test func aReportAfterAFailedRequestDoesNotAnswerIt() throws {
+        let failed = [Self.start("a", nil, "First")] + Self.say("a", "One") + [Self.end("a")]
+            + [Self.start("b", "a", "Second"), Self.end("b", "turn_failed")]
+            + [Self.start("j", "b", "[j1] tests → exit 0", ["source": "job"])] + Self.say("j", "Green.") + [Self.end("j")]
+        let results = try Self.results(failed)
+        #expect(results.pending == .noAnswer(.failed))
+        #expect(results.unanswered.map(\.prompt) == ["Second"])
+        #expect(results.latest?.title == "[j1] tests → exit 0")
+        // Trying the request again does.
+        let retried = try Self.results(failed
+            + [Self.start("r", "j", "", ["continuation": true, "continue_kind": "retry"])]
+            + Self.say("r", "Two") + [Self.end("r")])
+        #expect(retried.pending == nil)
+        #expect(retried.unanswered.isEmpty)
+        #expect(retried.latest?.title == "Second")
+    }
+
+    @Test func regeneratingAReportKeepsTheWriteUp() throws {
+        let latest = try #require(try Self.results(
+            [Self.start("a", nil, "Ship it")] + Self.say("a", Self.writeUp) + [Self.end("a")]
+                + [Self.start("j", "a", "[j1] tests → exit 0", ["source": "job"])] + Self.say("j", "Green.") + [Self.end("j")]
+                + [Self.start("r", "j", "", ["continuation": true, "continue_kind": "regenerate"])]
+                + Self.say("r", "All passed.") + [Self.end("r")]).latest)
+        #expect(latest.markdown == "All passed.")
+        #expect(latest.fuller?.markdown == Self.writeUp)
+        #expect(latest.earlierReplies.isEmpty)
     }
 
     @Test func aToolInsideTheResponseMakesItsTextANote() throws {
@@ -149,35 +202,5 @@ struct PCodeRequestResultsTests {
         #expect(results.statusFacts(attention: question).map(\.id) == ["turn", "attention"])
         #expect(results.statusFacts(attention: question).map(\.help) == ["", "Ship?"])
         #expect(results.statusFacts(attention: finished).map(\.text) == ["Failed"])
-    }
-
-    // MARK: Brief
-
-    private static func tree(_ count: Int, answer: String) throws -> PCodeConversationTree {
-        var tree = PCodeConversationTree()
-        for index in 0..<count {
-            tree.consume(record: start("t\(index)", index == 0 ? nil : "t\(index - 1)", "Question \(index)"))
-            say("t\(index)", "\(index): " + answer).forEach { tree.consume(record: $0) }
-            tree.consume(record: end("t\(index)"))
-        }
-        return tree
-    }
-
-    @Test func theBriefReadsTheNewestRequestsWithinItsLimit() throws {
-        #expect(PCodeSessionBrief.input(for: try Self.tree(1, answer: "x")) == nil)
-        let short = try #require(PCodeSessionBrief.input(for: try Self.tree(2, answer: "x")))
-        #expect(short == "User: Question 0\nAssistant: 0: x\n\nUser: Question 1\nAssistant: 1: x")
-        let long = try #require(PCodeSessionBrief.input(for: try Self.tree(40, answer: String(repeating: "word ", count: 900))))
-        #expect(long.count < PCodeSessionBrief.inputLimit + 100)
-        #expect(long.contains("Question 39"))
-        #expect(!long.contains("Question 0\n"))
-    }
-
-    @Test func theBriefKeepsOnlyWhatTheSessionSaid() {
-        let input = "Assistant: Merged `abc1234` as #12."
-        let good = PCodeSessionBrief.parse("**Outcome:** Merged abc1234.\nOpen: None\nYou: Restart the app.", input: input)
-        #expect(good == PCodeSessionBrief(outcome: "Merged abc1234.", open: nil, you: "Restart the app."))
-        #expect(PCodeSessionBrief.parse("Outcome: Released v2.1", input: input) == nil)
-        #expect(PCodeSessionBrief.parse("Sure! Here is a summary.", input: input) == nil)
     }
 }

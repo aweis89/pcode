@@ -44,7 +44,7 @@ struct PCodeResultCard: View {
     var actions = PCodeResultCardActions()
     /// What the session is flagged for in the Inbox, for the status line.
     var attention: PCodeSessionAttention?
-    /// Peek's own rows between the status line and the answer (the brief, earlier questions).
+    /// Peek's own rows between the status line and the answer (earlier questions).
     var lead: AnyView?
 
     @ObservedObject private var typography = PCodeTypography.shared
@@ -922,7 +922,7 @@ struct PCodePaneResultView: View {
                     directory: directory, actions: actions,
                     attention: showsAnswer
                         ? pane.sessionID.flatMap { workspace.resources.attention.event(for: $0) } : nil,
-                    lead: PCodeSessionResults.earlierQuestions(in: treeStore.tree).isEmpty ? nil : lead)
+                    lead: lead)
             }
         }
         // The transcript footer has its own hosting view, outside the pane's environment.
@@ -1001,7 +1001,7 @@ struct PCodePeekResultView: View {
             PCodePaneResultView(
                 pane: pane, session: session, workspace: workspace, showsAnswer: true,
                 theme: theme, canOpenInspector: false, onShowTranscript: onShowTranscript,
-                lead: AnyView(PCodePanePeekLead(pane: pane, treeStore: pane.treeStore, theme: theme)))
+                lead: AnyView(PCodePaneEarlierQuestions(pane: pane, treeStore: pane.treeStore, theme: theme)))
         }
     }
 }

@@ -170,8 +170,6 @@ enum PCodeSettingsSearch {
                       in: "Layout", ["animation", "fade"]),
                 Entry(.transcript, "transcript.demoteNotes", "Dim progress notes", in: "Layout",
                       ["notes", "commentary", "fold", "quiet", "activity", "results"]),
-                Entry(.transcript, "transcript.sessionBrief", "Session brief in Peek (experimental)", in: "Layout",
-                      ["summary", "summarize", "recap", "peek", "apple intelligence"]),
             ]
             rows += PCodeAutoExpand.allCases.map { category in
                 Entry(.transcript, Anchor.autoExpand(category), category.title, in: "Auto-expand tool groups",

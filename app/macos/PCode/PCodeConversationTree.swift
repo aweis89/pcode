@@ -10,6 +10,8 @@ struct PCodeTurnReply: Equatable, Sendable {
     let at: Date?
     /// The mid-turn message it replies to; nil when it speaks to the turn's own request.
     var question: String? = nil
+    /// Who sent that message (its journal `source`): empty for the user.
+    var questionSource = ""
 }
 
 /// One node in a session's conversation tree, reconstructed directly from `transcript.jsonl`
@@ -59,38 +61,54 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     /// What the turn told the user along the way, oldest first. The last can be the final
     /// answer itself. Read from the journal only: live events don't say where a response ends.
     private(set) var replies: [PCodeTurnReply] = []
-    /// The newest message, until its response's `ResponseEnd` says whether the model stopped.
-    private var openReply: PCodeTurnReply?
-    /// Mid-turn messages from the user that no text has followed yet.
-    private var openQuestion: String?
+    /// The current response's messages, until its `ResponseEnd` says whether the model stopped.
+    private var openReplies: [PCodeTurnReply] = []
+    /// Mid-turn messages that nothing has followed yet, and who sent them.
+    private var openQuestion: (text: String, source: String)? {
+        get { openQuestionText.map { ($0, openQuestionSource) } }
+        set { openQuestionText = newValue?.text; openQuestionSource = newValue?.source ?? "" }
+    }
+    private var openQuestionText: String?
+    private var openQuestionSource = ""
 
     /// Whether the session went on by itself here: a job or a worker reported back.
     var isAutomatic: Bool { startedByJob || continuationKind == .background }
+    /// Whether this turn worked on a request, so that how it ended is how the request stands:
+    /// not a report that came in on its own, nor another wording of an answer already given.
+    var drivesRequest: Bool { !isAutomatic && continuationKind != .regenerate }
 
     mutating func noteMessage(_ markdown: String, at: Date?) {
         if let question = openQuestion {
-            // The transcript's rule too (`PCodeNarration.project`): the first text after a
-            // steering message answers it, whatever the model does next.
+            // The transcript's rule too (`PCodeNarration.project`): text right after a steering
+            // message answers it, whatever the model does next.
             openQuestion = nil
-            openReply = nil
-            replies.append(PCodeTurnReply(markdown: markdown, at: at, question: question))
-        } else if replies.last?.markdown != markdown {
-            openReply = PCodeTurnReply(markdown: markdown, at: at)
+            replies.append(PCodeTurnReply(
+                markdown: markdown, at: at, question: question.text, questionSource: question.source))
+        } else if (openReplies.last ?? replies.last)?.markdown != markdown {
+            openReplies.append(PCodeTurnReply(markdown: markdown, at: at))
         }
     }
 
-    mutating func noteSteering(_ text: String) {
-        openReply = nil
-        openQuestion = openQuestion.map { $0 + "\n\n" + text } ?? text
+    mutating func noteSteering(_ text: String, source: String) {
+        openReplies = []
+        // Several at once get one reply; the user's own message names it if there is one.
+        openQuestion = openQuestion.map {
+            ($0.text + "\n\n" + text, $0.source == source ? source : "")
+        } ?? (text, source)
     }
 
     /// See `dev/response-boundaries.md`: no calls to run means the model stopped here.
     mutating func noteResponseEnd(toolCalls: Int) {
-        if toolCalls == 0, let reply = openReply { replies.append(reply) }
-        openReply = nil
+        if toolCalls == 0 { replies += openReplies }
+        openReplies = []
     }
 
-    mutating func noteToolCall() { openReply = nil }
+    /// The model went on working: what it just said was a note, and it left any mid-turn
+    /// message without a reply of its own.
+    mutating func noteToolCall() {
+        openReplies = []
+        openQuestion = nil
+    }
 
     /// The turn's final answer as the transcript marks it (the row that gets the copy
     /// button in `PCodeTranscriptDocumentView.finishStreamingTurn`): the last top-level
@@ -495,7 +513,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                 node.noteResponseEnd(toolCalls: (record["tool_calls"] as? NSNumber)?.intValue ?? 0)
             case "steering":
                 let text = ((record["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { node.noteSteering(text) }
+                if !text.isEmpty { node.noteSteering(text, source: (record["source"] as? String) ?? "") }
             case "ToolStarted":
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
                 if parentCall.isEmpty {
@@ -541,7 +559,8 @@ struct PCodeConversationTree: Equatable, Sendable {
         parentID: String?,
         prompt: String,
         isSide: Bool,
-        continuation: PCodeContinuationKind? = nil
+        continuation: PCodeContinuationKind? = nil,
+        source: String = ""
     ) {
         let continuationKind = isSide ? nil : continuation
         if var existing = nodesByID[id] {
@@ -549,11 +568,12 @@ struct PCodeConversationTree: Equatable, Sendable {
             existing.status = .running
             existing.continuation = continuationKind != nil
             existing.continuationKind = continuationKind
+            existing.startedByJob = !isSide && source == "job"
             nodesByID[id] = existing
             if !isSide { activeID = id }
             return
         }
-        let node = PCodeConversationTurnNode(
+        var node = PCodeConversationTurnNode(
             id: id,
             parentID: parentID,
             kind: isSide ? .aside : .turn,
@@ -569,6 +589,7 @@ struct PCodeConversationTree: Equatable, Sendable {
             editCount: 0,
             order: insertionOrder.count
         )
+        node.startedByJob = !isSide && source == "job"
         insertionOrder.append(id)
         nodesByID[id] = node
         if !isSide {
@@ -1143,7 +1164,8 @@ final class PCodeConversationTreeStore: ObservableObject {
                             parentID: next.activeID,
                             prompt: liveNode.prompt,
                             isSide: liveNode.isSide,
-                            continuation: liveNode.continuationKind
+                            continuation: liveNode.continuationKind,
+                            source: liveNode.startedByJob ? "job" : ""
                         )
                         next.updateLiveTurn(
                             id: liveID,
@@ -1198,7 +1220,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 var seq = 0
                 for item in events {
                     switch item {
-                    case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
+                    case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
                         seq += 1
                         let id = runID.isEmpty ? "history-turn-\(seq)" : runID
                         fallback.upsertLiveTurn(
@@ -1206,7 +1228,8 @@ final class PCodeConversationTreeStore: ObservableObject {
                             parentID: fallback.activeID,
                             prompt: prompt,
                             isSide: isSide,
-                            continuation: continuation)
+                            continuation: continuation,
+                            source: source)
                         currentID = id
                     case .message(let markdown):
                         if let currentID {
@@ -1244,7 +1267,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 notifyTreeStateChanged()
             }
 
-        case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
             let id: String
             if !runID.isEmpty {
                 id = runID
@@ -1259,7 +1282,8 @@ final class PCodeConversationTreeStore: ObservableObject {
                 parentID: next.activeID,
                 prompt: prompt,
                 isSide: isSide,
-                continuation: continuation)
+                continuation: continuation,
+                source: source)
             tree = next
             notifyTreeStateChanged()
 

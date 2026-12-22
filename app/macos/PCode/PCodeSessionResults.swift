@@ -13,6 +13,8 @@ struct PCodeSessionResults: Equatable {
         let at: Date?
         /// The message the user sent mid-turn that it replies to, if that is what it does.
         let question: String?
+        /// Who sent it: empty for the user, else the journal's `source` (`conductor`, `side`).
+        var questionSource = ""
     }
 
     /// One finished answer, named by the prompt that produced it.
@@ -279,7 +281,7 @@ struct PCodeSessionResults: Equatable {
         results.latest = answers(in: tree).first
         results.pending = pending(in: tree, isRunning: isRunning)
         if case .noAnswer = results.pending {
-            results.unanswered = questions(in: tree, after: results.latest)
+            results.unanswered = unanswered(in: tree)
         }
 
         results.work = work(
@@ -311,18 +313,36 @@ struct PCodeSessionResults: Equatable {
         let headID = activeHeadTurnID(in: tree, path: path)
         var found: [Answer] = []
         var origin: PCodeConversationTurnNode?
+        /// The user's own request, and the last turn that worked on it.
+        var asked: PCodeConversationTurnNode?
+        var driver: PCodeConversationTurnNode?
+        /// The turn before ended in an answer, which is the last of `replies`.
+        var answered = false
         /// Everything said about `origin`'s request so far, oldest first.
         var replies: [Reply] = []
         for node in mainTurns(in: tree) {
             let continues = node.continuation || node.isAutomatic
             if !continues || origin == nil {
                 origin = node
+                asked = node
+                replies = []
+            } else if node.isAutomatic, origin?.isAutomatic == false, let driver, driver.status != .completed {
+                // The request failed or was stopped, and a report coming in later is no answer
+                // to it: that stands on its own.
+                origin = node
+                replies = []
+            } else if node.drivesRequest, origin?.id != asked?.id {
+                // Back to the request itself, tried again.
+                origin = asked
                 replies = []
             }
+            if node.drivesRequest { driver = node }
             // It replaces the answer it was asked again for.
-            if node.continuationKind == .regenerate { replies = [] }
+            if node.continuationKind == .regenerate, answered, !replies.isEmpty { replies.removeLast() }
+            answered = node.finalAnswer != nil
             replies += node.replies.enumerated().map { index, reply in
-                Reply(id: "\(node.id)#\(index)", markdown: reply.markdown, at: reply.at, question: reply.question)
+                Reply(id: "\(node.id)#\(index)", markdown: reply.markdown, at: reply.at, question: reply.question,
+                      questionSource: reply.questionSource)
             }
             guard let markdown = node.finalAnswer else { continue }
             // The journal usually marks the final answer as a reply too. One to a mid-turn
@@ -373,12 +393,17 @@ struct PCodeSessionResults: Equatable {
     /// first. The answer's question is often no more than "do #1"; these say what #1 was.
     static func earlierQuestions(in tree: PCodeConversationTree) -> [Question] {
         guard let latest = answers(in: tree).first else { return [] }
-        return questions(among: mainTurns(in: tree).prefix { $0.id != latest.transcriptTurnID })
+        // After a report that stands on its own, the failed requests before it are named as such.
+        let isReport = tree.nodesByID[latest.transcriptTurnID]?.isAutomatic == true
+        let end = (isReport ? unanswered(in: tree).first?.id : nil) ?? latest.transcriptTurnID
+        return questions(among: mainTurns(in: tree).prefix { $0.id != end })
     }
 
-    private static func questions(in tree: PCodeConversationTree, after answer: Answer?) -> [Question] {
+    /// What the user asked after the last request that got an answer.
+    private static func unanswered(in tree: PCodeConversationTree) -> [Question] {
         let turns = mainTurns(in: tree)
-        guard let answer, let asked = turns.firstIndex(where: { $0.id == answer.transcriptTurnID })
+        let answered = answers(in: tree).first { tree.nodesByID[$0.transcriptTurnID]?.isAutomatic == false }
+        guard let answered, let asked = turns.firstIndex(where: { $0.id == answered.transcriptTurnID })
         else { return questions(among: turns[...]) }
         return questions(among: turns[(asked + 1)...])
     }
@@ -393,14 +418,6 @@ struct PCodeSessionResults: Equatable {
     /// The last answer given to `question`, by its own turn or one that continued it.
     static func answer(to question: Question, in tree: PCodeConversationTree) -> Answer? {
         answers(in: tree).first { $0.transcriptTurnID == question.id }
-    }
-
-    /// The user's requests that got an answer, oldest first, each with its latest.
-    static func answeredRequests(in tree: PCodeConversationTree) -> [(question: Question, answer: Answer)] {
-        let latest = Dictionary(answers(in: tree).map { ($0.transcriptTurnID, $0) }, uniquingKeysWith: { first, _ in first })
-        return questions(among: mainTurns(in: tree)[...]).compactMap { question in
-            latest[question.id].map { (question, $0) }
-        }
     }
 
     private static func activeHeadTurnID(in tree: PCodeConversationTree, path: [String]) -> String? {
@@ -601,8 +618,14 @@ struct PCodeSessionResults: Equatable {
 
     private static func pending(in tree: PCodeConversationTree, isRunning: Bool) -> Pending? {
         if isRunning { return .working }
-        guard let last = mainTurns(in: tree).last, last.finalAnswer == nil else { return nil }
-        return .noAnswer(last.status)
+        let turns = mainTurns(in: tree)
+        guard let last = turns.last else { return nil }
+        if last.finalAnswer == nil { return .noAnswer(last.status) }
+        // A report that came in after a request failed doesn't make that request finished.
+        if let driver = turns.last(where: \.drivesRequest), driver.status != .completed {
+            return .noAnswer(driver.status)
+        }
+        return nil
     }
 
     private static func work(

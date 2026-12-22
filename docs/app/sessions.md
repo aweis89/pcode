@@ -94,8 +94,6 @@ Peek also stays on the session you're reading when the sidebar reorders under yo
 
 In a narrow composer, the row above the editor shortens its labels to symbols, then moves the less urgent controls into its `…` menu. The model, the plan and **Stop** always stay in view.
 
-For a session with several questions, turn on **Session brief in Peek (experimental)** in **Settings > Transcript** to see its outcome, what is still open and what you need to do in three lines at the top. Apple Intelligence writes it on your Mac, so nothing is sent anywhere, but it can be wrong: the full answer stays below it. It needs macOS 26 with Apple Intelligence turned on.
-
 Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
 
 ## Session work in the Inbox

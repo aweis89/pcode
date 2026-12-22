@@ -154,7 +154,14 @@ struct PCodeResultReplies: View {
     /// A reply to a mid-turn message goes by that message, any other by how it starts.
     static func label(_ reply: PCodeSessionResults.Reply) -> String {
         if let question = reply.question {
-            return "You: " + PCodeConversationTurnNode.singleLineExcerpt(question, limit: 200)
+            let sender: String
+            switch reply.questionSource {
+            case "": sender = "You"
+            case "side": sender = "Side thread"
+            case let source where source.hasPrefix("worker"): sender = "Sub-agent"
+            case let source: sender = source.capitalized
+            }
+            return sender + ": " + PCodeConversationTurnNode.singleLineExcerpt(question, limit: 200)
         }
         return PCodeConversationTurnNode.singleLineExcerpt(
             PCodeConversationTurnNode.stripInlineMarkdown(reply.markdown), limit: 200)

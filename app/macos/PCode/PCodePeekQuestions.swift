@@ -148,42 +148,21 @@ private extension PCodeEarlierQuestionRow {
     }
 }
 
-/// What an open session's Peek shows above the answer: the brief, when on, and the earlier
-/// questions. Its tree already holds their answers.
-struct PCodePanePeekLead: View {
+/// An open session's earlier questions. Its tree already holds their answers.
+struct PCodePaneEarlierQuestions: View {
     let pane: PCodeSessionPane
     @ObservedObject var treeStore: PCodeConversationTreeStore
     let theme: PCodeTranscriptTheme
 
     var body: some View {
-        let questions = PCodeSessionResults.earlierQuestions(in: treeStore.tree)
-        VStack(alignment: .leading, spacing: 16) {
-            PCodePeekBrief(questions: questions.count, version: treeStore.tree.activeID) { [weak treeStore] in
-                treeStore?.tree
+        PCodeEarlierQuestionsView(
+            questions: PCodeSessionResults.earlierQuestions(in: treeStore.tree),
+            theme: theme, directory: pane.directory,
+            openFile: { [weak pane] path, line, endLine in
+                pane?.openFileInInspector(path: path, line: line, endLine: endLine)
             }
-            PCodeEarlierQuestionsView(
-                questions: questions,
-                theme: theme, directory: pane.directory,
-                openFile: { [weak pane] path, line, endLine in
-                    pane?.openFileInInspector(path: path, line: line, endLine: endLine)
-                }
-            ) { [weak treeStore] question in
-                treeStore.map { PCodeEarlierAnswer(to: question, in: $0.tree) } ?? .unreadable
-            }
-        }
-    }
-}
-
-/// The session brief where it applies: turned on, a model to write it, and more than one request.
-struct PCodePeekBrief: View {
-    let questions: Int
-    let version: AnyHashable
-    let loadTree: @MainActor () async -> PCodeConversationTree?
-    @ObservedObject private var preferences = PCodeTranscriptPreferences.shared
-
-    var body: some View {
-        if preferences.sessionBrief, questions > 0, PCodeSpeechCleanup.isAvailable {
-            PCodeSessionBriefView(version: version, loadTree: loadTree)
+        ) { [weak treeStore] question in
+            treeStore.map { PCodeEarlierAnswer(to: question, in: $0.tree) } ?? .unreadable
         }
     }
 }
@@ -203,7 +182,6 @@ struct PCodeClosedPeekResultView: View {
 
     var body: some View {
         let item = workspace.reviewItems[sessionID]
-        let questions = PCodeSessionResults.earlierQuestions(in: digest.tree)
         let results = PCodeSessionResults.build(
             tree: digest.tree,
             plan: digest.plan,
@@ -219,18 +197,14 @@ struct PCodeClosedPeekResultView: View {
             PCodeResultCard(
                 results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions,
                 attention: workspace.resources.attention.event(for: sessionID),
-                lead: questions.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 16) {
-                    PCodePeekBrief(
-                        questions: questions.count, version: [sessionID, results.latest?.id ?? ""]
-                    ) { [sessionID] in await PCodePeekDigestCache.shared.loadFullTree(sessionID) }
-                    PCodeEarlierQuestionsView(
-                        questions: questions, theme: theme, directory: directory
-                    ) { [sessionID] question in
-                        // The digest leaves earlier answers out: read them once one is asked for.
-                        guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID)
-                        else { return .unreadable }
-                        return PCodeEarlierAnswer(to: question, in: tree)
-                    }
+                lead: AnyView(PCodeEarlierQuestionsView(
+                    questions: PCodeSessionResults.earlierQuestions(in: digest.tree),
+                    theme: theme, directory: directory
+                ) { [sessionID] question in
+                    // The digest leaves earlier answers out: read them once one is asked for.
+                    guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID)
+                    else { return .unreadable }
+                    return PCodeEarlierAnswer(to: question, in: tree)
                 }))
         }
         .task(id: directory) {

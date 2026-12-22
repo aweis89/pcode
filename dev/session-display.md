@@ -92,8 +92,8 @@ A request often gets more than one reply: the model stops to wait for a reviewer
 - The newest reply always leads. It can be a correction, so nothing decides that it doesn't matter.
 - If an earlier reply is much longer (`fuller(than:in:)`), it shows in full below, because the newest is often "nothing else to change". Length only decides what is open, never what is listed.
 - The rest are listed under **earlier replies**, a reply to a mid-turn message by that message. Don't lead with the first reply instead: most early stops are "waiting for the review".
-- Requests after the latest answer that ended without one are named (`unanswered`).
-- Reply boundaries come from `ResponseEnd` and `steering` records ([response-boundaries.md](response-boundaries.md)), so older journals show the final answer alone. Job turns are known by `source: "job"`, recorded since December 2026.
+- Requests after the latest answer that ended without one are named (`unanswered`). A job reporting after a request failed doesn't answer it: the report stands on its own and the request still counts as failed.
+- Reply boundaries come from `ResponseEnd` and `steering` records ([response-boundaries.md](response-boundaries.md)), so older journals miss the stops within a turn. A steering message followed by a tool call got no reply of its own. Job turns are known by `source: "job"`, recorded since December 2026.
 
 ## Peek
 
@@ -103,7 +103,7 @@ The last question often means nothing alone ("do #1"), so Peek lists the **earli
 
 The card opens with a **status line** (`PCodeSessionResults.statusFacts`): how the last turn ended, what waits on the user, the pull request and the changes. It holds observed state only, and an open pull request not checked lately says how old that look is.
 
-The **session brief** (`PCodeSessionBrief`, off by default) is an experiment: outcome, open and you, over every request. The on-device model writes it from the original questions and answers each time, never from its last brief, and one that names a number or commit the session didn't is dropped. Keep it to Peek until it has proved accurate.
+There is no generated summary of the session. An on-device model was tried on 14 real sessions in December 2026 and got facts wrong (an open pull request "merged", a comparison reversed). `AGENT_INSTRUCTIONS` asks the agent to open its final reply with the outcome instead. Try again only with a stronger model, written from the original messages rather than an earlier summary.
 
 Peek has to be instant, so each part loads no sooner than it is needed:
 

@@ -146,7 +146,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
         static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
-        static let sessionBrief = "PCodePeekSessionBrief"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
         static let revealEdgeTint = "PCodeTranscriptRevealEdgeTint"
         static let revealEffectOnBlocks = "PCodeTranscriptRevealEffectOnBlocks"
@@ -193,15 +192,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
         didSet {
             guard foldSummaryFade != oldValue else { return }
             defaults.set(foldSummaryFade, forKey: Keys.foldSummaryFade)
-        }
-    }
-
-    /// When `true` (default off), Peek leads with a summary of the whole session written by
-    /// the on-device model (`PCodeSessionBrief`).
-    @Published var sessionBrief: Bool {
-        didSet {
-            guard sessionBrief != oldValue else { return }
-            defaults.set(sessionBrief, forKey: Keys.sessionBrief)
         }
     }
 
@@ -282,7 +272,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
         defaults.removeObject(forKey: Keys.legacyDemoteNotes)
         self.demoteNotes = Self.storedDemoteNotes(defaults)
-        self.sessionBrief = defaults.bool(forKey: Keys.sessionBrief)
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
             .flatMap(PCodePromptStyle.init(rawValue:)) ?? .defaultStyle
     }
