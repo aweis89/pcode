@@ -46,7 +46,7 @@ struct PCodeComposerStyleTests {
     /// The controls row must fit the narrowest pane, so the buttons give it their room there.
     @Test func narrowCardsMoveTheButtonsBesideTheText() {
         for style in [Style.studio, .line] {
-            #expect(style.buttonsInToolbar(cardWidth: PCodeNativeSessionPaneContent.maxCardWidth))
+            #expect(style.buttonsInToolbar(cardWidth: PCodeNativeSessionPaneContent.minFullCardWidth))
             #expect(!style.buttonsInToolbar(cardWidth: 328))
         }
         #expect(!Style.classic.buttonsInToolbar(cardWidth: 700) && !Style.slim.buttonsInToolbar(cardWidth: 700))
