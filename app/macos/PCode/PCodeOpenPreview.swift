@@ -25,6 +25,8 @@ struct PCodeOpenPreview: Equatable {
     var removed: UUID?
     /// The session that stays in the split but goes off screen for want of room.
     var hidden: UUID?
+    /// The session whose place it takes: the one seen to go, if any is.
+    var displaced: UUID? { hidden ?? removed }
 
     static let elsewhere = Self(effect: .elsewhere)
 
@@ -65,24 +67,22 @@ struct PCodeOpenPreview: Equatable {
         case .show: return "Open here"
         case .add: return "Add a column on the \(place ?? "right")"
         case .replace:
-            let side = place.map { " \($0)" } ?? ""
-            if let removed { return "Replace\(side): \(title(removed))" }
-            return "Add\(side), hiding: \(hidden.map(title) ?? "")"
+            return "Replace\(place.map { " \($0)" } ?? ""): \(displaced.map(title) ?? "")"
         }
     }
 
     /// The tooltip and accessibility hint: the caption, plus what becomes of the others.
     func explanation(title: (UUID) -> String) -> String {
         var lines = [caption(title: title)]
-        if removed != nil { lines.append("The replaced session stays open in the sidebar.") }
         if let hidden { lines.append("“\(title(hidden))” stays in the split, off screen until there is room.") }
+        if let removed { lines.append("“\(title(removed))” leaves the split and stays open in the sidebar.") }
         return lines.joined(separator: "\n")
     }
 
     /// The sidebar menu's name for opening a session alongside.
     func menuTitle(title: (UUID) -> String) -> String {
-        guard let removed else { return "Open Alongside" }
-        let name = title(removed)
+        guard let displaced else { return "Open Alongside" }
+        let name = title(displaced)
         return "Open Alongside, Replacing “\(name.count > 32 ? name.prefix(31) + "…" : name)”"
     }
 }
@@ -249,8 +249,8 @@ struct PCodePeekHeader<Title: View>: View {
             cardBackground: cardBackground,
             onHover: { inside in
                 if inside { hovered = choice } else if hovered == choice { hovered = nil }
-                // Outline the column that goes off screen, under the card.
-                guard let leaving = preview.hidden ?? preview.removed else { return }
+                // Outline the column that goes off screen.
+                guard let leaving = preview.displaced else { return }
                 if inside {
                     workspace.columnSpotlight.show(leaving, .replacing)
                 } else {

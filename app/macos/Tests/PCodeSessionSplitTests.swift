@@ -105,7 +105,12 @@ struct PCodeSessionSplitTests {
         // No room for a third: the split keeps B, but it goes off screen.
         let hiding = alongside(split(a, b), c, shown: [a, b], after: [a, c])
         #expect(hiding.effect == .replace && hiding.removed == nil && hiding.hidden == b)
-        #expect(caption(hiding) == "Add right, hiding: B")
+        #expect(caption(hiding) == "Replace right: B")
+        #expect(hiding.explanation { names[$0] ?? "?" }.contains("“B” stays in the split"))
+
+        // One off screen leaves the split and one on screen goes out of sight: name the one seen to go.
+        let both = alongside(split(a, b, c), d, shown: [a, b], after: [a, d])
+        #expect(both.removed == c && both.hidden == b && caption(both) == "Replace right: B")
 
         // Opening takes the focused column, or goes to the one the session already has.
         let before = split(a, b)
