@@ -74,8 +74,8 @@ struct PCodeComposerTests {
         pane.focusInput()
         #expect(window.firstResponder === editor.textView)
 
-        // Returning to docked with the composer tucked rejects focus and drops stale wantsFocus.
-        overview.toggleComposerWhileDocked()
+        // Docking tucks the composer away, which rejects focus and drops stale wantsFocus.
+        overview.open()
         pane.setAgentOverviewMounted(true)
         #expect(overview.hidesComposerWhenDocked)
         #expect(window.firstResponder !== editor.textView)

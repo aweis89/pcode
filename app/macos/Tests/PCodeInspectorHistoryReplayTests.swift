@@ -916,8 +916,9 @@ struct PCodeParkedTranscriptTests {
         #expect(overview.input(for: "review").draft == "Not yet")
         #expect(pane.agentsStore.agent(for: "review")?.pendingQuestion == "Ready?")
         #expect(pane.agentsStore.streamEvents(for: "review") == [.textDelta("In progress")])
+        // The worker is still listed after the turn, so its unsent reply stays too.
         controller.receiveHostEvent(.turnEnded(status: .complete))
-        #expect(overview.input(for: "review").draft.isEmpty)
+        #expect(overview.input(for: "review").draft == "Not yet")
     }
 
     /// A live host welcome always includes a non-drawing `state` catch-up call and may cap or
