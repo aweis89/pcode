@@ -639,6 +639,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var emittedBlockCount: Int
         var codeGroupCounter: Int
         var activeCodeGroupID: String? = nil
+        /// What the row for the block still being written shows (`updateStreamingDraft`). The
+        /// row takes the next block's index, so settling that block updates it in place.
+        var draftMarkdown: String? = nil
+        var draftedAt: TimeInterval = 0
+        var isDraftScheduled = false
     }
 
     private var activeStream: ActiveStreamingMessage?
@@ -716,6 +721,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
+    /// Shortest time between updates of the block still being written. Tests set 0.
+    var minimumDraftInterval: TimeInterval = 0.05
     /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
     /// Standalone views (tests) stay on `.feather`; `PCodeTranscriptScrollView` applies Settings.
     var revealEffect: PCodeRevealEffect = .feather {
@@ -3779,8 +3786,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             codeGroupCounter: 0)
     }
 
-    /// Append a token delta to the active streaming message. Only settled top-level blocks
-    /// are committed to the layout and reveal queue (zero raw `**bold` snapping).
+    /// Append a token delta to the active streaming message. Settled top-level blocks are
+    /// committed to the layout and reveal queue, and the stable start of the open one is
+    /// drafted below them (zero raw `**bold` snapping either way).
     func appendStreamingDelta(_ delta: String, reveal: Bool = true) {
         flushPendingProjection()
         guard !delta.isEmpty else { return }
@@ -3795,6 +3803,58 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !settled.isEmpty {
             commitSettledBlocks(settled, reveal: reveal)
         }
+        if reveal { updateStreamingDraft() }
+    }
+
+    /// Show what is certain of the block still being written, so a long paragraph or list
+    /// types out as the model writes it instead of appearing once it is finished.
+    private func updateStreamingDraft() {
+        guard paceMode == .typed, isPaneActive, !isReloadingHistory,
+              var stream = activeStream, !stream.isDraftScheduled
+        else { return }
+        let tail = stream.settler.unsettledTail
+        // Each update lays the whole row out again: space them further apart as it grows.
+        let interval = max(minimumDraftInterval, Double(tail.utf8.count) / 40_000)
+        let wait = stream.draftedAt + interval - CACurrentMediaTime()
+        guard wait <= 0 || minimumDraftInterval == 0 else {
+            activeStream?.isDraftScheduled = true
+            let messageID = stream.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, self.activeStream?.id == messageID else { return }
+                self.activeStream?.isDraftScheduled = false
+                self.flushPendingProjection()
+                self.updateStreamingDraft()
+            }
+            return
+        }
+        stream.draftedAt = CACurrentMediaTime()
+        activeStream = stream
+        // Never take back text already on screen.
+        guard let markdown = PCodeMarkdownDraft.stablePrefix(of: tail),
+              markdown.utf8.count > (stream.draftMarkdown?.utf8.count ?? 0)
+        else { return }
+        let isNew = stream.draftMarkdown == nil
+        stream.draftMarkdown = markdown
+        activeStream = stream
+        let item = Self.streamingItem(
+            for: .prose(markdown: markdown, referenceDefinitions: ""),
+            messageID: stream.id,
+            blockIndex: stream.emittedBlockCount,
+            copyMarkdown: nil,
+            codeGroupCounter: &stream.codeGroupCounter,
+            activeCodeGroupID: &stream.activeCodeGroupID)
+        if isNew {
+            // As in `commitSettledBlocks`: rows above settle before prose lands below them.
+            flushDeferredSettles()
+            flushHeldOpenToolFolds()
+            notifySearchContentWillChange()
+            appendStreamedItem(item, reveal: true, isOpen: true)
+        } else {
+            notifySearchContentWillChange()
+            updateStreamedItem(item)
+            ensureDisplayLinkRunning()
+        }
+        finishStreamedItemsUpdate()
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -3809,6 +3869,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         activeStream = stream
         if !remaining.isEmpty {
             commitSettledBlocks(remaining, reveal: reveal)
+        }
+        // A draft no block claimed is one row too many: reconciled away below.
+        if activeStream?.draftMarkdown != nil {
+            activeStream?.draftMarkdown = nil
+            activeStream?.emittedBlockCount += 1
         }
         guard let finalStream = activeStream else { return }
         // Every prose block of the finished message carries the whole answer's Markdown
@@ -4084,6 +4149,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         flushHeldOpenToolFolds()
         var appended: [PCodeTranscriptItem] = []
         appended.reserveCapacity(blocks.count)
+        // A list with code inside settles as several rows: the words already read in the
+        // draft move into them as they are rather than typing out again.
+        let shownCount = PCodeMarkdownDraft.countShown(of: blocks, draft: stream.draftMarkdown)
+        let draftIndex = stream.draftMarkdown == nil ? nil : stream.emittedBlockCount
+        stream.draftMarkdown = nil
+        notifySearchContentWillChange()
 
         for block in blocks {
             let subIdx = stream.emittedBlockCount
@@ -4099,31 +4170,85 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
 
-            appended.append(Self.streamingItem(
+            let item = Self.streamingItem(
                 for: block,
                 messageID: stream.id,
                 blockIndex: subIdx,
                 copyMarkdown: nil,
                 codeGroupCounter: &stream.codeGroupCounter,
-                activeCodeGroupID: &stream.activeCodeGroupID))
+                activeCodeGroupID: &stream.activeCodeGroupID)
+            if subIdx == draftIndex {
+                settleDraft(as: item, reveal: reveal)
+            } else {
+                appended.append(item)
+            }
         }
 
         activeStream = stream
-        notifySearchContentWillChange()
-        for item in appended {
-            let rawIdx = rawItems.count
-            noteRawItemsMutation(from: rawItems.count)
-            rawItems.append(item)
-            rawItemIndexByID[item.id] = rawIdx
-            let estHeight = heightEstimator.height(for: item)
-            let idx = items.count
-            items.append(item)
-            itemIndexByID[item.id] = idx
-            layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
-            if reveal {
-                enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
-            }
+        for (offset, item) in appended.enumerated() {
+            let wasShown = draftIndex != nil && offset + 1 < shownCount
+            appendStreamedItem(item, reveal: reveal && !wasShown, isOpen: false)
         }
+        finishStreamedItemsUpdate()
+    }
+
+    private func appendStreamedItem(_ item: PCodeTranscriptItem, reveal: Bool, isOpen: Bool) {
+        let rawIdx = rawItems.count
+        noteRawItemsMutation(from: rawItems.count)
+        rawItems.append(item)
+        rawItemIndexByID[item.id] = rawIdx
+        let estHeight = heightEstimator.height(for: item)
+        let idx = items.count
+        items.append(item)
+        itemIndexByID[item.id] = idx
+        layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
+        if reveal {
+            enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight, isOpen: isOpen)
+        }
+    }
+
+    /// Give the drafted row its finished block. Its text only grew, unless the block turned
+    /// out to be something else (a table, say), which then reveals as what it is.
+    private func settleDraft(as item: PCodeTranscriptItem, reveal: Bool) {
+        let kindChanged = itemIndexByID[item.id].map { items[$0].kind != item.kind } ?? false
+        updateStreamedItem(item)
+        if kindChanged {
+            revealQueue.remove(itemID: item.id)
+            if reveal { enqueueRevealIfNeeded(for: item, estimatedHeight: heightEstimator.height(for: item)) }
+        } else {
+            revealQueue.close(itemID: item.id)
+        }
+        if !revealQueue.isEmpty { ensureDisplayLinkRunning() }
+    }
+
+    /// Replace a streamed row's content in place.
+    private func updateStreamedItem(_ item: PCodeTranscriptItem) {
+        func updated(_ current: PCodeTranscriptItem) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(
+                id: item.id,
+                payload: item.payload,
+                spacingAfter: item.spacingAfter,
+                revision: current.revision &+ 1,
+                depth: current.depth,
+                turnID: current.turnID)
+        }
+        removeAttributedCache(for: item.id)
+        if let rawIdx = rawItemIndexByID[item.id] {
+            noteRawItemsMutation(from: rawIdx)
+            rawItems[rawIdx] = updated(rawItems[rawIdx])
+        }
+        if let idx = itemIndexByID[item.id] {
+            items[idx] = updated(items[idx])
+            // A mounted row keeps its height until `mountViews` measures it again.
+            layoutEngine.replaceEntry(
+                at: idx,
+                id: item.id,
+                height: mountedViews[item.id] == nil ? heightEstimator.height(for: item) : nil,
+                spacingAfter: item.spacingAfter)
+        }
+    }
+
+    private func finishStreamedItemsUpdate() {
         invalidateSearchIndex()
         if stickyBottom.mode == .userScrolledUp {
             setHasUnreadStreamingContent(true)
@@ -4145,7 +4270,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    private func enqueueRevealIfNeeded(for item: PCodeTranscriptItem, estimatedHeight: CGFloat) {
+    private func enqueueRevealIfNeeded(
+        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false
+    ) {
         guard window != nil,
               isPaneActive,
               paceMode != .off,
@@ -4173,7 +4300,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             itemID: item.id,
             style: style,
             targetExtent: initialExtent,
-            featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
+            featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams),
+            isOpen: isOpen)
         ensureDisplayLinkRunning()
     }
 
@@ -7429,6 +7557,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 // when the display link pauses.
                 var visibleStallDetails: [String] = []
                 let completed = revealQueue.completeEntriesMatching { entry in
+                    // Nothing to reveal until more text arrives, which restarts the link.
+                    if entry.isWaitingForText { return false }
                     let isPartial = entry.progress > 0
                     let yOffset: CGFloat?
                     let kindName: String

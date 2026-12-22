@@ -55,6 +55,15 @@ extension PCodeRevealEffectRenderer {
         context.restoreGState()
     }
 
+    /// The tint `distance` (0 at the edge, 1 at the end of the tail) behind the frontier: the
+    /// chosen colour at the crest, drifting to a neighbouring hue as it cools into the text.
+    static func coolingColor(_ tint: NSColor, distance: CGFloat) -> NSColor {
+        let hue = (tint.hueComponent + 0.12 * min(1, max(0, distance))).truncatingRemainder(dividingBy: 1)
+        return NSColor(
+            colorSpace: .sRGB, hue: hue, saturation: tint.saturationComponent,
+            brightness: tint.brightnessComponent, alpha: 1)
+    }
+
     static func applyEdgeTint(_ l: PCodeRevealFrontierLine, in rect: CGRect) {
         let strength = min(1, max(0, l.params.tintStrength))
         let bandStartX = l.revealX - edgeTintBand(l.params)
@@ -64,10 +73,9 @@ extension PCodeRevealEffectRenderer {
               // Resolve dynamic colours (the accent) against the appearance current while drawing.
               let tint = l.params.tintColor.usingColorSpace(.sRGB)
         else { return }
-        let r = tint.redComponent, g = tint.greenComponent, b = tint.blueComponent
         // Ease-in falloff (~t^1.6): a bright crest at the edge with a long, faint tail.
         let stops: [(CGFloat, CGFloat)] = [(0, 0), (0.3, 0.13), (0.55, 0.38), (0.8, 0.7), (1, 1)]
-        let colors = stops.map { CGColor(colorSpace: space, components: [r, g, b, $0.1 * strength])! }
+        let colors = stops.map { coolingColor(tint, distance: 1 - $0.0).withAlphaComponent($0.1 * strength).cgColor }
         guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: stops.map(\.0))
         else { return }
         l.context.saveGState()

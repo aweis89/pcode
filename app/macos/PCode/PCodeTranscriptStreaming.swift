@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import QuartzCore
 
 /// Matches pcode's `paced_scrollback` preference (`"rows"`, `"typed"`, `"off"`).
 enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
@@ -36,6 +37,12 @@ final class PCodeMarkdownSettler {
     private var openFence: String?
     private var completeLineEnd = 0
     private(set) var streamingParseBytes = 0
+
+    /// Source of the blocks still open: everything not yet returned by `append`.
+    var unsettledTail: String {
+        let bytes = fullMarkdown.utf8
+        return String(fullMarkdown[bytes.index(bytes.startIndex, offsetBy: tailStart)...])
+    }
 
     var hasUnsettledTail: Bool {
         let bytes = fullMarkdown.utf8
@@ -129,9 +136,11 @@ final class PCodeMarkdownSettler {
 /// - **Ink sweep** (`.inkSweep`, used for prose in `.typed` mode): uncovers settled lines
 ///   left-to-right at 280 cells/s (~2240 pt/s) up to 2400 cells/s, 2.0s catch-up.
 /// - **Curtain** (`.curtain`, used for code/tables/tools/diffs in `.typed` mode and all blocks
-///   in `.rows` mode): compositor-only top-to-bottom gradient mask at 10–30 rows/s (200–600 pt/s),
-///   1.5s catch-up.
+///   in `.rows` mode): compositor-only top-to-bottom gradient mask at 16–70 rows/s (320–1400 pt/s),
+///   0.9s catch-up, so it keeps up with the scroll glide.
 /// - **Monotonic speed:** speed never decreases mid-reveal (`max(speed, targetSpeed)`).
+/// - **Open entries:** a block still being written (`isOpen`) is followed at the pace its text
+///   arrives, and holds at its last word with the soft edge still on it until it settles.
 /// - **Visibility gated:** holds an entry at 0 until its top enters the visible viewport, and
 ///   holds its frontier at `maxProgress` (the part of a tall block above the visible bottom)
 ///   until the scroll glide brings the rest into view.
@@ -152,6 +161,11 @@ struct PCodeRevealQueue {
         var speed: CGFloat
         /// Extra feather distance for `.inkSweep` so the leading feather exits the final line cleanly.
         var featherMargin: CGFloat
+        /// The row's text is still arriving, so reaching the end of it isn't completion.
+        var isOpen = false
+
+        /// Everything there is to show of a row still being written is shown.
+        var isWaitingForText: Bool { isOpen && progress >= targetExtent - 0.01 }
 
         var normalizedProgress: CGFloat {
             let total = max(1, targetExtent)
@@ -159,7 +173,7 @@ struct PCodeRevealQueue {
         }
 
         var isComplete: Bool {
-            progress >= targetExtent + featherMargin
+            !isOpen && progress >= targetExtent + featherMargin
         }
     }
 
@@ -171,6 +185,9 @@ struct PCodeRevealQueue {
         /// Normalized `0...1` progress for `.curtain` (`nil` once complete).
         let curtainProgress: CGFloat?
     }
+
+    /// How far behind the newest word the edge of an open entry trails.
+    static let openCatchUpSeconds: CGFloat = 0.25
 
     private(set) var entries: [Entry] = []
 
@@ -189,7 +206,7 @@ struct PCodeRevealQueue {
         }
     }
 
-    mutating func enqueue(itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48) {
+    mutating func enqueue(itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48, isOpen: Bool = false) {
         if entries.contains(where: { $0.itemID == itemID }) { return }
         let safeExtent = max(1, targetExtent)
         let margin: CGFloat = (style == .inkSweep) ? featherMargin : 0
@@ -199,7 +216,15 @@ struct PCodeRevealQueue {
             targetExtent: safeExtent,
             progress: 0,
             speed: 0,
-            featherMargin: margin))
+            featherMargin: margin,
+            isOpen: isOpen))
+    }
+
+    /// The row's text is all there: run on to the end at the usual pace.
+    mutating func close(itemID: String) {
+        guard let idx = entries.firstIndex(where: { $0.itemID == itemID && $0.isOpen }) else { return }
+        entries[idx].isOpen = false
+        entries[idx].speed = 0
     }
 
     mutating func updateExtent(for itemID: String, targetExtent: CGFloat) {
@@ -272,6 +297,8 @@ struct PCodeRevealQueue {
                 break
             }
 
+            if head.isWaitingForText { break }
+
             let minSpeed: CGFloat
             let maxSpeed: CGFloat
             let catchUp: CGFloat
@@ -286,21 +313,26 @@ struct PCodeRevealQueue {
                     .filter { $0.style == .inkSweep }
                     .reduce(0) { $0 + max(0, ($1.targetExtent + $1.featherMargin) - $1.progress) }
             case .curtain:
-                // Ghostty Smooth: 10 rows/s min (~200 pt/s), 30 rows/s max (~600 pt/s), 1.5s catch-up.
-                minSpeed = 200.0 * mult
-                maxSpeed = 600.0 * mult
-                catchUp = 1.5 / mult
+                minSpeed = 320.0 * mult
+                maxSpeed = 1400.0 * mult
+                catchUp = 0.9 / mult
                 backlog = entries
                     .filter { $0.style == .curtain }
                     .reduce(0) { $0 + max(0, $1.targetExtent - $1.progress) }
             }
 
-            let targetSpeed = min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp)))
-            // Monotonic speed: never decelerate mid-reveal.
-            let speed = max(head.speed, targetSpeed)
+            let totalSpan = head.targetExtent + (head.isOpen ? 0 : head.featherMargin)
+            let speed: CGFloat
+            if head.isOpen {
+                // Words land a few at a time: ease towards the newest rather than dashing
+                // to it and stopping, so the edge moves steadily at the model's own pace.
+                speed = min(maxSpeed, max(60 * mult, (totalSpan - head.progress) / Self.openCatchUpSeconds * mult))
+            } else {
+                // Monotonic speed: never decelerate mid-reveal.
+                speed = max(head.speed, min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp))))
+            }
             entries[0].speed = speed
 
-            let totalSpan = head.targetExtent + head.featherMargin
             let distNeeded = max(0, totalSpan - head.progress)
             var distStep = speed * remainingDt
 
@@ -312,7 +344,7 @@ struct PCodeRevealQueue {
                 distStep = min(distStep, room)
             }
 
-            if distStep >= distNeeded {
+            if distStep >= distNeeded, !head.isOpen {
                 let completedID = head.itemID
                 let completedStyle = head.style
                 entries.removeFirst()
@@ -320,7 +352,7 @@ struct PCodeRevealQueue {
                 let usedDt = speed > 0 ? (distNeeded / speed) : remainingDt
                 remainingDt = max(0, remainingDt - usedDt)
             } else {
-                entries[0].progress += distStep
+                entries[0].progress += min(distStep, distNeeded)
                 let updated = entries[0]
                 switch updated.style {
                 case .inkSweep:
@@ -346,10 +378,11 @@ struct PCodeRevealQueue {
 
 /// Backlog-paced conveyor smooth-scroll glide for sticky-bottom streaming.
 ///
-/// Mirrors Ghostty Smooth's conveyor (`src/pcode/smooth_scroll.py`):
-/// - `minSpeed = 110 pt/s` (~5.5 rows/s), `maxSpeed = 660 pt/s` (~33 rows/s)
-/// - `catchUpSeconds = 2.2s` so multi-block output glides continuously without start-stop kicks
-/// - Smooth velocity easing with a gentle 24pt landing taper.
+/// - `minSpeed = 180 pt/s` (~9 rows/s), `maxSpeed = 1400 pt/s` (~70 rows/s)
+/// - `catchUpSeconds = 1.2s`: a bigger backlog moves faster, so it never falls far behind.
+/// - While growth keeps arriving, the last stretch is spread out until the next one is due, so
+///   streamed lines scroll as one steady motion instead of a dash and a stop each.
+/// - It speeds up gently and brakes at a constant rate, coming to rest without a crawl.
 struct PCodeSmoothScrollGlide: Equatable {
     var minSpeed: CGFloat
     var maxSpeed: CGFloat
@@ -364,16 +397,27 @@ struct PCodeSmoothScrollGlide: Equatable {
     /// and never clamps `remainingOffset` to `maxOffset`, so returning never jumps).
     private(set) var isResumeGlide: Bool = false
     /// Gentle speed multiplier used while catching up after returning to a paused pane.
-    var resumeSpeedMultiplier: CGFloat = 0.55
+    var resumeSpeedMultiplier: CGFloat = 0.8
+
+    /// Braking rate into the bottom, in points/sec².
+    private static let landingDeceleration: CGFloat = 700
+    /// Growth further apart than this has no rhythm worth pacing to.
+    private static let longestArrivalGap: CGFloat = 1.0
+    /// Smoothed time between growths. Kept when the glide lands, so a stream whose lines are
+    /// each reached before the next still settles into its rhythm.
+    private var arrivalGap: CGFloat?
+    private var lastArrivalAt: TimeInterval?
+    /// Glide time since the last growth.
+    private var sinceArrival: CGFloat = 0
 
     var isActive: Bool {
         remainingOffset > 0.25
     }
 
     init(
-        minSpeed: CGFloat = 110.0,
-        maxSpeed: CGFloat = 660.0,
-        catchUpSeconds: CGFloat = 2.2,
+        minSpeed: CGFloat = 180.0,
+        maxSpeed: CGFloat = 1400.0,
+        catchUpSeconds: CGFloat = 1.2,
         maxOffset: CGFloat = 2400.0
     ) {
         self.minSpeed = max(20, minSpeed)
@@ -401,13 +445,25 @@ struct PCodeSmoothScrollGlide: Equatable {
     }
 
     /// Absorb a new bottom growth delta (`> 0` when content grew taller) into the active conveyor.
-    mutating func addOffset(_ delta: CGFloat) {
+    mutating func addOffset(_ delta: CGFloat, at now: TimeInterval = CACurrentMediaTime()) {
         guard delta.isFinite, delta > 0.01 else { return }
+        noteArrival(at: now)
         if isResumeGlide {
             remainingOffset += delta
         } else {
             remainingOffset = min(remainingOffset + delta, maxOffset)
         }
+    }
+
+    private mutating func noteArrival(at now: TimeInterval) {
+        if let last = lastArrivalAt {
+            let gap = CGFloat(now - last)
+            // Several rows measured in one pass are one arrival.
+            guard gap > 0.03 else { return }
+            arrivalGap = gap > Self.longestArrivalGap ? nil : arrivalGap.map { $0 * 0.7 + gap * 0.3 } ?? gap
+        }
+        lastArrivalAt = now
+        sinceArrival = 0
     }
 
     /// Absorb a bottom shrink (e.g. an overestimated offscreen item measuring shorter) without
@@ -446,15 +502,20 @@ struct PCodeSmoothScrollGlide: Equatable {
         let effMax = maxSpeed * mult
         let effCatchUp = max(0.15, catchUpSeconds / mult)
 
-        let rawTarget: CGFloat
-        if remainingOffset < 24.0 {
-            rawTarget = max(24.0 * mult, (remainingOffset / 24.0) * effMin)
-        } else {
-            rawTarget = min(effMax, max(effMin, remainingOffset / effCatchUp))
-        }
+        sinceArrival += clampedDt
 
-        // Smooth velocity easing so arrival of new blocks never kicks acceleration abruptly.
-        let blend = 1.0 - exp(-8.0 * clampedDt)
+        var floorSpeed = effMin
+        if !isResumeGlide, let gap = arrivalGap {
+            // Allow for a late arrival; once it is overdue, finish at the usual pace.
+            let untilDue = gap * 1.25 - sinceArrival
+            if untilDue > 0 { floorSpeed = min(effMin, remainingOffset / untilDue) }
+        }
+        let cruise = min(effMax, max(floorSpeed, remainingOffset / effCatchUp))
+        let landing = sqrt(2 * Self.landingDeceleration * mult * remainingOffset)
+        let rawTarget = max(12, min(cruise, landing))
+
+        // Ease in, so new blocks never kick, but brake promptly enough to follow the landing.
+        let blend = 1.0 - exp((rawTarget > velocity ? -8.0 : -24.0) * clampedDt)
         velocity = velocity + (rawTarget - velocity) * blend
 
         let advance = velocity * clampedDt
