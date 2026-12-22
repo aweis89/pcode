@@ -464,8 +464,15 @@ final class PCodeComposerSession: ObservableObject {
     private var relaunchAttempts = 0
     /// The host was already running when `spawn` found it, not started for this pane.
     private var hostWasRunning = false
-    /// A turn was running when the connection was lost, so losing the host lost work.
+    /// A turn or side question was running when the connection was lost, so losing the
+    /// host lost work.
     private var lostMidTurn = false
+    /// The host said it is going (`host_closed`), and whether because someone asked it to
+    /// (`pcode --kill-hosts`, `/stop` elsewhere). Nil until then, and for the next host.
+    private var hostClosingOnRequest: Bool?
+    /// The host was stopped on purpose with nothing running: Reopen starts another, but
+    /// it is neither brought back unasked nor a failure.
+    var stoppedOnRequest: Bool { hostClosingOnRequest == true && !lostMidTurn }
     /// When a host that stopped at rest was last replaced without asking.
     private var lastQuietRelaunch: Date?
     /// Bumped per spawn, so a spawn a newer one replaced (Reopen while starting) can't
@@ -764,6 +771,7 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
+        hostClosingOnRequest = nil
         connection = .starting
         spawnGeneration += 1
         let generation = spawnGeneration
@@ -941,6 +949,9 @@ final class PCodeComposerSession: ObservableObject {
 
     private func connect() {
         guard !stopped, let socketPath else { return }
+        // A closing host can still answer for a moment: attaching again would forget why it
+        // went, and what was running. Wait for it to exit.
+        if hostClosingOnRequest != nil, hostPID != nil { return retryConnect() }
         guard FileManager.default.fileExists(atPath: socketPath) else { return retryConnect() }
         // Never two connections: a leftover one would keep its host attached forever.
         resolveApproval(.cancel)
@@ -981,6 +992,7 @@ final class PCodeComposerSession: ObservableObject {
             if Self.shouldRelaunchQuietly(
                 hostGone: !alive, hasSession: !(state.sessionID.isEmpty && (resumeSessionID ?? "").isEmpty),
                 wasUp: wasAttached || hostWasRunning, midTurn: wasAttached && lostMidTurn,
+                askedToStop: hostClosingOnRequest == true,
                 lastRelaunch: lastQuietRelaunch, now: Date())
             {
                 lastQuietRelaunch = Date()
@@ -1003,11 +1015,13 @@ final class PCodeComposerSession: ObservableObject {
     /// Restarting Pcode does this to sessions routinely (the old host goes while a pane is
     /// attached, or just as the relaunched app finds it), and only the transcript on screen
     /// relaunches a failed host, so every other row would stay red until opened. A lost
-    /// turn, a host that never came up, or one that keeps stopping is still a failure.
+    /// turn, a host that never came up, or one that keeps stopping is still a failure, and
+    /// one stopped on purpose stays stopped (`stoppedOnRequest`).
     static func shouldRelaunchQuietly(
-        hostGone: Bool, hasSession: Bool, wasUp: Bool, midTurn: Bool, lastRelaunch: Date?, now: Date
+        hostGone: Bool, hasSession: Bool, wasUp: Bool, midTurn: Bool, askedToStop: Bool,
+        lastRelaunch: Date?, now: Date
     ) -> Bool {
-        guard hostGone, hasSession, wasUp, !midTurn else { return false }
+        guard hostGone, hasSession, wasUp, !midTurn, !askedToStop else { return false }
         return lastRelaunch.map { now.timeIntervalSince($0) >= reconnectWindow } ?? true
     }
 
@@ -1018,7 +1032,7 @@ final class PCodeComposerSession: ObservableObject {
             return retryConnect()
         }
         var next = currentState
-        lostMidTurn = next.hasActiveTurn
+        lostMidTurn = next.hasActiveTurn || next.asidesRunning > 0
         next.busy = false
         next.promptState = ""
         next.mcp?.clearTransientBusy()
@@ -1030,6 +1044,7 @@ final class PCodeComposerSession: ObservableObject {
             hostID = successor
             socketPath = ((socketPath ?? "") as NSString).deletingLastPathComponent + "/\(successor).sock"
             hostPID = nil
+            hostClosingOnRequest = nil
             onSessionReported?(state.sessionID.isEmpty ? nil : state.sessionID, successor)
         }
         connection = .reconnecting(error ?? "The session host stopped.")
@@ -1040,6 +1055,8 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     private func attached(_ welcome: [String: Any]) {
+        // A `/restart` successor's is not known until now, nor a reattached host's.
+        if let pid = (welcome["pid"] as? NSNumber)?.int32Value, pid > 0 { hostPID = pid }
         connection = .attached
         relaunchAttempts = 0
         // A new connection starts out counted as watching; say whether it is.
@@ -1310,6 +1327,8 @@ final class PCodeComposerSession: ObservableObject {
             }
         case "host_closed":
             successor = (args.first as? String).flatMap { $0.isEmpty ? nil : $0 }
+            // Hosts on older code send only the successor.
+            hostClosingOnRequest = args.count > 1 && (args[1] as? Bool) == true
         case "session_ended":
             onCloseRequested?()
         default:

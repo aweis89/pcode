@@ -776,7 +776,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             .removeDuplicates { $0 == $1 }
         progressSubscription = core
             .combineLatest(preSessionInputs)
-            .map { corePart, preSessionPart -> ComposerSignal in
+            .map { [weak composer] corePart, preSessionPart -> ComposerSignal in
                 let (state, connection, pendingApproval) = corePart
                 let (hasOutbox, hasPendingReset, isPreSession) = preSessionPart
                 let preSessionRunning: Bool?
@@ -808,7 +808,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         activity: .running, failureReason: nil,
                         preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
-                if case .failed(let message) = connection {
+                if case .failed(let message) = connection, composer?.stoppedOnRequest != true {
                     let reason = message.isEmpty ? "Session host stopped" : message
                     return ComposerSignal(
                         activity: .failed, failureReason: reason,

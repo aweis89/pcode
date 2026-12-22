@@ -1954,13 +1954,14 @@ struct PCodeComposerTests {
         let now = Date()
         func quiet(
             hostGone: Bool = true, hasSession: Bool = true, wasUp: Bool = true,
-            midTurn: Bool = false, lastRelaunch: Date? = nil
+            midTurn: Bool = false, askedToStop: Bool = false, lastRelaunch: Date? = nil
         ) -> Bool {
             PCodeComposerSession.shouldRelaunchQuietly(
                 hostGone: hostGone, hasSession: hasSession, wasUp: wasUp,
-                midTurn: midTurn, lastRelaunch: lastRelaunch, now: now)
+                midTurn: midTurn, askedToStop: askedToStop, lastRelaunch: lastRelaunch, now: now)
         }
         #expect(quiet())
+        #expect(!quiet(askedToStop: true))  // Stopped on purpose: stays stopped.
         #expect(!quiet(midTurn: true))
         #expect(!quiet(wasUp: false))  // Never came up: say why.
         #expect(!quiet(hostGone: false))  // Alive but unreachable.
@@ -1968,6 +1969,21 @@ struct PCodeComposerTests {
         // One that keeps stopping shows as failed instead of looping.
         #expect(!quiet(lastRelaunch: now.addingTimeInterval(-5)))
         #expect(quiet(lastRelaunch: now.addingTimeInterval(-PCodeComposerSession.reconnectWindow)))
+    }
+
+    @Test func hostClosedSaysWhetherTheStopWasAskedFor() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-asked-stop",
+            seed: PCodeSessionSeed())
+        defer { session.stop() }
+        session.receive("host_closed", [NSNull(), true], [:])
+        #expect(session.stoppedOnRequest)
+        session.receive("host_closed", [NSNull(), false], [:])
+        #expect(!session.stoppedOnRequest)
+        session.receive("host_closed", [NSNull()], [:])  // An older host.
+        #expect(!session.stoppedOnRequest)
     }
 
     @Test func stoppedSessionRefusesRelaunchAndManualReopenRoutesThroughTranscript() {
