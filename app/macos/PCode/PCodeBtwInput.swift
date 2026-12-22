@@ -14,7 +14,17 @@ final class PCodeBtwInput: ObservableObject {
     @Published var targetEffort: String?
     /// How the next follow-up goes to an answer still running: steering unless picked otherwise,
     /// for one message. Separate from the conversation's own send mode.
-    @Published var sendMode = PCodeSendMode.steering
+    @Published private var pickedMode = PCodeSendMode.steering
+    /// A model or effort pick can't join a running answer, so it waits, as the host has it
+    /// (`SideQuestions.follow_up`).
+    private var picksTarget: Bool {
+        PCodeComposerSession.btwTargetWord(model: targetModel, effort: targetEffort) != nil
+    }
+    var sendModes: [PCodeSendMode] { picksTarget ? [.queue] : PCodeSendMode.sideModes }
+    var sendMode: PCodeSendMode {
+        get { picksTarget ? .queue : pickedMode }
+        set { if !picksTarget { pickedMode = newValue } }
+    }
     /// Bumped by the Insert File shortcut: the card anchors the picker, so it opens it.
     @Published private(set) var filePickerToken = 0
     /// Set while dictation edits the text (`PCodeDictationTarget`).
@@ -141,7 +151,7 @@ final class PCodeBtwInput: ObservableObject {
         // The pills show the newly shown thread's own model and effort again.
         targetModel = nil
         targetEffort = nil
-        sendMode = .steering
+        pickedMode = .steering
         // A first question stays in the input until its thread opens (`submitBtw`).
         guard thread != PCodeComposerSession.newBtwThread, let sent = sentFirstQuestion,
               !sent.threads.contains(thread) else { return }
@@ -167,13 +177,19 @@ final class PCodeBtwInput: ObservableObject {
                 text: text, target: target,
                 threads: Set(PCodeComposerSession.threads(session.asideList)), at: Date())
         }
+        let (model, effort) = (targetModel, targetEffort)
         let accepted = session.submitBtw(text, target: target, mode: sendMode) { [weak self] restored in
             guard let self, !self.hasDraft else { return }
             self.replaceText(with: restored)
+            self.targetModel = model
+            self.targetEffort = effort
         }
         if accepted {
             sentFirstQuestion = nil
-            sendMode = .steering
+            // Picks go with one message; the thread carries them on by itself.
+            targetModel = nil
+            targetEffort = nil
+            pickedMode = .steering
             history.send(raw)
             clearText()
         } else if session.btwError != nil {
@@ -246,7 +262,7 @@ final class PCodeBtwInput: ObservableObject {
                 session.cancelBtw()
             }
         case .cycleSendMode:
-            sendMode = sendMode.next(in: PCodeSendMode.sideModes)
+            sendMode = sendMode.next(in: sendModes)
         case .historyPrevious, .historyNext:
             let current = textView.string
             guard let text = action == .historyPrevious ? history.up(current: current) : history.down(current: current)

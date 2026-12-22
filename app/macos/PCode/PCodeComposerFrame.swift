@@ -42,6 +42,8 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     var showsButtons = true
     var showsEditor = true
     var dictating = false
+    /// For a snapshot, whose controls do nothing.
+    var hidesControlsFromAccessibility = false
     var fillsHeight = false
     @ViewBuilder let controls: Controls
     /// The buttons, for the styles that keep them in the controls row. The editor row
@@ -78,6 +80,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
                             .frame(height: 1).padding(.horizontal, 14).allowsHitTesting(false)
                     }
                 }
+                .accessibilityHidden(hidesControlsFromAccessibility)
                 .zIndex(1)
                 .layoutValue(key: PCodeComposerToolbarKey.self, value: true)
             }

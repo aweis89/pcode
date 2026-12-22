@@ -2,6 +2,7 @@
 
 import asyncio
 from io import StringIO
+from types import SimpleNamespace
 
 import pytest
 from pydantic_ai import Agent, Tool
@@ -10,8 +11,9 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from rich.console import Console
 
 from pcode.app import PreviewApp
-from pcode.aside import quoted_steer
+from pcode.aside import Aside, quoted_steer
 from pcode.live import AgentRuntime
+from pcode.remote import RemoteSideQuestions
 from pcode.steering import STEERING_REMINDER
 
 
@@ -135,6 +137,48 @@ def test_stopping_the_answer_drops_what_was_waiting_and_says_so():
         assert "Not sent: never mind this" in side.output
 
     asyncio.run(run())
+
+
+def test_a_steer_the_model_took_is_kept_when_the_answer_is_stopped():
+    async def run():
+        side = Side()
+        side.finish.clear()
+        aside = await side.start()
+        side.questions.follow_up(aside.thread, "only the tests")
+        side.release.set()
+        await asyncio.wait_for(side.last_request.wait(), 5)
+        side.questions.cancel()
+        await side.settle()
+        assert aside.status == "cancelled" and not aside.steers
+        assert aside.answer == f"Looking.\n\n{quoted_steer('only the tests')}"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("steerable", [False, True])
+def test_a_terminal_steers_only_through_a_host_that_can(steerable):
+    warnings = []
+
+    async def refuse(*args):
+        raise ValueError("Wait for this answer to stop first")
+
+    async def run():
+        view = SimpleNamespace(warning=warnings.append)
+        remote = RemoteSideQuestions(SimpleNamespace(view=view, query=refuse))
+        remote.asides.items.append(aside := Aside("why?"))
+        remote.steerable = steerable
+        if not steerable:
+            # Refused here, before the draft is cleared.
+            with pytest.raises(ValueError, match="Wait for this answer first"):
+                remote.follow_up(aside.thread, "and this")
+            return
+        remote.follow_up(aside.thread, "and this")
+        await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+    assert warnings == (
+        ["Wait for this answer to stop first. Not sent: and this"] if steerable else []
+    )
 
 
 def test_another_model_waits_since_a_running_answer_cannot_switch(monkeypatch):

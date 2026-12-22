@@ -880,61 +880,75 @@ class AgentRuntime:
             if report is not None:
                 report("\n\n".join([*blocks, partial] if partial else blocks), activity)
 
-        # The phases are the main status row's words, since the viewer draws
-        # them with that row: `Thinking…`, `Responding…`, `Run shell · ls`.
-        async for event in events:
-            if delivered and not partial:
+        def quote_delivered() -> None:
+            if delivered:
                 blocks.extend(quoted_steer(text) for text in delivered)
                 delivered.clear()
-            if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                partial += event.part.content
-                activity = "Responding…"
-            elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
-                partial += event.delta.content_delta
-                activity = "Responding…"
-            elif (isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart)) or (
-                isinstance(event, PartDeltaEvent) and isinstance(event.delta, ThinkingPartDelta)
-            ):
-                if activity == "Thinking…":
-                    continue  # Nothing new to show: thoughts are not the answer.
-                activity = "Thinking…"
-            elif isinstance(event, PartEndEvent) and isinstance(event.part, TextPart):
-                if event.part.content:
-                    blocks.append(event.part.content)
+
+        # The phases are the main status row's words, since the viewer draws
+        # them with that row: `Thinking…`, `Responding…`, `Run shell · ls`.
+        try:
+            async for event in events:
+                if delivered and not partial:
+                    quote_delivered()
+                if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+                    partial += event.part.content
+                    activity = "Responding…"
+                elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+                    partial += event.delta.content_delta
+                    activity = "Responding…"
+                elif (
+                    isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart)
+                ) or (
+                    isinstance(event, PartDeltaEvent) and isinstance(event.delta, ThinkingPartDelta)
+                ):
+                    if activity == "Thinking…":
+                        continue  # Nothing new to show: thoughts are not the answer.
+                    activity = "Thinking…"
+                elif isinstance(event, PartEndEvent) and isinstance(event.part, TextPart):
+                    if event.part.content:
+                        blocks.append(event.part.content)
+                    partial = ""
+                elif isinstance(event, PartStartEvent) and isinstance(
+                    event.part, NativeToolCallPart
+                ):
+                    try:
+                        args = event.part.args_as_dict()
+                    except ValueError, TypeError:
+                        args = {}
+                    where = target(event.part.tool_name, args)
+                    tools[event.part.tool_call_id] = event.part.tool_name
+                    activity = label(event.part.tool_name) + (f" · {where}" if where else "")
+                elif isinstance(event, PartStartEvent) and isinstance(
+                    event.part, NativeToolReturnPart
+                ):
+                    tools.pop(event.part.tool_call_id, None)
+                    activity = "Waiting for model…" if not tools else activity
+                elif isinstance(event, FunctionToolCallEvent):
+                    try:
+                        args = event.part.args_as_dict()
+                    except ValueError, TypeError:
+                        args = {}
+                    where = target(event.part.tool_name, args)
+                    tools[event.part.tool_call_id] = event.part.tool_name
+                    activity = label(event.part.tool_name) + (f" · {where}" if where else "")
+                elif isinstance(event, FunctionToolResultEvent):
+                    tools.pop(event.tool_call_id, None)
+                    activity = "Waiting for model…" if not tools else activity
+                elif isinstance(event, AgentRunResultEvent):
+                    messages = event.result.all_messages()
+                    continue
+                else:
+                    continue
+                publish()
+        finally:
+            # Also when stopped or failed: a steer the model took is in no other list.
+            if partial:
+                blocks.append(partial)
                 partial = ""
-            elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolCallPart):
-                try:
-                    args = event.part.args_as_dict()
-                except ValueError, TypeError:
-                    args = {}
-                where = target(event.part.tool_name, args)
-                tools[event.part.tool_call_id] = event.part.tool_name
-                activity = label(event.part.tool_name) + (f" · {where}" if where else "")
-            elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolReturnPart):
-                tools.pop(event.part.tool_call_id, None)
-                activity = "Waiting for model…" if not tools else activity
-            elif isinstance(event, FunctionToolCallEvent):
-                try:
-                    args = event.part.args_as_dict()
-                except ValueError, TypeError:
-                    args = {}
-                where = target(event.part.tool_name, args)
-                tools[event.part.tool_call_id] = event.part.tool_name
-                activity = label(event.part.tool_name) + (f" · {where}" if where else "")
-            elif isinstance(event, FunctionToolResultEvent):
-                tools.pop(event.tool_call_id, None)
-                activity = "Waiting for model…" if not tools else activity
-            elif isinstance(event, AgentRunResultEvent):
-                messages = event.result.all_messages()
-                continue
-            else:
-                continue
+            quote_delivered()
+            activity = ""
             publish()
-        if partial:
-            blocks.append(partial)
-            partial = ""
-        activity = ""
-        publish()
         return "\n\n".join(blocks), messages
 
     async def record_aside(self, aside, conversation: str) -> bool:

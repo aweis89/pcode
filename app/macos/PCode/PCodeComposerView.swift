@@ -465,7 +465,8 @@ struct PCodeNativeSessionPaneContent: View {
                             style: style, theme: theme, background: baseBackgroundNSColor,
                             focused: isFocused, tint: draftTint),
                         showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
-                        dictating: dictation.isActive(for: session)
+                        dictating: dictation.isActive(for: session),
+                        hidesControlsFromAccessibility: !showsActivityStrip && !interactive
                     ) {
                         fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
                             if let workerID {
@@ -512,7 +513,6 @@ struct PCodeNativeSessionPaneContent: View {
                                 controlScale: controlScale,
                                 showsLatest: showsLatest)
                         }
-                        .accessibilityHidden(!showsActivityStrip && !interactive)
                     } leading: {
                         leadingControls(inlineAgents: !showStrip && showsResult)
                     } trailing: {
@@ -1081,12 +1081,13 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var actionButton: some View {
         PCodeModeSendButton(
-            canSend: hasDraft && interactive,
+            canSend: hasDraft,
             mode: session.isTurnRunning && interactive ? PCodeSendMode(named: session.nextSendMode) : nil,
             ignoresMode: draftMode != .normal,
             accent: theme.accent, scale: controlScale,
             onSelect: { session.selectSendMode($0.rawValue) },
             onSend: { session.submitCurrentDraft() })
+            .disabled(!interactive)
     }
 
     private func toastPill(_ toast: String) -> some View {

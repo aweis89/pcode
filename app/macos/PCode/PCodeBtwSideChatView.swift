@@ -480,7 +480,7 @@ struct PCodeBtwSideChatCard: View {
     private var placeholder: String {
         if isNewThread { return "Ask a side question… @ for files" }
         return isThreadRunning
-            ? sendMode.placeholder(offering: PCodeSendMode.sideModes) : "Reply in side thread…"
+            ? input.sendMode.placeholder(offering: input.sendModes) : "Reply in side thread…"
     }
 
     private var composer: some View {
@@ -568,19 +568,12 @@ struct PCodeBtwSideChatCard: View {
         }
     }
 
-    /// How the draft reaches a running answer. A model or effort pick can't join one, so it
-    /// waits, as the host has it (`SideQuestions.follow_up`).
-    private var sendMode: PCodeSendMode {
-        let picks = PCodeComposerSession.btwTargetWord(model: input.targetModel, effort: input.targetEffort) != nil
-        return picks ? .queue : input.sendMode
-    }
-
     private var sendButton: some View {
         PCodeModeSendButton(
             canSend: input.hasDraft,
-            mode: isThreadRunning ? sendMode : nil,
+            mode: isThreadRunning ? input.sendMode : nil,
             ignoresMode: input.isCommand,
-            modes: PCodeSendMode.sideModes,
+            modes: input.sendModes,
             accent: Self.accent, scale: controlScale,
             onSelect: { input.sendMode = $0 },
             onSend: { input.submit() })

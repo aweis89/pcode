@@ -78,6 +78,22 @@ struct PCodeSendModeTests {
         #expect(log.picked == .interrupt)
     }
 
+    @Test func aSideModelPickCanOnlyQueue() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let input = session.btwInput
+        #expect(input.sendMode == .steering && input.sendModes == PCodeSendMode.sideModes)
+        input.targetEffort = "high"
+        #expect(input.sendMode == .queue && input.sendModes == [.queue])
+        input.sendMode = .steering
+        #expect(input.sendMode == .queue)
+        #expect(input.sendMode.placeholder(offering: input.sendModes) == "Queue for after this reply…")
+        input.targetEffort = nil
+        #expect(input.sendMode == .steering)
+    }
+
     @Test func aSideAnswerShowsWhatWaitsForIt() throws {
         let state = try #require(PCodeAsideState(json: [
             "id": "a", "question": "Why?", "steers": ["only tests"], "queued": ["then docs"],

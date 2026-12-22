@@ -47,10 +47,11 @@ enum PCodeSendMode: String, CaseIterable {
         }
     }
 
-    /// The other modes on offer, in the order ⌃S reaches them.
-    private func others(_ modes: [Self]) -> String {
-        guard let index = modes.firstIndex(of: self) else { return "" }
-        return (modes[(index + 1)...] + modes[..<index]).map { $0.title.lowercased() }.joined(separator: " or ")
+    /// The other modes on offer, in the order ⌃S reaches them,
+    /// after `lead`; empty when there are none.
+    private func others(_ modes: [Self], after lead: String) -> String {
+        guard modes.count > 1, let index = modes.firstIndex(of: self) else { return "" }
+        return lead + (modes[(index + 1)...] + modes[..<index]).map { $0.title.lowercased() }.joined(separator: " or ")
     }
 
     /// The mode ⌃S goes to.
@@ -61,10 +62,10 @@ enum PCodeSendMode: String, CaseIterable {
 
     /// What the empty editor says while a turn runs. In a narrow one only the part up to
     /// the ellipsis shows (`PCodeComposerTextView.fittedPlaceholder`).
-    func placeholder(offering modes: [Self] = allCases) -> String { "\(action)… ⌃S to \(others(modes))" }
+    func placeholder(offering modes: [Self] = allCases) -> String { "\(action)…" + others(modes, after: " ⌃S to ") }
 
     /// The Send button's tooltip while a turn runs.
-    func sendHelp(offering modes: [Self] = allCases) -> String { "\(action) (Enter) · Hold to \(others(modes))" }
+    func sendHelp(offering modes: [Self] = allCases) -> String { "\(action) (Enter)" + others(modes, after: " · Hold to ") }
 }
 
 /// A Send button that shows what Enter will do. While a turn runs, holding it or
@@ -103,7 +104,8 @@ struct PCodeModeSendButton: View {
             }
         }
         .overlay {
-            if let mode {
+            // A press outlives the turn it began in, so its click still sends.
+            if let mode = mode ?? (pressed ? .steering : nil) {
                 PCodeSendModeMenuArea(
                     mode: mode, modes: modes, help: help, pressed: $pressed, onSelect: onSelect,
                     onClick: { if canSend { onSend() } })

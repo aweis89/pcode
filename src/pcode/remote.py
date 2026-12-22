@@ -285,6 +285,8 @@ class RemoteSideQuestions:
         self.controller = controller
         # Mirrors of the host's records.
         self.asides = Asides()
+        # Whether the host can steer a running answer: older ones refuse it.
+        self.steerable = False
 
     def cancel(self) -> None:
         # The answers run in the host; this terminal's records only mirror them.
@@ -298,18 +300,20 @@ class RemoteSideQuestions:
         return self.asides.follows(thread)
 
     def follow_up(self, thread: str, question: str) -> None:
-        if self.asides.running_in(thread) is None:
+        if not self.steerable or self.asides.running_in(thread) is None:
             self.asides.follows(thread)  # Refuses here what the host would refuse.
 
         async def ask() -> None:
             try:
                 await self.controller.query("follow_up_aside", thread, question)
             except (ValueError, RemoteError) as error:
-                self.controller.view.warning(str(error))
+                self.controller.view.warning(f"{error}. Not sent: {question}")
             except ConnectionError:
                 # Unretrieved, it would reach the loop's exception handler, whose
                 # prompt_toolkit "Press ENTER" prompt swallows the next line typed.
-                self.controller.view.warning("The follow-up did not reach the session host.")
+                self.controller.view.warning(
+                    f"The follow-up did not reach the session host. Not sent: {question}"
+                )
 
         task = asyncio.create_task(ask())
         _serving.add(task)
@@ -599,6 +603,7 @@ class RemoteController:
             aside = Aside(question=state["question"], id=state["id"])
             self.side_questions.asides.items.append(aside)
         apply_state(aside, state)
+        self.side_questions.steerable = "steers" in state
         if new:
             # The host dropped its oldest settled threads the same way.
             self.side_questions.asides._trim()
