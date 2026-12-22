@@ -598,6 +598,6 @@ extension PCodeWorkspace {
             forPath: info.projectPath,
             profileName: { id in profiles.first { $0.id == id }?.name })
         let host = hostStatus(forSession: sessionID)
-        return (project, Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label))
+        return (project, PCodeSidebarRowFacts.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label))
     }
 }
