@@ -534,6 +534,17 @@ final class PCodeComposerEditorView: NSScrollView {
     static let verticalInset: CGFloat = 12
     static let clipInset: CGFloat = 6
 
+    /// `verticalInset`, or the composer style's own.
+    var verticalInset = PCodeComposerEditorView.verticalInset {
+        didSet {
+            guard verticalInset != oldValue else { return }
+            textView.textContainerInset.height = max(0, verticalInset - Self.clipInset)
+            reportHeight()
+        }
+    }
+
+    static func lineHeight(of font: NSFont) -> CGFloat { NSLayoutManager().defaultLineHeight(for: font) }
+
     init() {
         textView = PCodeComposerTextView(usingTextLayoutManager: true)
         super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 40))
@@ -647,11 +658,11 @@ final class PCodeComposerEditorView: NSScrollView {
 
     /// The text's height with its insets: what the composer grows to, up to its cap.
     var contentHeight: CGFloat {
-        let lineHeight = (textView.font.map { NSLayoutManager().defaultLineHeight(for: $0) } ?? 18)
+        let lineHeight = textView.font.map(Self.lineHeight) ?? 18
         if textView.string.isEmpty {
-            return ceil(lineHeight + 2 * Self.verticalInset)
+            return ceil(lineHeight + 2 * verticalInset)
         }
-        return ceil(max(lineHeight, textBottom ?? lineHeight) + 2 * Self.verticalInset)
+        return ceil(max(lineHeight, textBottom ?? lineHeight) + 2 * verticalInset)
     }
 
     /// Where the laid-out text ends, read from the last layout fragment (and the extra line
@@ -772,11 +783,13 @@ struct PCodeComposerEditor: NSViewRepresentable {
     @Binding var isFocused: Bool
     /// Replaces the stock placeholder (Conductor's, or what Enter does while a turn runs).
     var placeholder: String = PCodeComposerEditorView.placeholder
+    var verticalInset: CGFloat = PCodeComposerEditorView.verticalInset
 
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
         editor.applyColors(foreground: foreground, accent: accent)
         editor.applyPlaceholder(placeholder)
+        editor.verticalInset = verticalInset
         let heightBinding = _contentHeight
         let focusBinding = _isFocused
         editor.onContentHeightChange = { height in
@@ -797,5 +810,6 @@ struct PCodeComposerEditor: NSViewRepresentable {
     func updateNSView(_ nsView: PCodeComposerEditorView, context: Context) {
         nsView.applyColors(foreground: foreground, accent: accent)
         nsView.applyPlaceholder(placeholder)
+        nsView.verticalInset = verticalInset
     }
 }

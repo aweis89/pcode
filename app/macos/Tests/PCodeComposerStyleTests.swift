@@ -1,0 +1,72 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Pcode
+
+/// Settings > Editor > Composer > Style.
+@MainActor
+struct PCodeComposerStyleTests {
+    typealias Style = PCodeComposerStyle
+
+    @Test func classicKeepsTheStockGeometry() {
+        #expect(Style.classic.cornerRadius == PCodeNativeSessionPaneContent.cornerRadius)
+        #expect(Style.classic.verticalInset == PCodeComposerEditorView.verticalInset)
+        #expect(Style.classic.trayBottomPadding == PCodeNativeSessionPaneContent.trayBottomPadding)
+        #expect(Style.classic.minEditorHeight == 44)
+    }
+
+    @Test func onlySlimAlwaysKeepsTheControlsOffTheEditor() {
+        for above in [true, false] {
+            #expect(!Style.slim.isUnified(controlsAboveEditor: above))
+            #expect(Style.studio.isUnified(controlsAboveEditor: above))
+            #expect(Style.line.isUnified(controlsAboveEditor: above))
+            #expect(Style.classic.isUnified(controlsAboveEditor: above) == above)
+        }
+    }
+
+    @Test func slimStartsThinnerAndRoundsToAPill() {
+        let font = NSFont.systemFont(ofSize: 15)
+        let slim = Style.slim.oneLineHeight(font: font)
+        #expect(slim < Style.classic.oneLineHeight(font: font))
+        #expect(abs(slim / 2 - Style.slim.cornerRadius) <= 1)
+    }
+
+    /// The editor view outlives a style change, so its height must follow the new inset.
+    @Test func changingTheInsetReportsTheNewHeight() {
+        let editor = PCodeComposerEditorView()
+        var reported: CGFloat?
+        editor.onContentHeightChange = { reported = $0 }
+        let before = editor.contentHeight
+        editor.verticalInset = Style.slim.verticalInset
+        #expect(reported == before - 2 * (PCodeComposerEditorView.verticalInset - Style.slim.verticalInset))
+        #expect(editor.textView.textContainerInset.height + PCodeComposerEditorView.clipInset == Style.slim.verticalInset)
+        #expect(editor.textView.textContainerInset.width == PCodeComposerEditorView.horizontalInset)
+    }
+
+    @Test func toolbarGoesUnderEverythingElse() {
+        func positions(toolbarBelow: Bool) -> [String: CGFloat] {
+            var found: [String: CGFloat] = [:]
+            func mark(_ name: String, height: CGFloat) -> some View {
+                Color.clear.frame(height: height)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { found[name] = $0 }
+            }
+            let host = NSHostingView(rootView: PCodeComposerStack(toolbarBelow: toolbarBelow, spacing: 6) {
+                mark("toolbar", height: 20).layoutValue(key: PCodeComposerToolbarKey.self, value: true)
+                mark("editor", height: 40)
+                mark("error", height: 10)
+            })
+            host.frame = NSRect(x: 0, y: 0, width: 300, height: 82)
+            let window = NSWindow(contentRect: host.frame, styleMask: [], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.height == 82)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return found
+        }
+        let above = positions(toolbarBelow: false)
+        #expect(above["toolbar"] == 0 && above["editor"] == 26 && above["error"] == 72)
+        let below = positions(toolbarBelow: true)
+        #expect(below["editor"] == 0 && below["error"] == 46 && below["toolbar"] == 62)
+    }
+}

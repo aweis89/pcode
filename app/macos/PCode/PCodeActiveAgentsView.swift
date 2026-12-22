@@ -77,12 +77,13 @@ struct PCodeWorkerComposer: View {
     let theme: PCodeTranscriptTheme
     let maxHeight: CGFloat
     @Binding var isFocused: Bool
+    var style = PCodeComposerStyle.classic
 
     var body: some View {
         if let agent = store.agents.first(where: { $0.id == id }) {
             PCodeWorkerDraftEditor(
                 pane: pane, agent: agent, input: store.overview.input(for: id),
-                theme: theme, maxHeight: maxHeight, isFocused: $isFocused)
+                theme: theme, maxHeight: maxHeight, isFocused: $isFocused, style: style)
         }
     }
 }
@@ -125,6 +126,7 @@ private struct PCodeWorkerDraftEditor: View {
     let theme: PCodeTranscriptTheme
     let maxHeight: CGFloat
     @Binding var isFocused: Bool
+    let style: PCodeComposerStyle
     @StateObject private var storage = PCodeWorkerEditorStorage()
     @State private var height: CGFloat = 44
 
@@ -141,8 +143,9 @@ private struct PCodeWorkerDraftEditor: View {
             HStack(spacing: 5) {
                 PCodeComposerEditor(
                     editor: storage.editor, foreground: theme.foreground, accent: theme.accent,
-                    contentHeight: $height, isFocused: $isFocused, placeholder: placeholder)
-                    .frame(height: max(44, min(height, maxHeight)))
+                    contentHeight: $height, isFocused: $isFocused, placeholder: placeholder,
+                    verticalInset: style.verticalInset)
+                    .frame(height: max(style.minEditorHeight, min(height, maxHeight)))
                     .onAppear { connect() }
                     .onChange(of: input.draft) { _, draft in syncDraft(draft) }
                 Button { pane.submitWorkerDraft(id: agent.id) } label: {
@@ -153,7 +156,8 @@ private struct PCodeWorkerDraftEditor: View {
                         .background(Circle().fill(input.canSubmit ? Color(nsColor: theme.accent) : Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain).disabled(!input.canSubmit)
-                .help(placeholder).accessibilityLabel(placeholder).padding(.trailing, 10)
+                .help(placeholder).accessibilityLabel(placeholder)
+                .padding(.trailing, style.buttonInsets.trailing)
             }
         } else if !input.draft.isEmpty {
             // A worker can finish mid-edit. Leave the unsent text available to copy.
