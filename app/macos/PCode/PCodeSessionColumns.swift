@@ -34,9 +34,8 @@ struct PCodeSessionColumns: View {
                             PCodeSessionColumnTitle(
                                 workspace: workspace, pane: pane, columnID: column.id,
                                 hiddenCount: index == shown.count - 1
-                                    ? workspace.sessionSplit.columns.count - shown.count : 0)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .frame(height: 28)
+                                    ? workspace.sessionSplit.columns.count - shown.count : 0,
+                                fillsRow: true)
                         }
                         session(pane, width: widths[index], alone: shown.count == 1, first: index == 0)
                     }

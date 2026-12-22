@@ -1212,13 +1212,17 @@ private struct PCodeActiveSessionTitleContent: View {
                 workspace.openInspectorChanges(in: pane)
             }
 
-            PCodeTitleBarUsageButton(
-                usageStore: usageStore,
-                activeModel: pane.modelName,
-                clock: usageClock,
-                isPopoverPresented: $workspace.usagePopoverShown)
+            usageButton
                 .layoutPriority(1)
         }
+    }
+
+    private var usageButton: some View {
+        PCodeTitleBarUsageButton(
+            usageStore: usageStore,
+            activeModel: pane.modelName,
+            clock: usageClock,
+            isPopoverPresented: $workspace.usagePopoverShown)
     }
 
     private var sessionControls: some View {
@@ -1232,6 +1236,8 @@ private struct PCodeActiveSessionTitleContent: View {
                 .layoutPriority(1)
             ViewThatFits(in: .horizontal) {
                 trailingCluster
+                // Without room for both, the change counts go first.
+                usageButton
                 Color.clear.frame(width: 0, height: 0)
             }
         }

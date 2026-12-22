@@ -119,6 +119,8 @@ struct PCodeSessionColumnTitle: View {
     /// Columns of this split that are off screen: zoomed away, or waiting for room.
     let hiddenCount: Int
     var showsProject = false
+    /// A row of its own above the column: all of it takes clicks and drags, not just the name.
+    var fillsRow = false
     @State private var hovered = false
     @State private var dropTarget: UUID?
 
@@ -168,6 +170,8 @@ struct PCodeSessionColumnTitle: View {
                 .fill(dropTarget != nil ? Color.accentColor.opacity(0.17)
                     : Color.primary.opacity(split && focused ? 0.08 : hovered ? 0.04 : 0))
         }
+        .frame(maxWidth: fillsRow ? .infinity : nil, alignment: .leading)
+        .frame(height: fillsRow ? 28 : nil)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .onTapGesture {
@@ -175,6 +179,8 @@ struct PCodeSessionColumnTitle: View {
             workspace.focusSessionColumn(pane)
         }
         .help(split ? "\(title)\n\(project)\nDrag to move this session" : "\(title)\n\(project)")
+        // A lone session's name has nothing to click, so it drags the window like the bar around it.
+        .allowsHitTesting(split)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(split && focused ? "\(title), focused" : title)
     }
