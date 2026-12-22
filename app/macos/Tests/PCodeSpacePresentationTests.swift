@@ -240,6 +240,49 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.selectedPane === panes[2])
     }
 
+    /// A split closes inspectors its columns have no room for; leaving it puts them back.
+    @Test @MainActor func leavingASplitReopensTheInspectorsItClosed() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let root = PCodePaths.normalize("/tmp/columns-\(UUID())")
+        let panes = (0..<2).map { index in
+            let hostID = "c01b000\(index)"
+            let session = PCodeComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "inspected-\(index)")
+        }
+        defer {
+            workspace.browserRegistry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+        }
+        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.resources.panes = panes
+        workspace.selected = panes[0].id
+        workspace.detailSize = CGSize(width: 1200, height: 800)
+        let first = panes[0].inspectorState, second = panes[1].inspectorState
+
+        first.reveal()
+        second.close()
+        workspace.addSessionColumn(panes[1])
+        #expect(!first.isOpen)
+        workspace.closeSessionColumn(panes[1])
+        #expect(first.isOpen && !second.isOpen)
+
+        // Opened and closed by hand meanwhile: that choice stands.
+        workspace.addSessionColumn(panes[1])
+        first.reveal()
+        first.close()
+        workspace.closeSessionColumn(panes[1])
+        #expect(!first.isOpen)
+
+        // No room left once the window has narrowed: it would cover the session.
+        first.reveal()
+        workspace.addSessionColumn(panes[1])
+        workspace.detailSize = CGSize(width: 700, height: 800)
+        workspace.closeSessionColumn(panes[1])
+        #expect(!first.isOpen && !first.closedForSplit)
+    }
+
     /// Peek only draws over Sessions, so a notification's Peek from the browser has
     /// to bring Sessions on screen or the card opens with nowhere to render.
     @Test @MainActor func notificationPeekBringsSessionsOnScreen() throws {

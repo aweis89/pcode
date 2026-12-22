@@ -257,12 +257,12 @@ extension PCodeWorkspace {
     /// The columns the Sessions space shows when it is `width` wide.
     func sessionColumns(in width: CGFloat) -> [PCodeSessionSplit.Column] {
         guard sessionSplit.isSplit else { return sessionSplit.columns }
-        // Room for a full line of text at the current size, so bigger type shows fewer
-        // columns. A wider Prose Width setting doesn't count against it.
+        // Room for a comfortable line of text at the current size, so bigger type shows
+        // fewer columns. A wider Line width setting doesn't count against it.
         let comfortable = MainActor.assumeIsolated {
             let typography = PCodeTypography.shared.snapshot
             let prose = PCodeTranscriptDocumentView.readingMeasures(for: typography).prose
-            return prose * min(1, PCodeTypography.defaultProseWidth / typography.proseWidth)
+            return prose * min(1, PCodeSessionSplit.comfortableCharacters / typography.proseWidth)
                 + 2 * PCodeTranscriptDocumentView.horizontalPadding
         }
         return sessionSplit.visible(in: width, comfortable: comfortable, minimum: spaceLayout.isSplit ? 1 : 2)
@@ -313,7 +313,7 @@ extension PCodeWorkspace {
             guard let shown = panes.first(where: { $0.id == column.paneID }), shown.inspectorState.isOpen,
                   PCodeInspectorState.shouldUseOverlay(
                       containerWidth: sessionColumnWidth(of: column.paneID, in: detailSize.width)) else { continue }
-            shown.inspectorState.close()
+            shown.inspectorState.closeForSplit()
         }
         sessionColumnsChanged()
     }
@@ -398,6 +398,15 @@ extension PCodeWorkspace {
             focusSessionColumn(pane)
         } else if spaceLayout.isSplit, let right = spaceLayout.right {
             activateSurface(offset < 0 ? spaceLayout.left : right)
+        }
+    }
+
+    /// Reopen the inspectors a split closed for lack of room, once their session is out of it.
+    @MainActor func reopenInspectorsClosedForSplit() {
+        for pane in panes where pane.inspectorState.closedForSplit
+            && !(sessionSplit.isSplit && sessionSplit.contains(pane.id)) {
+            pane.inspectorState.reopenAfterSplit(
+                hasRoom: !PCodeInspectorState.shouldUseOverlay(containerWidth: detailSize.width))
         }
     }
 

@@ -50,7 +50,7 @@ Click a session to focus it. The dot beside its name shows which one your typing
 | Resize | Drag the gap; double-click it for equal widths |
 | Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
 
-Three sessions show when each has room for a full line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. The split comes back when you reopen Pcode.
+Three sessions show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
 ## Work side by side
 
