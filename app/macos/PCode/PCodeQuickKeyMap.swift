@@ -34,24 +34,15 @@ enum PCodeQuickAction: String, CaseIterable {
 }
 
 extension PCodeQuickCommand {
-    /// Runs again without the trigger while the keys keep coming (`w . . .`).
+    /// Runs again without the trigger while the keys keep coming (`w . . .`). Only commands on
+    /// punctuation: people type straight after moving to a session or changing its effort,
+    /// and "just" must not lose its j to another step.
     var repeats: Bool {
-        switch self {
-        case .app(let action):
-            switch action {
-            // Not focus or unread: you type straight after those, and the same letter
-            // again would be taken as another move.
-            case .effortUp, .effortDown, .moveSplitLeft, .moveSplitRight: return true
-            default: return false
-            }
-        case .quick(let action):
-            switch action {
-            case .nextSession, .previousSession, .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab,
-                 .pageBack, .pageForward, .boardNextProject, .boardPreviousProject: return true
-            default: return false
-            }
-        case .space, .custom: return false
-        }
+        guard case .quick(let action) = self else { return false }
+        return [
+            .widerPane, .narrowerPane, .nextTerminalTab, .previousTerminalTab, .pageBack, .pageForward,
+            .boardNextProject, .boardPreviousProject,
+        ].contains(action)
     }
 }
 
@@ -243,7 +234,7 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.board), "d", .quick(.boardDone), "Mark done"),
         .init(.surface(.board), "f", .quick(.boardFilter), "Filter cards"),
         .init(.surface(.board), "i", .quick(.boardInbox), "Jump to Inbox"),
-        .init(.surface(.board), "m", .quick(.boardSummarize), "Summarize Inbox"),
+        .init(.surface(.board), "c", .quick(.boardSummarize), "Summarize Inbox"),
         .init(.surface(.board), "y", .quick(.boardCopyID), "Copy task ID"),
         .init(.surface(.board), "]", .quick(.boardNextProject), "Next project"),
         .init(.surface(.board), "[", .quick(.boardPreviousProject), "Previous project"),
@@ -304,7 +295,8 @@ struct PCodeQuickKeyMap: Equatable {
               keys.allSatisfy({ $0.isASCII && !$0.isWhitespace && $0.asciiValue ?? 0 > 32 }) else {
             return "Use one to \(Self.maximumLength) letters, digits or symbols"
         }
-        if let first = keys.first, Self.reserved.contains(first) { return "\(first) is used by the panel" }
+        if let used = keys.first(where: Self.reserved.contains) { return "\(used) is used by the panel" }
+        if keys.last?.isNumber == true, ["g", "wn"].contains(keys.dropLast()) { return "Digits there choose a Space" }
         // Another scope matters only if both can be live at once.
         let overlapping = PCodeQuickScope.all.filter {
             $0 == binding.scope || $0 == .workspace || binding.scope == .workspace

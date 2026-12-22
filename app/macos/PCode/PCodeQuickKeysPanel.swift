@@ -198,8 +198,7 @@ private struct PCodeQuickKeysPanel: View {
         if state.path == PCodeQuickKeyMap.customPrefix {
             return workspace.selectedPane.map { "Runs in \(workspace.displayTitle(for: $0))" } ?? "Open a session to run these"
         }
-        if state.surface == .board, state.path.isEmpty, let card = workspace.selectedBoardCard { return card.title }
-        return workspace.quickProjectName
+        return menu.subject ?? workspace.quickProjectName
     }
 
     // MARK: Rows
@@ -436,9 +435,12 @@ struct PCodeQuickSurfaceBadge: View {
 
     private var key: String? {
         guard let state = keys.state, state.visible, keys.workspace === workspace else { return nil }
-        let action = state.path == "w" ? surface.splitAction : surface.showAction
-        return workspace.quickMenu(after: state.path, surface: state.surface, map: store.map).surfaces
-            .first { $0.target == .command(.app(action)) }?.key
+        let alongside = state.path == "w"
+        // The panel dims this one: a surface can't open beside itself.
+        if alongside, workspace.spaceLayout.focused == surface { return nil }
+        let command = PCodeQuickCommand.app(alongside ? surface.splitAction : surface.showAction)
+        return store.map.bindings(after: state.path, in: .workspace).first { $0.command == command }
+            .map { String(store.map.keys(for: $0).suffix(1)) }
     }
 
     var body: some View {

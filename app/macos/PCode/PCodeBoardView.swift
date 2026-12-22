@@ -294,6 +294,9 @@ struct PCodeBoardView: View {
             PCodeBoardKeyView(
                 workspace: workspace, keyboard: keyboard, active: workspace.spaceLayout.focused == .board)
         }
+        .onChange(of: PCodeWorkspace.boardLanes(columns), initial: true) { _, lanes in
+            keyboard.cardsChanged(to: lanes, project: activeProjectPath)
+        }
         .onReceive(keyboard.$filterRequest.dropFirst()) { _ in filtering = true }
         // The selection can move into a lane that is off screen, or not the one shown.
         .onReceive(keyboard.$selectedID.dropFirst()) { _ in

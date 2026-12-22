@@ -50,8 +50,11 @@ extension PCodeWorkspace {
 
     func quickMenu(after path: String, surface: PCodeSurface, map: PCodeQuickKeyMap) -> PCodeQuickMenu {
         var menu = PCodeQuickMenu()
-        menu.local = items(after: path, in: .surface(surface), map: map)
-        let shared = items(after: path, in: .workspace, map: map)
+        // Working out the Board's cards walks every session, so once per menu.
+        let card = surface == .board && path.isEmpty ? selectedBoardCard : nil
+        menu.subject = card?.title
+        menu.local = items(after: path, in: .surface(surface), map: map, card: card)
+        let shared = items(after: path, in: .workspace, map: map, card: nil)
         // The four surfaces lead, whether that means show or open alongside.
         menu.surfaces = shared.filter { Self.isSurface($0, alongside: path == "w") }
         menu.shared = shared.filter { !Self.isSurface($0, alongside: path == "w") }
@@ -81,14 +84,16 @@ extension PCodeWorkspace {
         return PCodeSurface.allCases.contains { (alongside ? $0.splitAction : $0.showAction) == action }
     }
 
-    private func items(after path: String, in scope: PCodeQuickScope, map: PCodeQuickKeyMap) -> [PCodeQuickItem] {
+    private func items(
+        after path: String, in scope: PCodeQuickScope, map: PCodeQuickKeyMap, card: PCodeBoardCard?
+    ) -> [PCodeQuickItem] {
         let commands = map.bindings(after: path, in: scope).compactMap { binding -> PCodeQuickItem? in
-            let enabled = canPerformQuick(binding.command)
+            let enabled = canPerformQuick(binding.command, card: card)
             // Dimmed says "not right now"; with nothing split there is nothing to learn from
             // a list of pane keys, so those wait until they mean something.
             guard enabled || !binding.command.needsLayout else { return nil }
             return PCodeQuickItem(
-                key: String(map.keys(for: binding).suffix(1)), title: quickTitle(binding, map: map),
+                key: String(map.keys(for: binding).suffix(1)), title: quickTitle(binding, map: map, card: card),
                 target: .command(binding.command), enabled: enabled)
         }
         let groups = map.groups(after: path, in: scope).compactMap { group -> PCodeQuickItem? in
@@ -100,7 +105,7 @@ extension PCodeWorkspace {
     }
 
     /// The binding's title, or a truer one for the state it would act on.
-    private func quickTitle(_ binding: PCodeQuickBinding, map: PCodeQuickKeyMap) -> String {
+    private func quickTitle(_ binding: PCodeQuickBinding, map: PCodeQuickKeyMap, card: PCodeBoardCard?) -> String {
         switch binding.command {
         case .quick(.newSession): return quickProjectName.map { "New session in \($0)" } ?? "New session…"
         case .quick(.zoomPane):
@@ -110,9 +115,9 @@ extension PCodeWorkspace {
             return spaceLayout.focused == .terminal ? "Dock below session" : "Hide drawer"
         case .quick(.pinTerminal):
             return quickTerminalPane?.id == terminals.pinnedID ? "Unpin terminal" : binding.title
-        case .quick(.boardRun): return boardRunTitle
+        case .quick(.boardRun): return boardRunTitle(card)
         case .quick(.boardDone):
-            return selectedBoardCard.map { $0.column == .done || $0.task?.done == true } == true ? "Reopen" : binding.title
+            return card.map { $0.column == .done || $0.task?.done == true } == true ? "Reopen" : binding.title
         case .app(let action) where PCodeSurface.allCases.contains { $0.splitAction == action }:
             // Moved out of `w`, "Browser" alone wouldn't say which of the two it is.
             return map.keys(for: binding).hasPrefix("w") ? binding.title : action.title
@@ -122,7 +127,8 @@ extension PCodeWorkspace {
 
     // MARK: Availability
 
-    func canPerformQuick(_ command: PCodeQuickCommand) -> Bool {
+    /// `card` is the Board's selected card, for a caller that has it to hand.
+    func canPerformQuick(_ command: PCodeQuickCommand, card: PCodeBoardCard?) -> Bool {
         switch command {
         case .app(let action):
             if let surface = PCodeSurface.allCases.first(where: { $0.splitAction == action }) {
@@ -135,7 +141,7 @@ extension PCodeWorkspace {
             }
         case .space(let index, _): return browserRegistry.spaces.indices.contains(index)
         case .custom: return selectedPane != nil
-        case .quick(let action): return canPerformQuick(action)
+        case .quick(let action): return canPerformQuick(action, card: card)
         }
     }
 
@@ -148,7 +154,7 @@ extension PCodeWorkspace {
     /// Several sessions side by side, with Sessions focused: pane keys mean those columns.
     private var quickColumns: Bool { spaceLayout.focused == .sessions && sessionSplit.isSplit }
 
-    private func canPerformQuick(_ action: PCodeQuickAction) -> Bool {
+    private func canPerformQuick(_ action: PCodeQuickAction, card: PCodeBoardCard?) -> Bool {
         let shells = quickTerminalPane?.shells.count ?? 0
         let page = displayedBrowserStore.activeTab
         switch action {
@@ -170,11 +176,12 @@ extension PCodeWorkspace {
         case .pageForward: return page.canGoForward
         case .copyAddress, .openExternally: return Self.copyableBrowserURL(of: page) != nil
         case .reopenBrowserTab: return !page.settings.isBitwardenIsolated
-        case .boardRun: return selectedBoardCard.map(canRunBoardCard) ?? false
-        case .boardEdit, .boardCopyID: return selectedBoardCard?.task != nil
-        case .boardDone: return selectedBoardCard.map(canToggleBoardCard) ?? false
-        case .boardInbox: return !(boardColumns(for: effectiveBoardProjectPath)[.needsYou] ?? []).isEmpty
-        case .boardSummarize: return !effectiveBoardProjectPath.isEmpty && !isConductorRunning
+        case .boardRun: return card.map(canRunBoardCard) ?? false
+        case .boardEdit, .boardCopyID: return card?.task != nil
+        case .boardDone: return card.map(canToggleBoardCard) ?? false
+        case .boardInbox: return boardHasInbox
+        // It prompts Conductor, so never for an empty Inbox.
+        case .boardSummarize: return !isConductorRunning && boardHasInbox
         case .boardNextProject, .boardPreviousProject: return projectGroups.count > 1
         }
     }
@@ -348,6 +355,10 @@ extension PCodeWorkspace {
 
     // MARK: Board
 
+    private var boardHasInbox: Bool {
+        !(boardColumns(for: effectiveBoardProjectPath)[.needsYou] ?? []).isEmpty
+    }
+
     private func reviewable(_ card: PCodeBoardCard) -> String? {
         guard let id = card.sessionID, card.session?.canAutoComplete == true, !card.isBlocked,
               reviewItems[id]?.snapshot.showsChange == true else { return nil }
@@ -355,8 +366,8 @@ extension PCodeWorkspace {
     }
 
     /// The card's own main button, spelled out.
-    private var boardRunTitle: String {
-        guard let card = selectedBoardCard else { return "Start task…" }
+    private func boardRunTitle(_ card: PCodeBoardCard?) -> String {
+        guard let card else { return "Start task…" }
         if card.column == .backlog { return "Start task…" }
         return reviewable(card) == nil ? "Open session" : "Review changes"
     }

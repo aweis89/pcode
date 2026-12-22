@@ -18,20 +18,39 @@ final class PCodeBoardKeyboard: ObservableObject {
     @Published private(set) var filterRequest = 0
     /// Where the selection last was, so a card that leaves hands over to its neighbour.
     private var place: (column: PCodeTaskColumn, index: Int)?
-    fileprivate(set) weak var view: NSView?
+    private var project: String?
+    fileprivate(set) weak var view: PCodeBoardKeyView.KeyView?
 
     func focusFilter() { filterRequest += 1 }
 
-    /// Give the Board the keyboard, once SwiftUI has put it in the window.
-    func takeFocus() {
+    /// Give the Board the keyboard, once SwiftUI has put it in the window. `politely` when
+    /// the Board merely became the focused surface: a click on its filter field does that
+    /// too, and the field keeps the caret.
+    func takeFocus(politely: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let view = self?.view, let window = view.window, window.attachedSheet == nil else { return }
+            // Focus moved on again before this ran.
+            if politely, !view.active { return }
+            if politely, let text = window.firstResponder as? NSTextView,
+               view.bounds.intersects(view.convert(text.bounds, from: text)) { return }
             window.makeFirstResponder(view)
         }
     }
 
+    /// The Board redrew with these cards. A selected card that left hands over to the one now
+    /// in its place, so what the keys act on is always what is ringed; another project's
+    /// board starts with nothing selected.
+    func cardsChanged(to lanes: [Lane], project: String) {
+        if project != self.project {
+            self.project = project
+            select(nil, in: lanes)
+        } else if selectedID != nil, let current = current(in: lanes) {
+            select(current, in: lanes)
+        }
+    }
+
     func select(_ id: String?, in lanes: [Lane]) {
-        selectedID = id
+        if selectedID != id { selectedID = id }
         place = id.flatMap { id in
             lanes.lazy.compactMap { lane in lane.cards.firstIndex(of: id).map { (lane.column, $0) } }.first
         }
@@ -77,24 +96,23 @@ extension PCodeWorkspace {
         boardFilter.filteredColumns(boardColumns(for: effectiveBoardProjectPath))
     }
 
-    private static func lanes(_ columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeBoardKeyboard.Lane] {
+    static func boardLanes(_ columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeBoardKeyboard.Lane] {
         PCodeTaskColumn.allCases.map { .init(column: $0, cards: (columns[$0] ?? []).map(\.id)) }
     }
 
-    /// The card the Board's keys act on.
+    /// The card the Board's keys act on: the ringed one, and only while it is shown.
     var selectedBoardCard: PCodeBoardCard? {
-        let columns = shownBoardColumns
-        guard let id = boardKeyboard.current(in: Self.lanes(columns)) else { return nil }
-        return columns.values.lazy.flatMap { $0 }.first { $0.id == id }
+        guard let id = boardKeyboard.selectedID else { return nil }
+        return shownBoardColumns.values.lazy.flatMap { $0 }.first { $0.id == id }
     }
 
     func moveBoardSelection(_ direction: PCodeBoardKeyboard.Direction) {
-        boardKeyboard.move(direction, in: Self.lanes(shownBoardColumns))
+        boardKeyboard.move(direction, in: Self.boardLanes(shownBoardColumns))
     }
 
     /// Select the first card waiting in `column`.
     func selectBoardLane(_ column: PCodeTaskColumn) {
-        let lanes = Self.lanes(shownBoardColumns)
+        let lanes = Self.boardLanes(shownBoardColumns)
         guard let id = lanes.first(where: { $0.column == column })?.cards.first else { return NSSound.beep() }
         boardKeyboard.select(id, in: lanes)
         boardKeyboard.takeFocus()
@@ -145,7 +163,6 @@ struct PCodeBoardKeyView: NSViewRepresentable {
         let view = KeyView()
         view.workspace = workspace
         view.keyboard = keyboard
-        keyboard.view = view
         return view
     }
 
@@ -159,22 +176,33 @@ struct PCodeBoardKeyView: NSViewRepresentable {
 
     final class KeyView: NSView {
         weak var workspace: PCodeWorkspace?
-        weak var keyboard: PCodeBoardKeyboard?
+        weak var keyboard: PCodeBoardKeyboard? { didSet { keyboard?.view = self } }
         /// Focus moves here as the Board becomes the focused surface, not on every update:
         /// the filter field may have it since.
         var active = false {
-            didSet { if active, !oldValue, window != nil { keyboard?.takeFocus() } }
+            didSet { if active, !oldValue, window != nil { keyboard?.takeFocus(politely: true) } }
         }
 
         override var acceptsFirstResponder: Bool { true }
+        /// Keys only. It lies behind the whole Board, and a click it caught would never reach
+        /// the SwiftUI control in front.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil, active { keyboard?.takeFocus() }
+            if window != nil, active { keyboard?.takeFocus(politely: true) }
         }
 
         override func becomeFirstResponder() -> Bool {
             keyboard?.focused = true
+            // Quick Keys and the menus go by the layout's focus, so it has to agree with
+            // where the keys are going.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window?.firstResponder === self, let workspace = self.workspace,
+                      workspace.spaceLayout.visible.contains(.board), workspace.spaceLayout.focused != .board
+                else { return }
+                workspace.spaceLayout.activate(.board)
+            }
             return super.becomeFirstResponder()
         }
 
@@ -187,10 +215,10 @@ struct PCodeBoardKeyView: NSViewRepresentable {
             guard let workspace, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                   let key = PCodeQuickKeys.key(of: event) else { return super.keyDown(with: event) }
             switch key {
-            case .left, .character("h"): workspace.moveBoardSelection(.left)
-            case .right, .character("l"): workspace.moveBoardSelection(.right)
-            case .up, .character("k"): workspace.moveBoardSelection(.up)
-            case .down, .character("j"): workspace.moveBoardSelection(.down)
+            case .left, .character("h"): move(.left)
+            case .right, .character("l"): move(.right)
+            case .up, .character("k"): move(.up)
+            case .down, .character("j"): move(.down)
             case .enter: if !event.isARepeat { workspace.openSelectedBoardCard() }
             case .character("/"): keyboard?.focusFilter()
             case .escape where !workspace.boardSearch.isEmpty: workspace.boardSearch = ""
@@ -198,6 +226,17 @@ struct PCodeBoardKeyView: NSViewRepresentable {
             }
         }
 
+        private func move(_ direction: PCodeBoardKeyboard.Direction) {
+            guard let workspace else { return }
+            workspace.moveBoardSelection(direction)
+            guard NSWorkspace.shared.isVoiceOverEnabled, let card = workspace.selectedBoardCard else { return }
+            NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+                .announcement: "\(card.title), \(card.column.title)",
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+        }
+
+        override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { .group }
         override func accessibilityLabel() -> String? { "Board cards. Use the arrow keys to move and Return to open." }
     }

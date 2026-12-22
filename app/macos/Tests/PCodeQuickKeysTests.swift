@@ -58,6 +58,8 @@ struct PCodeQuickKeysTests {
         #expect(store.set("xr", for: find) != nil)  // Kept for /bind.
         #expect(store.set("/", for: find) != nil)
         #expect(store.set("é", for: find) != nil)
+        #expect(store.set("i?", for: find) != nil)
+        #expect(try store.set("g1", for: binding("workspace.gu")) != nil)  // Space 1.
         #expect(store.map.overrides.isEmpty)
         // Free in Sessions, though the Browser uses it.
         #expect(store.set("[", for: find) == nil)
@@ -200,6 +202,8 @@ struct PCodeQuickKeysTests {
             #expect(keys.state?.misses == 2)
             #expect(keys.press(.delete))
             #expect(keys.state?.path == "")
+            #expect(keys.press(.other))  // Space and Tab stay out of the composer too.
+            #expect(keys.state?.misses == 3)
             #expect(keys.press(.escape))
             #expect(keys.state == nil)
             // Not listening: keys are the app's.
@@ -279,5 +283,52 @@ struct PCodeQuickKeysTests {
         #expect(keyboard.current(in: [
             Lane(column: .backlog, cards: ["a"]), Lane(column: .done, cards: ["b"]),
         ]) == "b")
+    }
+
+    @MainActor @Test func theRingFollowsWhatTheKeysActOn() {
+        typealias Lane = PCodeBoardKeyboard.Lane
+        let keyboard = PCodeBoardKeyboard()
+        let lanes = [Lane(column: .backlog, cards: ["a", "b", "c"])]
+        keyboard.cardsChanged(to: lanes, project: "/one")
+        #expect(keyboard.selectedID == nil)
+        keyboard.select("b", in: lanes)
+        // Done, deleted or filtered out: the neighbour is ringed, not just used.
+        keyboard.cardsChanged(to: [Lane(column: .backlog, cards: ["a", "c"])], project: "/one")
+        #expect(keyboard.selectedID == "c")
+        // Another project's card in the same place is not selected.
+        keyboard.cardsChanged(to: [Lane(column: .backlog, cards: ["x", "y"])], project: "/two")
+        #expect(keyboard.selectedID == nil)
+        #expect(keyboard.current(in: [Lane(column: .backlog, cards: ["x", "y"])]) == nil)
+    }
+
+    /// A click on the filter makes the Board the focused surface and the field first
+    /// responder; the Board must not then take the caret back.
+    @MainActor @Test func theFilterKeepsTheCaretWhenItsClickFocusesTheBoard() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = try #require(window.contentView)
+        let keyboard = PCodeBoardKeyboard()
+        let board = PCodeBoardKeyView.KeyView(frame: frame)
+        board.keyboard = keyboard
+        let field = NSTextField(frame: NSRect(x: 20, y: 250, width: 120, height: 22))
+        content.addSubview(board)
+        content.addSubview(field)
+
+        #expect(window.makeFirstResponder(field))
+        board.active = true
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(field.currentEditor() != nil)
+        // Leaving the filter on purpose does take it.
+        keyboard.takeFocus()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(window.firstResponder === board)
+    }
+
+    @Test func lettersNeverRepeat() {
+        // Typed straight after a command, the same letter has to reach the composer.
+        for binding in Map.defaults where binding.command.repeats {
+            #expect(binding.defaultKeys.last?.isLetter == false, "\(binding.id)")
+        }
     }
 }

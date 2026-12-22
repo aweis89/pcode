@@ -25,6 +25,8 @@ struct PCodeQuickMenu: Equatable {
     var surfaces: [PCodeQuickItem] = []
     /// The rest of the workspace's keys.
     var shared: [PCodeQuickItem] = []
+    /// The Board card the local keys act on, by title.
+    var subject: String?
 
     /// In the order the panel lays them out.
     var all: [PCodeQuickItem] { local + surfaces + shared }
@@ -132,6 +134,8 @@ final class PCodeQuickKeys: ObservableObject {
                 MainActor.assumeIsolated {
                     let keys = PCodeQuickKeys.shared
                     keys.tap.cancel()
+                    // Whatever is held now is let go in another window or app.
+                    keys.swallowed.removeAll()
                     if let window = note.object as? NSWindow, window !== keys.workspace?.window { return }
                     keys.end()
                 }
@@ -160,7 +164,8 @@ final class PCodeQuickKeys: ObservableObject {
         case .keyUp:
             return swallowed.remove(event.keyCode) != nil
         case .scrollWheel:
-            tap.cancel()
+            // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
+            if event.momentumPhase.isEmpty { tap.cancel() }
             return false
         default:
             tap.cancel()
@@ -191,8 +196,15 @@ final class PCodeQuickKeys: ObservableObject {
     }
 
     private func keyDown(_ event: NSEvent, window: NSWindow?) -> Bool {
-        if event.isARepeat, swallowed.contains(event.keyCode), state?.repeating != true { return true }
-        if PCodeShortcutStore.shared.matches(.quickKeys, event),
+        if event.isARepeat {
+            if swallowed.contains(event.keyCode), state?.repeating != true { return true }
+        } else {
+            swallowed.remove(event.keyCode)
+        }
+        let shortcuts = PCodeShortcutStore.shared
+        // Someone who had already given these keys to another action keeps it.
+        if shortcuts.matches(.quickKeys, event),
+           shortcuts.isCustomized(.quickKeys) || shortcuts.conflicts(for: .quickKeys).isEmpty,
            let workspace = Self.workspace(for: window), state != nil || workspace.canStartQuickKeys {
             if !event.isARepeat { trigger(in: workspace) }
             swallowed.insert(event.keyCode)
@@ -200,12 +212,11 @@ final class PCodeQuickKeys: ObservableObject {
         }
         guard state != nil, let workspace, window === workspace.window else { return false }
         // A real shortcut ends this and still works.
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-              let key = Self.key(of: event) else {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             end()
             return false
         }
-        guard press(key) else { return false }
+        guard press(Self.key(of: event) ?? .other) else { return false }
         swallowed.insert(event.keyCode)
         return true
     }
@@ -213,6 +224,8 @@ final class PCodeQuickKeys: ObservableObject {
     enum Key: Equatable {
         case character(Character)
         case escape, delete, enter, up, down, left, right
+        /// Space, Tab, a function key: nothing here, but still not the composer's.
+        case other
     }
 
     static func key(of event: NSEvent) -> Key? {
@@ -303,6 +316,7 @@ final class PCodeQuickKeys: ObservableObject {
         case .right: select(.right, in: menu)
         case .enter:
             if let index = current.selection, menu.all.indices.contains(index) { choose(menu.all[index]) } else { miss() }
+        case .other: miss()
         case .character("?"):
             end()
             perform(.quick(.shortcutSettings), in: workspace)
@@ -363,7 +377,8 @@ final class PCodeQuickKeys: ObservableObject {
     }
 
     private func perform(_ command: PCodeQuickCommand, in workspace: PCodeWorkspace) {
-        if workspace.canPerformQuick(command) { workspace.performQuick(command) } else { NSSound.beep() }
+        let card = workspace.quickSurface == .board ? workspace.selectedBoardCard : nil
+        if workspace.canPerformQuick(command, card: card) { workspace.performQuick(command) } else { NSSound.beep() }
     }
 }
 

@@ -30,8 +30,8 @@ the selected card's start prompt or its changes.
 
 A key you hold for a normal shortcut is never affected: `⌃C`, `⌃`-click and
 `⌃→` all work as before. While the panel is open, `Esc` closes it, Delete goes back a step, and the
-arrow keys and Return pick a row. Keys for resizing, stepping through sessions or tabs, and
-thinking effort can be pressed again straight away without another tap.
+arrow keys and Return pick a row. Keys that resize a pane or step through tabs, pages and
+projects can be pressed again straight away without another tap.
 
 `⌘;` and the `⌃` button in the title bar open the same panel. In **Settings > Keyboard
 Shortcuts > Quick Keys** you can tap `⌘`, `⌥` or `⇧` instead, change any key, show the
