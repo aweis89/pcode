@@ -250,6 +250,18 @@ struct PCodeSessionSearchTests {
         #expect(model.scope == .project && model.query.isEmpty)
     }
 
+    @Test @MainActor func closingReturnsWhereTheSearchWasOpenedFromOnce() {
+        let model = Model()
+        let responder = NSView()
+        model.begin(projectPath: nil, spaceID: UUID(), projects: nil,
+                    origin: .init(responder: responder, surface: .board))
+        #expect(model.isActive)
+        let origin = model.end()
+        #expect(!model.isActive)
+        #expect(origin?.responder === responder && origin?.surface == .board)
+        #expect(model.end() == nil)
+    }
+
     @Test @MainActor func aMissingRememberedRowDoesNotOverrideLaterSelection() {
         let model = Model()
         let space = UUID()

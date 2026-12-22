@@ -27,7 +27,7 @@ struct PCodeSidebarView: View {
 
     /// Keep workspace destinations separate from controls that change the session list.
     private var browserSidebarActive: Bool {
-        workspace.browserOwnsSidebar && !workspace.sessionSearchActive
+        workspace.browserOwnsSidebar && !workspace.sessionSearch.isActive
     }
 
     private var sidebarHeader: some View {
@@ -42,7 +42,7 @@ struct PCodeSidebarView: View {
             }
             if !browserSidebarActive {
                 Divider()
-                if !workspace.sessionSearchActive { sidebarHeaderRow }
+                if !workspace.sessionSearch.isActive { sidebarHeaderRow }
             }
         }
         .padding(.horizontal, 10)
@@ -154,7 +154,7 @@ struct PCodeSidebarView: View {
             if browserSidebarActive {
                 PCodeBrowserSidebar(workspace: workspace, store: workspace.displayedBrowserStore)
             }
-            if workspace.sessionSearchActive {
+            if workspace.sessionSearch.isActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else if !browserSidebarActive {
                 sessionList

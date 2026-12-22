@@ -153,7 +153,7 @@ final class PCodeSwipeRegion: NSView {
 extension PCodeWorkspace {
     @MainActor func allowsSidebarSwipe(in window: NSWindow?) -> Bool {
         guard let window, window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil,
-              !showingDirectoryPicker, !showingQuickAddTask, !sessionSearchActive,
+              !showingDirectoryPicker, !showingQuickAddTask, !sessionSearch.isActive,
               PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
         else { return false }
         return true

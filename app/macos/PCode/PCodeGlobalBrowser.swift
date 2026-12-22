@@ -22,7 +22,7 @@ struct PCodeBrowserSidebar: View {
 extension PCodeWorkspace {
     func usesBrowserSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
         settings.settings.addressPlacement.usesSidebar(
-            sidebarVisible: sidebarVisible && !sessionSearchActive,
+            sidebarVisible: sidebarVisible && !sessionSearch.isActive,
             workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowser.splitTabIDs.isEmpty,
             toolbarFits: globalBrowser.toolbarFitsAddress)
     }

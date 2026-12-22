@@ -292,7 +292,7 @@ struct PCodeWorkspaceView: View {
                     // Search widens the sidebar to give result snippets room. With space to
                     // spare the session moves over; otherwise search floats over its left
                     // edge behind a scrim that dismisses it, so it reads as temporary.
-                    let search = workspace.sessionSearchActive
+                    let search = workspace.sessionSearch.isActive
                         ? PCodeSidebarLayout.searchPresentation(
                             sidebarWidth: sidebarWidth, totalWidth: totalWidth,
                             layout: workspace.spaceLayout, fraction: workspace.spaceFraction,
@@ -368,7 +368,7 @@ struct PCodeWorkspaceView: View {
                         .accessibilityHidden(!sidebarVisible)
                         .zIndex(2)
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: sidebarVisible)
-                        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearchActive)
+                        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearch.isActive)
                         .onChange(of: sidebarVisible) { visible in
                             if visible {
                                 sidebar.scheduleHideIfPointerOutside()
@@ -381,7 +381,7 @@ struct PCodeWorkspaceView: View {
 
                         // A search result can be previewed from *any* space. Keep it above
                         // the floating sidebar and out of individual panes' clipping rects.
-                        if workspace.sessionSearchActive {
+                        if workspace.sessionSearch.isActive {
                             let preview = PCodePeekOverlay.searchLayout(totalWidth: totalWidth, panelWidth: panelWidth)
                             peekOverlay(sideInset: preview.sideInset)
                                 .padding(.leading, preview.leading)
@@ -393,7 +393,7 @@ struct PCodeWorkspaceView: View {
                         // Mounted above both sidebar and detailPane so Ghostty's NSView
                         // never steals cursor tracking from the resize hit zone. Hidden while
                         // searching: it would sit in the middle of the widened panel.
-                        if sidebarVisible && !workspace.sessionSearchActive {
+                        if sidebarVisible && !workspace.sessionSearch.isActive {
                             PCodeResizeHandle(
                                 orientation: .horizontal,
                                 onHover: { sidebarHandleHovered = $0 },
@@ -658,7 +658,7 @@ struct PCodeWorkspaceView: View {
                                     background: surfaceColors.background,
                                     isDark: panelIsDark
                                 )
-                            if !workspace.sessionSearchActive { peekOverlay() }
+                            if !workspace.sessionSearch.isActive { peekOverlay() }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -825,9 +825,9 @@ private struct PCodeTerminalSpace: View {
                 }
                 // With several tabs the session's name gives way to them; keep it on hover.
                 .help(pane.shells.count > 1 ? sessionName : "")
-                let pinned = workspace.pinnedTerminalID == pane.id
+                let pinned = workspace.terminals.pinnedID == pane.id
                 Button {
-                    workspace.pinnedTerminalID = pinned ? nil : pane.id
+                    workspace.terminals.pinnedID = pinned ? nil : pane.id
                 } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
                 .help(pinned ? "Follow the selected session" : "Keep this terminal when switching sessions")
                 Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
@@ -851,7 +851,7 @@ private struct PCodeTerminalSpace: View {
             }
         }
         .onAppear {
-            workspace.ensureShell(for: pane)
+            workspace.terminals.ensureShell(for: pane)
             workspace.syncOcclusion()
         }
     }
@@ -960,8 +960,8 @@ struct PCodeShellTabStrip<Single: View>: View {
                     shell: shell,
                     fallback: pane.directory,
                     active: shell === activeShell,
-                    onSelect: { workspace?.selectShellTab(shell, for: pane) },
-                    onClose: workspace.map { workspace in { workspace.closeShellTab(shell) } }
+                    onSelect: { workspace?.terminals.selectShellTab(shell, for: pane) },
+                    onClose: workspace.map { workspace in { workspace.terminals.closeShellTab(shell) } }
                 )
                 .id(shell.id)
             }
@@ -971,7 +971,7 @@ struct PCodeShellTabStrip<Single: View>: View {
     @ViewBuilder private var newTabButton: some View {
         if let workspace {
             Button {
-                workspace.newShellTab(for: pane)
+                workspace.terminals.newShellTab(for: pane)
             } label: {
                 Image(systemName: "plus")
             }

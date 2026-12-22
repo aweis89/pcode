@@ -40,6 +40,27 @@ struct PCodeNavigationHistoryTests {
         #expect(history.next(.back) { _ in true } == nil)
     }
 
+    @Test func storeIgnoresAFallbackWhileReplayingAndTracksTheNewestNavigation() throws {
+        let store = PCodeNavigationStore()
+        let first = location("first")
+        store.leave(first)
+        store.leave(location("second"))
+        let started = store.supersede()
+        store.move(.back, from: location("here")) { destination in
+            #expect(store.replaying)
+            #expect(store.history.next(.back) { _ in true }?.title == "second", "published only once restored")
+            store.didFallBack(to: first.paneID!)
+            return destination.title == "second"
+        }
+        #expect(!store.replaying && store.generation == started)
+        #expect(store.history.next(.back) { _ in true }?.title == "first")
+        #expect(store.history.next(.forward) { _ in true }?.title == "here")
+        store.didFallBack(to: try #require(first.paneID))
+        #expect(store.history.next(.back) { _ in true } == nil)
+        store.leave(first)
+        #expect(store.generation != started)
+    }
+
     @Test func staleEntriesAreSkippedWithoutInventingForwardHistory() {
         var history = PCodeNavigationHistory()
         history.leave(location("live"))

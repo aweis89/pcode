@@ -23,7 +23,7 @@ struct PCodeSpacePanes<Content: View>: View {
                         .background(PCodeSpaceClick {
                             // This monitor sees clicks *through* the search scrim and its
                             // preview. Don't activate a space that didn't receive the click.
-                            guard !searchFloats, !(workspace.sessionSearchActive && workspace.peek.isShowing),
+                            guard !searchFloats, !(workspace.sessionSearch.isActive && workspace.peek.isShowing),
                                   workspace.spaceLayout.focused != space else { return }
                             workspace.spaceLayout.activate(space)
                         })
