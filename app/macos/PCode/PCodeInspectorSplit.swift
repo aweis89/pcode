@@ -666,6 +666,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                                 isDark: colorScheme == .dark,
                                 shadowOpacity: isOverlay ? 0.28 : 0
                             )
+                            // Expanded, it stands in for the conversation panel it covers.
+                            .overlay { if isExpanded { outline } }
                             .transition(
                                 inspectorState.activeTab == .browser
                                     ? .asymmetric(
