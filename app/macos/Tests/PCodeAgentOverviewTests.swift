@@ -307,92 +307,70 @@ struct PCodeAgentOverviewTests {
         #expect(visible(second), "\(scroll.documentVisibleRect) / \(document.convert(second.bounds, from: second))")
     }
 
-    @Test func gridAdaptsColumnsToCountAndWidthAndFitsContentHeights() {
+    @Test func openCardsTileTheViewportEvenly() {
+        func layout(_ size: CGSize, open: Int, folded: Int = 0, focus: Int? = nil) -> PCodeOverviewLayout {
+            PCodeOverviewLayout(
+                viewport: size,
+                folded: Array(repeating: false, count: open) + Array(repeating: true, count: folded),
+                focus: focus)
+        }
         let wide = CGSize(width: 960, height: 600)
-        // 1 card stops at the preview width; 2 split evenly in one row; 3 fill 3 columns on wide panes;
-        // 4 form a balanced 2×2; 5 split 3 + 2 with the short last row filling the full width.
-        let one = PCodeOverviewLayout(viewport: wide, heights: [220], limit: 400)
-        #expect(one.columns == 1)
-        #expect(one.frame(at: 0) == CGRect(x: 0, y: 0, width: PCodeOverviewLayout.maximumCardWidth, height: 220))
-        #expect(one.contentSize.height == 220)
 
-        let two = PCodeOverviewLayout(viewport: wide, heights: [300, 90], limit: 400)
-        #expect(two.columns == 2)
-        #expect(two.frame(at: 0) == CGRect(x: 0, y: 0, width: 475, height: 300))
-        #expect(two.frame(at: 1) == CGRect(x: 485, y: 0, width: 475, height: 90))
-        #expect(two.contentSize.height == 300)
+        // Neighbours share one height and reach the bottom of the tray.
+        let two = layout(wide, open: 2)
+        #expect(two.frame(at: 0) == CGRect(x: 0, y: 0, width: 475, height: 600))
+        #expect(two.frame(at: 1) == CGRect(x: 485, y: 0, width: 475, height: 600))
+        #expect(two.contentSize == wide)
 
-        let three = PCodeOverviewLayout(viewport: wide, heights: [260, 140, 90], limit: 400)
+        let three = layout(wide, open: 3)
         #expect(three.columns == 3)
         #expect(three.rows == 1)
         #expect(three.frame(at: 2).maxX == 960)
 
-        // On a narrower pane (< 3 columns), 3 cards lay out 2 + 1 with the 3rd spanning full width.
-        let narrow = CGSize(width: 620, height: 400)
-        let threeNarrow = PCodeOverviewLayout(viewport: narrow, heights: [180, 150, 120], limit: 400)
-        #expect(threeNarrow.columns == 2)
-        #expect(threeNarrow.rows == 2)
-        #expect(threeNarrow.frame(at: 2).width == 620)
-        #expect(threeNarrow.frame(at: 2).minY == 190)
+        // On a narrower pane, 3 cards lay out 2 + 1 with the 3rd spanning full width.
+        let narrow = layout(CGSize(width: 620, height: 400), open: 3)
+        #expect(narrow.columns == 2)
+        #expect(narrow.frame(at: 2) == CGRect(x: 0, y: 205, width: 620, height: 195))
 
-        let four = PCodeOverviewLayout(viewport: wide, heights: [180, 180, 160, 160], limit: 500)
+        let four = layout(wide, open: 4)
         #expect(four.columns == 2)
-        #expect(four.rows == 2)
-        #expect(four.frame(at: 3).maxX == 960)
-        #expect(!four.frame(at: 1).intersects(four.frame(at: 3)))
+        #expect(four.frame(at: 3) == CGRect(x: 485, y: 305, width: 475, height: 295))
 
-        let five = PCodeOverviewLayout(viewport: wide, heights: [200, 120, 200, 100, 220], limit: 350)
+        let five = layout(wide, open: 5)
         #expect(five.columns == 3)
-        #expect(five.rows == 2)
         #expect(five.frame(at: 3).width == 475)
         #expect(five.frame(at: 4).maxX == 960)
-        // Water-filling shares the 350pt limit evenly across two tall rows (170pt each + 10pt gap).
-        #expect(five.frame(at: 0).height == 170)
-        #expect(five.frame(at: 4).height == 170)
-        #expect(five.contentSize.height == 350)
 
-        // Folded finished cards group into compact rows below open live cards with zero empty columns.
-        let mixed = PCodeOverviewLayout(
-            viewport: wide,
-            heights: [240, 220, 32],
-            folded: [false, false, true],
-            limit: 340)
-        #expect(mixed.rows == 2)
-        #expect(mixed.frame(at: 0).width == 475)
-        #expect(mixed.frame(at: 1).width == 475)
-        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 250, width: PCodeOverviewLayout.maximumCardWidth, height: 32))
-        #expect(mixed.contentSize.height == 282)
+        // Finished cards form a strip along the bottom, on the open cards' edges.
+        let mixed = layout(wide, open: 2, folded: 1)
+        #expect(mixed.frame(at: 0).height == 558)
+        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 568, width: 960, height: PCodeOverviewLayout.foldedHeight))
+        #expect(mixed.contentSize.height == 600)
 
-        // A short folded row keeps its full height while the tall live row takes everything left.
-        let mixedCapped = PCodeOverviewLayout(
-            viewport: wide,
-            heights: [500, 32],
-            folded: [false, true],
-            limit: 300)
-        #expect(mixedCapped.frame(at: 1).height == 32)
-        #expect(mixedCapped.frame(at: 0).height == 258)
-        #expect(mixedCapped.contentSize.height == 300)
+        // With nothing open, folded cards stay compact at the top.
+        #expect(layout(wide, open: 0, folded: 2).contentSize.height == PCodeOverviewLayout.foldedHeight)
 
         // Past readable row height, rows keep minimumRowHeight and the grid scrolls.
-        let many = PCodeOverviewLayout(viewport: wide, heights: Array(repeating: 300, count: 9), limit: 350)
+        let many = layout(CGSize(width: 960, height: 350), open: 9)
         #expect(many.rows == 3)
         #expect(many.frame(at: 0).height == PCodeOverviewLayout.minimumRowHeight)
         #expect(many.contentSize.height > 350)
 
-        // Zooming a card fills the viewport and leaves the split unchanged.
-        let zoom = PCodeOverviewLayout(viewport: wide, heights: [200, 200, 200], limit: 350, focus: 2)
+        // Zooming a card fills the viewport.
+        let zoom = layout(wide, open: 3, folded: 1, focus: 2)
         #expect(zoom.frame(at: 2) == CGRect(origin: .zero, size: wide))
         #expect(zoom.contentSize == wide)
     }
 
-    @Test func previewBoundsApplyBeforeAndAfterMeasurementButNotWhenFocused() {
+    @Test func largeViewportsCapAndCenterCardsUnlessFocused() {
         let large = CGSize(width: 2000, height: 1200)
-        let preview = PCodeOverviewLayout(viewport: large, count: 1)
-        let measured = PCodeOverviewLayout(viewport: large, heights: [5000])
-        let focused = PCodeOverviewLayout(viewport: large, heights: [5000], focus: 0)
-        #expect(preview.frame(at: 0) == measured.frame(at: 0))
-        #expect(measured.frame(at: 0).width == PCodeOverviewLayout.maximumCardWidth)
-        #expect(measured.frame(at: 0).height == PCodeOverviewLayout.maximumCardHeight)
+        let cap = PCodeOverviewLayout.maximumCardWidth
+        let preview = PCodeOverviewLayout(viewport: large, folded: [false, true])
+        #expect(preview.frame(at: 0).width == cap)
+        #expect(preview.frame(at: 0).midX == 1000)
+        #expect(preview.frame(at: 1).minX == preview.frame(at: 0).minX)
+        #expect(preview.frame(at: 1).width == cap)
+        let focused = PCodeOverviewLayout(viewport: large, folded: [false], focus: 0)
         #expect(focused.frame(at: 0).size == large)
     }
 
@@ -538,32 +516,5 @@ struct PCodeAgentOverviewTests {
         state.collapse()
         #expect(!state.composerVisibleWhileDocked)
         #expect(!state.userHidComposer)
-    }
-
-    @Test func foldMeasurementTagAndZoomAvoidStaleSizing() {
-        // Folded vs open measurements carry their state so a 32pt folded height cannot leak
-        // into an unfolded card. Zoom fills the viewport without changing the split.
-        let folded = PCodeOverviewCardMeasurement(height: 32, folded: true)
-        let open = PCodeOverviewCardMeasurement(height: 180, folded: false)
-        #expect(folded != open)
-        let focusedLayout = PCodeOverviewLayout(
-            viewport: CGSize(width: 900, height: 400),
-            heights: [160, 32],
-            folded: [false, true],
-            focus: 0)
-        #expect(focusedLayout.contentSize.height == 400)
-        let unfocusedLayout = PCodeOverviewLayout(
-            viewport: CGSize(width: 900, height: 400),
-            heights: [160, 32],
-            folded: [false, true],
-            focus: nil)
-        #expect(unfocusedLayout.contentSize.height == 160 + PCodeOverviewLayout.gap + 32)
-        // Unfolding replaces the 32pt folded card with open floor height immediately.
-        let unfoldedLayout = PCodeOverviewLayout(
-            viewport: CGSize(width: 900, height: 400),
-            heights: [160, PCodeOverviewLayout.floor],
-            folded: [false, false],
-            focus: nil)
-        #expect(unfoldedLayout.frame(at: 1).height == PCodeOverviewLayout.floor)
     }
 }
