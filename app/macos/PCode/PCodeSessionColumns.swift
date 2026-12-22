@@ -50,6 +50,10 @@ struct PCodeSessionColumns: View {
         .onDrop(of: [PCodeSessionColumnDrop.dragType], delegate: PCodeSessionColumnDrop(
             workspace: workspace, columns: shown, stride: columnWidth + Self.gap, target: $dropTarget))
         .onChange(of: shown.map(\.paneID)) { _ in workspace.syncOcclusion() }
+        // A session already in the split can come on screen later: one that was waiting for
+        // room, or all of them after a zoom or a maximized Browser.
+        .onChange(of: Set(shown.map(\.paneID))) { _ in workspace.closeInspectorsWithoutRoom() }
+        .onAppear { workspace.closeInspectorsWithoutRoom() }
     }
 
     private func session(_ pane: PCodeSessionPane, width: CGFloat, alone: Bool, first: Bool) -> some View {
@@ -372,7 +376,7 @@ extension PCodeWorkspace {
     }
 
     /// A split column too narrow for an inspector would be covered by it instead.
-    @MainActor private func closeInspectorsWithoutRoom() {
+    @MainActor func closeInspectorsWithoutRoom() {
         // Before the window's first layout there is no width to judge by.
         guard sessionSplit.isSplit, detailSize.width > 0 else { return }
         for column in visibleSessionColumns {

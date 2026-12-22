@@ -299,6 +299,15 @@ struct PCodeSpacePresentationTests {
         workspace.sessionSplit = split
         #expect(!first.isOpen && first.closedForSplit)
 
+        // Unzooming narrows a column whose inspector fitted while it had the whole width.
+        workspace.arrangeSessionColumns(.zoomSplit)
+        first.reveal()
+        workspace.closeInspectorsWithoutRoom()
+        #expect(first.isOpen)
+        workspace.arrangeSessionColumns(.zoomSplit)
+        workspace.closeInspectorsWithoutRoom()
+        #expect(!first.isOpen && first.closedForSplit)
+
         // Another window's split shares the panes, and changing it leaves this one alone.
         let other = PCodeWorkspace(ghostty: ghostty, sharing: workspace)
         other.detailSize = workspace.detailSize
