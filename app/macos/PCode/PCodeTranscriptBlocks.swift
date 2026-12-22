@@ -9,6 +9,8 @@ protocol PCodeTranscriptRowHosting: NSView {
     var primaryTextView: PCodeTextKit2BlockView? { get }
     /// Set selection range in this item's local UTF-16 coordinates.
     func setSelectedRange(_ range: NSRange?)
+    /// Mark every place these search words are (nil marks nothing).
+    func setMarkedTerms(_ terms: PCodeSearchTerms?)
     /// Current selectable text UTF-16 length.
     var selectableTextLength: Int { get }
     /// UTF-16 caret offset into the selectable text for `point` (this row's coordinates), or
@@ -37,6 +39,10 @@ extension PCodeTranscriptRowHosting {
     func hoverRegionContains(_ point: CGPoint) -> Bool { true }
 
     var peekAnchorRect: CGRect? { nil }
+
+    func setMarkedTerms(_ terms: PCodeSearchTerms?) {
+        primaryTextView?.markedTerms = terms
+    }
 
     func selectionOffset(at point: CGPoint) -> Int? {
         guard let textView = primaryTextView else { return nil }

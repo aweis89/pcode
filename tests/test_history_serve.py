@@ -71,6 +71,30 @@ def test_snippet_skips_tool_summaries_after_the_match(tmp_path, root):
     assert "discount math" in turn_hit["snippet"]
     assert "Tool:" not in turn_hit["snippet"]
     assert "treated the percentage" in turn_hit["snippet"]
+    # The answer after the prompt reads as one, without the index's label.
+    assert turn_hit["snippet"].startswith("Fix the discount math ↳ total()")
+    assert turn_hit["role"] == "user"
+
+
+def test_snippet_names_the_speaker_and_drops_markdown_marks(tmp_path, root):
+    records = [
+        {"kind": "turn_started", "run_id": "run-a", "prompt": "Why is it slow?"},
+        {"kind": "ToolSummary", "name": "shell", "command": "make zebra"},
+        {"kind": "Message", "markdown": "## Cause\n\nThe **quokka lock** in `store.py`."},
+        {"kind": "turn_completed"},
+    ]
+    save(root, tmp_path, records=records)
+
+    answer, tool = ask(
+        root,
+        {"id": 1, "query": "quokka", "workspace": str(tmp_path)},
+        {"id": 2, "query": "zebra", "workspace": str(tmp_path)},
+    )
+
+    [hit] = answer["sessions"][0]["turns"]
+    assert (hit["role"], hit["snippet"]) == ("assistant", "Cause The quokka lock in store.py.")
+    [hit] = tool["sessions"][0]["turns"]
+    assert hit["role"] == "tool" and "make zebra" in hit["snippet"]
 
 
 def test_space_search_filters_project_roots_before_limit(tmp_path, root, monkeypatch):
@@ -113,6 +137,7 @@ def test_scope_and_turn_cap(tmp_path, root):
 
     assert [s["session_id"] for s in project["sessions"]] == ["session-a"]
     assert len(project["sessions"][0]["turns"]) == TURNS_PER_SESSION
+    assert project["sessions"][0]["matches"] == TURNS_PER_SESSION + 2
     assert {s["session_id"] for s in everywhere["sessions"]} == {"session-a", "session-b"}
 
 

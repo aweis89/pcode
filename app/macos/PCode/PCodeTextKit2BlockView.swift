@@ -373,6 +373,11 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         }
     }
 
+    /// Search words to mark, wherever they are in the text.
+    var markedTerms: PCodeSearchTerms? {
+        didSet { if markedTerms != oldValue { needsDisplay = true } }
+    }
+
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -641,26 +646,28 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         configure(attributedText: attributedText, width: width)
     }
 
+    private func fill(_ range: NSRange, color: NSColor, in context: CGContext, dirtyRect: NSRect) {
+        guard let textRange = textRange(fromUTF16: range) else { return }
+        context.setFillColor(color.cgColor)
+        textLayoutManager.enumerateTextSegments(in: textRange, type: .selection, options: []) { _, segment, _, _ in
+            if segment.intersects(dirtyRect) { context.fill(segment) }
+            return true
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         defer { context.restoreGState() }
 
-        // 1. Draw model-owned selection rects behind text fragments.
-        if let range = selectedRange, range.length > 0,
-           let textRange = textRange(fromUTF16: range)
-        {
-            context.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
-            textLayoutManager.enumerateTextSegments(
-                in: textRange,
-                type: .selection,
-                options: []
-            ) { _, segmentFrame, _, _ in
-                if segmentFrame.intersects(dirtyRect) {
-                    context.fill(segmentFrame)
-                }
-                return true
+        // 1. Draw search marks, then model-owned selection rects, behind text fragments.
+        if let markedTerms, let text = textContentStorage.attributedString?.string {
+            for range in markedTerms.ranges(in: text) {
+                fill(range, color: PCodeSearchTerms.markColor, in: context, dirtyRect: dirtyRect)
             }
+        }
+        if let range = selectedRange, range.length > 0 {
+            fill(range, color: .selectedTextBackgroundColor, in: context, dirtyRect: dirtyRect)
         }
 
         // 2. Draw visible TextKit 2 layout fragments (include margin for pill/bar overhangs and

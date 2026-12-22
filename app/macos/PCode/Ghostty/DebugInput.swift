@@ -133,6 +133,8 @@ enum DebugInput {
         }
         // `NSApp.sendEvent` would have run this first, as a local event monitor.
         if MainActor.assumeIsolated({ PCodeQuickKeys.shared.intercept(event, in: window) }) { return }
+        if event.type == .keyDown,
+           PCodePickerKeyMonitor.running.allObjects.contains(where: { $0.handle(event) == nil }) { return }
         if event.type == .keyDown, !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             if window.performKeyEquivalent(with: event) { return }
             if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }

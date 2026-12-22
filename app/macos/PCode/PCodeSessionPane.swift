@@ -244,6 +244,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         restoreNavigationPosition(.turn(turnID, offset: -12))
     }
 
+    /// Unfold and scroll to a session search's match now, or once its history loads (soon).
+    func revealMatch(_ match: PCodeSearchMatch) {
+        showActivityForReveal()
+        restoreNavigationPosition(.match(match))
+    }
+
     func restoreNavigationPosition(_ position: PCodeTranscriptPosition) {
         pendingPosition = (position, Date().addingTimeInterval(Self.revealTurnPatience))
         retryPendingPosition()

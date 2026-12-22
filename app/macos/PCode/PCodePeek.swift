@@ -14,6 +14,9 @@ struct PCodePeekTarget: Equatable {
     let paneID: UUID?
     let info: PCodeSessionInfo?
     var taskTarget: PCodeTaskEditTarget? = nil
+    /// Where session search found its query: what the Peek opens on, not part of which
+    /// session it is (`==`).
+    var searchMatch: PCodeSearchMatch? = nil
 
     /// True when `paneID` or `sessionID` refers to the same session this target peeks.
     func matches(paneID otherPaneID: UUID?, sessionID otherSessionID: String?) -> Bool {
@@ -95,7 +98,7 @@ final class PCodePeekTargetMirror: ObservableObject {
     init(peek: PCodePeekController) {
         self.target = peek.target
         self.subscription = peek.$target
-            .removeDuplicates()
+            .removeDuplicates { $0 == $1 && $0?.searchMatch == $1?.searchMatch }
             .dropFirst()
             .sink { [weak self] target in
                 self?.target = target
@@ -1343,7 +1346,7 @@ final class PCodePeekController: ObservableObject {
                 // the open card until the pointer settles on the new row; otherwise the first
                 // couple of switches are instant and a longer sweep waits for rest.
                 cancelPendingOpen()
-                guard target != rowTarget else { return }
+                guard target != rowTarget else { return showMatch(of: rowTarget) }
                 if optionPressed {
                     show(rowTarget, pinned: false)
                 } else if isMovingTowardOverlay(at: current) {
@@ -1398,6 +1401,19 @@ final class PCodePeekController: ObservableObject {
         closeWork?.cancel()
         closeWork = nil
         show(menuTarget, pinned: true)
+    }
+
+    /// The pointer takes over from the keyboard: an unpinned Peek follows the rows it crosses.
+    func releasePin() {
+        guard pinned else { return }
+        pinned = false
+        resetPointerTrail()
+        syncMouseMonitor()
+    }
+
+    /// Move a showing Peek to another match in the same session.
+    private func showMatch(of newTarget: PCodePeekTarget) {
+        if target?.searchMatch != newTarget.searchMatch { target = newTarget }
     }
 
     /// Pin Peek once the user clicks into its composer, opens a picker/popover, or types,
@@ -1907,6 +1923,7 @@ final class PCodePeekController: ObservableObject {
                 resetPointerTrail()
             }
             syncMouseMonitor()
+            showMatch(of: newTarget)
             if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }
         }
@@ -2367,7 +2384,8 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 
     /// What the narrow result draws from, while the reader hasn't left it for the transcript.
     private var resultDigest: PCodePeekDigest? {
-        guard !readsTranscript else { return nil }
+        // A search match is somewhere in the transcript, not necessarily in its result.
+        guard !readsTranscript, target.searchMatch == nil else { return nil }
         switch state {
         case .preview(let digest, _): return digest.hasAnswer ? digest : nil
         case .loaded(let preview): return preview.digest.flatMap { $0.hasAnswer ? $0 : nil }
@@ -2470,6 +2488,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
         PCodePeekSettledTranscriptView(
             sessionID: target.sessionID ?? "",
             journal: preview.journal,
+            searchMatch: target.searchMatch,
             theme: theme,
             typography: typography,
             showThinking: effectiveShowThinking,
@@ -2485,6 +2504,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     let sessionID: String
     let journal: PCodeSettledJournal
+    let searchMatch: PCodeSearchMatch?
     let theme: PCodeTranscriptTheme
     let typography: PCodeTypography
     let showThinking: Bool
@@ -2501,7 +2521,8 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             reducer.loadHistory(journal.events, showThinking: showThinking)
             doc.scrollToBottomAndPin()
         }
-        // Open on the last answer, not just the bottom, once the card has a size.
+        // Open on the search's match, or else on the last answer, once the card has a size.
+        if let searchMatch, doc.revealSearchMatch(searchMatch) { return }
         doc.revealLatestAnswer()
     }
 
@@ -2517,6 +2538,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         applyJournal(to: doc)
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastJournalID = journal.id
+        context.coordinator.lastSearchMatch = searchMatch
         context.coordinator.lastTheme = theme
         context.coordinator.lastTypographySnapshot = typography.snapshot
         context.coordinator.lastShowThinking = showThinking
@@ -2538,17 +2560,25 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         if coord.lastSessionID != sessionID || coord.lastJournalID != journal.id {
             coord.lastSessionID = sessionID
             coord.lastJournalID = journal.id
+            coord.lastSearchMatch = searchMatch
             coord.lastShowThinking = showThinking
             applyJournal(to: doc)
-        } else if coord.lastShowThinking != showThinking {
+            return
+        }
+        if coord.lastShowThinking != showThinking {
             coord.lastShowThinking = showThinking
             doc.setShowThinking(showThinking, animate: false)
+        }
+        if coord.lastSearchMatch != searchMatch {
+            coord.lastSearchMatch = searchMatch
+            if let searchMatch { doc.revealSearchMatch(searchMatch) }
         }
     }
 
     final class Coordinator {
         var lastSessionID: String = ""
         var lastJournalID: UUID?
+        var lastSearchMatch: PCodeSearchMatch?
         var lastTheme: PCodeTranscriptTheme?
         var lastTypographySnapshot: PCodeTypographySnapshot?
         var lastShowThinking: Bool = false

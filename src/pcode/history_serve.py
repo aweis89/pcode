@@ -16,6 +16,7 @@ is 0, so a cold index fills in over a few replies instead of one long wait.
 
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -28,7 +29,7 @@ from pcode.sessions import SessionError, SessionInfo, read_info, session_root
 REFRESH_SECONDS = 2.0
 REFRESH_INTERVAL = 5.0
 SESSION_LIMIT = 40
-TURNS_PER_SESSION = 3
+TURNS_PER_SESSION = 10
 # Characters of context before and after the match a snippet shows.
 SNIPPET_BEFORE = 60
 SNIPPET_AFTER = 240
@@ -69,13 +70,32 @@ class SessionListing:
         return sorted(result, key=lambda info: info.updated, reverse=True)
 
 
-def snippet(chunk: Chunk, query: str) -> str:
-    """One line around the best match, starting at a word."""
+# How `TurnReader` labels a turn's blocks, and who the app says was speaking.
+_LABEL = r"(User(?: \([a-z ]+\))?|Assistant|Tool|Turn failed|Recovered automatically): "
+_BLOCK = re.compile(r"(?:\A|\n\n)" + _LABEL)
+_LINE_LABEL = re.compile(r"^" + _LABEL)
+_ROLES = {"User": "user", "Assistant": "assistant", "Tool": "tool", "Turn": "error"}
+_HEADING = re.compile(r"^\s*#{1,6}\s+")
+_BOLD = re.compile(r"\*\*(\S(?:.*?\S)?)\*\*")
+
+
+def excerpt(chunk: Chunk, query: str) -> dict:
+    """One line around the best match, starting at a word, and whose words they are.
+
+    `role` is empty when the chunk starts partway through a long message.
+    """
     position = chunk.match_position(query)
-    start = max(0, position - SNIPPET_BEFORE)
-    if start:
+    role, block = "", 0
+    for label in _BLOCK.finditer(chunk.text):
+        if label.start() > position:
+            break
+        role, block = _ROLES.get(label[1].split()[0], ""), label.end()
+    position = max(position, block)
+    start = max(block, position - SNIPPET_BEFORE)
+    if start > block:
         space = chunk.text.find(" ", start, position)
         start = space + 1 if space != -1 else start
+    cut = start > block or (not block and chunk.offset > 0)
     # Tool summary lines ("Tool: write_plan 4 steps…") crowd out the prose after a
     # match, so they are skipped (unless the match is on one) and the prose after
     # them fills the snippet instead.
@@ -88,12 +108,15 @@ def snippet(chunk: Chunk, query: str) -> str:
         offset += len(line) + 1
         if not holds_match and line.lstrip().startswith("Tool: "):
             continue
-        parts.append(line[:budget])
+        if parts:
+            line = _LINE_LABEL.sub("↳ ", line)
+        parts.append(_HEADING.sub("", line[:budget]))
         budget -= len(parts[-1]) + 1
         if budget <= 0:
             break
-    text = " ".join(" ".join(parts).split())
-    return redact(("…" if start else "") + text)
+    # Shown as plain text, so Markdown's marks are only noise.
+    text = _BOLD.sub(r"\1", " ".join(" ".join(parts).split())).replace("`", "")
+    return {"role": role, "snippet": redact(("…" if cut else "") + text)}
 
 
 class Searcher:
@@ -151,11 +174,13 @@ class Searcher:
                     "title": session_title(info),
                     "workspace": info.workspace,
                     "updated": info.updated,
+                    "matches": 0,
                     "turns": [],
                 }
+            group["matches"] += 1
             if len(group["turns"]) < TURNS_PER_SESSION:
                 group["turns"].append(
-                    {"turn_id": turn.id, "time": turn.time, "snippet": snippet(chunk, query)}
+                    {"turn_id": turn.id, "time": turn.time, **excerpt(chunk, query)}
                 )
         return list(sessions.values())
 

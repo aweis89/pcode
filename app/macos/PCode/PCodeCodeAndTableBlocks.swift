@@ -618,6 +618,9 @@ final class PCodeTableGridView: NSView {
     /// The hairlines between body rows.
     var rowRuleColor: NSColor = .separatorColor
     var selectedRange: NSRange?
+    var markedTerms: PCodeSearchTerms? {
+        didSet { if markedTerms != oldValue { needsDisplay = true } }
+    }
 
     /// Where the first column's text starts: the same inset prose text has in its row, so
     /// the table's left edge is the prose's.
@@ -701,9 +704,9 @@ final class PCodeTableGridView: NSView {
                 cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.fillPath()
         }
-        if let range = selectedRange, let local = cell.localRange(of: range) {
-            ctx.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
-            let glyphs = layoutManager.glyphRange(forCharacterRange: local, actualCharacterRange: nil)
+        func fill(_ range: NSRange, color: NSColor) {
+            ctx.setFillColor(color.cgColor)
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             layoutManager.enumerateEnclosingRects(
                 forGlyphRange: glyphs,
                 withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
@@ -711,6 +714,12 @@ final class PCodeTableGridView: NSView {
             ) { rect, _ in
                 ctx.fill(rect.offsetBy(dx: origin.x, dy: origin.y))
             }
+        }
+        for range in markedTerms?.ranges(in: cell.storage.string) ?? [] {
+            fill(range, color: PCodeSearchTerms.markColor)
+        }
+        if let range = selectedRange, let local = cell.localRange(of: range) {
+            fill(local, color: .selectedTextBackgroundColor)
         }
         let all = layoutManager.glyphRange(for: cell.container)
         layoutManager.drawGlyphs(forGlyphRange: all, at: origin)
@@ -776,6 +785,10 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
             gridView.selectedRange = range
             gridView.needsDisplay = true
         }
+    }
+
+    func setMarkedTerms(_ terms: PCodeSearchTerms?) {
+        gridView.markedTerms = terms
     }
 
     func selectionOffset(at point: CGPoint) -> Int? {

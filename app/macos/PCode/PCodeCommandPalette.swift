@@ -582,7 +582,7 @@ extension PCodeWorkspace {
                     openAlongside(.recent(info))
                 }
             } else {
-                openSearchResult(sessionID: id, turnID: nil)
+                openSearchResult(sessionID: id, match: nil)
             }
         case .newSession(let path):
             newSession(directory: path)

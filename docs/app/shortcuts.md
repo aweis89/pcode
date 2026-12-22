@@ -119,7 +119,8 @@ first use of the gesture.
 | `⇧⌘B` | Fork the current session from any turn |
 | `⌘O` | Open the current session's folder in your external editor |
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
-| `⌥Return` in session search | **Peek** the selected result without leaving search (`↑`/`↓` move it, `Esc` closes it) |
+| `↑` / `↓` in session search | Move through the results and **Peek** at each match beside the list |
+| `⌥Return` in session search | **Peek** at the selected result, also in a window too narrow to show it beside the list (`Esc` closes it) |
 | `⌃⌘U` / `⌃⇧⌘U` | Jump to the next / previous unread session |
 | `⌥⌘U` | Toggle unread on the current session |
 
