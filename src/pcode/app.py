@@ -1901,7 +1901,7 @@ class PreviewApp:
         if self.transcript.output is not None:
             self.session_info_requested = True
             return
-        for label, value in self.controller.session_overview():
+        for label, value in self.controller.overview.rows():
             self.transcript.note(f"{label}: {value}")
 
     def select_session(self, argument: str) -> None:

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
@@ -64,6 +65,7 @@ from pcode.preferences import (
 from pcode.rpc import transportable
 from pcode.runtime import CommandOutput, JobFinished, Message, RunStatus, TextDelta, ToolSummary
 from pcode.session_names import SessionNames
+from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
 from pcode.tool_display import command_text, job_verdict
 
@@ -235,15 +237,14 @@ INTENTS = frozenset(
         "set_conductor_context",
     }
 )
-QUERIES = frozenset(
-    {
-        "session_overview",
-        "follow_up_aside",
-        "check_bridge",
-        "keep_thread",
-        "navigate_tree",
-    }
-)
+# Terminals and Pcode.app send these names, so they stay when the code moves.
+QUERIES = {
+    "session_overview": attrgetter("overview.rows"),
+    "follow_up_aside": attrgetter("follow_up_aside"),
+    "check_bridge": attrgetter("check_bridge"),
+    "keep_thread": attrgetter("keep_thread"),
+    "navigate_tree": attrgetter("navigate_tree"),
+}
 
 # Poll interval and lifetime for auto-continuing a turn parked on expired
 # Google Cloud ADC once fresh credentials land on disk.
@@ -821,6 +822,7 @@ class SessionController:
     - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
     - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
+    - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
     """
 
     def __init__(self, view: SessionView, activity, runtime=None) -> None:
@@ -938,6 +940,7 @@ class SessionController:
         self._summaries: set[asyncio.Task] = set()
         # Fan-outs (`Aside.fanout`) whose summary was already sent by the tool.
         self._fanouts_summarized: set[str] = set()
+        self.overview = SessionOverview(self)
         # The session's title and /rename name, and the requests asking for them.
         self.names = SessionNames(self)
         self._model_suggestions: tuple[str | None, float, list[str]] | None = None
@@ -1630,7 +1633,7 @@ class SessionController:
             "session_overrides": overrides,
         }
 
-    def _agents_overview_value(self) -> str:
+    def agents_overview_value(self) -> str:
         """One-line summary of effective sub-agent policy for `/status`."""
         eff = agent_policy.effective_worker_model(
             self._policy_session_model(),
@@ -1984,7 +1987,7 @@ class SessionController:
         """One of QUERIES, for a terminal that cannot call the controller directly."""
         if name not in QUERIES:
             raise ValueError(f"Unknown query {name!r}.")
-        result = getattr(self, name)(*args)
+        result = QUERIES[name](self)(*args)
         if inspect.isawaitable(result):
             result = await result
         return result
@@ -5847,108 +5850,6 @@ class SessionController:
         index = levels.index(current) if current in levels else 1
         self.effort(levels[max(0, min(len(levels) - 1, index + direction))])
 
-    # --- Session overviews ---
-
-    def session_overview(self) -> list[tuple[str, str]]:
-        """Label/value rows describing the live conversation.
-
-        One source for the `/status` notes and popup, so the
-        two can never drift into describing the same session differently.
-        """
-        if not self.model:
-            return [
-                ("Model", "none · tools: none · network: none"),
-                ("Preview turns", str(self.runtime.turns)),
-                ("Mode", "Canned replies only. Pick a model with /model for a real agent."),
-            ]
-        totals = self.runtime.totals
-        saved = self.runtime.session
-        # What the session is called leads: it is what tells sessions apart,
-        # and below the overhead rows it falls off a short terminal.
-        from pcode.trust import is_folder_trusted
-
-        rows = [
-            *([("Name", saved.info.name)] if saved and saved.info.name else []),
-            *([("Title", saved.info.title)] if saved and saved.info.title else []),
-            ("Model", self.model),
-            *(
-                [("Answering", f"{self.served_model} (swapped by the provider)")]
-                if self.served_model
-                else []
-            ),
-            *(
-                [("Team", f"{self.team.spec}: {self.team.lead} → {self.team.worker}")]
-                if self.team
-                else []
-            ),
-            ("Effort", self.current_effort()),
-            *([("Advisor", self.advisor.name)] if self.advisor.name else []),
-            ("Sub-agents", self._agents_overview_value()),
-            ("Workspace", str(self.workspace)),
-            *(
-                [("Trust", "untrusted (authority=none · /trust yes)")]
-                if not is_folder_trusted(self.workspace)
-                else []
-            ),
-            ("Turns", str(self.runtime.turns)),
-            ("Tokens in/out", f"{self.runtime.input_tokens}/{self.runtime.output_tokens}"),
-            # A cache read costs a fraction of an uncached token and a write costs
-            # more than one, so the split is the part worth watching.
-            (
-                "Input cached read/write",
-                f"{totals.cache_read}/{totals.cache_write} (uncached {totals.uncached_input})",
-            ),
-            ("Tools", "Coder tools enabled; no sandbox."),
-            *self.overhead_overview(),
-            (
-                "Automatic compaction",
-                self.autocompact_state() + " · /compact [focus] · /autocompact on|off|200k|auto",
-            ),
-        ]
-        if saved:
-            rows += [
-                ("Session", saved.info.id),
-                ("Saved in", str(saved.directory)),
-                ("Started", saved.info.created[:16]),
-                ("Updated", saved.info.updated[:16]),
-            ]
-        elif self.runtime.session_factory is not None:
-            rows.append(("Session", "Will be saved after your first prompt."))
-        else:
-            rows.append(("Session", "Saving disabled; in memory only."))
-        tree = getattr(self.runtime, "tree", None)
-        if tree and tree.nodes:
-            rows.append(("Branches", f"{len(tree.nodes)} turns in /tree"))
-        mcp = getattr(self.runtime, "mcp", None)
-        if enabled := sorted(getattr(mcp, "enabled", ()) or ()):
-            rows.append(("MCP", ", ".join(enabled)))
-        return rows + self.context_overview()
-
-    def overhead_overview(self) -> list[tuple[str, str]]:
-        """Attribute the fixed part of the prompt: instructions, assets, tool schemas.
-
-        Read from the last request rather than re-derived, so the rows describe
-        what the provider was actually sent. Nothing is available before the
-        first request, where the alternative would be a parallel guess at a
-        system prompt only the agent flow can resolve.
-        """
-        from pcode.context_breakdown import overhead_rows
-        from pcode.context_usage import context_window
-        from pcode.model_metadata import ContextWindowError
-
-        parameters = getattr(self.runtime, "request_parameters", None)
-        if parameters is None:
-            return [("Prompt overhead", "Measured on the first model request.")]
-        try:
-            resolved = getattr(getattr(self.runtime, "agent", None), "model", None)
-            window = context_window(resolved or self.model)
-        except ContextWindowError:
-            window = None
-        if window and (cap := self.compact_cap()):
-            # Measured against the budget compaction actually leaves, as the footer is.
-            window = min(window, cap)
-        return overhead_rows(parameters, window=window)
-
     # --- Plan usage ---
 
     def usage(self, argument: str) -> None:
@@ -6072,25 +5973,6 @@ class SessionController:
             if line not in self._startup_context_shown:
                 self._startup_context_shown.add(line)
                 self.view.warning(line)
-
-    def context_overview(self) -> list[tuple[str, str]]:
-        """`/status` rows for what this session loaded beyond pcode's defaults."""
-        rows = []
-        files = getattr(self.runtime, "instruction_files", None)
-        if files is not None and (labels := files()):
-            rows.append(("Instructions", ", ".join(labels)))
-        if self.skill_command_names:
-            rows.append(("Skills", ", ".join(self.skill_command_names)))
-        if self.extensions is not None:
-            # Shipped defaults are not news; /extensions lists everything.
-            names = [
-                extension.name
-                for extension in self.extensions.extensions
-                if extension.enabled and extension.loaded and extension.scope != "bundled"
-            ]
-            if names:
-                rows.append(("Extensions", ", ".join(names)))
-        return rows
 
     def warn_without_credentials(self) -> None:
         """Say so at startup, not on the first prompt.

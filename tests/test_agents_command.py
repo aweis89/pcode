@@ -158,10 +158,10 @@ def test_agents_global_and_session_usage_overrides_persist_and_inherit(tmp_path)
             }
             assert controller.session_state()["agents"]["sources"]["usage"] == "session"
             assert controller.session_state()["agents"]["session_overrides"] == {"usage": "off"}
-            assert dict(controller.session_overview())["Sub-agents"] == "off (session)"
+            assert dict(controller.overview.rows())["Sub-agents"] == "off (session)"
 
             await controller.run_command("/agents auto")
-            assert "auto (session)" in dict(controller.session_overview())["Sub-agents"]
+            assert "auto (session)" in dict(controller.overview.rows())["Sub-agents"]
             await controller.run_command("/agents prefer")
             assert controller.session_state()["agents"]["session_overrides"] == {"usage": "prefer"}
 
@@ -360,7 +360,7 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         assert f"Global config: {agent_policy.global_policy_path()}" in text
         assert f"Session config: {agent_policy.session_policy_path(saved.directory)}" in text
 
-        overview = dict(app.controller.session_overview())["Sub-agents"]
+        overview = dict(app.controller.overview.rows())["Sub-agents"]
         assert "prefer (session)" in overview
         assert "model: auto" in overview
         assert "max: unlimited" in overview
@@ -467,7 +467,7 @@ def test_app_state_exposure_and_real_hosted_session(tmp_path):
         agent_policy.set_session(saved.directory, "model", "openai:gpt-5")
         refreshed = app.controller.session_state()
         assert refreshed["agents"]["session_overrides"] == {"usage": "off", "model": "openai:gpt-5"}
-        assert dict(app.controller.session_overview())["Sub-agents"] == "off (session)"
+        assert dict(app.controller.overview.rows())["Sub-agents"] == "off (session)"
 
         # Reset for real hosted SessionHost + RemoteController test.
         agent_policy.set_session(saved.directory, "usage", None)

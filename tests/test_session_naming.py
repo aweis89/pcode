@@ -164,7 +164,7 @@ def test_a_title_is_saved_without_moving_the_session_in_resume(tmp_path, monkeyp
         (info,) = list_sessions(root)
         assert (info.title, info.updated) == ("Parser fix", updated)
         assert app.controller.session_title() == "Parser fix"
-        assert dict(app.controller.session_overview())["Title"] == "Parser fix"
+        assert dict(app.controller.overview.rows())["Title"] == "Parser fix"
         # /rename wins, and clearing it falls back to the title.
         app.controller.names.rename("Mine")
         assert app.controller.session_title() == "Mine"

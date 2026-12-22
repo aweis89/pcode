@@ -245,7 +245,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
         assert prefs["team"] == "duo"
 
         # Status overview and session_state expose the active team.
-        overview = dict(app.controller.session_overview())
+        overview = dict(app.controller.overview.rows())
         assert overview["Model"] == "anthropic:claude-opus-4-6"
         assert overview["Team"] == "team:duo: anthropic:claude-opus-4-6 → openai:gpt-5.4"
 
@@ -264,7 +264,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
         assert app.team is None
         assert runtime.team is None
         assert load_preferences().get("team") is None
-        assert "Team" not in dict(app.controller.session_overview())
+        assert "Team" not in dict(app.controller.overview.rows())
         assert app.controller.session_state()["team"] is None
 
     asyncio.run(run())
