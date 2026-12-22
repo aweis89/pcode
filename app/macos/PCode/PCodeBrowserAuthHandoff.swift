@@ -154,6 +154,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         sourceID = source.id
         settings = store.settings
         self.origin = origin
+        let requested = requested.map(Self.canonical)
         suggestedPage = Self.suggestion(requested ?? source.committedURL, origin: origin)
         requestedAddress = Self.displayAddress(requested, origin: origin)
         requestedCanBeShared = requested.map(Self.reviewableURL) ?? true
@@ -170,17 +171,38 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         return query.range(of: #"^page=[1-9][0-9]{0,4}$"#, options: .regularExpression) != nil
     }
 
+    /// The address as WebKit will commit it, so an Allow for `https://host` matches `https://host/`.
+    static func canonical(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        if parts.scheme == "https", parts.port == 443 { parts.port = nil }
+        if parts.percentEncodedPath.isEmpty { parts.path = "/" }
+        return parts.url ?? url
+    }
+
     /// The requested page, when a person may open it straight from the request, with its address in
-    /// full view. Never an automatic GET, and never one that looks like sign-in, an opaque token,
-    /// or a link that changes something when opened.
+    /// full view. Never an automatic GET. This filters out addresses that look like sign-in, an
+    /// opaque token or an action. No list can be complete, so the address is always shown.
     static func suggestion(_ url: URL?, origin: URL) -> URL? {
         guard let url, root(url) == origin, reviewableURL(url), url.absoluteString.count <= 200,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
               path.range(of: #"^[A-Za-z0-9_.~/-]*$"#, options: .regularExpression) != nil,
               !path.contains(".."), !path.contains("/./"), !path.contains("//"),
-              path.range(of: #"auth|callback|token|secret|reset|sign[-_]?(?:in|out|up)|log[-_]?(?:in|out)|sso|saml|redirect|confirm|consent|verif|recover|magic|password|delete|approve|[a-z0-9]{24}"#, options: [.regularExpression, .caseInsensitive]) == nil,
-              path.range(of: #"(?:^|[/._~-])(?:accept|activate|add|apply|buy|cancel|checkout|clear|create|deactivate|destroy|disable|drop|enable|execute|grant|invite|join|leave|merge|pay|publish|purchase|purge|reject|remove|restart|revoke|run|send|start|stop|submit|subscribe|terminate|transfer|trigger|uninstall|unsubscribe|update|upgrade)(?:$|[/._~-])"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+              path.range(of: #"auth|callback|token|secret|reset|sign[-_]?(?:in|out|up|off)|log[-_]?(?:in|out|off)|saml|redirect|confirm|consent|verif|recover|magic|password|delete|approve|[a-z0-9]{24}"#, options: [.regularExpression, .caseInsensitive]) == nil,
+              // Split camelCase first, so `addItem` reads as `add-Item`.
+              path.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1-$2", options: .regularExpression)
+                  .range(of: #"(?:^|[/._~-])(?:sso|accept|activate|add|apply|buy|cancel|checkout|clear|create|deactivate|deploy|destroy|disable|drop|enable|execute|grant|invite|join|leave|merge|pay|publish|purchase|purge|reboot|reject|remove|restart|revoke|run|send|start|stop|submit|subscribe|terminate|transfer|trigger|uninstall|unsubscribe|update|upgrade)(?:$|[/._~-])"#, options: [.regularExpression, .caseInsensitive]) == nil,
+              !looksOpaque(path) else { return nil }
         return url
+    }
+
+    /// A long segment mixing cases and digits is more likely a private link than a page name.
+    private static func looksOpaque(_ path: String) -> Bool {
+        path.split(separator: "/").contains { part in
+            part.filter { $0 != "-" && $0 != "_" }.count >= 24 && part.contains(where: \.isNumber)
+                && part.contains(where: \.isUppercase) && part.contains(where: \.isLowercase)
+        }
     }
 
     static func displayAddress(_ url: URL?, origin: URL) -> String? {
@@ -356,7 +378,8 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
 
     /// The page the person allowed before it loaded. Good for that address, once: anything else on
     /// screen, or any reason not to share it, drops this and asks with the text in view.
-    private var allowedOnArrival: URL?
+    @Published private var allowedOnArrival: URL?
+    var arriving: Bool { allowedOnArrival != nil && !sharing }
 
     func show(_ browser: PCodeInspectorBrowserStore, allowing url: URL?) {
         destination = browser
@@ -383,7 +406,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     private func allowArrival() async {
         guard let url = allowedOnArrival, let preview, preview.settled else { return }
         allowedOnArrival = nil
-        guard preview.url == url else { return }
+        guard preview.url == url else {
+            problem = "The site opened a different page, so nothing was sent. Check the text, then choose Allow."
+            return
+        }
         await allow(preview.id)
     }
 
@@ -467,6 +493,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         guard !page.isLoading else { return nil }
         if Self.root(url) != origin { return "The agent asked for \(host). Go back to that site to share a page." }
         if !Self.reviewableURL(url) { return Self.addressProblem }
+        // An app that rewrites its address without loading isn't the document that was checked.
+        if let shown = page._webView?.url, shown != url {
+            return "This page changed its address after it loaded. Reload it to share it."
+        }
         return switch await page.signedInReadObstacle() {
         case "login": "This page has sign-in fields, so it can’t be shared. Sign in first, or go to another page."
         case "address": Self.addressProblem

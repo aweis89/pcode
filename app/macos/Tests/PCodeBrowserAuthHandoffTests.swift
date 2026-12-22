@@ -408,12 +408,15 @@ struct PCodeBrowserAuthHandoffTests {
             boundary.start()
             defer { boundary.stop() }
             boundary.show(destination, allowing: billing)
+            #expect(boundary.arriving)
             let page = destination.activeTab
             let watching = Task { @MainActor in await boundary.watch(page, includeOffscreen: false) }
             defer { watching.cancel() }
             try await PCodeBrowserProfileTrustTests.loadAsUser(page, html, base: address)
             for _ in 0..<240 where !boundary.sharing { try await Task.sleep(for: .milliseconds(25)) }
             #expect(boundary.sharing == expectShared, "\(address) \(html)")
+            #expect(!boundary.arriving)
+            if address.hasSuffix("/home") { #expect(boundary.problem?.contains("different page") == true) }
             guard !expectShared else {
                 let shared = await boundary.result(for: store, action: "snapshot", params: [:])
                 #expect(shared["elements"] as? String == "Total due")

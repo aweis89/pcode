@@ -153,11 +153,11 @@ On macOS 15.4 or later, choose **Extensions → Set up Bitwarden** (under **⋯*
 
 On a shared profile Pcode pauses before opening or reading a site for the agent, even on a fresh tab that might inherit a login. On other profiles with Bitwarden set up, it checks for login pages, password and verification fields, and popups. Browser tools pause across sessions during the handoff.
 
-The banner shows the address the agent asked for. If you’re already signed in, choose **Allow**. Pcode opens that page in a fresh browser view without extensions, using your website session, and sends its visible text to the requesting agent. You don’t see the text first, so check that you’re happy to share the page. **What the agent got** shows it afterwards.
+The banner shows the address the agent asked for. If you’re already signed in, choose **Allow**. Pcode opens that page in a fresh browser view without extensions, using your website session, and sends its visible text to the requesting agent. You don’t see the text first, so check that you’re happy to share the page. **What the agent got** shows it afterwards. **Cancel** stops it while the page is still loading.
 
 - To check the text before it’s sent, choose **Options → See the text first**, then **Allow**. If the page was still loading, choose the refresh button. **Options** can also include rendered text below the viewport.
 - **Allow** covers only the page named in the banner, once. If the site takes you somewhere else, asks you to sign in or can’t be shared, nothing is sent. The banner says why, and shows the text next to **Allow** when there’s a page to share.
-- Pcode doesn’t directly open addresses that look like sign-in, private links or actions such as delete and approve. It offers **Open page** instead, which opens the site’s home page. Go to the page you want, check the text and choose **Allow**.
+- Pcode doesn’t directly open addresses that look like sign-in, private links or actions such as delete and approve. It can’t recognize every one, so read the address before you allow it. For these it offers **Open page** instead, which opens the site’s home page. Go to the page you want, check the text and choose **Allow**.
 
 **Don’t Allow** ends the request at any point.
 

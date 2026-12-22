@@ -67,7 +67,7 @@ struct PCodeBrowserLoginBanner: View {
         if !boundary.requestedCanBeShared {
             return "It asked for \(asked), with extra details in the address that can’t be shared. This opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
         }
-        return "It asked for \(asked). Pcode doesn’t open addresses that may sign you in or change something, so this opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
+        return "It asked for \(asked). Pcode can’t open that address directly, so this opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
     }
 
     private var canOpen: Bool { browser.allowed && !browser.busy && browser.reviewBrowser == nil }
@@ -130,7 +130,7 @@ struct PCodeBrowserLoginReview: View {
                         if let store = boundary.destination { PCodeBitwardenBrowser.shared.finish(in: store) }
                     }
                 } else {
-                    Button("Don’t Allow") { boundary.stop(declined: true) }
+                    Button(boundary.arriving ? "Cancel" : "Don’t Allow") { boundary.stop(declined: true) }
                     Spacer()
                     if signingIn {
                         Button("I’m signed in") {
@@ -146,12 +146,14 @@ struct PCodeBrowserLoginReview: View {
                         Button("Refresh text", systemImage: "arrow.clockwise") { boundary.refreshPreview() }
                             .labelStyle(.iconOnly).help("Read the page again")
                             .disabled(boundary.preview == nil)
-                        Button("Allow") {
-                            guard let preview = boundary.preview else { return }
-                            Task { await boundary.allow(preview.id) }
+                        if !boundary.arriving {
+                            Button("Allow") {
+                                guard let preview = boundary.preview else { return }
+                                Task { await boundary.allow(preview.id) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(boundary.preview?.settled != true)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(boundary.preview?.settled != true)
                     }
                 }
             }
@@ -179,6 +181,9 @@ struct PCodeBrowserLoginReview: View {
             return boundary.interactive
                 ? "Shared with the agent. You’ll confirm each click or edit."
                 : "Shared with the agent: the text you allowed, and nothing else."
+        }
+        if boundary.arriving {
+            return "You allowed this page. Its text goes to the agent when it finishes loading." + (boundary.problem.map { " " + $0 } ?? "")
         }
         if let problem = boundary.problem { return problem }
         if signingIn { return "Sign in, then choose I’m signed in." }

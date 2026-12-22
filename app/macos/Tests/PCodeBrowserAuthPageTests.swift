@@ -136,7 +136,7 @@ struct PCodeBrowserAuthPageTests {
         let tab = makeTab()
         defer { tab.teardown() }
         for path in ["availability", "calendar/u/0/r/week", "example/project/pull/42", "browse/TEST-9", "issues?page=2",
-                     "project/example-production/services/billing/overview", "/"] {
+                     "project/example-production/services/billing/overview", "/", "lesson/3"] {
             let url = try #require(URL(string: path, relativeTo: origin)?.absoluteURL)
             #expect(PCodeBrowserAuthHandoff.suggestion(url, origin: origin) == url)
             try await load(tab, "<h1>Reviewed page</h1>", at: url.absoluteString)
@@ -144,11 +144,21 @@ struct PCodeBrowserAuthPageTests {
         }
         for path in ["//other.invalid/home", "sign-in", "callback/home", "issues?page=3&state=sample",
                      "home#code", "issues?page=0", "issues?page=123456", "auth/project/pull/1",
-                     "account/delete", "teams/4/remove", "invite/accept", "jobs/9/run", "caf%C3%A9",
+                     "account/delete", "teams/4/remove", "invite/accept", "jobs/9/run", "Account/LogOff", "cart/addItem", "server/reboot",
+                     "s/Ab3-xY9_kQ2-Zz81LmN0pQr-77abC", "caf%C3%A9",
                      "i/abcdefghij0123456789abcdef"] {
             let url = try #require(URL(string: path, relativeTo: origin)?.absoluteURL)
             #expect(PCodeBrowserAuthHandoff.suggestion(url, origin: origin) == nil)
         }
+    }
+
+    @Test func addressesMatchTheFormWebKitCommits() throws {
+        for raw in ["https://fixture.invalid", "HTTPS://Fixture.invalid:443", "https://fixture.invalid/"] {
+            let url = PCodeBrowserAuthHandoff.canonical(try #require(URL(string: raw)))
+            #expect(url.absoluteString == "https://fixture.invalid/")
+        }
+        let page = try #require(URL(string: "https://fixture.invalid/Billing?page=2"))
+        #expect(PCodeBrowserAuthHandoff.canonical(page) == page)
     }
 
     @Test func denyInsecureAndIntermediateRoutesEvenWithoutForms() async throws {
