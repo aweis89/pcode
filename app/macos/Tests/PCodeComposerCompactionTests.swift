@@ -22,15 +22,6 @@ struct PCodeComposerCompactionTests {
         #expect(levels.map(Compaction.effortBadge) == ["Auto", "L", "M", "H", "XH", "∞", "other"])
     }
 
-    @Test func placeholderSaysWhatEnterDoesWhileBusy() {
-        #expect(Compaction.placeholder(busy: false, sendMode: "steering") == PCodeComposerEditorView.placeholder)
-        #expect(Compaction.placeholder(busy: true, sendMode: "steering") == "Steer the reply…")
-        #expect(Compaction.placeholder(busy: true, sendMode: "queue").hasPrefix("Queue"))
-        #expect(Compaction.placeholder(busy: true, sendMode: "interrupt").hasPrefix("Interrupt"))
-        #expect(Compaction.sendHelp(busy: false, sendMode: "queue") == "Send (Enter)")
-        #expect(Compaction.sendHelp(busy: true, sendMode: "steering").hasPrefix("Steer"))
-    }
-
     @Test func defaultSendModeHasNoToolbarPill() {
         #expect(!PCodeComposerToolbarLayout.showsSendModePill("steering"))
         #expect(PCodeComposerToolbarLayout.showsSendModePill("steering (once)"))

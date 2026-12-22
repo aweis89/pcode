@@ -140,24 +140,23 @@ private struct PCodeWorkerDraftEditor: View {
 
     var body: some View {
         if agent.isActive {
-            HStack(spacing: 5) {
+            PCodeComposerEditorRow(
+                placement: PCodeComposerPlacement(style: style, scale: 1, buttonsFit: false),
+                height: .measured(min(height, maxHeight))
+            ) {
+            } trailing: {
+                Button { pane.submitWorkerDraft(id: agent.id) } label: {
+                    PCodeComposerSendGlyph(filled: input.canSubmit, accent: theme.accent)
+                }
+                .buttonStyle(.plain).disabled(!input.canSubmit)
+                .help(placeholder).accessibilityLabel(placeholder)
+            } editor: {
                 PCodeComposerEditor(
                     editor: storage.editor, foreground: theme.foreground, accent: theme.accent,
                     contentHeight: $height, isFocused: $isFocused, placeholder: placeholder,
                     verticalInset: style.verticalInset)
-                    .frame(height: max(style.minEditorHeight, min(height, maxHeight)))
                     .onAppear { connect() }
                     .onChange(of: input.draft) { _, draft in syncDraft(draft) }
-                Button { pane.submitWorkerDraft(id: agent.id) } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(input.canSubmit ? Color.white : Color.secondary)
-                        .frame(width: PCodeComposerToolbarLayout.buttonSide, height: PCodeComposerToolbarLayout.buttonSide)
-                        .background(Circle().fill(input.canSubmit ? Color(nsColor: theme.accent) : Color.primary.opacity(0.08)))
-                }
-                .buttonStyle(.plain).disabled(!input.canSubmit)
-                .help(placeholder).accessibilityLabel(placeholder)
-                .padding(.trailing, style.buttonInsets.trailing)
             }
         } else if !input.draft.isEmpty {
             // A worker can finish mid-edit. Leave the unsent text available to copy.

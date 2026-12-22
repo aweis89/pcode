@@ -1208,8 +1208,7 @@ struct PCodeTaskPromptEditor: View {
 
     @FocusState private var editorFocused: Bool
 
-    private static let cornerRadius: CGFloat = 14
-    private static let toolbarHeight: CGFloat = 34
+    @AppStorage(PCodeComposerStyle.key) private var style = PCodeComposerStyle.classic
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -1217,78 +1216,64 @@ struct PCodeTaskPromptEditor: View {
             foreground: NSColor(surfaceColors.foreground))
     }
 
-    private var cardSurfaceColor: Color {
-        let base = NSColor(surfaceColors.background)
-        let lifted = theme.isDark
-            ? base.blended(withFraction: 0.075, of: .white)
-            : base.blended(withFraction: 0.035, of: theme.foreground)
-        return Color(nsColor: lifted ?? theme.promptBackground)
-    }
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let font = typography.snapshot.proseNSFont()
-        VStack(spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(placeholder)
+        let placement = PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true)
+        PCodeComposerFrame(
+            placement: placement,
+            surface: PCodeComposerSurface(
+                style: style, theme: theme, background: theme.background, focused: editorFocused),
+            fillsHeight: true
+        ) {
+            PCodeTaskModelPill(model: $model, projectPath: projectPath, onOpen: onEngage)
+            PCodeTaskEffortPill(effort: $effort, model: model, projectPath: projectPath, onOpen: onEngage)
+            Spacer(minLength: 8)
+            if !startShortcutNeedsFocus || editorFocused {
+                Text("⌘↩ start")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+        } leading: {
+        } trailing: {
+            startButton
+        } editor: {
+            PCodeComposerEditorRow(placement: placement, height: .fill, onTap: { editorFocused = true }) {
+            } trailing: {
+                startButton
+            } editor: {
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(placeholder)
+                            .font(Font(font))
+                            .foregroundStyle(surfaceColors.foreground.opacity(0.38))
+                            .padding(.horizontal, 5)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $text)
                         .font(Font(font))
-                        .foregroundStyle(surfaceColors.foreground.opacity(0.38))
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 10)
-                        .allowsHitTesting(false)
+                        .foregroundStyle(surfaceColors.foreground)
+                        .lineSpacing(3)
+                        .scrollContentBackground(.hidden)
+                        .focused($editorFocused)
                 }
-                TextEditor(text: $text)
-                    .font(Font(font))
-                    .foregroundStyle(surfaceColors.foreground)
-                    .lineSpacing(3)
-                    .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .focused($editorFocused)
+                .padding(.horizontal, PCodeComposerEditorView.horizontalInset)
+                .padding(.vertical, style.verticalInset)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(spacing: 8) {
-                PCodeTaskModelPill(model: $model, projectPath: projectPath, onOpen: onEngage)
-                PCodeTaskEffortPill(effort: $effort, model: model, projectPath: projectPath, onOpen: onEngage)
-                Spacer(minLength: 8)
-                if !startShortcutNeedsFocus || editorFocused {
-                    Text("⌘↩ start")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                }
-                Button(action: onStart) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(canStart ? Color.white : Color.primary.opacity(0.28))
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(canStart ? Color(nsColor: theme.accent) : Color.primary.opacity(0.07)))
-                }
-                .buttonStyle(.plain)
-                .modifier(CommandReturnShortcutIf(enabled: !startShortcutNeedsFocus || editorFocused))
-                .disabled(!canStart)
-                .help(startHelp)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 7)
-            .frame(height: Self.toolbarHeight)
         }
-        .background(
-            shape
-                .fill(cardSurfaceColor)
-                .shadow(
-                    color: .black.opacity(theme.isDark ? 0.28 : 0.08),
-                    radius: theme.isDark ? 12 : 10,
-                    x: 0,
-                    y: theme.isDark ? 3 : 2))
-        .overlay(
-            shape
-                .strokeBorder(surfaceColors.foreground.opacity(theme.isDark ? 0.12 : 0.10), lineWidth: 1)
-                .allowsHitTesting(false))
         .onChange(of: editorFocused) { _, focused in
             if focused { onEngage() }
         }
+    }
+
+    private var startButton: some View {
+        Button(action: onStart) {
+            PCodeComposerSendGlyph(filled: canStart, accent: theme.accent)
+        }
+        .buttonStyle(.plain)
+        .modifier(CommandReturnShortcutIf(enabled: !startShortcutNeedsFocus || editorFocused))
+        .disabled(!canStart)
+        .help(startHelp)
+        .accessibilityLabel("Start session")
     }
 }
 

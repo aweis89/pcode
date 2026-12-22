@@ -211,7 +211,7 @@ def test_a_failed_side_question_writes_its_frames_to_errors_log(tmp_path):
         session = saved
         tree = None
 
-        async def aside(self, question, report):
+        async def aside(self, question, report, **_):
             if question == "stop me":
                 await forever.wait()
             raise ValueError("provider refused")
@@ -428,7 +428,7 @@ def test_btw_runs_in_the_background_and_reports_in_the_footer_and_transcript():
             session = None
             tree = None
 
-            async def aside(self, question, report):
+            async def aside(self, question, report, **_):
                 report("", "Waiting for model…")
                 await answered.wait()
                 report(f"Answer to {question}", "")
@@ -473,7 +473,7 @@ def test_btw_asks_and_reads_while_a_turn_is_running():
                 await finish.wait()
                 yield Message("main answer")
 
-            async def aside(self, question, report):
+            async def aside(self, question, report, **_):
                 report("", "Waiting for model…")
                 await answered.wait()
                 report("side answer", "")
@@ -557,7 +557,7 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
             session = None
             tree = None
 
-            async def aside(self, question, report):
+            async def aside(self, question, report, **_):
                 await answered.wait()
                 report(f"answer to {question}", "")
                 return f"answer to {question}"

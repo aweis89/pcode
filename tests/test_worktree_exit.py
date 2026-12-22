@@ -12,6 +12,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from pcode import worktree
 from pcode.app import PreviewApp, _leave_worktree_on_exit
+from pcode.aside import Aside
 from pcode.live import AgentRuntime
 from pcode.preferences import save_preferences
 from pcode.sessions import SavedSession, SessionError
@@ -675,7 +676,7 @@ def test_a_side_question_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_
     worktree.remove(created, force=True)
     app.controller.activity.status = "main turn"
     try:
-        assert asyncio.run(app.controller.side_questions._work("q", {})(None)) == "answer"
+        assert asyncio.run(app.controller.side_questions._work("q", {})(Aside("q"))) == "answer"
         assert seen == [True]
         assert app.controller.activity.status == "main turn", "the status line is the main turn's"
     finally:

@@ -12,6 +12,9 @@ final class PCodeBtwInput: ObservableObject {
     /// keeps the thread's own (or the conversation's, for a new thread).
     @Published var targetModel: String?
     @Published var targetEffort: String?
+    /// How the next follow-up goes to an answer still running: steering unless picked otherwise,
+    /// for one message. Separate from the conversation's own send mode.
+    @Published var sendMode = PCodeSendMode.steering
     /// Bumped by the Insert File shortcut: the card anchors the picker, so it opens it.
     @Published private(set) var filePickerToken = 0
     /// Set while dictation edits the text (`PCodeDictationTarget`).
@@ -114,6 +117,12 @@ final class PCodeBtwInput: ObservableObject {
             for: PCodeComposerDraftMode.classify(textView.string, catalog: session.btwCompletion.catalog))
     }
 
+    /// The draft is one of the side chat's commands, which run at once whatever the send mode.
+    var isCommand: Bool {
+        guard let textView, let session else { return false }
+        return PCodeComposerDraftMode.classify(textView.string, catalog: session.btwCompletion.catalog).isCommand
+    }
+
     /// Replace the draft, without opening the completion menu.
     private func replaceText(with text: String) {
         settingText = true
@@ -132,6 +141,7 @@ final class PCodeBtwInput: ObservableObject {
         // The pills show the newly shown thread's own model and effort again.
         targetModel = nil
         targetEffort = nil
+        sendMode = .steering
         // A first question stays in the input until its thread opens (`submitBtw`).
         guard thread != PCodeComposerSession.newBtwThread, let sent = sentFirstQuestion,
               !sent.threads.contains(thread) else { return }
@@ -157,12 +167,13 @@ final class PCodeBtwInput: ObservableObject {
                 text: text, target: target,
                 threads: Set(PCodeComposerSession.threads(session.asideList)), at: Date())
         }
-        let accepted = session.submitBtw(text, target: target) { [weak self] restored in
+        let accepted = session.submitBtw(text, target: target, mode: sendMode) { [weak self] restored in
             guard let self, !self.hasDraft else { return }
             self.replaceText(with: restored)
         }
         if accepted {
             sentFirstQuestion = nil
+            sendMode = .steering
             history.send(raw)
             clearText()
         } else if session.btwError != nil {
@@ -235,8 +246,7 @@ final class PCodeBtwInput: ObservableObject {
                 session.cancelBtw()
             }
         case .cycleSendMode:
-            // Side questions have no send mode, and this must not change the conversation's.
-            break
+            sendMode = sendMode.next(in: PCodeSendMode.sideModes)
         case .historyPrevious, .historyNext:
             let current = textView.string
             guard let text = action == .historyPrevious ? history.up(current: current) : history.down(current: current)

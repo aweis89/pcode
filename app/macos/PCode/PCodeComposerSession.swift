@@ -489,7 +489,7 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     static let maxRelaunchAttempts = PCodeWorkspace.maxHostRelaunchAttempts
-    static let sendModes = ["steering", "queue", "interrupt"]
+    static let sendModes = PCodeSendMode.allCases.map(\.rawValue)
 
     init(
         directory: String, resumeSessionID: String?, launchHostID: String,
@@ -1707,8 +1707,11 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Ctrl+S or a click on the strip's pill: the next send only, as `cycle_send_mode`.
     func cycleSendMode() {
-        let index = Self.sendModes.firstIndex(of: nextSendMode) ?? 0
-        let mode = Self.sendModes[(index + 1) % Self.sendModes.count]
+        selectSendMode(PCodeSendMode(named: nextSendMode).next(in: PCodeSendMode.allCases).rawValue)
+    }
+
+    /// Picks the mode of the next send only; the saved default comes back after it.
+    func selectSendMode(_ mode: String) {
         sendModeOnce = mode == sendMode ? nil : mode
         updatePhaseClock()
     }

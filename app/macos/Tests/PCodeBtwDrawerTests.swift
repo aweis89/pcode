@@ -330,7 +330,11 @@ struct PCodeBtwDrawerTests {
         #expect(text.commandMark?.style == .chip)
         let mode = session.nextSendMode
         text.keyDown(with: Self.key("s", code: 1, .control))
+        // Control-S here switches the side thread's own mode, between the two it has.
         #expect(session.nextSendMode == mode)
+        #expect(session.btwInput.sendMode == .queue)
+        text.keyDown(with: Self.key("s", code: 1, .control))
+        #expect(session.btwInput.sendMode == .steering)
     }
 
     // MARK: - Aside → transcript items

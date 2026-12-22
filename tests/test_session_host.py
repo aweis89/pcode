@@ -981,7 +981,7 @@ def test_asking_btw_opens_the_new_thread_right_away_without_scrollback_note(tmp_
         answered = asyncio.Event()
 
         class AsideScript(Script):
-            async def aside(self, question, report):
+            async def aside(self, question, report, **_):
                 report("", "Waiting for model…")
                 await answered.wait()
                 report(f"Answer: {question}", "")
@@ -1026,7 +1026,7 @@ def test_headless_asking_btw_starts_without_needing_an_interactive_viewer(tmp_pa
         answered = asyncio.Event()
 
         class AsideScript(Script):
-            async def aside(self, question, report):
+            async def aside(self, question, report, **_):
                 await answered.wait()
                 report("ok", "")
                 return "ok"

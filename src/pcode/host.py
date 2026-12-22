@@ -2176,6 +2176,8 @@ class SessionHost:
             "conversation": aside.conversation,
             "base": aside.base,
             "bridged": aside.bridged,
+            "steers": list(aside.steers),
+            "queued": list(aside.queued),
             # Whether it can be followed up: a reply held here, or a saved node.
             "replied": aside.continuable,
             "read": aside.read,

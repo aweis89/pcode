@@ -88,7 +88,7 @@ struct PCodeBtwSideChatCard: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @ObservedObject private var dictation = PCodeDictation.shared
     @ObservedObject private var speechPrefs = PCodeSpeechPreferences.shared
-    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(PCodeComposerStyle.key) private var composerStyle = PCodeComposerStyle.classic
     let elevatedShadow: Bool
     let usesOverlayClamp: Bool
     let totalWidth: CGFloat
@@ -97,7 +97,8 @@ struct PCodeBtwSideChatCard: View {
     var onResizeInspector: ((CGFloat) -> Void)? = nil
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
 
-    @State private var inputHeight: CGFloat = 44
+    /// Zero until the editor reports: the style's minimum height stands in.
+    @State private var inputHeight: CGFloat = 0
     @State private var inputFocused = false
     @State private var showThreadPicker = false
     @State private var dragStart: CGFloat?
@@ -135,6 +136,7 @@ struct PCodeBtwSideChatCard: View {
             background: cardSurfaceNSColor,
             foreground: NSColor(surfaceColors.foreground)
         )
+        .withAccent(Self.accent)
     }
 
     private var cardBorder: Color {
@@ -217,6 +219,13 @@ struct PCodeBtwSideChatCard: View {
                     onMake: { drawer.contentView = $0 }
                 )
                 .padding(.top, 4)
+                .overlay(alignment: .bottom) {
+                    let pending = asides.last(where: \.isRunning)?.pendingPrompts ?? []
+                    PCodePendingPromptsOverlay(prompts: pending, theme: theme, typography: typography)
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
+                        .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: pending)
+                }
                 if isNewThread && asides.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "bubble.left.and.text.bubble.right")
@@ -461,7 +470,6 @@ struct PCodeBtwSideChatCard: View {
     /// The side chat's own accent, where the main composer uses the theme's: the same
     /// editor, with the color saying which conversation it sends to.
     private static let accent = NSColor.systemOrange
-    private static let composerRadius: CGFloat = 10
     private static let maxInputHeight: CGFloat = 160
 
     /// Composer controls follow a large reading font up a little, as the main composer's.
@@ -471,65 +479,66 @@ struct PCodeBtwSideChatCard: View {
 
     private var placeholder: String {
         if isNewThread { return "Ask a side question… @ for files" }
-        return isThreadRunning ? "Draft a reply…" : "Reply in side thread…"
+        return isThreadRunning
+            ? sendMode.placeholder(offering: PCodeSendMode.sideModes) : "Reply in side thread…"
     }
 
     private var composer: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous)
         let dictating = dictation.isActive(for: input)
-        let focusCue = PCodeComposerFocusCue.make(
-            focused: inputFocused, interactive: true, isDark: isDark, increasedContrast: contrast == .increased)
-        return VStack(spacing: 0) {
-            PCodeComposerEditor(
-                editor: input.editor,
-                foreground: NSColor(foreground),
-                accent: Self.accent,
-                contentHeight: $inputHeight,
-                isFocused: $inputFocused,
-                placeholder: placeholder)
-                .frame(height: max(44, min(inputHeight, Self.maxInputHeight)))
-                .allowsHitTesting(!dictating)
-
-            Group {
-                if dictating {
-                    PCodeDictationBar(dictation: dictation, accent: Self.accent, scale: controlScale)
-                        .padding(.leading, 6)
-                } else {
-                    composerToolbar
-                }
+        // The row holds only the model and effort, so it always has room for the buttons.
+        let placement = PCodeComposerPlacement(style: composerStyle, scale: controlScale, buttonsFit: true)
+        return PCodeComposerFrame(
+            placement: placement,
+            surface: PCodeComposerSurface(
+                style: composerStyle, theme: theme, background: cardSurfaceNSColor,
+                focused: inputFocused),
+            dictating: dictating
+        ) {
+            composerPills
+            Spacer(minLength: 0)
+            if isThreadRunning {
+                PCodeStripStopButton(help: "Stop side answer (/stop)") { session.cancelBtw() }
             }
-            .frame(minHeight: PCodeComposerToolbarLayout.buttonSide * controlScale)
-            .padding(.leading, 6)
-            .padding(.trailing, 7)
-            .padding(.bottom, 7)
-        }
-        .background(shape.fill(composerSurface))
-        .overlay(
-            shape
-                .strokeBorder(
-                    (inputFocused ? Color(nsColor: Self.accent) : foreground).opacity(focusCue.borderOpacity),
-                    lineWidth: focusCue.borderWidth)
-                .allowsHitTesting(false)
-        )
-        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: inputFocused)
-        .contentShape(shape)
-        .onTapGesture { input.focus() }
-        .overlay(alignment: .topLeading) {
-            PCodeComposerCompletionLayer(
-                completion: session.btwCompletion,
-                maxWidth: max(0, cardWidth - 20),
-                maxHeight: transcriptHeight > 0
-                    ? PCodeBtwSideChatLayout.completionMaxHeight(transcriptHeight: transcriptHeight)
-                    : nil,
-                anchorX: { completionAnchorX() },
-                onAccept: { index in
-                    if let row = session.btwCompletion.row(index), let textView = input.textView {
-                        session.btwCompletion.take(row, into: textView)
+        } leading: {
+            fileButton
+        } trailing: {
+            trailingControls
+        } editor: {
+            PCodeComposerEditorRow(
+                placement: placement, height: .measured(min(inputHeight, Self.maxInputHeight)),
+                dictation: dictating ? dictation : nil, accent: Self.accent, onTap: { input.focus() }
+            ) {
+                fileButton
+            } trailing: {
+                trailingControls
+            } editor: {
+                PCodeComposerEditor(
+                    editor: input.editor,
+                    foreground: NSColor(foreground),
+                    accent: Self.accent,
+                    contentHeight: $inputHeight,
+                    isFocused: $inputFocused,
+                    placeholder: placeholder,
+                    verticalInset: composerStyle.verticalInset)
+            }
+            .overlay(alignment: .topLeading) {
+                PCodeComposerCompletionLayer(
+                    completion: session.btwCompletion,
+                    maxWidth: max(0, cardWidth - 20),
+                    maxHeight: transcriptHeight > 0
+                        ? PCodeBtwSideChatLayout.completionMaxHeight(transcriptHeight: transcriptHeight)
+                        : nil,
+                    anchorX: { completionAnchorX() },
+                    onAccept: { index in
+                        if let row = session.btwCompletion.row(index), let textView = input.textView {
+                            session.btwCompletion.take(row, into: textView)
+                        }
+                        input.focus()
                     }
-                    input.focus()
-                }
-            )
+                )
+            }
         }
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: inputFocused)
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 10)
@@ -545,22 +554,13 @@ struct PCodeBtwSideChatCard: View {
         }
     }
 
-    /// Lifted off the card as the main composer is off its pane.
-    private var composerSurface: Color {
-        let base = cardSurfaceNSColor
-        return Color(nsColor: base.blended(
-            withFraction: isDark ? 0.07 : 0.04, of: isDark ? .white : NSColor(foreground)) ?? base)
-    }
-
     private func completionAnchorX() -> CGFloat? {
         guard let row = session.btwCompletion.rows.first else { return nil }
         return input.textView?.characterOrigin(at: row.range.location)?.x
     }
 
-    private var composerToolbar: some View {
-        HStack(spacing: 4) {
-            composerPills
-            Spacer(minLength: 4)
+    private var trailingControls: some View {
+        HStack(spacing: 5) {
             if speechPrefs.enabled, PCodeDictation.isSupported {
                 PCodeDictationMicButton(session: input, scale: controlScale)
             }
@@ -568,72 +568,59 @@ struct PCodeBtwSideChatCard: View {
         }
     }
 
+    /// How the draft reaches a running answer. A model or effort pick can't join one, so it
+    /// waits, as the host has it (`SideQuestions.follow_up`).
+    private var sendMode: PCodeSendMode {
+        let picks = PCodeComposerSession.btwTargetWord(model: input.targetModel, effort: input.targetEffort) != nil
+        return picks ? .queue : input.sendMode
+    }
+
     private var sendButton: some View {
-        let canSend = input.hasDraft
-        let running = isThreadRunning
-        let side = PCodeComposerToolbarLayout.buttonSide * controlScale
-        let label = running ? "Stop side answer" : (isNewThread ? "Ask side question" : "Send follow-up")
-        return Button {
-            if running { session.cancelBtw() } else { input.submit() }
-        } label: {
-            Image(systemName: running ? "stop.fill" : "arrow.up")
-                .font(.system(size: (running ? 9 : 11.5) * controlScale, weight: .bold))
-                .foregroundStyle(running || canSend ? Color.white : foreground.opacity(0.36))
-                .frame(width: side, height: side)
-                .background(Circle().fill(
-                    running || canSend ? Color(nsColor: Self.accent) : foreground.opacity(0.08)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!running && !canSend)
-        .help(label + (running ? " (/stop)" : " (↩)"))
-        .accessibilityLabel(label)
+        PCodeModeSendButton(
+            canSend: input.hasDraft,
+            mode: isThreadRunning ? sendMode : nil,
+            ignoresMode: input.isCommand,
+            modes: PCodeSendMode.sideModes,
+            accent: Self.accent, scale: controlScale,
+            onSelect: { input.sendMode = $0 },
+            onSend: { input.submit() })
     }
 
     // MARK: File, model and effort pills
 
-    /// The side chat's File, model and effort pills: a file is
-    /// named in its input, and the model and effort go along with what it sends next.
+    /// Names a file in the side chat's input.
+    private var fileButton: some View {
+        Button { openFilePicker() } label: {
+            Image(systemName: "at")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary).frame(width: 22, height: 24)
+                .contentShape(Rectangle())
+        }
+        .modifier(PCodeComposerControl())
+        .layoutPriority(1)
+        .help(PCodeShortcutStore.shared.help("Insert a file reference", .insertFile))
+        .accessibilityLabel("Insert file")
+        .pickerPopover(filePicker, dismiss: { dismissPopover("file") { filePicker?.cancel() } }) { picker in
+            PCodeNativePickerView(
+                picker: picker, title: "Insert File", icon: "at", shortcut: nil,
+                placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
+                .frame(width: 380)
+        }
+    }
+
+    /// The side chat's model and effort, which go along with what it sends next.
     private var composerPills: some View {
         let modelParts = PCodeSessionMetadataDisplay.splitModel(effectiveModel)
         return HStack(spacing: 2) {
-            Button { openFilePicker() } label: {
-                pillLabel {
-                    Image(systemName: "at")
-                        .font(.system(size: 11.5 * controlScale, weight: .medium))
-                }
-            }
-            .modifier(PCodeComposerControl())
-            .layoutPriority(1)
-            .help(PCodeShortcutStore.shared.help("Insert a file reference", .insertFile))
-            .accessibilityLabel("Insert file")
-            .pickerPopover(filePicker, dismiss: { dismissPopover("file") { filePicker?.cancel() } }) { picker in
-                PCodeNativePickerView(
-                    picker: picker, title: "Insert File", icon: "at", shortcut: nil,
-                    placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
-                    .frame(width: 380)
-            }
-
             if !modelParts.name.isEmpty {
                 Button { openModelPicker() } label: {
-                    pillLabel {
-                        // On a narrow card it would only be a letter or two; the tooltip has it.
-                        if let provider = modelParts.provider, cardWidth >= 420 {
-                            Text(provider)
-                                .font(.system(size: 10 * controlScale, weight: .regular))
-                                .foregroundStyle(foreground.opacity(0.4))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Text(modelParts.name)
-                            .font(.system(size: 10.5 * controlScale, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 7.5 * controlScale, weight: .semibold))
-                            .foregroundStyle(foreground.opacity(0.35))
-                    }
+                    PCodeComposerModelPillLabel(
+                        display: PCodeComposerModelPillDisplay(
+                            // On a narrow card it would only be a letter or two; the tooltip has it.
+                            provider: cardWidth >= 420 ? modelParts.provider : nil,
+                            model: PCodeNativeSessionPaneContent.modelLabel(modelParts.name),
+                            isTeam: false, worker: nil),
+                        isFallback: false, showsChevron: true, isDark: isDark, aboveEditor: true)
                 }
                 .modifier(PCodeComposerControl())
                 .help("Model for this side thread — \(effectiveModel)")
@@ -653,13 +640,7 @@ struct PCodeBtwSideChatCard: View {
                         effortPopoverShown.toggle()
                     }
                 } label: {
-                    pillLabel(tint: effectiveEffort.lowercased() != "default" ? Color.orange : nil) {
-                        Image(systemName: "brain")
-                            .font(.system(size: 9.5 * controlScale, weight: .semibold))
-                        Text(effectiveEffort)
-                            .font(.system(size: 10.5 * controlScale, weight: .medium))
-                            .lineLimit(1)
-                    }
+                    PCodeEffortPillLabel(effort: effectiveEffort).fixedSize()
                 }
                 .modifier(PCodeComposerControl())
                 .layoutPriority(1)
@@ -680,17 +661,6 @@ struct PCodeBtwSideChatCard: View {
                 }
             }
         }
-    }
-
-    private func pillLabel<Content: View>(
-        tint: Color? = nil, @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        HStack(spacing: 3) { content() }
-            .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(tint.map { $0.opacity(0.9) } ?? foreground.opacity(0.62))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .contentShape(Capsule())
     }
 
     /// A popover closed by a click outside it: noted, so that click doesn't reopen it.

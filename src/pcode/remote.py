@@ -298,7 +298,8 @@ class RemoteSideQuestions:
         return self.asides.follows(thread)
 
     def follow_up(self, thread: str, question: str) -> None:
-        self.asides.follows(thread)  # Refuses here what the host would refuse.
+        if self.asides.running_in(thread) is None:
+            self.asides.follows(thread)  # Refuses here what the host would refuse.
 
         async def ask() -> None:
             try:

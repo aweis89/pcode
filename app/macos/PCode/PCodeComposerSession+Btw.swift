@@ -187,8 +187,12 @@ extension PCodeComposerSession {
 
     /// Submit from the dedicated `/btw` mini-composer. Returns true when the draft
     /// should clear; on host failure `onRestore` puts the draft back. `target` is the
-    /// pills' `btwTargetWord`, added to a question that names none itself.
-    func submitBtw(_ raw: String, target: String? = nil, onRestore: @escaping (String) -> Void) -> Bool {
+    /// pills' `btwTargetWord`, added to a question that names none itself. `mode` matters only
+    /// while the thread's answer runs.
+    func submitBtw(
+        _ raw: String, target: String? = nil, mode: PCodeSendMode = .steering,
+        onRestore: @escaping (String) -> Void
+    ) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, btwDrawer.isOpen, let thread = btwDrawer.thread?.thread else { return false }
         btwError = nil
@@ -205,7 +209,9 @@ extension PCodeComposerSession {
                 sendSessionCommand("/btw \(question)")
                 return false
             } else {
-                askHostBtw("follow_up_aside", [thread, question], restoring: text, onRestore: onRestore)
+                // Steering is the host's default, and all an older host knows.
+                let args = [thread, question] + (mode == .steering ? [] : [mode.rawValue])
+                askHostBtw("follow_up_aside", args, restoring: text, onRestore: onRestore)
             }
             return true
         }

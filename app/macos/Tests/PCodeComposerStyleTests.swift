@@ -85,4 +85,36 @@ struct PCodeComposerStyleTests {
         let below = positions(toolbarBelow: true)
         #expect(below["editor"] == 0 && below["error"] == 46 && below["toolbar"] == 62)
     }
+
+    /// The task prompt box has a set height: the editor takes what the toolbar leaves.
+    @Test func aFillingComposerGivesTheEditorTheSpareHeight() {
+        for toolbarBelow in [true, false] {
+            var editorHeight: CGFloat = 0
+            let host = NSHostingView(rootView: PCodeComposerStack(
+                toolbarBelow: toolbarBelow, spacing: 6, fillsHeight: true
+            ) {
+                Color.clear.frame(height: 24).layoutValue(key: PCodeComposerToolbarKey.self, value: true)
+                Color.clear.frame(minHeight: 40, maxHeight: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { editorHeight = $0 }
+            })
+            host.frame = NSRect(x: 0, y: 0, width: 300, height: 132)
+            let window = NSWindow(contentRect: host.frame, styleMask: [], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            #expect(editorHeight == 102)
+        }
+    }
+
+    @Test func buttonsAppearInExactlyOneRow() {
+        for style in Style.allCases {
+            let roomy = PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true)
+            #expect(roomy.buttonsInToolbar == style.toolbarBelow)
+            #expect(roomy.toolbarBelow == style.toolbarBelow)
+            #expect(!PCodeComposerPlacement(style: style, scale: 1, buttonsFit: false).buttonsInToolbar)
+            // With the editor tucked away only the controls row is left, on no surface.
+            #expect(!PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true, hasEditor: false).unified)
+        }
+    }
 }

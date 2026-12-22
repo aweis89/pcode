@@ -201,17 +201,4 @@ struct PCodeComposerToolbarLayoutTests {
         #expect(show(broken, false, true))
         #expect(!show(PCodeMCPState(), false, false))
     }
-
-    @Test(arguments: [false, true])
-    func focusedComposerStandsOut(isDark: Bool) {
-        let focused = PCodeComposerFocusCue.make(focused: true, interactive: true, isDark: isDark, increasedContrast: false)
-        let idle = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: false)
-        let snapshot = PCodeComposerFocusCue.make(focused: false, interactive: false, isDark: isDark, increasedContrast: false)
-        // A hairline either way: the accent and its strength mark focus, not a heavier ring.
-        #expect(focused.borderOpacity > 2 * idle.borderOpacity && idle.borderOpacity > snapshot.borderOpacity)
-        #expect(focused.borderWidth == 1 && idle.borderWidth == 1)
-
-        let contrast = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: true)
-        #expect(contrast.borderOpacity >= 0.5)
-    }
 }

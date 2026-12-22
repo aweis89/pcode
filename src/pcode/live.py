@@ -673,6 +673,7 @@ class AgentRuntime:
         framing: Callable[[str], str] | None = None,
         headless: bool = False,
         allow_conductor: bool | None = None,
+        steers: list[str] | None = None,
     ) -> SideReply:
         """Answer `question` beside the conversation, recording nothing.
 
@@ -714,6 +715,11 @@ class AgentRuntime:
 
         `framing` turns `question` into the message sent, in place of the side
         question or follow-up framing; a thread's summary is asked that way.
+
+        `steers` is where the caller puts messages sent while this runs. Each
+        model request takes what is there, as steering a turn does, and the
+        answer quotes it at that point. What is left when the run ends was
+        never sent.
         """
         from pcode.aside import framed, framed_follow_up
         from pcode.aside_guard import SEND_TO_HOST_TOOL, AsideGuard
@@ -781,6 +787,20 @@ class AgentRuntime:
         capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))
+        delivered: list[str] = []
+        if steers is not None:
+
+            def take_steers() -> list[str]:
+                taken = steers[:]
+                steers.clear()
+                delivered.extend(taken)
+                return taken
+
+            # After the question's own, so a steer sent before the first
+            # request still follows it.
+            capabilities.append(
+                Steering(take_steers, lambda: bool(steers), reminder=STEERING_REMINDER)
+            )
         conversation_id = self._model_conversation(model, "btw")
         other: dict = {}
         if model is not None:
@@ -812,7 +832,7 @@ class AgentRuntime:
                         **other,
                     ) as events,
                 ):
-                    answer, messages = await self._aside_answer(events, report)
+                    answer, messages = await self._aside_answer(events, report, delivered)
         except BaseException:
             if created_side_model is not None:
                 created_side_model.retire()
@@ -840,8 +860,16 @@ class AgentRuntime:
             return self.conversation_id
         return model_conversation(self.conversation_id, kind)
 
-    async def _aside_answer(self, events, report) -> tuple[str, list[ModelMessage]]:
-        """Collect a side question's answer and its run's messages, reporting progress."""
+    async def _aside_answer(
+        self, events, report, delivered: list[str] | None = None
+    ) -> tuple[str, list[ModelMessage]]:
+        """Collect a side question's answer and its run's messages, reporting progress.
+
+        `delivered` fills with steering as the model is sent it; each message is
+        quoted between what was said before and after it.
+        """
+        from pcode.aside import quoted_steer
+
         messages: list[ModelMessage] = []
         blocks: list[str] = []
         partial = ""
@@ -855,6 +883,9 @@ class AgentRuntime:
         # The phases are the main status row's words, since the viewer draws
         # them with that row: `Thinking…`, `Responding…`, `Run shell · ls`.
         async for event in events:
+            if delivered and not partial:
+                blocks.extend(quoted_steer(text) for text in delivered)
+                delivered.clear()
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                 partial += event.part.content
                 activity = "Responding…"

@@ -1052,10 +1052,24 @@ private struct BrowserAssistantComposer: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
     let scope: BrowserAssistantScopeSnapshot
     @FocusState private var focused: Bool
+    @AppStorage(PCodeComposerStyle.key) private var style = PCodeComposerStyle.classic
+    @ObservedObject private var typography = PCodeTypography.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// The panel's system colors, resolved for the appearance it is drawn in.
+    private var theme: PCodeTranscriptTheme {
+        func resolved(_ color: NSColor) -> NSColor {
+            var result = color
+            NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                result = color.usingColorSpace(.sRGB) ?? color
+            }
+            return result
+        }
+        return .make(background: resolved(.windowBackgroundColor), foreground: resolved(.labelColor))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            scopeRow
             if let selection = assistant.selection {
                 HStack(alignment: .top, spacing: 6) {
                     Rectangle().fill(Color.accentColor.opacity(0.6)).frame(width: 2)
@@ -1074,10 +1088,31 @@ private struct BrowserAssistantComposer: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .bottom, spacing: 6) {
+            composer
+        }
+        .padding(10)
+        .onChange(of: assistant.focusToken, initial: true) { _, _ in focused = true }
+    }
+
+    private var composer: some View {
+        // The shared tabs need the narrow panel's whole row, so the buttons stay by the text.
+        let placement = PCodeComposerPlacement(style: style, scale: 1, buttonsFit: false)
+        return PCodeComposerFrame(
+            placement: placement,
+            surface: PCodeComposerSurface(
+                style: style, theme: theme, background: theme.background, focused: focused)
+        ) {
+            scopeRow.padding(.horizontal, 6)
+        } leading: {
+        } trailing: {
+        } editor: {
+            PCodeComposerEditorRow(placement: placement, height: .natural, onTap: { focused = true }) {
+            } trailing: {
+                buttons
+            } editor: {
                 TextField(assistant.isBusy ? "Working…" : "Ask about these tabs", text: $assistant.draft, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
+                    .font(Font(typography.snapshot.proseNSFont()))
                     .lineLimit(1...8)
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
@@ -1086,40 +1121,43 @@ private struct BrowserAssistantComposer: View {
                         assistant.submit()
                         return .handled
                     }
-                    .padding(.vertical, 6)
-                if assistant.isBusy {
-                    Button {
-                        assistant.isPaused ? assistant.resume() : assistant.pause()
-                    } label: {
-                        Image(systemName: assistant.isPaused ? "play.fill" : "pause.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(assistant.isPaused ? "Resume page actions" : "Pause page actions")
-                    Button {
-                        assistant.cancel()
-                    } label: {
-                        Image(systemName: "stop.circle.fill").font(.system(size: 18))
-                    }
-                    .buttonStyle(.borderless)
-                    .keyboardShortcut(".", modifiers: .command)
-                    .help("Stop (⌘.)")
-                } else {
-                    Button {
-                        assistant.submit()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!scope.canSend)
-                    .help("Send (Return)")
-                }
+                    .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
+                    .padding(.vertical, style.verticalInset)
             }
-            .padding(.horizontal, 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(focused ? 0.25 : 0.1)))
         }
-        .padding(10)
-        .onChange(of: assistant.focusToken, initial: true) { _, _ in focused = true }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 5) {
+            if assistant.isBusy {
+                Button {
+                    assistant.isPaused ? assistant.resume() : assistant.pause()
+                } label: {
+                    Image(systemName: assistant.isPaused ? "play.fill" : "pause.fill")
+                }
+                .buttonStyle(.borderless)
+                .help(assistant.isPaused ? "Resume page actions" : "Pause page actions")
+                Button {
+                    assistant.cancel()
+                } label: {
+                    PCodeComposerSendGlyph(symbol: "stop.fill", symbolSize: 9, filled: true)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(".", modifiers: .command)
+                .help("Stop (⌘.)")
+                .accessibilityLabel("Stop")
+            } else {
+                Button {
+                    assistant.submit()
+                } label: {
+                    PCodeComposerSendGlyph(filled: scope.canSend)
+                }
+                .buttonStyle(.plain)
+                .disabled(!scope.canSend)
+                .help("Send (Return)")
+                .accessibilityLabel("Send")
+            }
+        }
     }
 
     private var scopeRow: some View {

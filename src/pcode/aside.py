@@ -388,6 +388,12 @@ def exchanges(thread: list["Aside"], messages: list) -> list[tuple["Aside", int]
     return [(aside, end) for (aside, _), end in zip(starts, ends)]
 
 
+def quoted_steer(text: str) -> str:
+    """A message sent mid-answer, as the answer shows it where the model got it."""
+    lines = text.strip().splitlines() or [""]
+    return "\n".join(f"> {line}".rstrip() for line in ["**You:** " + lines[0], *lines[1:]])
+
+
 def settled_context(messages: list) -> list:
     """The longest prefix of `messages` whose tool calls all have results.
 
@@ -465,6 +471,11 @@ class Aside:
     # What a follow-up continues from, once answered. Only a thread's newest
     # answer keeps one: each holds a copy of the conversation.
     reply: SideReply | None = field(default=None, repr=False)
+    # Follow-ups sent while the answer runs: `steers` join it at its next model
+    # request, `queued` wait for it to end. A steer the answer ended before
+    # taking is asked as a follow-up too, so neither is lost.
+    steers: list[str] = field(default_factory=list)
+    queued: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.thread = self.thread or self.id
@@ -521,6 +532,8 @@ class Asides:
     def __init__(self) -> None:
         self.items: list[Aside] = []
         self._tasks: dict[str, asyncio.Task] = {}
+        # Each running question's time limit, which steering extends.
+        self._limits: dict[str, asyncio.Timeout] = {}
         # Set by the terminal to repaint while an answer streams and to announce
         # one that settled. Off-terminal callers (tests, `--print`) need neither.
         self.on_update: Callable[[Aside], None] = lambda aside: None
@@ -551,6 +564,25 @@ class Asides:
 
     def thread(self, thread: str) -> list[Aside]:
         return [aside for aside in self.items if aside.thread == thread]
+
+    def running_in(self, thread: str) -> Aside | None:
+        """`thread`'s newest question while its answer runs, which a follow-up can steer."""
+        asked = self.thread(thread)
+        return asked[-1] if asked and asked[-1].running else None
+
+    def steer(self, aside: Aside, text: str, *, queue: bool = False) -> None:
+        """Hand `text` to the running `aside`, or with `queue` hold it until it ends.
+
+        Raises `ValueError` once it is being stopped, which would drop the text.
+        """
+        task = self._tasks.get(aside.id)
+        if task is not None and task.cancelling():
+            raise ValueError("Wait for this answer to stop first")
+        (aside.queued if queue else aside.steers).append(text)
+        if not queue and (limit := self._limits.get(aside.id)) is not None:
+            # New work: the time limit starts over.
+            limit.reschedule(asyncio.get_running_loop().time() + ASIDE_TIMEOUT_SECONDS)
+        self.on_update(aside)
 
     def follows(self, thread: str) -> Aside:
         """The answer a follow-up in `thread` continues from.
@@ -663,8 +695,12 @@ class Asides:
 
     async def _run(self, aside: Aside, work: Callable[[Aside], Awaitable[None]]) -> None:
         try:
-            async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
-                reply = await work(aside)
+            async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS) as limit:
+                self._limits[aside.id] = limit
+                try:
+                    reply = await work(aside)
+                finally:
+                    self._limits.pop(aside.id, None)
         except TimeoutError as error:
             aside.settle("timed out", error=f"No answer within {ASIDE_TIMEOUT_SECONDS}s.")
             self._failed(aside, error)
@@ -712,6 +748,8 @@ STATE_FIELDS = (
     "conversation",
     "base",
     "bridged",
+    "steers",
+    "queued",
 )
 
 

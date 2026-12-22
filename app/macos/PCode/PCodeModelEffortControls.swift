@@ -99,20 +99,8 @@ struct PCodeModelEffortRow: View {
             if let effort = PCodeSessionMetadataDisplay.normalizedEffort(effort) {
                 Button { session.effortPopoverShown.toggle() } label: {
                     if aboveEditor {
-                        HStack(spacing: 5) {
-                            Image(systemName: "brain")
-                            Text(density.showsLabels
-                                ? PCodeComposerCompaction.effortName(effort)
-                                : PCodeComposerCompaction.effortBadge(effort)).lineLimit(1)
-                            if interactive, density.showsLabels {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 9, weight: .semibold)).opacity(0.5)
-                            }
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, density.showsLabels ? 8 : 5).padding(.vertical, 3.5)
-                        .contentShape(Capsule())
+                        PCodeEffortPillLabel(
+                            effort: effort, showsName: density.showsLabels, showsChevron: interactive)
                     } else {
                         Text(PCodeComposerCompaction.effortBadge(effort))
                             .font(.system(size: 10.5, weight: .semibold))
@@ -129,5 +117,29 @@ struct PCodeModelEffortRow: View {
                 }
             }
         }
+    }
+}
+
+/// The effort pill of every composer, beside `PCodeComposerModelPillLabel`.
+struct PCodeEffortPillLabel: View {
+    let effort: String
+    var showsName = true
+    var showsChevron = true
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "brain")
+            Text(showsName
+                ? PCodeComposerCompaction.effortName(effort)
+                : PCodeComposerCompaction.effortBadge(effort)).lineLimit(1)
+            if showsChevron, showsName {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold)).opacity(0.5)
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, showsName ? 8 : 5).padding(.vertical, 3.5)
+        .contentShape(Capsule())
     }
 }

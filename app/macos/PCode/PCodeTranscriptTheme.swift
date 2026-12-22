@@ -10,7 +10,7 @@ struct PCodeTranscriptTheme: Equatable {
     let background: NSColor
     let foreground: NSColor
     let secondaryForeground: NSColor
-    let accent: NSColor
+    private(set) var accent: NSColor
     let linkColor: NSColor
     let promptBackground: NSColor
     let codeBackground: NSColor
@@ -20,6 +20,13 @@ struct PCodeTranscriptTheme: Equatable {
     /// Desaturated, secondary-weight tint for failed tool calls so retried tool errors
     /// stay legible on inspection without pulling attention away from prose.
     let toolFailureForeground: NSColor
+
+    /// The same palette for a conversation marked by a color of its own (`/btw`).
+    func withAccent(_ accent: NSColor) -> Self {
+        var theme = self
+        theme.accent = accent
+        return theme
+    }
 
     static func make(background: NSColor, foreground: NSColor) -> PCodeTranscriptTheme {
         let isLight = background.isLightColor

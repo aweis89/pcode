@@ -83,7 +83,7 @@ or hand edits off to a new worktree session.
 
 Side threads see the running turn up to the last completed step (in-flight tool
 calls and streaming text are left out). Each side turn has a 300-second time
-limit, is not retried, and writes tracebacks to the session's `errors.log` on
+limit (steering it restarts the clock), is not retried, and writes tracebacks to the session's `errors.log` on
 failure.
 
 ## Choosing the model
@@ -123,8 +123,14 @@ its prompt cache, model, and effort even if the main conversation switches
 models). Include a `$MODEL[+LEVEL]` or `+LEVEL` word in a follow-up to switch
 the thread's model or effort from that message onward.
 
-Each thread waits for its previous reply to finish before accepting another
-follow-up. The viewer shows up to 20 threads; the session keeps them all.
+A follow-up sent while the thread is still answering steers that answer: the
+model gets it at its next step, and the answer quotes your message where it
+arrived. If the answer finishes first, your message is asked as the next
+follow-up instead. In Pcode.app you can also queue one, which waits for the
+answer to finish. A follow-up that names a model or effort always waits.
+`/stop` ends the answer and drops anything still waiting for it.
+
+The viewer shows up to 20 threads; the session keeps them all.
 
 ## Keeping a thread
 

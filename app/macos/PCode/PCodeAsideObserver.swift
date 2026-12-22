@@ -19,6 +19,15 @@ struct PCodeAsideState: Equatable {
     var thread = ""
     var bridged = ""
     var read = false
+    /// Follow-ups sent while it runs: steering its next model request, or waiting for it to end.
+    var steers: [String] = []
+    var queued: [String] = []
+
+    var pendingPrompts: [PCodePendingPrompt] {
+        PCodePendingPrompt.list(
+            steers + queued,
+            modes: steers.map { _ in "steering" } + queued.map { _ in "queue" })
+    }
 
     var isRunning: Bool { status == "running" }
 
@@ -45,6 +54,8 @@ struct PCodeAsideState: Equatable {
         thread = text("thread")
         bridged = text("bridged")
         read = (json["read"] as? Bool) ?? false
+        steers = (json["steers"] as? [String]) ?? []
+        queued = (json["queued"] as? [String]) ?? []
     }
 }
 

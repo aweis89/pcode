@@ -3060,11 +3060,14 @@ class PreviewApp:
         thread = current(self.activity)[0].thread
         # `/etc/hosts …` is a path, so a question, as in the popup's editor.
         if not text.startswith("/") or "/" in name[1:]:
+            steers = self.controller.side_questions.asides.running_in(thread) is not None
             try:
                 self.controller.side_questions.follow_up(thread, text)
             except ValueError as error:
                 self.transcript.flash(str(error))
                 return True
+            if steers:
+                self.transcript.flash("Steering the side answer.")
             return False
         if name == "/close":
             self.close_btw()

@@ -39,25 +39,4 @@ enum PCodeComposerCompaction {
         default: effort
         }
     }
-
-    /// What the empty editor says while a turn runs: what Enter will do with the message,
-    /// which the toolbar's send mode pill no longer spells out for the default mode.
-    static func placeholder(busy: Bool, sendMode: String) -> String {
-        guard busy else { return PCodeComposerEditorView.placeholder }
-        switch sendMode {
-        case "queue": return "Queue a message for after this reply…"
-        case "interrupt": return "Interrupt with a new message…"
-        default: return "Steer the reply…"
-        }
-    }
-
-    /// The Send button's tooltip with a draft: what Enter does right now.
-    static func sendHelp(busy: Bool, sendMode: String) -> String {
-        guard busy else { return "Send (Enter)" }
-        switch sendMode {
-        case "queue": return "Queue for after this reply (Enter) · Ctrl+S changes the mode"
-        case "interrupt": return "Interrupt and send (Enter) · Ctrl+S changes the mode"
-        default: return "Steer the reply (Enter) · Ctrl+S changes the mode"
-        }
-    }
 }

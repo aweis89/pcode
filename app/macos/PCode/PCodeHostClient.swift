@@ -659,6 +659,34 @@ struct PCodePendingPrompt: Identifiable, Equatable {
     let id: String
     let text: String
     let mode: Mode
+
+    /// User-typed pending messages (steering or queued), skipping internal wake/continue modes.
+    static func list(_ texts: [String], modes: [String]) -> [PCodePendingPrompt] {
+        var result: [PCodePendingPrompt] = []
+        var seen: [String: Int] = [:]
+        for (idx, text) in texts.enumerated() {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let rawMode = idx < modes.count ? modes[idx] : "queue"
+            let mode: PCodePendingPrompt.Mode
+            switch rawMode {
+            case "steering":
+                mode = .steering
+            case "queue", "interrupt", "shell":
+                mode = .queued
+            default:
+                continue
+            }
+            let baseKey = "\(mode.rawValue):\(trimmed)"
+            let occurrence = seen[baseKey, default: 0]
+            seen[baseKey] = occurrence + 1
+            result.append(PCodePendingPrompt(
+                id: "\(baseKey)#\(occurrence)",
+                text: trimmed,
+                mode: mode))
+        }
+        return result
+    }
 }
 
 /// The `SESSION_FIELDS` (`pcode.controller`) a `state` notify carries that the app tracks.
@@ -689,33 +717,7 @@ struct PCodeHostSessionState: Equatable {
     var queuedPrompts: [String] = []
     var queuedModes: [String] = []
 
-    /// User-typed pending messages (steering or queued), skipping internal wake/continue modes.
-    var pendingPrompts: [PCodePendingPrompt] {
-        var result: [PCodePendingPrompt] = []
-        var seen: [String: Int] = [:]
-        for (idx, text) in queuedPrompts.enumerated() {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let rawMode = idx < queuedModes.count ? queuedModes[idx] : "queue"
-            let mode: PCodePendingPrompt.Mode
-            switch rawMode {
-            case "steering":
-                mode = .steering
-            case "queue", "interrupt", "shell":
-                mode = .queued
-            default:
-                continue
-            }
-            let baseKey = "\(mode.rawValue):\(trimmed)"
-            let occurrence = seen[baseKey, default: 0]
-            seen[baseKey] = occurrence + 1
-            result.append(PCodePendingPrompt(
-                id: "\(baseKey)#\(occurrence)",
-                text: trimmed,
-                mode: mode))
-        }
-        return result
-    }
+    var pendingPrompts: [PCodePendingPrompt] { PCodePendingPrompt.list(queuedPrompts, modes: queuedModes) }
 
     init() {}
 

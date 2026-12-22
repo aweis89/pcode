@@ -11,7 +11,7 @@ In narrow panes, **Send** and **Stop** stay on the right. Open **…** for contr
 
 ## Composer styles
 
-Pick a look in **Settings > Editor > Composer**. Open composers change right away, and every style has the same controls.
+Pick a look in **Settings > Editor > Composer**. Open composers change right away, and every style has the same controls. The style also applies to Conductor, Peek, `/btw`, sub-agent messages, the browser assistant and the Board's task prompt.
 
 - **Classic** (default): controls and text share one card.
 - **Slim:** a thin pill that grows as you type, with the controls floating above it.
@@ -41,7 +41,9 @@ When sub-agents default to a different model than the lead, the model pill shows
 
 ## Live mid-turn send modes: steer, queue, interrupt
 
-You never have to wait for a turn to finish before writing your next instruction. The send-mode pill on the right (`steering` by default) controls what `Return` does while the agent is busy. Press `Ctrl+S` (or click the pill) to cycle the mode for your next message only, or press `Ctrl+Return` to interrupt and send immediately.
+You never have to wait for a turn to finish before writing your next instruction. While the agent is busy, the **Send** button shows what `Return` will do: an up arrow steers the reply, a clock queues your message, and a bolt interrupts. Hold the button or right-click it to pick a mode for your next message, or press `Ctrl+S` to cycle through them. A click still sends, and `Ctrl+Return` interrupts and sends immediately. When the mode isn't `steering`, a pill beside the model names it too.
+
+This works in the main composer, Peek and Conductor. `/btw` has them too, except interrupt: a follow-up sent while the side thread answers steers that answer, or waits for it if you pick Queue. **Stop** sits in the row with the model.
 
 ![Mid-turn composer status strip showing animated spinner, elapsed time, background jobs pill, and Plan 3/5 progress bar](../assets/screenshots/app/composer-status-strip-light.png#only-light){ .shot-medium }
 ![Mid-turn composer status strip showing animated spinner, elapsed time, background jobs pill, and Plan 3/5 progress bar](../assets/screenshots/app/composer-status-strip-dark.png#only-dark){ .shot-medium }

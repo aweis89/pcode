@@ -126,69 +126,27 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     }
 }
 
-/// Marks the controls row for `PCodeComposerStack`.
-struct PCodeComposerToolbarKey: LayoutValueKey {
-    static let defaultValue = false
-}
-
-/// Stacks the controls row and the editor, with the row first or last. One layout for both,
-/// so changing style keeps the editor and any open popover mounted.
-struct PCodeComposerStack: Layout {
-    let toolbarBelow: Bool
-    let spacing: CGFloat
-
-    /// Room over a toolbar with no editor above it (a finished worker's composer).
-    static let loneToolbarInset: CGFloat = 8
-
-    private func topInset(_ subviews: Subviews) -> CGFloat {
-        toolbarBelow && !subviews.isEmpty && subviews.allSatisfy { $0[PCodeComposerToolbarKey.self] }
-            ? Self.loneToolbarInset : 0
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
-        return CGSize(
-            width: proposal.width ?? sizes.map(\.width).max() ?? 0,
-            height: topInset(subviews) + sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY + topInset(subviews)
-        let ordered = toolbarBelow
-            ? subviews.filter { !$0[PCodeComposerToolbarKey.self] } + subviews.filter { $0[PCodeComposerToolbarKey.self] }
-            : Array(subviews)
-        for view in ordered {
-            let size = view.sizeThatFits(.init(width: bounds.width, height: nil))
-            view.place(
-                at: CGPoint(x: bounds.midX, y: y), anchor: .top,
-                proposal: .init(width: bounds.width, height: size.height))
-            y += size.height + spacing
-        }
-    }
-}
-
-/// Hides a view without giving up its place.
-struct PCodeHiddenInPlace: ViewModifier {
-    let hidden: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(hidden ? 0 : 1)
-            .allowsHitTesting(!hidden)
-            .accessibilityHidden(hidden)
-    }
-}
-
 /// What a style draws behind the composer. Also drawn, smaller, by the settings previews.
 struct PCodeComposerSurface: View {
     let style: PCodeComposerStyle
     let theme: PCodeTranscriptTheme
     let background: NSColor
-    /// The outline (or Line's rule) color.
-    let border: Color
-    /// Line's rule fades out along its length, except when it carries a warning color.
-    var fadesRule = false
+    let focused: Bool
+    /// Replaces the outline to flag the draft (a shell command, an unknown command).
+    var tint: Color?
     var scale: CGFloat = 1
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var increasedContrast: Bool { contrast == .increased }
+    private var ruleTakesAccent: Bool { tint == nil && focused && style == .line }
+
+    private var border: Color {
+        if let tint { return tint }
+        // Line has no outline to strengthen, so its rule marks the keyboard.
+        if ruleTakesAccent { return Color(nsColor: theme.accent) }
+        return Color(nsColor: theme.foreground)
+            .opacity(increasedContrast ? 0.5 : style.borderOpacity(focused: focused))
+    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: style.cornerRadius * scale, style: style.cornerStyle)
@@ -227,7 +185,7 @@ struct PCodeComposerSurface: View {
         case .line:
             Rectangle()
                 .fill(LinearGradient(
-                    colors: [border, border.opacity(fadesRule ? 0.25 : 1)],
+                    colors: [border, border.opacity(ruleTakesAccent && !increasedContrast ? 0.25 : 1)],
                     startPoint: .leading, endPoint: .trailing))
                 .frame(height: 1)
                 .padding(.horizontal, 14 * scale)
@@ -347,10 +305,7 @@ private struct PCodeComposerStyleThumbnail: View {
 
     private var surface: some View {
         PCodeComposerSurface(
-            style: style, theme: theme, background: theme.background,
-            border: style == .line
-                ? Color(nsColor: theme.accent) : foreground.opacity(style.borderOpacity(focused: true)),
-            fadesRule: true, scale: Self.scale)
+            style: style, theme: theme, background: theme.background, focused: true, scale: Self.scale)
     }
 
     private var controls: some View {

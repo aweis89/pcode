@@ -29,9 +29,10 @@ struct PCodeClosedSessionComposerTray: View {
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var agentsPolicy = PCodeSessionAgentPolicySnapshot.default
 
-    private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
-    private static let toolbarHeight: CGFloat = PCodeNativeSessionPaneContent.toolbarHeight
-    private static let editorHeight: CGFloat = 44
+    @AppStorage(PCodeComposerStyle.key) private var style = PCodeComposerStyle.classic
+    /// Width of the plan, MCP and Thinking pills, which the session's controls make room for.
+    @State private var statusWidth: CGFloat = 0
+    @State private var trayWidth: CGFloat = 0
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -41,18 +42,6 @@ struct PCodeClosedSessionComposerTray: View {
 
     private var colorScheme: ColorScheme {
         theme.isDark ? .dark : .light
-    }
-
-    private var cardSurfaceColor: Color {
-        let base = NSColor(surfaceColors.background)
-        let lifted = theme.isDark
-            ? base.blended(withFraction: 0.065, of: .white)
-            : base.blended(withFraction: 0.035, of: theme.foreground)
-        return Color(nsColor: lifted ?? theme.promptBackground)
-    }
-
-    private var cardBorderColor: Color {
-        surfaceColors.foreground.opacity(theme.isDark ? 0.12 : 0.13)
     }
 
     /// What the live toolbar would show for this seed, so the tray picks the tier the
@@ -77,92 +66,52 @@ struct PCodeClosedSessionComposerTray: View {
         let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(
             model: seed.model, team: seed.team, worker: worker, servedModel: seed.servedModel)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let scale = PCodeComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
         let content = Self.toolbarContent(seed: seed, modelDisplay: modelDisplay, effortLabel: effortLabel)
         let accessLabel = seed.sandbox.enabled ? "Sandbox" : "Full access"
 
-        VStack(spacing: 6) {
-            // Activity strip matching `PCodeNativeActivityStrip`.
-            HStack(spacing: 8) {
-                Spacer(minLength: 8)
-                if !plan.isEmpty {
-                    PCodeTaskStripSummary(items: plan)
-                        .allowsHitTesting(false)
-                }
-                if let mcp = seed.mcp, mcp.shouldShowIndicator {
-                    Button { onWake(.openMCPPopover) } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(mcp.enabledCount > 0 ? Color.green.opacity(0.85) : Color.clear)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(
-                                            mcp.enabledCount > 0 ? Color.clear : Color.secondary.opacity(0.55),
-                                            lineWidth: 1))
-                                .frame(width: 5.5, height: 5.5)
-                            Text(mcp.pillLabel)
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(mcp.enabledCount > 0 ? Color.secondary : Color.secondary.opacity(0.82))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(mcp.enabledCount > 0 ? 0.06 : 0.045)))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(mcp.tooltipText)
-                }
-                PCodeThinkingToggle(shown: showsThinking, action: onToggleThinking)
-                    .layoutPriority(0.9)
+        let placement = PCodeComposerPlacement(
+            style: style, scale: scale,
+            buttonsFit: style.buttonsInToolbar(
+                cardWidth: trayWidth - 2 * PCodeNativeSessionPaneContent.horizontalPadding))
+
+        PCodeComposerFrame(
+            placement: placement,
+            surface: PCodeComposerSurface(
+                style: style, theme: theme, background: theme.background, focused: false)
+        ) {
+            // Measure the proposal, not a row whose fixed-size pills can be wider than the card.
+            GeometryReader { proxy in
+                let layout = PCodeComposerToolbarLayout.make(
+                    width: proxy.size.width - statusWidth, content: content, scale: scale)
+                toolbar(layout: layout, modelDisplay: modelDisplay, worker: worker, effortLabel: effortLabel,
+                        accessLabel: accessLabel, scale: scale)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
             }
             .frame(height: PCodeComposerStatus.stripHeight)
-            .padding(.horizontal, 6)
-
-            // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.
-            VStack(spacing: 0) {
-                Text(PCodeComposerEditorView.placeholder)
-                    .lineLimit(1)
+        } leading: {
+            attachButton
+        } trailing: {
+            PCodeComposerSendGlyph(filled: false, scale: scale)
+        } editor: {
+            PCodeComposerEditorRow(
+                placement: placement, height: .measured(0), onTap: { onWake(.focusEditor) }
+            ) {
+                attachButton
+            } trailing: {
+                PCodeComposerSendGlyph(filled: false, scale: scale)
+            } editor: {
+                PCodeComposerStaticText(placeholder: PCodeComposerEditorView.placeholder, style: style)
                     .help(PCodeComposerEditorView.newlineHint)
-                    .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
-                    .foregroundStyle(surfaceColors.foreground.opacity(0.38))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
-                    .padding(.vertical, PCodeComposerEditorView.verticalInset)
-                    .frame(height: Self.editorHeight)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onWake(.focusEditor) }
-
-                // Measure the proposal, not a row whose fixed-size pills can be wider
-                // than the card. The row and the live composer have the same height.
-                GeometryReader { proxy in
-                    let layout = PCodeComposerToolbarLayout.make(width: proxy.size.width, content: content, scale: scale)
-                    toolbar(layout: layout, modelDisplay: modelDisplay, worker: worker, effortLabel: effortLabel,
-                            accessLabel: accessLabel, scale: scale)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                }
-                .frame(height: Self.toolbarHeight + (scale - 1) * 24)
             }
-            .background(
-                shape
-                    .fill(cardSurfaceColor)
-                    .modifier(PCodeComposerCardShadow(isDark: theme.isDark)))
-            .overlay(
-                shape
-                    .strokeBorder(cardBorderColor, lineWidth: 1)
-                    .allowsHitTesting(false))
-            .contentShape(shape)
         }
         .padding(.horizontal, PCodeNativeSessionPaneContent.horizontalPadding)
         .frame(maxWidth: PCodeNativeSessionPaneContent.cardWidth(for: typography.snapshot)
             + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
         .padding(.top, 6)
-        .padding(.bottom, 12)
+        .padding(.bottom, style.trayBottomPadding)
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trayWidth = $0 }
         .background(surfaceColors.background)
         .environment(\.colorScheme, colorScheme)
         .onAppear { refreshAgentsPolicy() }
@@ -181,6 +130,36 @@ struct PCodeClosedSessionComposerTray: View {
         }
     }
 
+    /// Where the open composer has its attachment menu.
+    private var attachButton: some View {
+        Button { onWake(.focusEditor) } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary).frame(width: 22, height: 24)
+        }
+        .buttonStyle(.plain)
+        .help("Open the session to attach files")
+        .accessibilityLabel("Message options")
+    }
+
+    /// The plan, MCP servers and Thinking toggle, as in `PCodeNativeActivityStrip`.
+    private var statusPills: some View {
+        HStack(spacing: 6) {
+            if !plan.isEmpty {
+                PCodeTaskStripSummary(items: plan)
+                    .allowsHitTesting(false)
+            }
+            if let mcp = seed.mcp, mcp.shouldShowIndicator {
+                PCodeMCPStripPill(
+                    mcp: mcp, interactive: true,
+                    popoverShown: Binding(get: { false }, set: { _ in onWake(.openMCPPopover) }),
+                    session: nil, colorScheme: colorScheme)
+            }
+            PCodeThinkingToggle(shown: showsThinking, action: onToggleThinking)
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statusWidth = $0 }
+    }
+
     private func toolbar(
         layout: PCodeComposerToolbarLayout, modelDisplay: PCodeComposerModelPillDisplay?,
         worker: PCodeEffectiveWorker?, effortLabel: String?, accessLabel: String, scale: CGFloat
@@ -194,7 +173,8 @@ struct PCodeClosedSessionComposerTray: View {
                         display: layout.modelDisplay(modelDisplay),
                         isFallback: isFallback,
                         showsChevron: true,
-                        isDark: theme.isDark
+                        isDark: theme.isDark,
+                        aboveEditor: true
                     )
                     .frame(
                         maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil,
@@ -218,36 +198,14 @@ struct PCodeClosedSessionComposerTray: View {
             }
 
             if let effortLabel, layout.effort != .menu {
-                let isExplicit = effortLabel.lowercased() != "default"
-                let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
                 Button { onWake(.openEffortPopover) } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "brain")
-                            .font(.system(size: 10 * scale, weight: .medium))
-                        if layout.effort == .full {
-                            Text(effortLabel == "persistent" ? "∞" : effortLabel)
-                                .font(.system(size: 10.5 * scale, weight: .medium))
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary.opacity(0.82))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .contentShape(Capsule())
+                    PCodeEffortPillLabel(effort: effortLabel, showsName: layout.effort == .full).fixedSize()
                 }
                 .modifier(PCodeComposerControl())
                 .layoutPriority(1)
                 .help("Thinking effort: \(effortLabel)")
                 .accessibilityLabel("Thinking effort")
                 .accessibilityValue(effortLabel)
-            }
-
-            Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
-
-            if !seed.context.isEmpty, layout.contextInline {
-                PCodeContextUsageIndicator(raw: seed.context, scale: scale, dormant: true)
-                    .layoutPriority(1)
             }
 
             if layout.access != .menu {
@@ -296,23 +254,22 @@ struct PCodeClosedSessionComposerTray: View {
                 .accessibilityValue(seed.sendMode)
             }
 
+            Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
+
+            statusPills.environment(\.pcodeStripDensity, layout.tier == .wide ? .full : .compact)
+                .layoutPriority(1)
+
+            if !seed.context.isEmpty, layout.contextInline {
+                PCodeContextUsageIndicator(raw: seed.context, scale: scale, dormant: true)
+                    .layoutPriority(1)
+            }
+
             if layout.showsOverflow {
                 overflowMenu(
                     layout: layout, effortLabel: effortLabel, accessLabel: accessLabel, scale: scale)
                     .layoutPriority(2)
             }
-
-            Image(systemName: "arrow.up")
-                .font(.system(size: 11.5 * scale, weight: .bold))
-                .foregroundStyle(Color.primary.opacity(0.28))
-                .frame(width: PCodeComposerToolbarLayout.buttonSide * scale,
-                       height: PCodeComposerToolbarLayout.buttonSide * scale)
-                .background(Circle().fill(Color.primary.opacity(0.07)))
-                .fixedSize()
-                .layoutPriority(3)
         }
-        .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
-        .padding(.bottom, PCodeNativeSessionPaneContent.toolbarBottomPadding)
     }
 
     private func refreshAgentsPolicy() {

@@ -157,7 +157,9 @@ class SideQuestions:
                     chosen = {**chosen, "after": after_reply}
                 if target is not None:
                     chosen = {**chosen, **await self.controller.target_options(target)}
-                result = await self.runtime.aside(question, report=report, **chosen)
+                result = await self.runtime.aside(
+                    question, report=report, steers=aside.steers, **chosen
+                )
             except BaseException:
                 retire_reply(temporary_after)
                 if follows is not None and follows.reply is not None:
@@ -218,8 +220,13 @@ class SideQuestions:
             settings=chosen.get("settings"),
         )
 
-    def follow_up(self, thread: str, question: str) -> None:
+    def follow_up(self, thread: str, question: str, mode: str = "steering") -> None:
         """Ask `question` as a follow-up in a side question's thread.
+
+        While the thread's newest answer runs, `question` steers it: the model
+        gets it with its next request. `mode="queue"` asks it once that answer
+        ends instead, as does naming a `$MODEL` or `+EFFORT`, which a running
+        answer can't switch to.
 
         It continues from the thread's newest answer, on the model and effort
         that answered it unless the question holds a `$MODEL[+EFFORT]`
@@ -227,9 +234,16 @@ class SideQuestions:
         Raises `ValueError` when there is nothing to continue yet, or the
         target is unusable, which the viewer shows as is.
         """
+        asked = question
         models, question = parse_models(question)
         if len(models) > 1:
             raise ValueError("A follow-up asks one model; start a new /btw to ask several.")
+        if (running := self.asides.running_in(thread)) is not None:
+            if models:
+                self.controller.check_effort(models[0])
+                question = asked
+            self.asides.steer(running, question, queue=mode == "queue" or bool(models))
+            return
         follows = self.asides.follows(thread)
         target = self.follow_up_target(follows, models[0]) if models else None
         options = {}
@@ -278,10 +292,27 @@ class SideQuestions:
             self.view.note(f"Stopped {stopped} side question(s).")
         return stopped + self.cancel_summaries()
 
+    def _send_waiting(self, thread: str, waiting: list[tuple[str, str]]) -> None:
+        """Ask what was sent too late to join an answer, or was queued behind it.
+
+        The first is a follow-up of its own; the rest go to its answer the way
+        they were sent.
+        """
+        for mode, text in waiting:
+            try:
+                self.follow_up(thread, text, mode)
+            except ValueError as error:
+                self.view.warning(f"Side follow-up not sent: {error}. It was: {text}")
+
     def _settled(self, aside) -> None:
+        waiting = [("steering", text) for text in aside.steers]
+        waiting += [("queue", text) for text in aside.queued]
+        aside.steers.clear()
+        aside.queued.clear()
         self.record(aside)
         if aside.status == "answered":
             self.view.aside_answered(aside)
+            self._send_waiting(aside.thread, waiting)
             # The user asked the thread to send itself (`send_to_host` to self).
             if summary := getattr(aside.reply, "summary", ""):
                 if aside.fanout and aside.fanout in self._fanouts_summarized:
@@ -294,11 +325,12 @@ class SideQuestions:
                         self._fanouts_summarized.add(aside.fanout)
                     self._track_summary(self.send_summary(aside, summary))
             return
+        unsent = "".join(f" Not sent: {text}" for _, text in waiting)
         if aside.status == "cancelled":
-            self.view.note("Side question stopped.")
+            self.view.note(f"Side question stopped.{unsent}")
         else:
             on = f" on {aside.label}" if aside.label else ""
-            self.view.warning(f"Side question{on} {aside.status}. {aside.error}".strip())
+            self.view.warning(f"Side question{on} {aside.status}. {aside.error}{unsent}".strip())
             saved = getattr(self.runtime, "session", None)
             if saved is not None and (saved.directory / "errors.log").exists():
                 self.view.note(f"Diagnostics: {saved.directory / 'errors.log'}")

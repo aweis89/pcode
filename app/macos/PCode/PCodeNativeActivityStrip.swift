@@ -300,26 +300,8 @@ struct PCodeNativeActivityStrip: View {
             overflowMenu.layoutPriority(0.9)
 
             if showsCompactStop {
-                Button { session.cancel() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 7.5, weight: .bold))
-                        if density < .minimal {
-                            Text("Stop")
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                    }
-                    .foregroundStyle(Color.red)
-                    .padding(.horizontal, 7)
-                    .frame(height: 17)
-                    .background(Capsule(style: .continuous).fill(Color.red.opacity(stripColorScheme == .dark ? 0.20 : 0.13)))
-                    .overlay(Capsule(style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Stop turn")
-                .accessibilityLabel("Stop")
-                .fixedSize()
+                PCodeStripStopButton(help: "Stop turn") { session.cancel() }
+                    .environment(\.colorScheme, stripColorScheme)
                 .layoutPriority(4)
             }
         }
@@ -494,6 +476,37 @@ struct PCodeThinkingToggle: View {
     }
 }
 
+/// Stops the running answer, in a composer's controls row.
+struct PCodeStripStopButton: View {
+    let help: String
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.pcodeStripDensity) private var density
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 7.5, weight: .bold))
+                if density < .minimal {
+                    Text("Stop")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+            }
+            .foregroundStyle(Color.red)
+            .padding(.horizontal, 7)
+            .frame(height: 17)
+            .background(Capsule(style: .continuous).fill(Color.red.opacity(scheme == .dark ? 0.20 : 0.13)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel("Stop")
+        .fixedSize()
+    }
+}
+
 /// Compact MCP indicator pill anchored on the trailing edge of the status strip above the
 /// composer. Shows live server count or connecting/alert state without printing into the
 /// transcript, and opens `PCodeMCPPopover` on click.
@@ -501,7 +514,8 @@ struct PCodeMCPStripPill: View {
     let mcp: PCodeMCPState
     let interactive: Bool
     @Binding var popoverShown: Bool
-    let session: PCodeComposerSession
+    /// Nil for a closed session: a click wakes it, and the popover opens there.
+    let session: PCodeComposerSession?
     let colorScheme: ColorScheme
 
     @State private var hovered = false
@@ -588,7 +602,7 @@ struct PCodeMCPStripPill: View {
                 .accessibilityLabel(mcp.accessibilityLabel)
                 .accessibilityHint("Shows MCP servers and per-session controls")
                 .floatingCard(isPresented: $popoverShown) {
-                    PCodeMCPPopover(session: session)
+                    if let session { PCodeMCPPopover(session: session) }
                 }
         } else {
             pillLabel

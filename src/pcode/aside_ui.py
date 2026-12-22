@@ -636,6 +636,8 @@ class AsideBrowser:
         """Ask `question` in the selected thread; `ValueError` says why not."""
         if self.ask is None or not self.selected:
             raise ValueError("No side question to follow up on")
+        if self.running_aside() is not None:
+            self.notice = "Steering the answer"
         self.ask(self.selected, question)
         self.refresh()
 

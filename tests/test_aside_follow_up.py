@@ -226,7 +226,7 @@ def test_the_app_asks_a_follow_up_in_the_thread_on_its_model():
         session = None
         tree = None
 
-        async def aside(self, question, report, **options):
+        async def aside(self, question, report, steers=None, **options):
             calls.append((question, options))
             report(f"answer to {question}", "")
             return SideReply(answer=f"answer to {question}", messages=[question])
@@ -250,10 +250,12 @@ def test_the_app_asks_a_follow_up_in_the_thread_on_its_model():
             "other · low",
             "low",
         )
-        with pytest.raises(ValueError, match="Wait for this answer first"):
-            app.controller.side_questions.follow_up(root.thread, "too soon?")
+        # Sent while that runs, it steers it; this runtime never takes it, so it is asked next.
+        app.controller.side_questions.follow_up(root.thread, "one more?")
+        assert follow.steers == ["one more?"]
         await settled()
         assert follow.answer == "answer to and then?"
+        assert app.asides.items[-1].answer == "answer to one more?"
 
     asyncio.run(run())
     assert calls[0] == ("why?", {})

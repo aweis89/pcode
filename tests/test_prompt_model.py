@@ -221,7 +221,7 @@ def test_a_follow_up_naming_a_model_asks_it_and_labels_it(monkeypatch):
         session = None
         tree = None
 
-        async def aside(self, question, report, **options):
+        async def aside(self, question, report, steers=None, **options):
             calls.append((question, options))
             return SideReply(answer=f"answer to {question}", messages=[question])
 

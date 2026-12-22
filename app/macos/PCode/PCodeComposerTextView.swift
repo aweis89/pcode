@@ -450,6 +450,14 @@ final class PCodeComposerTextView: NSTextView {
         }
     }
 
+    /// A placeholder is a phrase ending in "…", then a hint. Where both don't fit, the hint
+    /// goes rather than being cut mid-word.
+    static func fittedPlaceholder(_ text: String, width: CGFloat, font: NSFont) -> String {
+        guard let end = text.firstIndex(of: "…"),
+              (text as NSString).size(withAttributes: [.font: font]).width > width else { return text }
+        return String(text[...end])
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         drawCommandMark()  // Under the glyphs: the text view draws no background of its own.
         super.draw(dirtyRect)
@@ -462,7 +470,7 @@ final class PCodeComposerTextView: NSTextView {
         guard width > 0 else { return }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        (placeholder as NSString).draw(
+        (Self.fittedPlaceholder(placeholder, width: width, font: font) as NSString).draw(
             in: NSRect(origin: origin, size: NSSize(width: width, height: bounds.height)),
             withAttributes: [.font: font, .foregroundColor: placeholderColor, .paragraphStyle: style])
     }

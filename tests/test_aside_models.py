@@ -490,7 +490,7 @@ class FanOutRuntime:
         self.calls = []
         self.release = asyncio.Event()
 
-    async def aside(self, question, report, model=None, settings=None):
+    async def aside(self, question, report, model=None, settings=None, **_):
         self.calls.append(model.name if model else None)
         await self.release.wait()
         if model is not None and model.name == "p:broken":
