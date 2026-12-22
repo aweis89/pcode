@@ -4,6 +4,48 @@ Pcode.app-specific shortcuts, grouped by area. Standard macOS keys (`⌘Q`, `⌘
 `⌘C`/`⌘V`, `⌘F`, `⌘+`/`⌘-`) and standard list/picker navigation work as usual.
 For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
+## Quick Keys
+
+Tap `⌃` (press it and let go), then press a letter. That's the one thing to remember: a
+panel shows what every key does where you are, and you can stop looking at it once you
+know. The same letters work in Sessions, Terminal, Browser and Board, even while you're
+typing in the composer or a shell, and the cursor stays where it was.
+
+| Keys | Action |
+| --- | --- |
+| `⌃` then `s` / `t` / `b` / `k` | Go to **S**essions, **T**erminal, **B**rowser or the Board (**k**anban) |
+| `⌃` then `w` then the same letter | Open it alongside instead |
+| `⌃` then `n` | New session in the project you're looking at, which the panel names |
+| `⌃` then `p` | New session in another project |
+| `⌃` then `h` / `l` | Focus the pane to the left / right |
+| `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
+| `⌃` then `g` | Go to the next unread, another session, a Space, Conductor or Settings |
+| `⌃` then `/` | Search everything (the command palette) |
+| `⌃` `⌃` | Back to the last session, and again to return |
+
+The top of the panel is for the surface you're on. In Sessions `m` picks the model, `r`
+reviews changes and `y` forks; in Terminal `a` opens a tab and `f` searches the output; in
+Browser `e` edits the address and `r` reloads; on the Board `a` adds a task and `r` opens
+the selected card's start prompt or its changes.
+
+A key you hold for a normal shortcut is never affected: `⌃C`, `⌃`-click and
+`⌃→` all work as before. While the panel is open, `Esc` closes it, Delete goes back a step, and the
+arrow keys and Return pick a row. Keys that resize a pane or step through tabs, pages and
+projects can be pressed again straight away without another tap.
+
+`⌘;` and the `⌃` button in the title bar open the same panel. In **Settings > Keyboard
+Shortcuts > Quick Keys** you can tap `⌘`, `⌥` or `⇧` instead, change any key, show the
+panel sooner or later, and hide the hints.
+
+**Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
+`/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.
+
+### Work through the Board
+
+With the Board focused, use the arrow keys (or `h` `j` `k` `l`) to move between cards,
+`Return` to open one and `/` to filter. In the filter, `Return` takes you to the cards that
+are left and `Esc` clears it.
+
 ## Global shortcuts
 
 Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, Board,
@@ -41,6 +83,7 @@ first use of the gesture.
 
 | Keys | Action |
 | --- | --- |
+| `⌘;` | Open [Quick Keys](#quick-keys) |
 | `⌘K` | Open the **command palette**: find sessions, projects, tasks, and browser tabs in this Space, plus settings and actions. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
@@ -124,6 +167,7 @@ When focus is inside **Files**, `⌘L` and `⌘O` act on the open file or diff.
 
 | Layer | Customizable | How |
 | --- | --- | --- |
+| Quick Keys | Yes | **Settings > Keyboard Shortcuts > Quick Keys**, and `/bind` for your own under `x` |
 | App shortcuts (`⌘K`, `⌘I`, `⌥⌘1`–`3`, `⌥⌘K`, `⇧⌘O`, `⌘L`, composer keys) | Yes | **Settings > Keyboard Shortcuts**: click a shortcut and press the new keys |
 | Composer vi leader shortcuts | Yes | `/bind` and `/unbind` in `~/.config/pcode/bindings.json` ([keybindings](../keybindings.md#vi-editing-in-pcodeapp)) |
 | Built-in shell (`⌘J`) and Ghostty-backed menus | Yes | **Settings > General > Open Ghostty Config…**, add `keybind = ...` lines, and press `⇧⌘,` |

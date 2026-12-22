@@ -254,6 +254,7 @@ struct PCodeWorkspaceView: View {
     @State private var spaceEditor: PCodeSpaceDraft?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+    @ObservedObject private var quickKeys = PCodeQuickKeysStore.shared
     @AppStorage(PCodeModelPlacement.key) private var modelPlacement = PCodeModelPlacement.aboveEditor
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: PCodeSessionTitles.Span?
@@ -273,7 +274,8 @@ struct PCodeWorkspaceView: View {
                 windowInset: PCodeWindowTitleBar.windowInset(for: workspace),
                 sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
             trailing: windowWidth - PCodeWindowTitleBarMetrics.trailingClearance(
-                sessionVisible: true, showingBrowserToolbar: false, hasSplit: workspace.spaceLayout.right != nil))
+                sessionVisible: true, showingBrowserToolbar: false, hasSplit: workspace.spaceLayout.right != nil,
+                hasQuickKeys: quickKeys.showsHints))
     }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
@@ -505,6 +507,9 @@ struct PCodeWorkspaceView: View {
                     value: workspace.showingQuickAddTask
                 )
                 .zIndex(24)
+
+                PCodeQuickKeysOverlay(workspace: workspace)
+                    .zIndex(30)
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -585,7 +590,7 @@ struct PCodeWorkspaceView: View {
                     Text("Open a session to use its terminal.").foregroundStyle(.secondary)
                 }
             case .board:
-                PCodeBoardView(filter: workspace.boardFilter, workspace: workspace)
+                PCodeBoardView(filter: workspace.boardFilter, keyboard: workspace.boardKeyboard, workspace: workspace)
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .browser:

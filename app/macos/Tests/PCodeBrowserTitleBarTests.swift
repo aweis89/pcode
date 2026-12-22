@@ -270,5 +270,7 @@ struct PCodeBrowserTitleBarTests {
         #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false) == persistent + 2 * toggle + 4)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: true) == persistent + divider)
         #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: false) == persistent + 4)
+        #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: false, hasQuickKeys: true)
+            == persistent + toggle + 4)
     }
 }

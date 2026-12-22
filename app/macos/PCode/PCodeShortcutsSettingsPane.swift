@@ -37,6 +37,7 @@ struct PCodeShortcutsSettingsPane: View {
             if filter == .conflicts, warnings.count == 0 {
                 Section { noConflicts }
             }
+            if filter == .all { PCodeQuickKeysSettings() }
             let spaces = visibleSpaces
             // They open workspace spaces, which only exist in workspace mode.
             if PCodeWorkspaceMode.enabled, !spaces.isEmpty {

@@ -60,9 +60,10 @@ enum PCodeWindowTitleBarMetrics {
     static func trailingClearance(
         sessionVisible: Bool,
         showingBrowserToolbar: Bool,
-        hasSplit: Bool = false
+        hasSplit: Bool = false,
+        hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (sessionVisible ? 2 : 0) + (hasSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (hasSplit ? 1 : 0)) * toggleWidth
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
@@ -95,6 +96,7 @@ struct PCodeWindowTitleBar: View {
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+    @ObservedObject private var quickKeys = PCodeQuickKeysStore.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
     @AppStorage(PCodeSurface.orderKey) private var surfaceOrder = ""
@@ -143,7 +145,8 @@ struct PCodeWindowTitleBar: View {
         PCodeWindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar,
-            hasSplit: workspace.spaceLayout.right != nil
+            hasSplit: workspace.spaceLayout.right != nil,
+            hasQuickKeys: quickKeys.showsHints
         )
     }
 
@@ -272,6 +275,7 @@ struct PCodeWindowTitleBar: View {
                         help: layout.maximized ? "Restore Split" : "Maximize \(layout.focused.rawValue.capitalized)"
                     ) { workspace.toggleSpaceMaximize() }
                 }
+                if quickKeys.showsHints { PCodeQuickKeysButton(workspace: workspace) }
                 PCodeSpaceLayoutMenu(workspace: workspace, spaces: spaces)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 PCodeNotificationBell(watcher: workspace.resources.attention.notificationWatcher, workspace: workspace)
@@ -366,15 +370,6 @@ struct PCodeSpaceSwitcher: View {
         self.swipe = workspace.spaceSwipe
     }
 
-    private func symbol(for space: PCodeSurface) -> String {
-        switch space {
-        case .sessions: return "bubble.left.and.bubble.right"
-        case .browser: return "globe"
-        case .board: return "rectangle.split.3x1"
-        case .terminal: return "terminal"
-        }
-    }
-
     var body: some View {
         if compact {
             segments(showLabels: false)
@@ -424,7 +419,7 @@ struct PCodeSpaceSwitcher: View {
             }
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: symbol(for: space))
+                Image(systemName: space.symbol)
                     .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 16, weight: .medium))
                     .frame(height: 18)
                 if showLabel {
@@ -439,6 +434,10 @@ struct PCodeSpaceSwitcher: View {
         }
         .buttonStyle(PCodeTitleBarButtonStyle(accented: visible,
                                              cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8))
+        .overlay(alignment: .topTrailing) {
+            PCodeQuickSurfaceBadge(workspace: workspace, surface: space)
+                .offset(x: compact ? 3 : -3, y: compact ? -3 : 3)
+        }
         .overlay(alignment: .bottom) {
             if visible && !focused {
                 Capsule().fill(Color.accentColor).frame(width: 12, height: 2).padding(.bottom, 2)

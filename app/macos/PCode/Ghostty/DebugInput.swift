@@ -131,6 +131,8 @@ enum DebugInput {
             NSApp.sendEvent(event)
             return
         }
+        // `NSApp.sendEvent` would have run this first, as a local event monitor.
+        if MainActor.assumeIsolated({ PCodeQuickKeys.shared.intercept(event, in: window) }) { return }
         if event.type == .keyDown, !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             if window.performKeyEquivalent(with: event) { return }
             if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }
@@ -171,6 +173,20 @@ enum DebugInput {
         return body
     }
 
+    /// A modifier pressed and let go on its own (`tap:ctrl`), for Quick Keys.
+    private static func tap(_ flags: NSEvent.ModifierFlags, in window: NSWindow) {
+        let codes: [(NSEvent.ModifierFlags, UInt16)] = [(.control, 59), (.command, 55), (.option, 58), (.shift, 56)]
+        guard let code = codes.first(where: { flags.contains($0.0) })?.1 else { return }
+        for held in [flags, []] {
+            guard let event = NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: held,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+            else { return }
+            NSApp.sendEvent(event)  // Runs local monitors even while the app is in the background.
+        }
+    }
+
     /// `keys`: strokes like `["ctrl+a", "\\"]`, or one string of them split on spaces.
     static func keys(_ args: [String: Any], _ reply: @escaping Reply) throws {
         let specs: [String]
@@ -182,10 +198,14 @@ enum DebugInput {
             throw Failure("key needs keys")
         }
         let window = try keyTarget(args)
-        let strokes = try specs.map(stroke)
         let gap = (args["gap"] as? NSNumber)?.doubleValue ?? 0.05
-        let steps = strokes.map { stroke in
-            { keyEvents(stroke, window: window).forEach { deliverKey($0, to: window) } }
+        let steps = try specs.map { spec -> () -> Void in
+            if spec.hasPrefix("tap:") {
+                let flags = try modifiers([String(spec.dropFirst(4))])
+                return { tap(flags, in: window) }
+            }
+            let stroke = try stroke(spec)
+            return { keyEvents(stroke, window: window).forEach { deliverKey($0, to: window) } }
         }
         play(steps, gap: gap) { reply(keyReply(window)) }
     }

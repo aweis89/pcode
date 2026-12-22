@@ -109,6 +109,7 @@ enum PCodeSettingsSearch {
     enum Anchor {
         static func shortcut(_ action: PCodeShortcutAction) -> String { "shortcuts.\(action.rawValue)" }
         static func globalShortcut(_ space: PCodeSurface) -> String { "shortcuts.global.\(space.rawValue)" }
+        static func quickKeys(_ setting: String) -> String { "shortcuts.quickKeys.\(setting)" }
         static func autoExpand(_ category: PCodeAutoExpand) -> String { "transcript.autoExpand.\(category.rawValue)" }
         static func languageServer(_ id: String) -> String { "languageServers.\(id)" }
         static func login(_ provider: String) -> String { "profiles.login.\(provider)" }
@@ -227,6 +228,14 @@ enum PCodeSettingsSearch {
                 Entry(.shortcuts, Anchor.shortcut(action), action.title, in: action.group.rawValue,
                       shortcutWords + [action.defaultShortcut.label])
             }
+            let quickWords = shortcutWords + ["quick keys", "leader", "prefix", "which-key", "modifier tap", "sequence"]
+            rows += [
+                Entry(.shortcuts, Anchor.quickKeys("trigger"), "Tap to start", in: "Quick Keys",
+                      quickWords + ["control", "command", "option"]),
+                Entry(.shortcuts, Anchor.quickKeys("delay"), "Show the panel", in: "Quick Keys", quickWords + ["delay", "popup"]),
+                Entry(.shortcuts, Anchor.quickKeys("hints"), "Show key hints", in: "Quick Keys", quickWords + ["title bar"]),
+                Entry(.shortcuts, Anchor.quickKeys("bindings"), "Change keys", in: "Quick Keys", quickWords),
+            ]
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if PCodeWorkspaceMode.enabled {
                 rows += PCodeSurface.allCases.map { space in

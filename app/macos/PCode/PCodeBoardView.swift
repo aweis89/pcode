@@ -207,6 +207,8 @@ final class PCodeBoardFilter: ObservableObject {
 /// - Automatic: `Running`, `Inbox`, and `Done` (derived live from session state).
 struct PCodeBoardView: View {
     @ObservedObject var filter: PCodeBoardFilter
+    /// Not observed: the selection's ring and the lanes listen for themselves.
+    let keyboard: PCodeBoardKeyboard
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
@@ -218,6 +220,7 @@ struct PCodeBoardView: View {
     @State private var selectedLane: PCodeTaskColumn?
     /// A lane to scroll into view (status pill clicks) when lanes scroll horizontally.
     @State private var laneScrollRequest: PCodeTaskColumn?
+    @FocusState private var filtering: Bool
 
     private var activeProjectPath: String {
         workspace.effectiveBoardProjectPath
@@ -284,7 +287,20 @@ struct PCodeBoardView: View {
                         laneBoard(columns: columns, layout: layout, height: proxy.size.height)
                     }
                 }
+                PCodeBoardKeyLine()
             }
+        }
+        .background {
+            PCodeBoardKeyView(
+                workspace: workspace, keyboard: keyboard, active: workspace.spaceLayout.focused == .board)
+        }
+        .onChange(of: PCodeWorkspace.boardLanes(columns), initial: true) { _, lanes in
+            keyboard.cardsChanged(to: lanes, project: activeProjectPath)
+        }
+        .onReceive(keyboard.$filterRequest.dropFirst()) { _ in filtering = true }
+        // The selection can move into a lane that is off screen, or not the one shown.
+        .onReceive(keyboard.$selectedID.dropFirst()) { _ in
+            DispatchQueue.main.async { if let column = keyboard.column { focusLane(column) } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surfaceColors.background, ignoresSafeAreaEdges: [])
@@ -419,6 +435,17 @@ struct PCodeBoardView: View {
                 TextField("", text: $filter.search)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .focused($filtering)
+                    // Done typing: on to the cards that are left.
+                    .onSubmit(leaveFilter)
+                    .onKeyPress(.downArrow) {
+                        leaveFilter()
+                        return .handled
+                    }
+                    .onExitCommand {
+                        filter.search = ""
+                        leaveFilter()
+                    }
             }
             .frame(minWidth: 64, idealWidth: 140, maxWidth: 220)
             if !filter.search.isEmpty {
@@ -587,6 +614,7 @@ struct PCodeBoardView: View {
             .padding(.horizontal, 10)
             .padding(.top, 10)
 
+            ScrollViewReader { scroller in
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if cards.isEmpty {
@@ -605,11 +633,18 @@ struct PCodeBoardView: View {
                                 background: cardBackground,
                                 dividerColor: surfaceColors.divider
                             )
+                            .overlay { PCodeBoardSelectionRing(keyboard: keyboard, cardID: card.id) }
+                            .id(card.id)
                         }
                     }
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 10)
+            }
+            .onReceive(keyboard.$selectedID.dropFirst()) { id in
+                guard let id, cards.contains(where: { $0.id == id }) else { return }
+                scroller.scrollTo(id)
+            }
             }
         }
         .frame(width: width)
@@ -795,6 +830,12 @@ struct PCodeBoardView: View {
             ),
             onDrop: { handleDrop($0, onto: column) }
         )
+    }
+
+    private func leaveFilter() {
+        filtering = false
+        keyboard.takeFocus()
+        if keyboard.selectedID == nil { workspace.moveBoardSelection(.down) }
     }
 
     /// Brings `lane` into view: selects it when one lane shows, else scrolls to it.
@@ -1241,21 +1282,9 @@ private struct PCodeBoardCardView: View {
         .padding(.top, 2)
     }
 
-    private func primaryClick() {
-        if card.column == .running || card.column == .needsYou {
-            workspace.openBoardCard(card)
-        } else if let task = card.task {
-            workspace.peek.dismiss(restoreFocus: false)
-            workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
-        } else if card.sessionID != nil {
-            workspace.openBoardCard(card)
-        }
-    }
+    private func primaryClick() { workspace.activateBoardCard(card, projectPath: projectPath) }
 
-    private func editTask(_ task: PCodeTask) {
-        workspace.peek.dismiss(restoreFocus: false)
-        workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
-    }
+    private func editTask(_ task: PCodeTask) { workspace.editBoardTask(task, projectPath: projectPath) }
 
     @ViewBuilder
     private var cardMenu: some View {

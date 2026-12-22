@@ -228,6 +228,9 @@ final class PCodeWorkspace: ObservableObject {
     @Published var collapsedScheduleFolders: Set<String> = []
     @Published var boardProjectPath: String?
     let boardFilter = PCodeBoardFilter()
+    let boardKeyboard = MainActor.assumeIsolated { PCodeBoardKeyboard() }
+    /// The session shown before the current one, for Quick Keys' last session.
+    private(set) var previousSelection: (paneID: UUID, sessionID: String?)?
     var boardSearch: String {
         get { boardFilter.search }
         set { boardFilter.search = newValue }
@@ -4215,6 +4218,7 @@ final class PCodeWorkspace: ObservableObject {
         let previous = selectedPane
         let changing = selected != pane.id
         if changing, let leaving = previous {
+            previousSelection = (leaving.id, leaving.sessionID)
             // The composer being left keeps its unsent text as a draft (`drafts.py`).
             leaving.composer.saveDrafts()
             recordLastSeen(leaving)
