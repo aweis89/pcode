@@ -472,6 +472,9 @@ trash() {
 mkdir -p builds
 trash "$tmp"
 cp -R "$built" "$tmp"
+# Installed builds share a bundle ID, and LaunchServices opens the one with the
+# highest CFBundleVersion (among equals, not the newest), so make it rise.
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%s)" "$tmp/Contents/Info.plist"
 APP_NAME="$name" BUNDLE_ID="$bundle_id" app/scripts/brand.sh "$tmp"
 trash "$dest"
 mv "$tmp" "$dest"
@@ -480,5 +483,6 @@ ln -sfn "$(basename "$dest")" builds/current
 "$lsregister" -f "$dest" || true
 
 echo "installed $dest (builds/current -> $(basename "$dest"))"
-# Each install adds a ~300 MB bundle; drop the ones nothing is running.
-app/scripts/prune.sh >/dev/null || true
+# Each install adds a ~200 MB bundle; drop the ones nothing is running, in
+# batches because each round of removals costs minutes of CPU (see prune.sh).
+app/scripts/prune.sh --over 10 >/dev/null || true

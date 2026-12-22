@@ -136,6 +136,10 @@ launch. `--json` prints the raw reply.
   `PCODE_HOST_DIR` and `PCODE_SESSION_DIR` pointing at a throwaway dir, run
   `defaults delete <your bundle id>`, and check `dump` shows only your window
   before typing.
+- **Deleting a test app costs two minutes of a full core.** macOS rebuilds its
+  Shortcuts index (`siriactionsd`) whenever a launched app's bundle goes away.
+  Rebuild with `--out` to the same path instead of a new one per attempt, and
+  delete your test apps once, together, at the end.
 - **Native sheets are their own windows.** `/help`, `/status`, pickers and the
   model chooser are AppKit sheets: `dump` lists them as window 0 and
   `snap -w 0` takes them; a plain `snap` shows only the main window.

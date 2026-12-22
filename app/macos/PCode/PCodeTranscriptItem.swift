@@ -14,7 +14,7 @@ struct PCodeThinkingPayload: Equatable {
 }
 
 /// One flat, virtualized row in `PCodeTranscriptView`.
-struct PCodeTranscriptItem: Identifiable {
+struct PCodeTranscriptItem: Identifiable, Equatable {
     enum Kind: String {
         case prompt
         case prose
@@ -31,7 +31,7 @@ struct PCodeTranscriptItem: Identifiable {
         case narration
     }
 
-    enum Payload {
+    enum Payload: Equatable {
         case prompt(label: String, text: String, isSide: Bool)
         case prose(
             markdown: String,

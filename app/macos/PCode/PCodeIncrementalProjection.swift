@@ -327,10 +327,9 @@ struct PCodeIncrementalProjector {
             return "row count \(a.items.count) vs \(b.items.count); "
                 + "ids \(a.items.map(\.id).suffix(12)) vs \(b.items.map(\.id).suffix(12))"
         }
-        for (index, (x, y)) in zip(a.items, b.items).enumerated() {
-            let lhs = String(reflecting: x)
-            let rhs = String(reflecting: y)
-            if lhs != rhs { return "row \(index) (\(x.id)): \(lhs) vs \(rhs)" }
+        // Reflect only a row that differs: describing every row held a core for minutes.
+        for (index, (x, y)) in zip(a.items, b.items).enumerated() where x != y {
+            return "row \(index) (\(x.id)): \(String(reflecting: x)) vs \(String(reflecting: y))"
         }
         if a.groupIDByRawItemID != b.groupIDByRawItemID {
             let keys = Set(a.groupIDByRawItemID.keys).union(b.groupIDByRawItemID.keys)
