@@ -204,6 +204,10 @@ class LocalDelivery:
             return Work("blocked", reason, "local")
         if _changes_nothing(checks, change):
             raise _Unverified(f"Merging into {change.base} would change nothing; review manually")
+        if _partly_squashed(checks, change):
+            raise _Unverified(
+                f"Part of this branch was squashed into {change.base}; review manually"
+            )
         return Work("review", f"Ready to merge into {change.base}", "local", can_merge=True)
 
     def merge(
@@ -271,6 +275,18 @@ def _changes_nothing(checks: _Checks, change: Change) -> bool:
     except _Blocked:
         return False  # Conflicts are reported when merging.
     return merged == checks.git("rev-parse", f"{change.base_oid}^{{tree}}")
+
+
+def _partly_squashed(checks: _Checks, change: Change) -> bool:
+    """Whether the baseline has a squash of this branch's earlier commits.
+
+    Git would merge from before that squash, so anything the branch has since
+    undone would silently stay, and the review diff could not show it.
+    """
+    earlier = checks.git(
+        "rev-list", "--skip=1", "--max-count=16", change.head, "--not", change.base_oid
+    ).splitlines()
+    return any(checks.squashed(change.base_oid, [oid]) for oid in earlier)
 
 
 def _target(checks: _Checks, change: Change) -> str:

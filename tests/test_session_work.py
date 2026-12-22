@@ -754,7 +754,7 @@ def test_conflicts_resolved_with_commit_during_a_rebase(
     receipt = git(tree, "rev-parse", "--short", "HEAD")
     sessions["session"] = replace(sessions["session"], commits=[receipt])
     git(tree, "rebase", "--continue")
-    assert status(repo) == ("unverified" if foreign else "review")
+    assert status(repo) == "unverified"
 
 
 def test_undoing_an_earlier_squash_is_not_done_and_offers_no_empty_merge(repo, owned):
@@ -772,6 +772,31 @@ def test_undoing_an_earlier_squash_is_not_done_and_offers_no_empty_merge(repo, o
     assert row["status"] == "unverified" and not row["canMerge"]
     assert "change nothing" in row["reason"]
     assert (repo / "change").exists()
+    make("three", NOW + 10)  # Now a merge changes something, but still not the undo.
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_rebasing_someone_elses_branch_does_not_claim_it(repo, sessions, owned, monkeypatch):
+    tree, make = owned
+    git(repo, "switch", "-q", "-c", "colleague")
+    commit(repo, "change")
+    git(repo, "switch", "-q", "main")
+    commit(repo, "moved")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 5} +0000")
+    git(tree, "rebase", "main", "colleague")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_discarding_a_second_edit_is_not_redoing_it(repo, owned, monkeypatch):
+    tree, make = owned
+    for second in (1, 2):
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + second} +0000")
+        make("change", NOW + second, f"{second}\n")
+    git(tree, "reset", "--hard", "HEAD~1")
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"
 
 
 @pytest.mark.parametrize("branches", [1, 2])

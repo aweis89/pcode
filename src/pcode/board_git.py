@@ -189,7 +189,7 @@ class _Checks:
             made: dict[str, str] = {}  # Commit to author stamp, which rewriting keeps.
             replaced: set[str] = set()
             foreign: set[str] = set()
-            rebasing = mixed = False  # Mixed: it also replays someone else's commits.
+            rebasing = False
             resets: list[tuple[str, str]] = []
             previous = ""
             for line in reversed(log.splitlines()):
@@ -198,15 +198,14 @@ class _Checks:
                 if step := _REBASE.match(action):
                     rebasing = step[1] == "start"
                     if rebasing and previous:
-                        replayed = self.git("rev-list", "-n", "512", previous, "--not", oid)
-                        mixed = not made.keys() >= set(replayed.splitlines())
                         resets.append((previous, oid))
                 # Git keeps whole seconds; the turn's own times are finer.
                 if when and any(int(start) <= int(when[1]) <= end for start, end in turns):
                     copied = _COPIED.match(action)
                     if copied or _CREATED.match(action):
-                        # Resolving a conflict with `git commit` restamps the author.
-                        if (copied or rebasing) and mixed and author not in made.values():
+                        # A rebase can replay anyone's commits, and resolving its
+                        # conflict with `git commit` restamps the author.
+                        if (copied or rebasing) and author not in made.values():
                             foreign.add(oid)
                         else:
                             made.pop(oid, None)
@@ -236,11 +235,13 @@ class _Checks:
                 for oid, author in made.items()
                 if oid not in unreachable or not (oid in replaced or author in live)
             ]
-            if redone := discarded.intersection(kept) & unreachable:
-                covered = self._touched([oid for oid in kept if oid not in redone])
-                kept = [
-                    oid for oid in kept if oid not in redone or not self._touched([oid]) <= covered
-                ]
+            # Newest first: only later work can have redone a discarded commit.
+            order, kept, later = kept, [], []
+            for oid in reversed(order):
+                if oid in discarded & unreachable and self._touched([oid]) <= self._touched(later):
+                    continue
+                kept.insert(0, oid)
+                later.append(oid)
         except _Blocked, ValueError:
             return recorded
         # An unambiguous reflog entry replaces its abbreviated receipt.
@@ -486,7 +487,7 @@ class _Checks:
             replacements[oid] = matches[0]
         return [replacements.get(oid, oid) for oid in commits]
 
-    def _squashed(self, tip: str, commits: list[str]) -> list[str] | None:
+    def squashed(self, tip: str, commits: list[str]) -> list[str] | None:
         """Map each unmerged branch of `commits` to the baseline commit that squashed it.
 
         That is a commit which is exactly what merging the branch into its parent
@@ -627,7 +628,7 @@ class _Checks:
                 # Never infer delivery of an unrecorded worktree tip by similarity.
                 if extra_tip and not self.contains(tip, [extra_tip]):
                     raise _Blocked(f"Worktree tip not merged into {branch}")
-                landed = self._landed_receipts(tip, verified) or self._squashed(tip, verified)
+                landed = self._landed_receipts(tip, verified) or self.squashed(tip, verified)
                 if not landed or not self.contains(tip, landed):
                     raise _Blocked(f"Session commits not merged into {branch}")
                 verified = landed
