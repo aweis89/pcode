@@ -906,18 +906,18 @@ final class PCodeSessionChangesStore: ObservableObject {
         let previous = bucketsByPath.values.sorted { $0.lastSequence < $1.lastSequence }
         bucketsByPath.removeAll()
         for old in previous {
-            func update(rawPath: String, _ body: (inout FileBucket) -> Void) {
+            func update(rawPath: String, at date: Date, sequence: Int, _ body: (inout FileBucket) -> Void) {
                 let (path, absolutePath) = normalizedPath(for: rawPath)
                 var bucket = bucketsByPath[path] ?? FileBucket(
                     path: path, absolutePath: absolutePath,
-                    lastModifiedAt: old.lastModifiedAt, lastSequence: old.lastSequence)
-                bucket.lastModifiedAt = max(bucket.lastModifiedAt, old.lastModifiedAt)
-                bucket.lastSequence = max(bucket.lastSequence, old.lastSequence)
+                    lastModifiedAt: date, lastSequence: sequence)
+                bucket.lastModifiedAt = max(bucket.lastModifiedAt, date)
+                bucket.lastSequence = max(bucket.lastSequence, sequence)
                 body(&bucket)
                 bucketsByPath[path] = bucket
             }
             for var edit in old.completedEdits {
-                update(rawPath: edit.rawPath) { bucket in
+                update(rawPath: edit.rawPath, at: edit.completedAt, sequence: edit.sequence) { bucket in
                     edit.path = bucket.path
                     edit.absolutePath = bucket.absolutePath
                     bucket.completedEdits.append(edit)
@@ -933,7 +933,7 @@ final class PCodeSessionChangesStore: ObservableObject {
                 }
             }
             for var preview in old.activePreviews.values {
-                update(rawPath: preview.rawPath) { bucket in
+                update(rawPath: preview.rawPath, at: preview.receivedAt, sequence: preview.sequence) { bucket in
                     preview.path = bucket.path
                     preview.absolutePath = bucket.absolutePath
                     bucket.activePreviews[preview.callID] = preview

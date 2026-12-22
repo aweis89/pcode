@@ -94,6 +94,8 @@ struct PCodeInspectorWorkspaceTests {
 
         let byPath = Dictionary(uniqueKeysWithValues: store.sessionFiles.map { ($0.path, $0) })
         #expect(Set(byPath.keys) == ["src/a.swift", "/repo/src/a.swift", "src/b.swift"])
+        // Newest first, though two of them shared a row before the move.
+        #expect(store.sessionFiles.map(\.path) == ["src/b.swift", "/repo/src/a.swift", "src/a.swift"])
         #expect(byPath["src/a.swift"]?.absolutePath == "/repo/.worktrees/w/src/a.swift")
         #expect(byPath["src/a.swift"]?.callIDs == ["relative", "absolute"])
         #expect(byPath["src/b.swift"]?.absolutePath == "/repo/.worktrees/w/src/b.swift")
