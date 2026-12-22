@@ -16,7 +16,7 @@ from pcode import deliveries
 from pcode.board_evidence import Evidence, evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified, completion_reason
 from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
-from pcode.review_local import LocalDelivery, origin_id, resolve_change
+from pcode.review_local import LocalDelivery, base_oid, origin_id, resolve_change
 from pcode.review_policy import mode_for
 from pcode.review_types import Change, Delivery, Work
 from pcode.tasks import TaskStore
@@ -29,6 +29,8 @@ class Projection:
     work: Work
     change: Change | None = None
     can_accept: bool = False
+    # The baseline and its tip when delivery was verified without a reviewable range.
+    landed: tuple[str, str] = ("", "")
 
     def snapshot(self, sid: str, policy: dict[str, object]) -> dict[str, object]:
         change, work = self.change, self.work
@@ -41,7 +43,7 @@ class Projection:
             "canAccept": self.can_accept,
             "branch": change.branch if change else "",
             "head": change.head if change else "",
-            "base": change.base if change else "",
+            "base": change.base if change else self.landed[0],
             "baseOID": change.base_oid if change else "",
             "url": work.url,
             "number": work.number,
@@ -185,7 +187,11 @@ def _with_range(
     # the one that passed the push or CI check.
     if origin != origin_id(checks, policy):
         raise _Blocked("Origin changed while verifying delivery; refresh before completing")
-    return Projection(replace(work, origin_id=origin), change)
+    landed = ("", "")
+    if change is None and policy.get("requirement") == "merged":
+        base = checks.baseline(str(policy.get("baseline", "auto")), session.workspace)
+        landed = base, base_oid(checks, base)
+    return Projection(replace(work, origin_id=origin), change, landed=landed)
 
 
 def _gate(change: Change, work: Work, mode: object) -> Projection:
@@ -257,14 +263,25 @@ def _still_delivered(entry: dict, policy: dict[str, object], checks: _Checks) ->
         return True
     try:
         base = checks.git("rev-parse", "--verify", f"refs/heads/{row.get('base')}^{{commit}}")
-        return bool(row.get("head")) and checks.contains(base, [str(row["head"])])
+        # A squash never puts the session's own head on the baseline. The baseline
+        # it was verified against outlives the worktree and its reflog.
+        known = [str(oid) for oid in (row.get("head"), entry["landed"]) if oid]
+        return any(checks.contains(base, [oid]) for oid in known)
     except _Blocked:
         return False
 
 
-def _current(project: Path, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
+def _evidence(checks: _Checks, sid: str, since: str, start: str | None) -> Evidence | None:
+    session = evidence(checks.project, sid, since, start)
+    if session is None:
+        return None
+    commits = checks.own_commits(sid, session.workspace, session.commits, session.turns)
+    return replace(session, commits=commits)
+
+
+def _current(checks: _Checks, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
     since, start = deliveries.checkpoint(entries)
-    return evidence(project, sid, since, start), since
+    return _evidence(checks, sid, since, start), since
 
 
 def inspect(
@@ -339,11 +356,11 @@ def perform(
         # A completed review is a historical receipt. The baseline may have
         # advanced, and a fresh probe would ask for human review all over again.
         # Reconstruct only the recorded session head, never a client-supplied ref.
-        session, _ = _current(project, sid, entries)
+        session, _ = _current(checks, sid, entries)
         for index, entry in enumerate(entries):
             if entry["row"].get("head") == expected:
                 start = deliveries.checkpoint(entries[:index])[1]
-                session = evidence(project, sid, entry["since"], start)
+                session = _evidence(checks, sid, entry["since"], start)
                 break
         if session is None:
             raise _Blocked("This session is no longer available for inspection.")
@@ -351,7 +368,7 @@ def perform(
         if change.head != expected:
             raise _Blocked("The session has changed since this delivery.")
         return _detail(checks, change, since)
-    session, mark = _current(project, sid, entries)
+    session, mark = _current(checks, sid, entries)
     if entries and session is not None and _delivered_since(session):
         last = entries[-1]
         quiet = _follow_up_only(session) or last.get("through") == session.revision
@@ -365,7 +382,7 @@ def perform(
         # Later turns ran tools, or the policy or baseline moved: verify the
         # delivered change again, including everything since, from its start.
         entries = entries[:-1]
-        session, mark = _current(project, sid, entries)
+        session, mark = _current(checks, sid, entries)
         reinspected = True
     else:
         reinspected = False
@@ -393,7 +410,7 @@ def perform(
     def validate() -> None:
         # Run after the provider's potentially slow checks, under the local
         # operation locks where applicable, immediately before the write.
-        if _current(project, sid, entries)[0] != change.evidence:
+        if _current(_Checks(project), sid, entries)[0] != change.evidence:
             raise _Blocked("Session changed; refresh before completing")
         _check_policy(policy_path, sid, policy, required=persisted)
 
@@ -458,7 +475,7 @@ def _remember(
             row,
             since=since,
             revision=session.revision,
-            landed=change.base_oid if change else "",
+            landed=change.base_oid if change else current.landed[1],
             policy=policy,
         )
     return row

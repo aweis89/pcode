@@ -19,7 +19,7 @@ def _branch(checks: _Checks, cwd: Path) -> str:
     return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
 
 
-def _base_oid(checks: _Checks, base: str) -> str:
+def base_oid(checks: _Checks, base: str) -> str:
     try:
         return checks.git("rev-parse", "--verify", f"refs/heads/{base}^{{commit}}")
     except _Blocked as exc:
@@ -62,9 +62,9 @@ def resolve_change(
         raise _Blocked("Invalid baseline branch")
     if any(not isinstance(policy.get(k, False), bool) for k in ("requireCI", "requirePush")):
         raise _Blocked("Invalid delivery gates")
-    base = checks.baseline(name)
-    base_oid = _base_oid(checks, base)
     workspace = evidence.workspace
+    base = checks.baseline(name, workspace)
+    tip = base_oid(checks, base)
     paths = set(evidence.paths)
     if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
         raise _Blocked("Invalid session path")
@@ -77,25 +77,23 @@ def resolve_change(
             paths.difference_update(evidence.withdrawn)
             if paths:
                 commits.extend(merges)
-    verified, dedicated = checks.verify_workspace(
-        workspace, commits, paths, evidence.unscoped, delivery_base=base_oid
-    )
+    verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
     head = verified[-1]
     if dedicated and dedicated != head:
-        if checks.contains(base_oid, [dedicated]):
+        if checks.contains(tip, [dedicated]):
             raise _Unverified(
                 f"Worktree tip reached {base}, but not all session commits could be verified"
             )
-        raise _Blocked("Worktree HEAD differs from the last session commit; review it manually")
+        raise _Unverified("Worktree HEAD differs from the last session commit; review it manually")
     if not checks.contains(head, verified):
-        raise _Blocked("Session commits are not all included in the latest session commit")
+        raise _Unverified("Session commits are not all included in the latest session commit")
     branch = ""
     if dedicated or (workspace.exists() and checks.git("rev-parse", "HEAD", cwd=workspace) == head):
         branch = _branch(checks, workspace)
-    if checks.contains(base_oid, [head]):
+    if checks.contains(tip, [head]):
         diff_base = _landed_base(checks, verified)
     else:
-        landed = [base_oid, *_remote_start(checks, evidence, base)]
+        landed = [tip, *_remote_start(checks, evidence, base)]
         try:
             bases = checks.git("merge-base", "--all", head, *landed).splitlines()
         except _Blocked as exc:
@@ -109,8 +107,8 @@ def resolve_change(
             "rev-list", f"--max-count={len(verified) + 1}", head, *("^" + oid for oid in landed)
         )
         if set(pending.splitlines()) - set(verified):
-            raise _Blocked("Branch contains commits outside this session; review them manually")
-    return Change(session_id, evidence, branch, head, base, base_oid, diff_base)
+            raise _Unverified("Branch contains commits outside this session; review them manually")
+    return Change(session_id, evidence, branch, head, base, tip, diff_base)
 
 
 def _source(checks: _Checks, change: Change) -> worktree.Worktree:
@@ -204,6 +202,12 @@ class LocalDelivery:
         except (_Blocked, worktree.WorktreeError, OSError) as exc:
             reason = f"Merged into {change.base}; {exc}" if landed else str(exc)
             return Work("blocked", reason, "local")
+        if _changes_nothing(checks, change):
+            raise _Unverified(f"Merging into {change.base} would change nothing; review manually")
+        if _partly_squashed(checks, change):
+            raise _Unverified(
+                f"Part of this branch may be squashed into {change.base}; review manually"
+            )
         return Work("review", f"Ready to merge into {change.base}", "local", can_merge=True)
 
     def merge(
@@ -235,7 +239,7 @@ class LocalDelivery:
                     _branch(checks, tree.path) != change.branch
                     or checks.git("rev-parse", "HEAD", cwd=tree.path) != change.head
                     or _branch(checks, tree.main) != change.base
-                    or _base_oid(checks, change.base) != change.base_oid
+                    or base_oid(checks, change.base) != change.base_oid
                 ):
                     raise _Blocked("Branch changed; refresh the review before merging")
                 validate()
@@ -257,6 +261,50 @@ class LocalDelivery:
                     ) from exc
         except (worktree.WorktreeError, OSError) as exc:
             raise _Blocked(str(exc)) from exc
+
+
+def _changes_nothing(checks: _Checks, change: Change) -> bool:
+    """Whether a merge would leave the baseline's files alone, e.g. undoing squashed work.
+
+    Merging that would report the undo as delivered without applying it.
+    """
+    try:
+        merged = checks.git(
+            "merge-tree", "--write-tree", "--no-messages", change.base_oid, change.head
+        )
+    except _Blocked:
+        return False  # Conflicts are reported when merging.
+    return merged == checks.git("rev-parse", f"{change.base_oid}^{{tree}}")
+
+
+def _partly_squashed(checks: _Checks, change: Change) -> bool:
+    """Whether the baseline may have a squash of this branch's earlier commits.
+
+    Git would merge from before that squash, so anything the branch has since
+    undone would silently stay, and the review diff could not show it. A squash
+    the branch has merged back in is fine. Too much to compare counts as maybe.
+    """
+    earlier = checks.git(
+        "rev-list", "--skip=1", "--max-count=65", change.head, "--not", change.base_oid
+    ).splitlines()
+    if not earlier:
+        return False
+    paths = sorted(checks.touched([change.head, *earlier]))
+    candidates = checks.git(
+        "--literal-pathspecs",
+        "log",
+        "--max-count=65",
+        "--no-merges",
+        "--format=%T %P",
+        change.base_oid,
+        "--not",
+        change.head,
+        "--",
+        *(paths if len(paths) <= 512 else ()),
+    ).splitlines()
+    if len(candidates) * len(earlier) > 64:
+        return True
+    return any(checks.squashes(*line.split(), oid) for line in candidates for oid in earlier)
 
 
 def _target(checks: _Checks, change: Change) -> str:

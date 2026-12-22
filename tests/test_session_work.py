@@ -1,6 +1,7 @@
 """Exercise the same probe → review → finish boundary used by the native app."""
 
 import json
+import subprocess
 from dataclasses import replace
 
 import pytest
@@ -85,11 +86,12 @@ def test_incomplete_receipts_do_not_claim_unrelated_edits(repo, sessions, requir
         git(repo, "restore", path)
 
 
-def test_unattributed_but_outstanding_tip_still_requires_attention(repo, sessions):
+def test_unattributed_tip_is_unverified_unless_review_is_required(repo, sessions):
     sessions["session"] = replace(sessions["session"], commits=[])
     card = review.perform(repo, AUTO, "probe", "session")
-    assert card["status"] == "blocked" and "unmerged" in card["reason"]
+    assert card["status"] == "unverified" and "attributed" in card["reason"]
     assert not card["canMerge"] and not card["canAccept"]
+    assert review.perform(repo, LOCAL, "probe", "session")["status"] == "blocked"
     git(repo, "merge", "--ff-only", "topic")
     assert review.perform(repo, AUTO, "probe", "session")["status"] == "unverified"
 
@@ -555,3 +557,293 @@ def test_accepted_change_is_not_sent_back_for_review_when_rechecked(repo, sessio
         again = review.perform(repo, LOCAL, "probe", "session")
         assert again["status"] == "done" and not again["canAccept"] and not again["canMerge"]
         assert again["changeID"] == merged["changeID"]
+
+
+NOW = 1_800_000_000
+
+
+@pytest.fixture
+def owned(repo, sessions, monkeypatch):
+    """A session whose commits were made by something other than a recorded `git commit`."""
+    tree = worktree.create(repo, "own")
+    worktree.claim(tree, "session")
+    sessions["session"] = Evidence(
+        tree.path, [], ["change"], False, "first", turns=((NOW + 0.7, NOW + 60.0),)
+    )
+
+    def make(name, when=NOW, text="x\n"):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{when} +0000")
+        commit(tree.path, name, text)
+        return git(tree.path, "rev-parse", "HEAD")
+
+    return tree.path, make
+
+
+def test_owned_worktree_commits_count_however_they_were_made(repo, owned):
+    tree, make = owned
+    head = make("change")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", head)
+    git(tree, "commit", "--amend", "-m", "again")  # The first version is no longer the work.
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", git(tree, "rev-parse", "HEAD"))
+    done = review.perform(repo, AUTO, "finish", "session", row["revision"])
+    assert done["status"] == "done"
+
+
+@pytest.mark.parametrize("case", ["between turns", "not the owner", "only moved"])
+def test_other_commits_in_a_worktree_are_not_claimed(repo, sessions, owned, case):
+    tree, make = owned
+    if case == "only moved":
+        commit(repo, "change")
+        git(tree, "merge", "--ff-only", "main")
+    else:
+        make("change", NOW + 61 if case == "between turns" else NOW)
+    if case == "not the owner":
+        path = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "pcode-owner")
+        with open(path, "w") as file:
+            file.write("someone-else\n")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_squashed_branches_are_done_even_after_the_baseline_moves(repo, sessions, owned):
+    tree, make = owned
+    commit(repo, "shared", "".join(f"{n}\n" for n in range(30)))
+    git(tree, "merge", "--ff-only", "main")
+    make("change")
+    make("shared", text="".join(f"{n}\n" for n in range(29)) + "session\n")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "review"
+    # Someone else edits the same file before the squash, and rewrites its lines after.
+    commit(repo, "shared", "other\n" + "".join(f"{n}\n" for n in range(1, 30)))
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    commit(repo, "shared", "rewritten\n")
+    # A second branch in the same session, squashed on its own.
+    git(tree, "switch", "-c", "followup", "main")
+    make("more")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "unverified"
+    git(repo, "merge", "--squash", "followup")
+    git(repo, "commit", "-m", "Squashed (#2)")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+
+
+def test_auto_baseline_is_the_branch_the_worktree_was_made_from(repo, sessions, owned):
+    tree, make = owned
+    git(repo, "branch", "-m", "dev")
+    git(repo, "branch", "main", "dev")
+    path = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "pcode-base")
+    with open(path, "w") as file:
+        file.write("dev\n")
+    make("change")
+    git(repo, "merge", "--ff-only", "own")
+    assert review.perform(repo, AUTO, "probe", "session")["reason"] == "Merged into dev"
+    explicit = AUTO | {"baseline": "main"}
+    assert review.perform(repo, explicit, "probe", "session")["base"] == "main"
+    with open(path, "w") as file:
+        file.write("deleted\n")
+    assert review.perform(repo, AUTO | {"readOnly": False}, "probe", "session")["base"] == "main"
+
+
+def status(repo, **policy):
+    return review.perform(repo, AUTO | policy, "probe", "session")["status"]
+
+
+def test_partly_undone_squash_is_not_delivered(repo, owned):
+    tree, make = owned
+    make("change")
+    make("kept")
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    assert status(repo) == "done"
+    git(tree, "rm", "-q", "change")
+    git(tree, "commit", "-m", "undo")
+    assert status(repo) != "done"
+
+
+def test_a_merge_driver_cannot_make_work_look_landed(repo, owned):
+    tree, make = owned
+    commit(repo, ".gitattributes", "change merge=ours\n")
+    commit(repo, "change", "base\n")
+    git(repo, "config", "merge.ours.driver", "true")
+    git(tree, "merge", "--ff-only", "main")
+    make("change", text="session\n")
+    commit(repo, "change", "unrelated\n")
+    assert status(repo) != "done"
+
+
+@pytest.mark.parametrize("copy", ["rebase", "cherry-pick"])
+def test_copies_of_foreign_commits_are_not_claimed(repo, owned, monkeypatch, copy):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW - 500} +0000")
+    if copy == "rebase":
+        make("foreign", NOW - 500)
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 5} +0000")
+        make("change", NOW + 5)
+        commit(repo, "moved")
+        git(tree, "rebase", "main")
+    else:
+        git(repo, "switch", "-q", "-c", "colleague")
+        commit(repo, "change")
+        git(repo, "switch", "-q", "main")
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 5} +0000")
+        git(tree, "cherry-pick", "--ff", "colleague")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_pull_with_rebase_keeps_the_sessions_commits(repo, sessions, owned, monkeypatch):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 5} +0000")
+    receipt = make("change", NOW + 5)[:10]
+    sessions["session"] = replace(sessions["session"], commits=[receipt])
+    commit(repo, "moved")
+    git(tree, "pull", "-q", "--rebase", str(repo), "main")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", git(tree, "rev-parse", "HEAD"))
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "done"
+
+
+def test_only_replaced_commits_are_dropped(repo, owned, monkeypatch):
+    tree, make = owned
+
+    def stamped(name, second, text="x\n"):
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + second} +0000")
+        return make(name, NOW + second, text)
+
+    stamped("change", 1, "mistake\n")
+    git(tree, "reset", "--hard", "HEAD~1")
+    stamped("change", 2)
+    assert status(repo) == "review"  # Redone, so the first attempt is gone.
+    git(tree, "switch", "-q", "--detach")
+    stamped("detached", 3)
+    git(tree, "switch", "-q", "own")
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"  # The detached commit never landed.
+
+
+def test_work_reset_away_but_never_redone_is_not_done(repo, owned, monkeypatch):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 1} +0000")
+    make("pushed-by-url", NOW + 1)
+    git(tree, "reset", "--hard", "HEAD~1")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 2} +0000")
+    make("change", NOW + 2)
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_conflicts_resolved_with_commit_during_a_rebase(
+    repo, sessions, owned, monkeypatch, foreign
+):
+    tree, make = owned
+    first = NOW - 500 if foreign else NOW + 5
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{first} +0000")
+    make("change", first)
+    commit(repo, "change", "conflict\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 9} +0000")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 9} +0000")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(tree, "rebase", "main")
+    (tree / "change").write_text("resolved\n")
+    git(tree, "add", "change")
+    git(tree, "commit", "--no-edit", "-m", "resolved")
+    # The transcript has a receipt for it either way.
+    receipt = git(tree, "rev-parse", "--short", "HEAD")
+    sessions["session"] = replace(sessions["session"], commits=[receipt])
+    git(tree, "rebase", "--continue")
+    assert status(repo) == "unverified"
+
+
+def test_undoing_an_earlier_squash_is_not_done_and_offers_no_empty_merge(repo, owned):
+    tree, make = owned
+    for number, name in enumerate(("change", "two")):
+        make(name, NOW + number)
+        git(repo, "merge", "--squash", "own")
+        git(repo, "commit", "-m", f"Squashed (#{number})")
+        assert status(repo) == "done"
+    git(tree, "rm", "-q", "change")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_COMMITTER_DATE", f"{NOW + 9} +0000")
+        git(tree, "commit", "-m", "undo")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+    assert "change nothing" in row["reason"]
+    assert (repo / "change").exists()
+    make("three", NOW + 10)  # Now a merge changes something, but still not the undo.
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_branch_that_merged_its_squash_back_in_can_continue(repo, owned):
+    tree, make = owned
+    make("change")
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    git(tree, "merge", "--no-edit", "main")
+    head = make("more")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"], row["canMerge"]) == ("review", head, True)
+
+
+def test_long_branches_stay_mergeable_until_the_baseline_overlaps(repo, owned):
+    tree, make = owned
+    for number in range(20):
+        make("change", text=f"{number}\n")
+    commit(repo, "elsewhere")
+    assert status(repo) == "review"
+    for number in range(4):
+        commit(repo, "change", f"other {number}\n")
+    # Too many pairs to compare within a probe: uncertain, never blocked.
+    assert status(repo) == "unverified"
+
+
+def test_rebasing_someone_elses_branch_does_not_claim_it(repo, sessions, owned, monkeypatch):
+    tree, make = owned
+    git(repo, "switch", "-q", "-c", "colleague")
+    commit(repo, "change")
+    git(repo, "switch", "-q", "main")
+    commit(repo, "moved")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 5} +0000")
+    git(tree, "rebase", "main", "colleague")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_discarding_a_second_edit_is_not_redoing_it(repo, owned, monkeypatch):
+    tree, make = owned
+    for second in (1, 2):
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + second} +0000")
+        make("change", NOW + second, f"{second}\n")
+    git(tree, "reset", "--hard", "HEAD~1")
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"
+
+
+@pytest.mark.parametrize("branches", [1, 2])
+def test_squash_delivery_survives_worktree_cleanup(repo, sessions, owned, branches):
+    tree, make = owned
+    for number in range(branches):
+        if number:
+            git(tree, "switch", "-q", "-c", "followup", "main")
+        make("change" if not number else "more")
+        git(repo, "merge", "--squash", "followup" if number else "own")
+        git(repo, "commit", "-m", f"Squashed (#{number})")
+    git(repo, "branch", "-f", "elsewhere", "main")
+    assert status(repo) == "done"
+    git(repo, "worktree", "remove", "--force", str(tree))
+    git(repo, "branch", "-D", "own")
+    # The next turn only answers a question.
+    delivered = sessions["session"]
+    quiet = replace(delivered, commits=[], paths=[], read_only=True, revision="later", turns=())
+
+    def after(project, sid, since="", start=None):
+        return quiet if since else delivered
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(review, "evidence", after)
+        assert status(repo) == "done"
+        git(repo, "reset", "--hard", "HEAD~1")
+        assert status(repo) != "done"

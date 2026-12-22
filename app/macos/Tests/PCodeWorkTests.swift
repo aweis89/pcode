@@ -58,6 +58,21 @@ struct PCodeWorkTests {
         }
     }
 
+    @Test func inboxMarkDoneOnlySettlesItsOwnIdleCard() {
+        let item = PCodeReviewItem(project: "/repo", title: "Change", snapshot: work(.blocked), checkedAt: date)
+        func card(_ session: PCodeBoardSessionSnapshot, _ column: PCodeTaskColumn = .needsYou) -> PCodeBoardCard {
+            PCodeBoardCard(id: "session:s", task: nil, session: session, column: column, title: "Change",
+                           blockerIDs: [], blockerTitles: [], needsYouReason: nil, worktreeName: nil,
+                           planLabel: nil, planHeadline: nil, updatedDate: date)
+        }
+        #expect(card(session()).canMarkDone(item))
+        #expect(!card(session(.running)).canMarkDone(item))
+        #expect(!card(session(pending: 1)).canMarkDone(item))
+        #expect(!card(session(), .done).canMarkDone(item))
+        let other = PCodeReviewItem(project: "/repo", title: "Other", snapshot: work(.blocked, id: "t"), checkedAt: date)
+        #expect(!card(session()).canMarkDone(other))
+    }
+
     @Test func unverifiedSessionIsSearchableAndRecheckedWithoutAskingForReview() throws {
         let raw = #"{"sessionID":"s","status":"unverified","reason":"Evidence unavailable","source":"session","branch":"","base":"","head":"","baseOID":"","revision":"","url":"","number":0,"title":"","checks":"","reviews":"","canMerge":false,"canAccept":false}"#
         let row = try JSONDecoder().decode(PCodeWorkSnapshot.self, from: Data(raw.utf8))

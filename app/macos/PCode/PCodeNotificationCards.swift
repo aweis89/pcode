@@ -382,6 +382,8 @@ struct PCodeNotificationBell: View {
 private struct PCodeInboxWorkCard: View {
     let item: PCodeReviewItem
     let open: () -> Void
+    /// Only work that asks for a decision can be waved off from here.
+    var markDone: (() -> Void)?
 
     private var work: PCodeWorkSnapshot { item.snapshot }
 
@@ -392,6 +394,20 @@ private struct PCodeInboxWorkCard: View {
     }
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            details
+            if let markDone {
+                Button("Mark Done", action: markDone)
+                    .controlSize(.small)
+                    .help("Clear this without merging or changing anything. Reopen it from the Board.")
+                    .accessibilityLabel("Mark \(item.title) done")
+            }
+        }
+        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
+    }
+
+    private var details: some View {
         Button(action: open) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -426,8 +442,6 @@ private struct PCodeInboxWorkCard: View {
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help("Inspect session work · \(item.title)")
@@ -469,10 +483,10 @@ private struct NotificationHistory: View {
     @ViewBuilder
     private func cards(_ items: [PCodeReviewItem]) -> some View {
         ForEach(items, id: \.changeKey) { item in
-            PCodeInboxWorkCard(item: item) {
+            PCodeInboxWorkCard(item: item, open: {
                 watcher.setHistoryPresented(false, by: workspace)
                 DispatchQueue.main.async { workspace.openInboxReview(item) }
-            }
+            }, markDone: item.snapshot.status.needsAction ? { workspace.markInboxWorkDone(item) } : nil)
         }
     }
 
@@ -582,6 +596,23 @@ extension PCodeWorkspace {
     func openInboxReview(_ item: PCodeReviewItem) {
         guard deliveryItems.contains(where: { $0.changeKey == item.changeKey && $0.project == item.project }) else { return }
         revealProject(item.project).showReview(item)
+    }
+
+    /// The Board's Mark Done, for the card this work belongs to.
+    @MainActor
+    func markInboxWorkDone(_ item: PCodeReviewItem) {
+        let cards = boardColumns(for: item.project).values.joined()
+        guard let card = cards.first(where: { $0.canMarkDone(item) }) else {
+            // It started another turn, or something tracked is still open.
+            NSSound.beep()
+            refreshSessionWork()
+            return
+        }
+        if let task = card.task {
+            setTaskDone(true, id: task.id, projectPath: item.project)
+        } else {
+            setSessionDone(true, card: card, project: item.project)
+        }
     }
 
     /// The project and title the sidebar shows for `sessionID`, from memory only (a card

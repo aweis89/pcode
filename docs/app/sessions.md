@@ -122,7 +122,7 @@ Clicking into the Peek composer pins the card open so you can steer a running ag
 
 Click the bell to see what's waiting across projects. **Unread** means you haven't seen a result. **Needs you** means there's a decision to make, even after **Mark all read**.
 
-- **Needs you** shows unresolved requests, work ready for **Review** and **Blocked** work. If a session also has a question or approval request, you'll see that first.
+- **Needs you** shows unresolved requests, work ready for **Review** and **Blocked** work. If a session also has a question or approval request, you'll see that first. If you've already dealt with a change, click **Mark Done** on its card. This doesn't merge or change anything, and you can reopen it from the Board. A new turn in the session checks it again.
 - **Session work** lets you search by project, session, branch or PR number. Check here for **Waiting** (for example, pending CI), **Unverified** and verified **Done** results without a decision to make.
 - **Activity** shows routine notifications since launch, including cards you've closed.
 
@@ -131,6 +131,8 @@ Session work lists **changes**, not sessions. One session can deliver several. O
 Pcode records what sessions actually do as they work: file edits (including those in other worktrees of the same repository), commits, and isolated sub-agent results merged back in. It uses that record, rather than reconstructing everything from the transcript afterwards, to tell whether a change landed.
 
 **Unverified** means Pcode couldn't confirm that all of a session's changes landed. For example, a session may have worked on two branches and merged only one. Pcode keeps the work visible without marking it done or asking you to merge it. A required human review, uncommitted changes or a failed check can still require your attention.
+
+In a worktree Pcode created for a session, every commit made during the session's turns counts as its work, even if a script made it or it names a bot as the author. Commits made between turns, or in a checkout you share with other sessions, only count when Pcode saw the session run `git commit`. Squash and rebase merges count as landed.
 
 Click a work item or a sidebar work badge to inspect the reason and available actions. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
 
