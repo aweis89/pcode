@@ -420,17 +420,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
     /// When `true` (default), a finished turn's work folds into one row above its answer.
     var foldsFinishedWork: Bool = PCodeTranscriptPreferences.shared.foldFinishedWork {
-        didSet { if foldsFinishedWork != oldValue { refoldFinishedWork() } }
+        didSet {
+            guard foldsFinishedWork != oldValue else { return }
+            clearActiveFoldGhostLayers()
+            syncProjectedItems(
+                revealNewIDs: [], foldSnapshot: nil, animateShift: true, settlePresentationToggle: true,
+                turnFolds: .all)
+        }
     }
     /// The Find bar is up, which keeps finished work unfolded.
     var isFinding = false {
-        didSet { if isFinding != oldValue, foldsFinishedWork { refoldFinishedWork() } }
-    }
-
-    private func refoldFinishedWork() {
-        clearActiveFoldGhostLayers()
-        syncProjectedItems(
-            revealNewIDs: [], foldSnapshot: nil, animateShift: true, settlePresentationToggle: true)
+        didSet {
+            guard isFinding != oldValue, foldsFinishedWork else { return }
+            // Closing it leaves the turn the reader ended up in open.
+            isFinding ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
+        }
     }
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
@@ -2468,9 +2472,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // A turn that ends live has its work on display, and folding it takes those rows away. It
     // waits in `itemizedTurnRows` until none of them is on screen or in use, so nothing the
     // reader is looking at ever disappears or moves. Only a projection asked to
-    // (`foldingTurnWork`: the turn just ended, or a later check) lets a turn go: with
+    // (`TurnFolds`: the turn just ended, or a later check) lets a turn go: with
     // nothing else changing, the scroll position makes up for the lost rows exactly. History
     // has nothing on display and folds as it loads.
+
+    /// Which finished turns on display a projection may fold.
+    private enum TurnFolds {
+        case none, clearOfReader
+        /// The reader just asked for folding (the setting).
+        case all
+    }
 
     /// Whether folding `rowIDs` away would take something the reader can see or is using.
     private func turnFoldDisturbsReader(_ rowIDs: [String]) -> Bool {
@@ -2487,20 +2498,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Project `rawItems`, keeping back every fold that would take rows from the reader.
     private func projectRawItemsHoldingFolds(
-        bypassCommandSectionHolds: Bool, bypassTurnHolds: Bool, foldingTurnWork: Bool
+        bypassCommandSectionHolds: Bool, turnFolds: TurnFolds
     ) -> PCodeToolGrouper.Projection {
-        if bypassTurnHolds {
-            itemizedTurnRows.removeAll()
-        } else if foldingTurnWork {
-            itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value) }
+        switch turnFolds {
+        case .none: break
+        case .clearOfReader: itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value) }
+        case .all: itemizedTurnRows.removeAll()
         }
         let projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
-        guard foldsFinishedWork, !bypassTurnHolds else { return projection }
+        guard foldsFinishedWork, turnFolds != .all else { return projection }
         var holds = false
         for item in projection.items {
             guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork,
                   !payload.isExpanded, itemIndexByID[item.id] == nil,
-                  foldingTurnWork
+                  turnFolds == .clearOfReader
                     ? turnFoldDisturbsReader(work.rowIDs)
                     : work.rowIDs.contains(where: { itemIndexByID[$0] != nil })
             else { continue }
@@ -2516,7 +2527,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func foldFinishedTurns() {
         guard foldsFinishedWork, !isReloadingHistory else { return }
         flushPendingProjection()
-        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, foldingTurnWork: true)
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, turnFolds: .clearOfReader)
     }
 
     /// True while a finished turn is kept itemized (for tests).
@@ -2840,7 +2851,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isUserToggle: Bool = false,
         bypassCommandSectionHolds: Bool = false,
         inheritSplitWorkGroupOpenState: Bool = false,
-        foldingTurnWork: Bool = false
+        turnFolds: TurnFolds = .none
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2925,8 +2936,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItemsHoldingFolds(
-            bypassCommandSectionHolds: bypassCommandSectionHolds,
-            bypassTurnHolds: settlePresentationToggle, foldingTurnWork: foldingTurnWork)
+            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
 
         // If a brand-new collapsed work group forms while the reader already has one of its
         // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group

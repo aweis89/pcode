@@ -12,6 +12,7 @@ extension PCodeIncrementalProjectionTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.showThinking = true

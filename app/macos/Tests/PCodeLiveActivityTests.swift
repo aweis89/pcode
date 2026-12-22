@@ -39,6 +39,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.showThinking = true

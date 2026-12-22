@@ -194,10 +194,29 @@ import Testing
         doc.isFinding = true
         #expect(doc.indexOfItem(id: "m1-note-b0") != nil)
         #expect(doc.revealItem(callID: "1a"))
+        // The turn Find left on screen stays open.
         doc.isFinding = false
+        #expect(doc.indexOfItem(id: "call-1a") != nil)
         doc.setItems(Self.finishedTurn("1"), pinToBottom: true)
         #expect(doc.revealItem(callID: "1a"))
         #expect(doc.indexOfItem(id: "call-1a") != nil)
+    }
+
+    @Test @MainActor func otherDisplaySettingsNeverFoldWhatIsOnScreen() throws {
+        let (scroll, doc) = Self.document()
+        defer { withExtendedLifetime(scroll) {} }
+        Self.runTurn(doc, notes: 2, answer: "Done.")
+        doc.finishStreamingTurn(status: .complete)
+        doc.demoteNotes = true
+        doc.demoteNotes = false
+        doc.setShowThinking(!doc.showThinking, animate: false)
+        #expect(doc.indexOfItem(id: "note0-b0") != nil)
+        // The setting itself takes effect at once, both ways.
+        doc.foldsFinishedWork = false
+        doc.foldsFinishedWork = true
+        #expect(doc.indexOfItem(id: "note0-b0") == nil)
+        doc.foldsFinishedWork = false
+        #expect(doc.indexOfItem(id: "note0-b0") != nil)
     }
 
     @Test @MainActor func workOnScreenWaitsUntilTheReaderHasPassedIt() async throws {

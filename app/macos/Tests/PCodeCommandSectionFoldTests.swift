@@ -79,6 +79,7 @@ extension PCodeTranscriptTests {
         window.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.minimumRunningLookSeconds = 0
@@ -522,6 +523,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func togglingGroupToolsOnFoldsOverLimitCommandsImmediately() throws {
         let (window, _, doc) = Self.foldDoc()
         defer { window.contentView = nil }
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.setItems(
             Self.foldStretch((1...4).map { Self.foldJob("j\($0)") }, tail: [Self.foldAnswer()]),
@@ -529,6 +531,7 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(doc.indexOfItem(id: "call-j1") != nil)
 
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer"])
