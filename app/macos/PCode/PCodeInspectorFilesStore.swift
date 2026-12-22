@@ -248,6 +248,9 @@ final class PCodeInspectorFilesStore: ObservableObject {
         }
     }
     @Published private(set) var recentlyReadPaths: [String] = []
+    /// The paths behind `recentlyReadPaths` as the host sent them, including ones not found,
+    /// so a workspace change can resolve them again.
+    private var recentReadReferences: [String] = []
     @Published private(set) var treeEntries: [PCodeFileTreeEntry] = []
     @Published private(set) var expandedDirectories: Set<String> = []
     @Published private(set) var allProjectFiles: [String] = []
@@ -374,19 +377,31 @@ final class PCodeInspectorFilesStore: ObservableObject {
         lsp.trustFolder(scopePath: scopePath)
     }
 
+    /// Follow the session to another workspace. Open buffers stay open (they may hold
+    /// unsaved edits); an unopened tree or index stays unloaded until it is needed.
     func updateSessionDirectory(_ directory: String) {
         let standardized = Self.standardizeDirectory(directory)
         guard !standardized.isEmpty, standardized != sessionDirectory else { return }
         sessionDirectory = standardized
         lsp.updateSessionDirectory(standardized)
         expandedDirectories.removeAll()
-        hasLoadedInitialTree = false
+        let hadIndex = isIndexingFiles || !allProjectFiles.isEmpty
         indexTask?.cancel()
         indexTask = nil
         indexGeneration &+= 1
         isIndexingFiles = false
         allProjectFiles = []
-        refreshTree()
+        var relocated = openBuffers
+        for index in relocated.indices {
+            relocated[index].displayPath = displayPath(for: relocated[index].path)
+        }
+        openBuffers = relocated
+        recentlyReadPaths = []
+        for reference in recentReadReferences.reversed() {
+            if let path = existingFile(reference) { recordRecentlyRead(path) }
+        }
+        if hasLoadedInitialTree { refreshTree() }
+        if hadIndex { refreshFileIndex() }
     }
 
     func ensureTreeAndIndexLoaded() {
@@ -435,12 +450,10 @@ final class PCodeInspectorFilesStore: ObservableObject {
               let ref = PCodeReadFileReference.parse(detail: detail)
         else { return }
 
-        let resolved = resolvePath(ref.path)
-        guard FileManager.default.fileExists(atPath: resolved) else { return }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir), !isDir.boolValue else {
-            return
-        }
+        recentReadReferences.removeAll { $0 == ref.path }
+        recentReadReferences.insert(ref.path, at: 0)
+        if recentReadReferences.count > Self.maxRecentlyRead { recentReadReferences.removeLast() }
+        guard let resolved = existingFile(ref.path) else { return }
 
         recordRecentlyRead(resolved)
 
@@ -450,6 +463,15 @@ final class PCodeInspectorFilesStore: ObservableObject {
                 openFile(path: resolved, line: ref.startLine, endLine: ref.endLine)
             }
         }
+    }
+
+    private func existingFile(_ rawPath: String) -> String? {
+        let resolved = resolvePath(rawPath)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        return resolved
     }
 
     private func recordRecentlyRead(_ absolutePath: String) {

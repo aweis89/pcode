@@ -730,6 +730,9 @@ struct PCodePaneResultView: View {
             trackedWork: sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
     }
 
+    /// Where the session runs, which can be a worktree of the folder the pane was opened in.
+    private var directory: String { changesStore.sessionDirectory ?? pane.directory }
+
     /// What the merge state depends on. Rechecked when the files or the turn change, and
     /// every minute in between, since a merge can happen outside the session.
     private struct MergeCheck: Hashable {
@@ -743,12 +746,12 @@ struct PCodePaneResultView: View {
     private var mergeCheck: MergeCheck {
         let paths = changesStore.sessionFiles.map { file -> String in
             if let absolute = file.absolutePath { return absolute }
-            return file.path.hasPrefix("/") ? file.path : (pane.directory as NSString).appendingPathComponent(file.path)
+            return file.path.hasPrefix("/") ? file.path : (directory as NSString).appendingPathComponent(file.path)
         }
         let pr = PCodeSessionResults.pullRequest(
             review: reviewItem?.snapshot, branchPR: branchPR?.pr, head: head)?.pr
         return MergeCheck(
-            directory: pane.directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
+            directory: directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
             pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight)
     }
 
@@ -772,7 +775,7 @@ struct PCodePaneResultView: View {
     }
 
     private var prCheck: PRCheck {
-        PRCheck(project: workspace.projectPath(for: pane), directory: pane.directory, isRunning: pane.isTurnInFlight)
+        PRCheck(project: workspace.projectPath(for: pane), directory: directory, isRunning: pane.isTurnInFlight)
     }
 
     /// Follow the branch's pull request whatever the plan or the Board says, since someone
@@ -879,7 +882,7 @@ struct PCodePaneResultView: View {
             if let results, showsAnswer || results.hasOutcome {
                 PCodeResultCard(
                     results: results, showsAnswer: showsAnswer, theme: theme,
-                    directory: pane.directory, actions: actions)
+                    directory: directory, actions: actions)
             }
         }
         // The transcript footer has its own hosting view, outside the pane's environment.
