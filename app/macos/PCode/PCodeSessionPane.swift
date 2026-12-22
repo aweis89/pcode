@@ -37,6 +37,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @Published private(set) var showsThinking = PCodeThinkingVisibility.loadDefaultFromPreferences()
     /// The transcript this pane has on screen.
     var shownTranscript: PCodeTranscriptScrollView? { transcriptScrollView }
+    /// Where the pane was opened. The session can run elsewhere (a worktree): the host
+    /// reports that as `composer.state.workspace`, which the Inspector stores follow.
     let directory: String
 
     /// This pane's slice of the GUI Sandbox (`PCodeGUISandbox`); one per pane, so a
@@ -133,6 +135,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     private var titleSubscription: AnyCancellable?
     private var metadataSubscription: AnyCancellable?
+    private var workspaceSubscription: AnyCancellable?
     private var hostSubscription: AnyCancellable?
     private var progressSubscription: AnyCancellable?
     private var browserPauseSubscription: AnyCancellable?
@@ -733,6 +736,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 }
                 if !meta.startupPending || !meta.context.isEmpty {
                     if self.contextUsage != meta.context { self.contextUsage = meta.context }
+                }
+            }
+        workspaceSubscription = composer.$state
+            .map(\.workspace)
+            .removeDuplicates()
+            .filter { !$0.isEmpty }
+            .sink { [weak self] workspace in
+                MainActor.assumeIsolated {
+                    self?.changesStore.setSessionDirectory(workspace)
+                    self?.filesStore.updateSessionDirectory(workspace)
                 }
             }
         titleSubscription = composer.$state

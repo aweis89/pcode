@@ -30,8 +30,10 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     private struct PreviewEntry {
         let callID: String
-        let path: String
-        let absolutePath: String?
+        /// As the host sent it, so a workspace change can resolve it again.
+        let rawPath: String
+        var path: String
+        var absolutePath: String?
         let text: String
         let receivedAt: Date
         let sequence: Int
@@ -42,8 +44,10 @@ final class PCodeSessionChangesStore: ObservableObject {
     private struct CompletedEditEntry {
         let callID: String
         let parentCallID: String
-        let path: String
-        let absolutePath: String?
+        /// As the host sent it, so a workspace change can resolve it again.
+        let rawPath: String
+        var path: String
+        var absolutePath: String?
         let operation: String
         let kind: PCodeFileChangeKind
         let patch: String
@@ -172,10 +176,13 @@ final class PCodeSessionChangesStore: ObservableObject {
         workingTreeFiles = files
     }
 
+    /// Follow the session to another workspace: git state is refetched there, and edits
+    /// already recorded resolve against it, as they would on a history replay.
     func setSessionDirectory(_ directory: String?) {
         guard sessionDirectory != directory else { return }
         sessionDirectory = directory
         normalizedPathByRawPath.removeAll()
+        relocateSessionEdits()
         tasks.cancelAll()
         gitRefreshGeneration += 1
         isLoadingGit = false
@@ -777,6 +784,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         sequence += 1
         let preview = PreviewEntry(
             callID: callID,
+            rawPath: path,
             path: normalized.displayPath,
             absolutePath: normalized.absolutePath,
             text: text,
@@ -840,6 +848,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         let entry = CompletedEditEntry(
             callID: effectiveCallID,
             parentCallID: parentCallID,
+            rawPath: path,
             path: normalized.displayPath,
             absolutePath: normalized.absolutePath,
             operation: operation,
@@ -890,6 +899,55 @@ final class PCodeSessionChangesStore: ObservableObject {
         bucketsByPath[normalized.displayPath] = bucket
     }
 
+    /// Resolve every recorded edit and preview against the current `sessionDirectory`. The
+    /// transcript can replay before the host reports its workspace.
+    private func relocateSessionEdits() {
+        guard !bucketsByPath.isEmpty else { return }
+        let previous = bucketsByPath.values.sorted { $0.lastSequence < $1.lastSequence }
+        bucketsByPath.removeAll()
+        for old in previous {
+            func update(rawPath: String, _ body: (inout FileBucket) -> Void) {
+                let (path, absolutePath) = normalizedPath(for: rawPath)
+                var bucket = bucketsByPath[path] ?? FileBucket(
+                    path: path, absolutePath: absolutePath,
+                    lastModifiedAt: old.lastModifiedAt, lastSequence: old.lastSequence)
+                bucket.lastModifiedAt = max(bucket.lastModifiedAt, old.lastModifiedAt)
+                bucket.lastSequence = max(bucket.lastSequence, old.lastSequence)
+                body(&bucket)
+                bucketsByPath[path] = bucket
+            }
+            for var edit in old.completedEdits {
+                update(rawPath: edit.rawPath) { bucket in
+                    edit.path = bucket.path
+                    edit.absolutePath = bucket.absolutePath
+                    bucket.completedEdits.append(edit)
+                }
+                if let single = singleEditsByCallID[edit.callID] {
+                    singleEditsByCallID[edit.callID] = PCodeFileDiff(
+                        id: single.id, path: edit.path, absolutePath: edit.absolutePath,
+                        kind: single.kind, added: single.added, removed: single.removed,
+                        hunks: single.hunks, rawPatch: single.rawPatch,
+                        lastModifiedAt: single.lastModifiedAt, editCount: single.editCount,
+                        isStreaming: single.isStreaming, truncated: single.truncated,
+                        callIDs: single.callIDs)
+                }
+            }
+            for var preview in old.activePreviews.values {
+                update(rawPath: preview.rawPath) { bucket in
+                    preview.path = bucket.path
+                    preview.absolutePath = bucket.absolutePath
+                    bucket.activePreviews[preview.callID] = preview
+                }
+                previewPathByCallID[preview.callID] = preview.path
+            }
+        }
+        // Two old paths can now name one file.
+        for path in Array(bucketsByPath.keys) {
+            bucketsByPath[path]?.completedEdits.sort { $0.sequence < $1.sequence }
+        }
+        rebuildSessionFiles()
+    }
+
     /// Re-key the preview `callID` under the tool call that now runs it, keeping its place.
     private func handOffPreview(callID: String, to successor: String) -> Bool {
         guard let path = previewPathByCallID[callID], bucketsByPath[path]?.activePreviews[callID] != nil else {
@@ -903,6 +961,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         previewPathByCallID.removeValue(forKey: callID)
         bucket.activePreviews[successor] = PreviewEntry(
             callID: successor,
+            rawPath: preview.rawPath,
             path: preview.path,
             absolutePath: preview.absolutePath,
             text: preview.text,
