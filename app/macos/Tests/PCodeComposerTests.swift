@@ -1950,6 +1950,26 @@ struct PCodeComposerTests {
             ) == .relaunched(attempt: 1, maxAttempts: 2))
     }
 
+    @Test func hostGoneAtRestIsReplacedQuietlyButRealFailuresAreNot() {
+        let now = Date()
+        func quiet(
+            hostGone: Bool = true, hasSession: Bool = true, wasUp: Bool = true,
+            midTurn: Bool = false, lastRelaunch: Date? = nil
+        ) -> Bool {
+            PCodeComposerSession.shouldRelaunchQuietly(
+                hostGone: hostGone, hasSession: hasSession, wasUp: wasUp,
+                midTurn: midTurn, lastRelaunch: lastRelaunch, now: now)
+        }
+        #expect(quiet())
+        #expect(!quiet(midTurn: true))
+        #expect(!quiet(wasUp: false))  // Never came up: say why.
+        #expect(!quiet(hostGone: false))  // Alive but unreachable.
+        #expect(!quiet(hasSession: false))  // Nothing saved to resume.
+        // One that keeps stopping shows as failed instead of looping.
+        #expect(!quiet(lastRelaunch: now.addingTimeInterval(-5)))
+        #expect(quiet(lastRelaunch: now.addingTimeInterval(-PCodeComposerSession.reconnectWindow)))
+    }
+
     @Test func stoppedSessionRefusesRelaunchAndManualReopenRoutesThroughTranscript() {
         let session = PCodeComposerSession(
             directory: FileManager.default.temporaryDirectory.path,

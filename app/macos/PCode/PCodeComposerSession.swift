@@ -462,6 +462,12 @@ final class PCodeComposerSession: ObservableObject {
     private var successor: String?
     private var connectDeadline = Date.distantFuture
     private var relaunchAttempts = 0
+    /// The host was already running when `spawn` found it, not started for this pane.
+    private var hostWasRunning = false
+    /// A turn was running when the connection was lost, so losing the host lost work.
+    private var lostMidTurn = false
+    /// When a host that stopped at rest was last replaced without asking.
+    private var lastQuietRelaunch: Date?
     /// Bumped per spawn, so a spawn a newer one replaced (Reopen while starting) can't
     /// take the pane over when it finishes late.
     private var spawnGeneration = 0
@@ -919,7 +925,8 @@ final class PCodeComposerSession: ObservableObject {
             connection = .failed(message)
         case .trust(let key, let code):
             connection = .needsTrust(key: key, code: code)
-        case .host(let id, let socket, _, let pid, _):
+        case .host(let id, let socket, _, let pid, let existing):
+            hostWasRunning = existing
             hostID = id
             socketPath = socket
             hostPID = pid > 0 ? pid : nil
@@ -969,7 +976,17 @@ final class PCodeComposerSession: ObservableObject {
     private func retryConnect() {
         let alive = hostPID.map { kill($0, 0) == 0 } ?? true
         guard alive, Date() < connectDeadline else {
-            if case .reconnecting = connection {
+            var wasAttached = false
+            if case .reconnecting = connection { wasAttached = true }
+            if Self.shouldRelaunchQuietly(
+                hostGone: !alive, hasSession: !(state.sessionID.isEmpty && (resumeSessionID ?? "").isEmpty),
+                wasUp: wasAttached || hostWasRunning, midTurn: wasAttached && lostMidTurn,
+                lastRelaunch: lastQuietRelaunch, now: Date())
+            {
+                lastQuietRelaunch = Date()
+                return triggerManualReopen()
+            }
+            if wasAttached {
                 connection = .failed("The session host stopped.")
             } else {
                 let tail = PCodeSessionInfo.hostLogTail(hostID: hostID)
@@ -980,6 +997,20 @@ final class PCodeComposerSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.connect() }
     }
 
+    /// Whether to replace a host that is gone instead of marking the pane failed.
+    ///
+    /// A host that stopped with nothing running lost nothing: the conversation is saved.
+    /// Restarting Pcode does this to sessions routinely (the old host goes while a pane is
+    /// attached, or just as the relaunched app finds it), and only the transcript on screen
+    /// relaunches a failed host, so every other row would stay red until opened. A lost
+    /// turn, a host that never came up, or one that keeps stopping is still a failure.
+    static func shouldRelaunchQuietly(
+        hostGone: Bool, hasSession: Bool, wasUp: Bool, midTurn: Bool, lastRelaunch: Date?, now: Date
+    ) -> Bool {
+        guard hostGone, hasSession, wasUp, !midTurn else { return false }
+        return lastRelaunch.map { now.timeIntervalSince($0) >= reconnectWindow } ?? true
+    }
+
     private func connectionLost(_ error: String?) {
         guard !stopped else { return }
         guard connection == .attached else {
@@ -987,6 +1018,7 @@ final class PCodeComposerSession: ObservableObject {
             return retryConnect()
         }
         var next = currentState
+        lostMidTurn = next.hasActiveTurn
         next.busy = false
         next.promptState = ""
         next.mcp?.clearTransientBusy()
