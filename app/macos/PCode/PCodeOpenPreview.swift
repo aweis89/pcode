@@ -5,8 +5,10 @@ import SwiftUI
 /// never from separate rules, so it can't disagree with the click.
 struct PCodeOpenPreview: Equatable {
     enum Effect: Equatable {
-        /// It is in another window or Space, which comes forward instead.
-        case elsewhere
+        /// It belongs to another Space, which opens instead.
+        case otherSpace
+        /// It is on screen in another window, which comes forward instead.
+        case otherWindow
         /// It already has a column.
         case focus
         /// It takes over the lone session's place.
@@ -28,9 +30,8 @@ struct PCodeOpenPreview: Equatable {
     /// The session whose place it takes: the one seen to go, if any is.
     var displaced: UUID? { hidden ?? removed }
 
-    static let elsewhere = Self(effect: .elsewhere)
-
-    private init(effect: Effect) { self.effect = effect }
+    /// It opens somewhere other than this window.
+    init(elsewhere effect: Effect) { self.effect = effect }
 
     /// `shownBefore` and `shownAfter` are the sessions on screen, left to right.
     init(
@@ -62,7 +63,8 @@ struct PCodeOpenPreview: Equatable {
     /// One line for the Peek header. The name comes last, so a long one is what gets cut.
     func caption(title: (UUID) -> String) -> String {
         switch effect {
-        case .elsewhere: return "Open in its own Space"
+        case .otherSpace: return "Open in its own Space"
+        case .otherWindow: return "Go to its window"
         case .focus: return "Go to its column"
         case .show: return "Open here"
         case .add: return "Add a column on the \(place ?? "right")"
@@ -98,7 +100,7 @@ struct PCodeOpenPreviewGlyph: View {
         switch preview.effect {
         case .add: "plus"
         case .replace: "arrow.left.arrow.right"
-        case .focus, .show, .elsewhere: nil
+        case .focus, .show, .otherSpace, .otherWindow: nil
         }
     }
 
@@ -167,7 +169,8 @@ extension PCodeWorkspace {
     ) -> PCodeOpenPreview {
         let pane = panes.first { target.matches(paneID: $0.id, sessionID: $0.sessionID) }
         let project = pane.map { projectPath(for: $0) } ?? target.info?.normalizedProjectPath
-        if project.map(includesProject) == false || pane.flatMap(otherOwner) != nil { return .elsewhere }
+        if pane.flatMap(otherOwner) != nil { return PCodeOpenPreview(elsewhere: .otherWindow) }
+        if project.map(includesProject) == false { return PCodeOpenPreview(elsewhere: .otherSpace) }
         // A saved session has no pane yet; any id stands in for the one it will get.
         let paneID = pane?.id ?? UUID()
         var layout = spaceLayout
@@ -236,9 +239,17 @@ struct PCodePeekHeader<Title: View>: View {
                 }
             }
         }
+        // Outline the column that goes off screen, and keep up if focus or the split changes
+        // while the pointer rests on a button.
+        .onChange(of: hovered.flatMap { ($0 == .open ? open : alongside).displaced }) { _, leaving in
+            if let leaving {
+                workspace.columnSpotlight.show(leaving, .replacing)
+            } else {
+                workspace.columnSpotlight.clear(.replacing)
+            }
+        }
         // A click takes the card away without the pointer leaving the button.
         .onDisappear { workspace.columnSpotlight.clear(.replacing) }
-        .onChange(of: target) { workspace.columnSpotlight.clear(.replacing) }
     }
 
     private func button(
@@ -249,18 +260,11 @@ struct PCodePeekHeader<Title: View>: View {
             cardBackground: cardBackground,
             onHover: { inside in
                 if inside { hovered = choice } else if hovered == choice { hovered = nil }
-                // Outline the column that goes off screen.
-                guard let leaving = preview.displaced else { return }
-                if inside {
-                    workspace.columnSpotlight.show(leaving, .replacing)
-                } else {
-                    workspace.columnSpotlight.hide(leaving, .replacing)
-                }
             },
             action: action
         ) {
             // With one place to open it, the arrow says it better than a lone filled box.
-            if preview.columns > 1, preview.effect != .elsewhere {
+            if preview.columns > 1 {
                 PCodeOpenPreviewGlyph(preview: preview)
             } else {
                 Image(systemName: "arrow.up.right.square").font(.system(size: 12, weight: .medium))

@@ -200,7 +200,19 @@ extension PCodeWorkspace {
     /// The columns that would be on screen with this split and these surfaces.
     func visibleColumns(of split: PCodeSessionSplit, in layout: PCodeSpaceLayout) -> [PCodeSessionSplit.Column] {
         guard layout.visible.contains(.sessions) else { return [] }
-        return columns(of: split, in: sessionColumnsWidth(in: detailSize.width), besideSurface: layout.isSplit)
+        // `detailSize` is what the layout on screen gives Sessions, not what another one would.
+        let current = layout.sameArrangement(as: spaceLayout) && spaceLayout.visible.contains(.sessions)
+        let width = current ? detailSize.width : proposedSessionsWidth(in: layout)
+        return columns(of: split, in: sessionColumnsWidth(in: width), besideSurface: layout.isSplit)
+    }
+
+    /// How wide the Sessions space is once `layout` is on screen, from the sidebar and the
+    /// surfaces' shares. Without a window, the last measured width.
+    func proposedSessionsWidth(in layout: PCodeSpaceLayout) -> CGFloat {
+        let total = window?.contentView?.bounds.width ?? 0
+        guard total > 0 else { return detailSize.width }
+        let detail = total - effectiveSidebarWidth(in: total) - PCodeChromeStyle.panelOuterInset
+        return layout.width(of: .sessions, in: detail, fraction: spaceFraction)
     }
 
     func isShowingColumn(_ paneID: UUID) -> Bool {

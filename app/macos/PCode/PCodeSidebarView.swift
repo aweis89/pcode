@@ -1014,14 +1014,15 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onArchive: archive,
             onHoverChange: { hovering in
                 // On screen already, so there is nothing to Peek at: point out its column instead.
-                guard !workspace.sessionSplit.contains(pane.id) else {
-                    if hovering {
-                        workspace.columnSpotlight.show(pane.id, .hovered)
-                    } else {
-                        workspace.columnSpotlight.hide(pane.id, .hovered)
-                    }
-                    return
+                let inSplit = workspace.sessionSplit.contains(pane.id)
+                if !hovering {
+                    workspace.columnSpotlight.hide(pane.id, .hovered)
+                } else if inSplit {
+                    workspace.columnSpotlight.show(pane.id, .hovered)
+                } else {
+                    workspace.columnSpotlight.clear(.hovered)
                 }
+                guard !inSplit else { return }
                 // A new draft has no saved transcript to preview in a second window.
                 if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
@@ -1069,6 +1070,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onMarkRead: { workspace.setUnread(false, row: row) },
             onArchive: onArchive,
             onHoverChange: { hovering in
+                if hovering { workspace.columnSpotlight.clear(.hovered) }
                 workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
             }
         ) { rowActions }
