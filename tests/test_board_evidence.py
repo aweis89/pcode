@@ -251,3 +251,19 @@ def test_missing_checkpoint_turn_and_run_scoped_edits(tmp_path):
     wrong = ChangeEvent("two", "edit", other, repo / ".git", ("elsewhere.py",), call_id="e")
     found = _extract(repo, turn(edit, run="one"), None, events=[wrong])
     assert found.paths == ["x.py"] and found.others == ((str(other), ("x.py",)),)
+
+
+def test_turn_times_restart_after_a_delivered_change(project):
+    def timed(run, start, end, **extra):
+        events = turn(run=run)
+        events[0] |= {"time": f"2026-01-01T00:00:{start}+00:00"} | extra
+        events[-1]["time"] = f"2026-01-01T00:00:{end}+00:00"
+        return events
+
+    first, second = timed("first", "00", "10"), timed("second", "20", "30")
+    # An automatic continuation is still the same stretch of work.
+    interrupted = [first[0], *timed("rest", "05", "10", continuation=True)]
+    zero = 1767225600.0
+    save(project, *interrupted, *second)
+    assert evidence(project, "session").turns == ((zero, zero + 10), (zero + 20, zero + 30))
+    assert evidence(project, "session", "rest").turns == ((zero + 20, zero + 30),)

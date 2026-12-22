@@ -1184,6 +1184,11 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
     var agentReportedDone = false
     var hasOutstandingWork: Bool { trackedWork.contains { $0.status != .done } }
 
+    /// Whether marking this card done settles `item`, as the Board's own menu would.
+    func canMarkDone(_ item: PCodeReviewItem) -> Bool {
+        sessionID == item.id && column != .done && session?.canAutoComplete == true && !hasOutstandingWork
+    }
+
     /// A report changes presentation, not the task file or the review receipt. Keep probing
     /// report-only Done cards so real checks, blockers and review requests still surface.
     var allowsProbe: Bool { column != .done || agentReportedDone }

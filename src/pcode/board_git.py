@@ -9,6 +9,16 @@ import subprocess
 import time
 from pathlib import Path
 
+from pcode.worktree import BASE_FILE, OWNER_FILE
+
+# Reflog actions that create a commit, whichever program ran Git. Checkouts,
+# resets and fast-forwards only move to commits that already exist.
+_CREATED = re.compile(
+    r"(?:commit(?: \([^)]*\))*|cherry-pick|revert|am"
+    r"|rebase(?: -\w+)? \((?!start|finish|abort)[^)]*\)): "
+    r"|(?:merge|pull)\b.*: Merge made by "
+)
+
 
 def github_repo(url: str) -> str | None:
     """Owner/name for a direct, credential-free GitHub remote URL."""
@@ -85,7 +95,6 @@ class _Checks:
         unscoped: bool,
         *,
         merged: bool = False,
-        delivery_base: str | None = None,
     ) -> tuple[list[str], str | None]:
         paths = {str(Path(p)) for p in paths}
         try:
@@ -123,19 +132,83 @@ class _Checks:
             if not dirty.isdisjoint(relative):
                 raise _Blocked("Uncommitted changes remain in the workspace")
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
-        try:
-            # Check shell-only paths too. Missing receipts should stay unverified
-            # even when another session has unrelated edits in the shared checkout.
-            verified = self.verify_commits(commits, relative, dirty)
-        except _Unverified as exc:
-            if head and delivery_base and not self.contains(delivery_base, [head]):
-                raise _Blocked(f"{exc}. Worktree has unmerged commits; review manually") from exc
-            raise
+        # Check shell-only paths too. Missing receipts should stay unverified
+        # even when another session has unrelated edits in the shared checkout.
+        verified = self.verify_commits(commits, relative, dirty)
         # Only the merged-delivery check may proceed with unrelated edits. Never
         # offer a review or merge from an unscoped dirty checkout.
         if dirty and not merged:
             raise _Blocked("Uncommitted changes remain in the workspace")
         return verified, head
+
+    def _worktree_file(self, workspace: Path, name: str) -> str:
+        """Pcode's note in a linked worktree's Git directory; "" elsewhere."""
+        try:
+            paths = self.git(
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+                cwd=workspace,
+            ).splitlines()
+            if len(paths) != 2 or paths[0] == paths[1]:
+                return ""
+            return (Path(paths[0]) / name).read_text(encoding="utf-8").strip()
+        except _Blocked, OSError, ValueError:
+            return ""
+
+    def own_commits(
+        self,
+        session_id: str,
+        workspace: Path,
+        recorded: list[str],
+        turns: tuple[tuple[float, float], ...],
+    ) -> list[str]:
+        """The session's commits, oldest first, however they were made.
+
+        Nothing else works in a worktree the session owns, so a commit its reflog
+        dates to one of the session's turns is the session's: made by a script,
+        an alias or an app, and whoever it names as the author. Anything made
+        between turns isn't claimed. Elsewhere only recorded receipts count.
+        """
+        if not turns or session_id not in self._worktree_file(workspace, OWNER_FILE).split():
+            return recorded
+        try:
+            log = self.git(
+                "log",
+                "-g",
+                "-512",
+                "--date=unix",
+                "--format=%H %gd %gs",
+                "HEAD",
+                "--",
+                cwd=workspace,
+            )
+            made: dict[str, None] = {}
+            for line in reversed(log.splitlines()):
+                oid, selector, action = [*line.split(" ", 2), ""][:3]
+                when = re.search(r"@\{(\d+)\}$", selector)
+                # Git keeps whole seconds; the turn's own times are finer.
+                if (
+                    when
+                    and _CREATED.match(action)
+                    and any(int(start) <= int(when[1]) <= end for start, end in turns)
+                ):
+                    made.pop(oid, None)
+                    made[oid] = None
+            if not made:
+                return recorded
+            # Amended, rebased away or on a deleted branch: no longer the work.
+            dropped = set(
+                self.git(
+                    "rev-list", *made, "--not", "HEAD", "--branches", "--remotes", cwd=workspace
+                ).splitlines()
+            )
+        except _Blocked:
+            return recorded
+        # An unambiguous reflog entry replaces its abbreviated receipt.
+        others = [c for c in recorded if not any(oid.startswith(c.lower()) for oid in made)]
+        return others + [oid for oid in made if oid not in dropped]
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""
@@ -259,7 +332,18 @@ class _Checks:
             raise _Unverified(f"Session commits do not cover {min(missing)}")
         return verified
 
-    def baseline(self, name: str) -> str:
+    def baseline(self, name: str, workspace: Path | None = None) -> str:
+        """The branch work lands on: `name`, else the one its worktree was made from.
+
+        `origin/HEAD` is the last resort. A repository can default to `master`
+        and land its work on `dev`.
+        """
+        if name in ("", "auto") and workspace:
+            made_from = self._worktree_file(workspace, BASE_FILE)
+            if made_from and self.git(
+                "for-each-ref", "--format=%(refname)", f"refs/heads/{made_from}"
+            ) == (f"refs/heads/{made_from}"):
+                return made_from
         if name in ("", "auto"):
             default = self.git("for-each-ref", "--format=%(symref)", "refs/remotes/origin/HEAD")
             if default:
@@ -360,6 +444,39 @@ class _Checks:
             replacements[oid] = matches[0]
         return [replacements.get(oid, oid) for oid in commits]
 
+    def _squashed(self, tip: str, commits: list[str]) -> list[str] | None:
+        """Map each unmerged branch of `commits` to the baseline commit that squashed it.
+
+        That is a commit into which merging the branch changes nothing. It need
+        not match the branch's own diff: the baseline may have moved in between.
+        Checking history, not just the tip, still finds it once later work has
+        rewritten the same lines.
+        """
+        missing = self.git("rev-list", "--max-count=65", *commits, "--not", tip).splitlines()
+        if len(missing) > 64:
+            return None
+        outstanding = [oid for oid in commits if oid in missing]
+        landed = [oid for oid in commits if oid not in missing]
+        for head in self.git("merge-base", "--independent", *outstanding).splitlines():
+            base = self.git("merge-base", tip, head)
+            names = ("diff", "--no-renames", "--name-only", "-z", base, head, "--")
+            paths = [path for path in self.git(*names).split("\0") if path]
+            if not paths or len(paths) > 512:  # Undone work changes nothing, but never landed.
+                return None
+            log = ("log", "-32", "--format=%H %T", f"{base}..{tip}", "--", *paths)
+            for line in self.git("--literal-pathspecs", *log).splitlines():
+                oid, tree = line.split()
+                try:
+                    merged = self.git("merge-tree", "--write-tree", "--no-messages", oid, head)
+                except _Blocked:
+                    continue  # Conflicts, so this commit doesn't have the work.
+                if merged == tree:
+                    landed.append(oid)
+                    break
+            else:
+                return None
+        return landed
+
     def pushed(self, commits: list[str], branch: str | None) -> None:
         # A stale tracking ref alone isn't proof. Compare it with the live origin.
         live = self.git("ls-remote", "--heads", "origin").splitlines()
@@ -449,14 +566,14 @@ class _Checks:
             name = policy.get("baseline", "auto")
             if not isinstance(name, str):
                 raise _Blocked("Invalid baseline branch")
-            branch = self.baseline(name)
+            branch = self.baseline(name, workspace)
         if mode == "merged":
             tip = self.git("rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
             if not self.contains(tip, verified):
                 # Never infer delivery of an unrecorded worktree tip by similarity.
                 if extra_tip and not self.contains(tip, [extra_tip]):
                     raise _Blocked(f"Worktree tip not merged into {branch}")
-                landed = self._landed_receipts(tip, verified)
+                landed = self._landed_receipts(tip, verified) or self._squashed(tip, verified)
                 if not landed or not self.contains(tip, landed):
                     raise _Blocked(f"Session commits not merged into {branch}")
                 verified = landed

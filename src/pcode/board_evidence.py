@@ -4,6 +4,7 @@ import re
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from pcode.change_events import ChangeEvent, read_events
@@ -30,6 +31,8 @@ class Evidence:
     # Edits in sibling worktrees: (worktree root, repository paths). Their own
     # checkouts must be clean too; the session checkout says nothing about them.
     others: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # When this change's turns ran, in Unix time: (start, end).
+    turns: tuple[tuple[float, float], ...] = ()
 
 
 _KINDS = (
@@ -127,6 +130,13 @@ def _commits(record: dict) -> list[str]:
         return []
     hashes = re.findall(r"^([0-9a-f]{7,40})(?: |$)", result, re.MULTILINE)
     return hashes if len(hashes) == 1 else []
+
+
+def _time(record: dict) -> float | None:
+    try:
+        return datetime.fromisoformat(record["time"]).timestamp()
+    except KeyError, TypeError, ValueError:
+        return None
 
 
 def _cleanup(command: str, result: str) -> str | None:
@@ -246,6 +256,8 @@ def _extract(
     complete = pending = False
     read_only = True
     unscoped = False
+    turns: list[tuple[float, float]] = []
+    started: float | None = None
     for record in records:
         kind = record["kind"]
         run = record.get("run_id") or ""
@@ -260,8 +272,14 @@ def _extract(
             revision = run if kind == "turn_started" else ""
             answer = ""
             complete = False
+            if kind == "turn_started" and not (started and record.get("continuation")):
+                started = _time(record)
         elif kind in {"turn_completed", "turn_failed", "turn_cancelled"}:
             complete = kind == "turn_completed" and run == revision
+            ended = _time(record)
+            if started and ended:
+                turns.append((started, ended))
+            started = None
             for event in receipts.pop(run, ()):
                 read_only = False
                 if event.kind == "unscoped":
@@ -279,6 +297,7 @@ def _extract(
                 withdrawn.clear()
                 integrations.clear()
                 others.clear()
+                turns.clear()
                 read_only, unscoped = True, False
         elif kind == "Message" and (not run or run == revision):
             text = record.get("markdown")
@@ -372,4 +391,5 @@ def _extract(
         start_commit,
         tuple(integrations),
         tuple((root, tuple(sorted(found))) for root, found in sorted(others.items())),
+        tuple(turns),
     )

@@ -262,9 +262,17 @@ def _still_delivered(entry: dict, policy: dict[str, object], checks: _Checks) ->
         return False
 
 
-def _current(project: Path, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
+def _evidence(checks: _Checks, sid: str, since: str, start: str | None) -> Evidence | None:
+    session = evidence(checks.project, sid, since, start)
+    if session is None:
+        return None
+    commits = checks.own_commits(sid, session.workspace, session.commits, session.turns)
+    return replace(session, commits=commits)
+
+
+def _current(checks: _Checks, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
     since, start = deliveries.checkpoint(entries)
-    return evidence(project, sid, since, start), since
+    return _evidence(checks, sid, since, start), since
 
 
 def inspect(
@@ -339,11 +347,11 @@ def perform(
         # A completed review is a historical receipt. The baseline may have
         # advanced, and a fresh probe would ask for human review all over again.
         # Reconstruct only the recorded session head, never a client-supplied ref.
-        session, _ = _current(project, sid, entries)
+        session, _ = _current(checks, sid, entries)
         for index, entry in enumerate(entries):
             if entry["row"].get("head") == expected:
                 start = deliveries.checkpoint(entries[:index])[1]
-                session = evidence(project, sid, entry["since"], start)
+                session = _evidence(checks, sid, entry["since"], start)
                 break
         if session is None:
             raise _Blocked("This session is no longer available for inspection.")
@@ -351,7 +359,7 @@ def perform(
         if change.head != expected:
             raise _Blocked("The session has changed since this delivery.")
         return _detail(checks, change, since)
-    session, mark = _current(project, sid, entries)
+    session, mark = _current(checks, sid, entries)
     if entries and session is not None and _delivered_since(session):
         last = entries[-1]
         quiet = _follow_up_only(session) or last.get("through") == session.revision
@@ -365,7 +373,7 @@ def perform(
         # Later turns ran tools, or the policy or baseline moved: verify the
         # delivered change again, including everything since, from its start.
         entries = entries[:-1]
-        session, mark = _current(project, sid, entries)
+        session, mark = _current(checks, sid, entries)
         reinspected = True
     else:
         reinspected = False
@@ -393,7 +401,7 @@ def perform(
     def validate() -> None:
         # Run after the provider's potentially slow checks, under the local
         # operation locks where applicable, immediately before the write.
-        if _current(project, sid, entries)[0] != change.evidence:
+        if _current(_Checks(project), sid, entries)[0] != change.evidence:
             raise _Blocked("Session changed; refresh before completing")
         _check_policy(policy_path, sid, policy, required=persisted)
 

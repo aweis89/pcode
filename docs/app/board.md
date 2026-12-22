@@ -69,7 +69,7 @@ For one exception, right-click a session in the sidebar and choose **Session Rev
 | **Merged** (default) | The baseline contains the session commits, or GitHub confirms the matching PR landed on the target branch. |
 | **Manual** | Skip automatic checks. You can still mark cards done or finish a worktree. |
 
-Leave the baseline blank to use `origin/HEAD`'s branch name, falling back to `main` or `master`, or enter a local branch name. **Require push to origin** checks the live remote. **Require passing CI** checks GitHub Actions. These requirements can keep work open after a merge. **Auto-complete read-only sessions** (on by default) lets successful investigations with no detected writes go straight to Done.
+Leave the baseline blank to use the branch the session's worktree was made from, so a repository that lands work on `dev` needs no setup. Without one, Pcode uses `origin/HEAD`'s branch name, then `main` or `master`. You can also enter a local branch name. **Require push to origin** checks the live remote. **Require passing CI** checks GitHub Actions. These requirements can keep work open after a merge. **Auto-complete read-only sessions** (on by default) lets successful investigations with no detected writes go straight to Done.
 
 Pcode checks trusted projects as sessions finish and periodically while the app runs, even with the Board closed. A clean checkout alone isn't proof of delivery. Unanswered requests, failures and incomplete plans can keep a card in Inbox.
 

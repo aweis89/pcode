@@ -85,11 +85,12 @@ def test_incomplete_receipts_do_not_claim_unrelated_edits(repo, sessions, requir
         git(repo, "restore", path)
 
 
-def test_unattributed_but_outstanding_tip_still_requires_attention(repo, sessions):
+def test_unattributed_tip_is_unverified_unless_review_is_required(repo, sessions):
     sessions["session"] = replace(sessions["session"], commits=[])
     card = review.perform(repo, AUTO, "probe", "session")
-    assert card["status"] == "blocked" and "unmerged" in card["reason"]
+    assert card["status"] == "unverified" and "attributed" in card["reason"]
     assert not card["canMerge"] and not card["canAccept"]
+    assert review.perform(repo, LOCAL, "probe", "session")["status"] == "blocked"
     git(repo, "merge", "--ff-only", "topic")
     assert review.perform(repo, AUTO, "probe", "session")["status"] == "unverified"
 
@@ -555,3 +556,89 @@ def test_accepted_change_is_not_sent_back_for_review_when_rechecked(repo, sessio
         again = review.perform(repo, LOCAL, "probe", "session")
         assert again["status"] == "done" and not again["canAccept"] and not again["canMerge"]
         assert again["changeID"] == merged["changeID"]
+
+
+NOW = 1_800_000_000
+
+
+@pytest.fixture
+def owned(repo, sessions, monkeypatch):
+    """A session whose commits were made by something other than a recorded `git commit`."""
+    tree = worktree.create(repo, "own")
+    worktree.claim(tree, "session")
+    sessions["session"] = Evidence(
+        tree.path, [], ["change"], False, "first", turns=((NOW + 0.7, NOW + 60.0),)
+    )
+
+    def make(name, when=NOW, text="x\n"):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{when} +0000")
+        commit(tree.path, name, text)
+        return git(tree.path, "rev-parse", "HEAD")
+
+    return tree.path, make
+
+
+def test_owned_worktree_commits_count_however_they_were_made(repo, owned):
+    tree, make = owned
+    head = make("change")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", head)
+    git(tree, "commit", "--amend", "-m", "again")  # The first version is no longer the work.
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", git(tree, "rev-parse", "HEAD"))
+    done = review.perform(repo, AUTO, "finish", "session", row["revision"])
+    assert done["status"] == "done"
+
+
+@pytest.mark.parametrize("case", ["between turns", "not the owner", "only moved"])
+def test_other_commits_in_a_worktree_are_not_claimed(repo, sessions, owned, case):
+    tree, make = owned
+    if case == "only moved":
+        commit(repo, "change")
+        git(tree, "merge", "--ff-only", "main")
+    else:
+        make("change", NOW + 61 if case == "between turns" else NOW)
+    if case == "not the owner":
+        path = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "pcode-owner")
+        with open(path, "w") as file:
+            file.write("someone-else\n")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_squashed_branches_are_done_even_after_the_baseline_moves(repo, sessions, owned):
+    tree, make = owned
+    commit(repo, "shared", "".join(f"{n}\n" for n in range(30)))
+    git(tree, "merge", "--ff-only", "main")
+    make("change")
+    make("shared", text="".join(f"{n}\n" for n in range(29)) + "session\n")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "review"
+    # Someone else edits the same file before the squash, and rewrites its lines after.
+    commit(repo, "shared", "other\n" + "".join(f"{n}\n" for n in range(1, 30)))
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    commit(repo, "shared", "rewritten\n")
+    # A second branch in the same session, squashed on its own.
+    git(tree, "switch", "-c", "followup", "main")
+    make("more")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "unverified"
+    git(repo, "merge", "--squash", "followup")
+    git(repo, "commit", "-m", "Squashed (#2)")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+
+
+def test_auto_baseline_is_the_branch_the_worktree_was_made_from(repo, sessions, owned):
+    tree, make = owned
+    git(repo, "branch", "-m", "dev")
+    git(repo, "branch", "main", "dev")
+    path = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "pcode-base")
+    with open(path, "w") as file:
+        file.write("dev\n")
+    make("change")
+    git(repo, "merge", "--ff-only", "own")
+    assert review.perform(repo, AUTO, "probe", "session")["reason"] == "Merged into dev"
+    explicit = AUTO | {"baseline": "main"}
+    assert review.perform(repo, explicit, "probe", "session")["base"] == "main"
+    with open(path, "w") as file:
+        file.write("deleted\n")
+    assert review.perform(repo, AUTO | {"readOnly": False}, "probe", "session")["base"] == "main"

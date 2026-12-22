@@ -62,9 +62,9 @@ def resolve_change(
         raise _Blocked("Invalid baseline branch")
     if any(not isinstance(policy.get(k, False), bool) for k in ("requireCI", "requirePush")):
         raise _Blocked("Invalid delivery gates")
-    base = checks.baseline(name)
-    base_oid = _base_oid(checks, base)
     workspace = evidence.workspace
+    base = checks.baseline(name, workspace)
+    base_oid = _base_oid(checks, base)
     paths = set(evidence.paths)
     if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
         raise _Blocked("Invalid session path")
@@ -77,18 +77,16 @@ def resolve_change(
             paths.difference_update(evidence.withdrawn)
             if paths:
                 commits.extend(merges)
-    verified, dedicated = checks.verify_workspace(
-        workspace, commits, paths, evidence.unscoped, delivery_base=base_oid
-    )
+    verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
     head = verified[-1]
     if dedicated and dedicated != head:
         if checks.contains(base_oid, [dedicated]):
             raise _Unverified(
                 f"Worktree tip reached {base}, but not all session commits could be verified"
             )
-        raise _Blocked("Worktree HEAD differs from the last session commit; review it manually")
+        raise _Unverified("Worktree HEAD differs from the last session commit; review it manually")
     if not checks.contains(head, verified):
-        raise _Blocked("Session commits are not all included in the latest session commit")
+        raise _Unverified("Session commits are not all included in the latest session commit")
     branch = ""
     if dedicated or (workspace.exists() and checks.git("rev-parse", "HEAD", cwd=workspace) == head):
         branch = _branch(checks, workspace)
@@ -109,7 +107,7 @@ def resolve_change(
             "rev-list", f"--max-count={len(verified) + 1}", head, *("^" + oid for oid in landed)
         )
         if set(pending.splitlines()) - set(verified):
-            raise _Blocked("Branch contains commits outside this session; review them manually")
+            raise _Unverified("Branch contains commits outside this session; review them manually")
     return Change(session_id, evidence, branch, head, base, base_oid, diff_base)
 
 
