@@ -8241,7 +8241,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let out = NSMutableAttributedString()
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: typography.proseNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight),
-            .foregroundColor: isSide ? NSColor.systemOrange : theme.accent,
+            .foregroundColor: isSide ? NSColor.pcodeSideThread : theme.accent,
             .paragraphStyle: labelStyle,
         ]
         // Main prompts carry no label: the card and accent bar already say

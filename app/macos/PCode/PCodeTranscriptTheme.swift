@@ -4,6 +4,20 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
+extension NSColor {
+    /// Marks everything that belongs to a `/btw` side thread. A violet of its own: orange means
+    /// waiting or warning in the app, and washes out to brown as a fill over a dark surface.
+    static let pcodeSideThread = NSColor(name: "pcodeSideThread") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.60, green: 0.54, blue: 0.97, alpha: 1)
+            : NSColor(srgbRed: 0.42, green: 0.33, blue: 0.85, alpha: 1)
+    }
+}
+
+extension Color {
+    static let pcodeSideThread = Color(nsColor: .pcodeSideThread)
+}
+
 /// Visual palette for `PCodeTranscriptView`, derived from the terminal/app theme.
 struct PCodeTranscriptTheme: Equatable {
     let isDark: Bool
