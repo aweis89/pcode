@@ -149,8 +149,8 @@ extension PCodeWorkspace {
     func reconcileSpaceMembership() {
         refreshScopedHistory()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
-        if let id = pinnedTerminalID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
-            pinnedTerminalID = nil
+        if let id = terminals.pinnedID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
+            terminals.pinnedID = nil
         }
         if let pane = alongsidePane, !includesProject(projectPath(for: pane)) { alongsideID = nil }
         if let pane = selectedPane, !includesProject(projectPath(for: pane)) {
@@ -162,7 +162,7 @@ extension PCodeWorkspace {
         MainActor.assumeIsolated {
             reconcileGlobalBrowserSplit()
             if let path = globalBrowser.focusStore?.projectPath, !includesProject(path) { globalBrowser.focusStore = nil }
-            if sessionSearchActive { endSessionSearch() }
+            if sessionSearch.isActive { endSessionSearch() }
         }
         syncOcclusion()
     }
@@ -191,7 +191,7 @@ extension PCodeWorkspace {
     func presentation(for pane: PCodeSessionPane) -> PCodeWorkspace {
         let windows = presentations
         if let owner = windows.first(where: {
-            $0.selected == pane.id || $0.alongsideID == pane.id || $0.pinnedTerminalID == pane.id
+            $0.selected == pane.id || $0.alongsideID == pane.id || $0.terminals.pinnedID == pane.id
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
@@ -210,7 +210,7 @@ extension PCodeWorkspace {
     /// Check the unfiltered reference before activating or splitting: an
     /// empty Terminal surface is not a substitute for following its owner.
     func focusOtherTerminalOwner(of pane: PCodeSessionPane? = nil) -> Bool {
-        guard let pane = pane ?? panes.first(where: { $0.id == pinnedTerminalID }) ?? selectedPane,
+        guard let pane = pane ?? panes.first(where: { $0.id == terminals.pinnedID }) ?? selectedPane,
               let owner = otherOwner(of: pane) else { return false }
         MainActor.assumeIsolated { PCodeWorkspaceController.focus(owner) }
         return true
@@ -254,7 +254,7 @@ extension PCodeWorkspace {
         var state = PCodeSpacePresentation()
         state.selection = selectedPane.map(PCodeSpacePane.init)
         state.alongside = alongsidePane.map(PCodeSpacePane.init)
-        state.terminal = pinnedTerminalID.flatMap { pin in panes.first { $0.id == pin }.map(PCodeSpacePane.init) }
+        state.terminal = terminals.pinnedID.flatMap { pin in panes.first { $0.id == pin }.map(PCodeSpacePane.init) }
         state.layout = spaceLayout
         state.fraction = spaceFraction
         state.boardProject = boardProjectPath
@@ -269,7 +269,7 @@ extension PCodeWorkspace {
         state.sidebarWidth = sidebarWidth
         state.groupMode = sidebarGroupMode.rawValue
         state.sortMode = sidebarSortMode.rawValue
-        state.navigation = navigation
+        state.navigation = navigator.history
         MainActor.assumeIsolated {
             state.browserTab = globalBrowser.focusStore?.activeTabID
             if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowser.split.snapshot }
@@ -289,13 +289,13 @@ extension PCodeWorkspace {
             browserPalette = nil
             commandPalette = nil
         }
-        navigationGeneration &+= 1
+        navigator.supersede()
         cancelPendingSelection()
         windowStoppedViewing()
         selectedPane?.composer.saveDrafts()
         selected = nil
         alongsideID = nil
-        pinnedTerminalID = nil
+        terminals.pinnedID = nil
         boardProjectPath = nil
         // The primary controller outlives its closed window. Unmount its
         // browser and shell before another window can present their Space.
@@ -325,7 +325,7 @@ extension PCodeWorkspace {
             browserRegistry.selectSpace(id)
             let saved = resources.spacePresentations[id]
             let state = saved ?? PCodeSpacePresentation()
-            navigation = state.navigation
+            navigator.history = state.navigation
             if saved != nil || previousSpaceID != nil {
                 collapsedFolders = state.collapsed
             }
@@ -412,7 +412,7 @@ extension PCodeWorkspace {
             selected = open(info, select: false)?.id
         }
         if let side = resolve(state?.alongside), side.id != selected { alongsideID = side.id }
-        pinnedTerminalID = resolve(state?.terminal)?.id
+        terminals.pinnedID = resolve(state?.terminal)?.id
         syncOcclusion()
         selectedMaybeSeen()
         if selected == nil { launcherFocusTrigger += 1 }

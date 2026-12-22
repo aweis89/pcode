@@ -190,6 +190,15 @@ final class PCodeSessionSearchModel: ObservableObject {
     static let titleLimit = 12
     static let recentLimit = 30
 
+    /// Where the keyboard was when the search opened, to put it back on closing.
+    struct Origin {
+        weak var responder: NSView?
+        let surface: PCodeSurface
+    }
+
+    /// The sidebar shows session search instead of the project list.
+    @Published private(set) var isActive = false
+    private var origin: Origin?
     @Published var query = "" {
         didSet { if query != oldValue { queryChanged() } }
     }
@@ -251,7 +260,9 @@ final class PCodeSessionSearchModel: ObservableObject {
     /// or keyboard movement.
     private(set) var pendingSelectionID: String?
 
-    func begin(projectPath: String?, spaceID: UUID, projects: Set<String>?, explicitProject: Bool = false) {
+    func begin(projectPath: String?, spaceID: UUID, projects: Set<String>?, explicitProject: Bool = false,
+               origin: Origin? = nil) {
+        self.origin = origin
         self.spaceID = spaceID
         self.projects = projects
         self.projectPath = projectPath
@@ -265,6 +276,7 @@ final class PCodeSessionSearchModel: ObservableObject {
             scope = explicitProject && projectPath != nil ? .project : .space
         }
         focusRequest += 1
+        isActive = true
     }
 
     /// Within a Space, only a project search depends on the selected project.
@@ -311,8 +323,11 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     /// Close the search, remembering its query and selected row (an empty query forgets).
     /// `targetIDs` are the rows it listed, in order; `openedID` a row just clicked open,
-    /// which wins over the keyboard selection.
-    func end(targetIDs: [String] = [], openedID: String? = nil) {
+    /// which wins over the keyboard selection. Returns where the search was opened from.
+    @discardableResult
+    func end(targetIDs: [String] = [], openedID: String? = nil) -> Origin? {
+        isActive = false
+        defer { origin = nil }
         if let spaceID {
             memories[spaceID] = Self.remembering(
                 query: query, scope: scope, projectPath: projectPath,
@@ -330,6 +345,7 @@ final class PCodeSessionSearchModel: ObservableObject {
         pending = 0
         searching = false
         failed = false
+        return origin
     }
 
     private func queryChanged() {
@@ -663,7 +679,7 @@ struct PCodeSessionSearchPanel: View {
     }
 
     private func dismissSearchPreview() {
-        guard workspace.sessionSearchActive, workspace.peek.isShowing else { return }
+        guard workspace.sessionSearch.isActive, workspace.peek.isShowing else { return }
         // Clearing or switching scope can remove the focused Peek editor. When the
         // reader is already typing in search, don't interrupt its field editor.
         workspace.peek.dismiss(restoreFocus: !fieldFocused)

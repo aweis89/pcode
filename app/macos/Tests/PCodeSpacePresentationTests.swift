@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Testing
 @testable import Pcode
 
@@ -50,6 +51,25 @@ struct PCodeSpacePresentationTests {
         let afterDeletion = PCodeSpacePresentations(defaults: defaults)
         #expect(afterDeletion[work] == nil)
         #expect(afterDeletion[personal] != nil)
+    }
+
+    @Test @MainActor func windowStoresRedrawTheirWindowButTypingASearchDoesNot() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        var changes = 0
+        let subscription = workspace.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        func published(_ change: () -> Void) -> Int {
+            changes = 0
+            change()
+            return changes
+        }
+        #expect(published { workspace.navigator.leave(nil) } == 1)
+        #expect(published { workspace.terminals.pinnedID = UUID() } == 1)
+        let search = workspace.sessionSearch
+        #expect(published { search.begin(projectPath: nil, spaceID: UUID(), projects: nil) } == 1)
+        #expect(published { search.query = "a" } == 0)
+        #expect(published { search.end() } == 1)
     }
 
     /// Use the test host's one Ghostty instance. Neither presentation starts

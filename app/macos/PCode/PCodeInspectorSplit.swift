@@ -599,7 +599,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // Panels beside the transcript leave it following the bottom; ones over its text
             // (overlay or expanded inspector, floating `/btw` card) pause it.
             let covered = detailCovered || isOverlay || isExpanded || btwIsFloatingOverlay
-            let searching = sidebarPeek?.workspace.sessionSearchActive == true
+            let searching = sidebarPeek?.workspace.sessionSearch.isActive == true
             let trailingReserve = isSplit ? inspectorWidth + PCodeChromeStyle.panelChannelWidth
                 : (btwIsSplit ? PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth) : 0)
             let placement = PCodePeekPlacement.sidebar(
