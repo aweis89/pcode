@@ -334,15 +334,6 @@ struct PCodeNativeSessionPaneContent: View {
             let maxEditor = max(40, geometry.size.height * 0.36)
             let editorHeight = min(maxEditor, contentHeight)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
-            // The menu opens above the card: count everything between that and the pane's edge.
-            let measuredHeight = style.toolbarBelow ? composerStackHeight : composerCardHeight
-            let measuredCardHeight = (measuredHeight > 0 ? measuredHeight : editorHeight)
-                + style.trayBottomPadding - Self.trayBottomPadding
-            let completionMaxHeight: CGFloat? = geometry.size.height > 0
-                ? Self.completionMaxHeight(
-                    paneHeight: geometry.size.height,
-                    composerCardHeight: measuredCardHeight)
-                : nil
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
             let inPeek = onInteract != nil
@@ -365,6 +356,16 @@ struct PCodeNativeSessionPaneContent: View {
             let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
                 || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
+            let trayBottomPadding = style.trayBottomPadding(showsControls: showStrip)
+            // The menu opens above the card: count everything between that and the pane's edge.
+            let measuredHeight = style.toolbarBelow ? composerStackHeight : composerCardHeight
+            let measuredCardHeight = (measuredHeight > 0 ? measuredHeight : editorHeight)
+                + trayBottomPadding - Self.trayBottomPadding
+            let completionMaxHeight: CGFloat? = geometry.size.height > 0
+                ? Self.completionMaxHeight(
+                    paneHeight: geometry.size.height,
+                    composerCardHeight: measuredCardHeight)
+                : nil
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
@@ -570,7 +571,7 @@ struct PCodeNativeSessionPaneContent: View {
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
                 }
                 .padding(.top, (!hideComposer || showsActivityStrip) ? 6 : 0)
-                .padding(.bottom, hideComposer ? (showsActivityStrip ? 6 : 0) : style.trayBottomPadding)
+                .padding(.bottom, hideComposer ? (showsActivityStrip ? 6 : 0) : trayBottomPadding)
                 .frame(maxWidth: .infinity)
                 .background(baseBackgroundColor)
                 .background {

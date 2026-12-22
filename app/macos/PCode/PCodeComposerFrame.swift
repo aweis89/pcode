@@ -13,6 +13,8 @@ struct PCodeComposerPlacement: Equatable {
     let unified: Bool
     /// The attachment and send buttons sit in the row under the text, not beside it.
     let buttonsInToolbar: Bool
+    /// The controls go under the text; false with no text to go under.
+    let toolbarBelow: Bool
 
     /// - Parameters:
     ///   - buttonsFit: the row under the text has room for the buttons too.
@@ -24,17 +26,13 @@ struct PCodeComposerPlacement: Equatable {
         self.style = style
         self.scale = scale
         unified = hasEditor && style.isUnified(controlsAboveEditor: controlsJoinEditor)
-        buttonsInToolbar = style.toolbarBelow && buttonsFit
+        buttonsInToolbar = style.buttonsJoinToolbar && buttonsFit
+        toolbarBelow = hasEditor && style.toolbarBelow
     }
-
-    var toolbarBelow: Bool { unified && style.toolbarBelow }
 }
 
 /// A composer's controls row and editor, arranged and drawn in the chosen style.
 struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor: View>: View {
-    /// Between a detached controls row and the editor.
-    static var detachedSpacing: CGFloat { 6 }
-
     let placement: PCodeComposerPlacement
     let surface: PCodeComposerSurface
     var showsControls = true
@@ -58,7 +56,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
         let toolbarBelow = placement.toolbarBelow
         let toolbarButtons = toolbarBelow && placement.buttonsInToolbar && showsButtons
         PCodeComposerStack(
-            toolbarBelow: toolbarBelow, spacing: unified ? 0 : Self.detachedSpacing, fillsHeight: fillsHeight
+            toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
         ) {
             if showsControls || toolbarButtons {
                 HStack(spacing: 4) {
