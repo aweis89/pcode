@@ -777,6 +777,29 @@ def test_undoing_an_earlier_squash_is_not_done_and_offers_no_empty_merge(repo, o
     assert row["status"] == "unverified" and not row["canMerge"]
 
 
+def test_branch_that_merged_its_squash_back_in_can_continue(repo, owned):
+    tree, make = owned
+    make("change")
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    git(tree, "merge", "--no-edit", "main")
+    head = make("more")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"], row["canMerge"]) == ("review", head, True)
+
+
+def test_long_branches_stay_mergeable_until_the_baseline_overlaps(repo, owned):
+    tree, make = owned
+    for number in range(20):
+        make("change", text=f"{number}\n")
+    commit(repo, "elsewhere")
+    assert status(repo) == "review"
+    for number in range(4):
+        commit(repo, "change", f"other {number}\n")
+    # Too many pairs to compare within a probe: uncertain, never blocked.
+    assert status(repo) == "unverified"
+
+
 def test_rebasing_someone_elses_branch_does_not_claim_it(repo, sessions, owned, monkeypatch):
     tree, make = owned
     git(repo, "switch", "-q", "-c", "colleague")

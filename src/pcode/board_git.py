@@ -238,7 +238,7 @@ class _Checks:
             # Newest first: only later work can have redone a discarded commit.
             order, kept, later = kept, [], []
             for oid in reversed(order):
-                if oid in discarded & unreachable and self._touched([oid]) <= self._touched(later):
+                if oid in discarded & unreachable and self.touched([oid]) <= self.touched(later):
                     continue
                 kept.insert(0, oid)
                 later.append(oid)
@@ -247,7 +247,7 @@ class _Checks:
         # An unambiguous reflog entry replaces its abbreviated receipt.
         return [c for c in recorded if not any(oid.startswith(c.lower()) for oid in made)] + kept
 
-    def _touched(self, commits: list[str]) -> set[str]:
+    def touched(self, commits: list[str]) -> set[str]:
         if not commits:
             return set()
         names = ("--name-only", "--no-renames", "--diff-merges=first-parent", "-z", "--format=")
@@ -487,7 +487,14 @@ class _Checks:
             replacements[oid] = matches[0]
         return [replacements.get(oid, oid) for oid in commits]
 
-    def squashed(self, tip: str, commits: list[str]) -> list[str] | None:
+    def squashes(self, tree: str, parent: str, head: str) -> bool:
+        """Whether a commit with this tree and parent is what merging `head` there gives."""
+        try:
+            return tree == self.git("merge-tree", "--write-tree", "--no-messages", parent, head)
+        except _Blocked:
+            return False  # Conflicts: resolved by hand, so nothing to compare.
+
+    def _squashed(self, tip: str, commits: list[str]) -> list[str] | None:
         """Map each unmerged branch of `commits` to the baseline commit that squashed it.
 
         That is a commit which is exactly what merging the branch into its parent
@@ -521,11 +528,7 @@ class _Checks:
                 when, oid, tree, parent = line.split()
                 if int(when) < made:
                     continue
-                try:
-                    merged = self.git("merge-tree", "--write-tree", "--no-messages", parent, head)
-                except _Blocked:
-                    continue  # Conflicts: resolved by hand, so nothing to compare.
-                if merged == tree:
+                if self.squashes(tree, parent, head):
                     landed.append(oid)
                     break
             else:
@@ -628,7 +631,7 @@ class _Checks:
                 # Never infer delivery of an unrecorded worktree tip by similarity.
                 if extra_tip and not self.contains(tip, [extra_tip]):
                     raise _Blocked(f"Worktree tip not merged into {branch}")
-                landed = self._landed_receipts(tip, verified) or self.squashed(tip, verified)
+                landed = self._landed_receipts(tip, verified) or self._squashed(tip, verified)
                 if not landed or not self.contains(tip, landed):
                     raise _Blocked(f"Session commits not merged into {branch}")
                 verified = landed
