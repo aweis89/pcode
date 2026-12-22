@@ -91,7 +91,7 @@ Use the options button above the session list to switch views. Pcode remembers y
 4. **Unread** lists unpinned replies newest first, so a reply that just arrived is at the top. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
-Use the filter button (three shrinking lines) beside the options button to show only the projects you tick. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Click the project name above the list to clear it. Each Space keeps its own filter until you quit Pcode.
+Use the filter button (three shrinking lines) beside the options button to show only the projects you tick. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Click the project name above the list to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
 

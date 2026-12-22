@@ -149,6 +149,7 @@ extension PCodeWorkspace {
     }
 
     func reconcileSpaceMembership() {
+        setProjectFilter(projectFilter.filter(includesProject))
         if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
         if let id = terminals.pinnedID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {

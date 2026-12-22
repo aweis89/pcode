@@ -382,7 +382,8 @@ struct PCodeSidebarView: View {
     private func unreadList(now: Date) -> some View {
         let rows = workspace.unreadFilterRows
         if rows.isEmpty {
-            PCodeUnreadEmptyState {
+            PCodeUnreadEmptyState(filter: PCodeSidebarProjectFilterControl.title(
+                projects: workspace.projectGroups, filter: workspace.activeProjectFilter)) {
                 workspace.unreadFilterOn = false
                 workspace.setProjectFilter([])
             }

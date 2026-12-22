@@ -1788,6 +1788,7 @@ final class PCodeWorkspace: ObservableObject {
             return nil
         }
         if fromPicker, !includesProject(dir) { addProject(dir, toSpace: activeSpaceID) }
+        includeInProjectFilter(dir)
         return resources.sessionHistory.withDeferredFolderOrderSync {
             resources.sessionHistory.hiddenFolders.remove(dir)
             collapsedFolders.remove(dir)
@@ -2013,6 +2014,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = PCodePaths.normalize(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
+        includeInProjectFilter(normalized)
         resources.sessionHistory.withDeferredFolderOrderSync {
             if !includesProject(normalized) { addProject(normalized, toSpace: activeSpaceID) }
             resources.sessionHistory.hiddenFolders.remove(normalized)
@@ -2030,6 +2032,8 @@ final class PCodeWorkspace: ObservableObject {
     func removeFolder(_ path: String) {
         peek.clearHoverAndUnpinned()
         let normalized = PCodePaths.normalize(path)
+        // Or the filter would come back on its own with the folder's next session.
+        setProjectFilter(projectFilter.subtracting([normalized]))
         // Matched as `PCodeProjectGroupBuilder` lists them.
         closeDormant(ids: Set(dormant.filter { $0.normalizedProjectPath == normalized }.map(\.id)))
         resources.sessionHistory.withDeferredFolderOrderSync {
@@ -3872,6 +3876,12 @@ final class PCodeWorkspace: ObservableObject {
         projectFilter = paths
         // Older sessions page across the projects shown.
         if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+    }
+
+    /// Widen an active filter to a project the user just added or started a session in,
+    /// so what they asked for shows up.
+    private func includeInProjectFilter(_ path: String) {
+        if !activeProjectFilter.isEmpty { setProjectFilter(projectFilter.union([path])) }
     }
 
     /// The projects every sidebar view draws its rows from.

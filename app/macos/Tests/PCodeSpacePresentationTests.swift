@@ -447,6 +447,21 @@ struct PCodeSpacePresentationTests {
         workspace.updateProjectScope(.explicit([two, three]), in: workspace.activeSpaceID)
         #expect(workspace.activeProjectFilter.isEmpty)
         #expect(projects() == ["two", "thr"])
+
+        // Hiding a filtered project drops it for good; adding one shows it.
+        let hidden = UserDefaults.standard.object(forKey: PCodeHistoryStore.hiddenKey)
+        defer { UserDefaults.standard.set(hidden, forKey: PCodeHistoryStore.hiddenKey) }
+        workspace.setProjectFilter([two, three])
+        workspace.removeFolder(three)
+        #expect(workspace.projectFilter == [two])
+        let added = FileManager.default.temporaryDirectory.appendingPathComponent("filter-\(UUID())")
+        try FileManager.default.createDirectory(at: added, withIntermediateDirectories: true)
+        defer {
+            workspace.removeFolder(added.path)
+            try? FileManager.default.removeItem(at: added)
+        }
+        #expect(workspace.addFolder(added.path))
+        #expect(workspace.projectFilter == [two, PCodePaths.normalize(added.path)])
     }
 
     @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {

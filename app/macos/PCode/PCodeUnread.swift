@@ -443,6 +443,8 @@ struct PCodeUnreadCountPill: View {
 
 /// The unread filter with nothing left in it.
 struct PCodeUnreadEmptyState: View {
+    /// The project filter's title while it is on: other projects may still have unread sessions.
+    let filter: String?
     let onShowAll: () -> Void
 
     var body: some View {
@@ -451,10 +453,10 @@ struct PCodeUnreadEmptyState: View {
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(.tertiary)
                 .padding(.bottom, 2)
-            Text("All caught up")
+            Text(filter == nil ? "All caught up" : "Nothing unread here")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary.opacity(0.85))
-            Text("No unread sessions")
+            Text(filter.map { "No unread sessions in \($0)" } ?? "No unread sessions")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Show All Sessions", action: onShowAll)

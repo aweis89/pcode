@@ -160,7 +160,7 @@ extension PCodeWorkspace {
         switch action {
         case .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
         case .lastSession: return previousSelection != nil
-        case .nextSession, .previousSession: return sidebarRows.count > 1
+        case .nextSession, .previousSession: return sidebarRows.contains { $0.key != selectedRowKey }
         case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
         case .onlyPane, .closePane, .swapPanes: return spaceLayout.isSplit || quickColumns
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
