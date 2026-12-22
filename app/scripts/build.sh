@@ -214,9 +214,11 @@ done
 
 # With ONLY=, compile just the test files it needs (and fail now if it names none).
 test_sources=""
-if [ "$mode" = "test" ]; then
+choose_test_sources() {
+    [ "$mode" = "test" ] || return 0
     test_sources=$(/usr/bin/python3 app/scripts/test_sources.py "$@")
-fi
+}
+choose_test_sources "$@"
 
 # Before taking a slot: a zig build is long, and queues on a lock of its own.
 app/scripts/ghosttykit.sh
@@ -286,6 +288,7 @@ app/scripts/ghosttykit.sh
 rev="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)-g$(cut -c1-9 app/ghostty.lock)"
 dirty=$(git status --porcelain -- app 2>/dev/null || true)
 sync_sources
+choose_test_sources "$@" # again: the files just copied may not be those of before the wait
 
 # in_slot <command...>: run it in the slot's sources. Errors name files there;
 # point them at this checkout, or whoever reads them edits the slot's copy.

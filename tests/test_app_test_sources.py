@@ -52,6 +52,29 @@ def test_a_suite_that_does_not_exist_is_an_error():
         test_sources.needed(SOURCES, {"ATests", "DTests"})
 
 
+def test_an_extension_in_any_form_brings_its_file():
+    for extension in (
+        "extension ATests { @Test func x() {} }\n",
+        "extension ATests: Fakes\nwhere Self: Sendable {\n}\n",
+        "@available(macOS 15, *) extension ATests {\n}\n",
+    ):
+        files = test_sources.needed(SOURCES | {"AExtra.swift": extension}, {"ATests"})
+        assert "AExtra.swift" in files
+
+
+def test_no_suite_loses_an_extension():
+    # A file left out of the build is silent: its tests just don't run.
+    sources = {p.name: p.read_text() for p in (REPO / "app/macos/Tests").rglob("*.swift")}
+    extensions = {
+        (suite, name)
+        for name, text in sources.items()
+        for suite in re.findall(r"^extension (\w+Tests)\b", text, re.M)
+    }
+    assert extensions
+    for suite, name in extensions:
+        assert name in test_sources.needed(sources, {suite})
+
+
 def test_every_suite_in_the_makefile_exists():
     suites = set(re.findall(r"PcodeTests/(\w+)", (REPO / "Makefile").read_text()))
     sources = {p.name: p.read_text() for p in (REPO / "app/macos/Tests").rglob("*.swift")}

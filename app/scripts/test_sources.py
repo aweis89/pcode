@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 from swift_boundaries import TYPE_DECL, strip  # noqa: E402
 
 ONLY = re.compile(r"-only-testing:PcodeTests/(\w+)(?:/.*)?")
-EXTENSION = re.compile(r"^(?:@\w+\s+)*extension\s+(\w+)[^{\n]*\{(.*?)^\}", re.M | re.S)
+EXTENSION = re.compile(r"^(?:@\w+(?:\([^)]*\))?\s+)*extension\s+(\w+)", re.M)
 MEMBER = re.compile(r"^    (?:@?\w+ +)*?(?:func|var|let|struct|class|enum)\s+(\w+)", re.M)
 GLOBAL = re.compile(r"^(?:@?\w+ +)*?(?:func|var|let)\s+(\w+)", re.M)
 # The test bundle's principal class, which only the project file names.
@@ -41,8 +41,9 @@ def needed(sources: dict[str, str], suites: set[str]) -> set[str]:
     for name, text in code.items():
         for symbol in TYPE_DECL.findall(text) + GLOBAL.findall(text):
             declared[symbol].add(name)
-        for extended_type, body in EXTENSION.findall(text):
-            extended[extended_type].add((name, frozenset(MEMBER.findall(body))))
+        for extension in EXTENSION.finditer(text):
+            body = text[extension.end() :].split("\n}", 1)[0]
+            extended[extension[1]].add((name, frozenset(MEMBER.findall(body))))
 
     missing = sorted(suite for suite in suites if suite not in declared)
     if missing:
