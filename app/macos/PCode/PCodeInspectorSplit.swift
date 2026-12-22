@@ -372,6 +372,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     /// returns automatically when that panel closes.
     let suppressInspector: Bool
     let sidebarPeek: PCodePeekOverlay?
+    /// Drawn on the conversation panel's edge when the sidebar or Peek points this session out.
+    let outline: PCodeColumnSpotlightOutline?
     @ObservedObject private var peekTarget: PCodePeekTargetMirror
     let mainContent: () -> MainContent
 
@@ -385,11 +387,13 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         pane: PCodeSessionPane,
         suppressInspector: Bool = false,
         sidebarPeek: PCodePeekOverlay? = nil,
+        outline: PCodeColumnSpotlightOutline? = nil,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
         self.suppressInspector = suppressInspector
         self.sidebarPeek = sidebarPeek
+        self.outline = outline
         self.peekTarget = sidebarPeek?.workspace.peekTargetMirror ?? .inactive
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
@@ -621,6 +625,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark
                         )
+                        .overlay { outline }
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)
                         .padding(.leading, placement.leadingReserve)
@@ -661,6 +666,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                                 isDark: colorScheme == .dark,
                                 shadowOpacity: isOverlay ? 0.28 : 0
                             )
+                            // Expanded, it stands in for the conversation panel it covers.
+                            .overlay { if isExpanded { outline } }
                             .transition(
                                 inspectorState.activeTab == .browser
                                     ? .asymmetric(

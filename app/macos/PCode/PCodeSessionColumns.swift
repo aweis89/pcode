@@ -46,7 +46,6 @@ struct PCodeSessionColumns: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .overlay { PCodeColumnSpotlightOverlay(spotlight: workspace.columnSpotlight, paneID: pane.id) }
                 }
             }
         }
@@ -74,7 +73,9 @@ struct PCodeSessionColumns: View {
         PCodeInspectorSplit(
             pane: pane,
             suppressInspector: conductorVisible || (workspace.spaceLayout.isSplit && self.width < 700),
-            sidebarPeek: first ? peekOverlay : nil
+            sidebarPeek: first ? peekOverlay : nil,
+            outline: PCodeColumnSpotlightOutline(
+                spotlight: workspace.columnSpotlight, paneID: pane.id, alone: alone)
         ) {
             ZStack {
                 PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
