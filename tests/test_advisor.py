@@ -186,7 +186,7 @@ def test_the_command_sets_saves_and_clears_the_advisor(tmp_path, monkeypatch):
         assert controller.advisor.name == "a:x"
         assert "advisor_model" not in load_preferences()
         assert "Advisor: a:x (next turn)." in output.getvalue()
-        assert ("Advisor", "a:x") in controller.session_overview()
+        assert ("Advisor", "a:x") in controller.overview.rows()
 
         # Refused before anything changes.
         await controller.run_command("/advisor nope:z")

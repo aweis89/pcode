@@ -177,7 +177,9 @@ def test_a_session_command_runs_in_the_host_and_returns_when_done(tmp_path, host
             # Nor the side-answer viewer, which a terminal opens without holding the host.
             from pcode.aside import Aside
 
-            host.controller.asides.items.append(Aside(question="why?", status="answered"))
+            host.controller.side_questions.asides.items.append(
+                Aside(question="why?", status="answered")
+            )
             printed = Printed()
             assert not await asyncio.wait_for(printed.send(host, "/btw"), 10)
             assert "needs the interactive terminal" in printed.err.getvalue()

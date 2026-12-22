@@ -624,7 +624,7 @@ class _Client:
         compaction, mcp = run.work
         if controller.compact_task not in (None, compaction):
             await controller.compact_idle.wait()
-        if controller.mcp_task not in (None, mcp):
+        if controller.mcp_servers.task not in (None, mcp):
             await controller.mcp_idle.wait()
         return True
 
@@ -670,30 +670,30 @@ class _Client:
         profile = remote_profile.active()
         if enabled and profile is not None and not profile.mcp:
             raise PermissionError("MCP is disabled in a remote session.")
-        self.host.controller.set_mcp_enabled(str(name), bool(enabled))
+        self.host.controller.mcp_servers.set_enabled(str(name), bool(enabled))
         self.host.push_state()
 
     def set_mcp_default(self, name: str, enabled: bool) -> None:
         if remote_profile.active() is not None:
             raise PermissionError("MCP defaults cannot be changed in a remote session.")
-        self.host.controller.set_mcp_default(str(name), bool(enabled))
+        self.host.controller.mcp_servers.set_default(str(name), bool(enabled))
         self.host.push_state()
 
     def mcp_logout(self, name: str) -> None:
         if remote_profile.active() is not None:
             raise PermissionError("MCP sign-ins cannot be changed in a remote session.")
-        self.host.controller.mcp_logout_ui(str(name))
+        self.host.controller.mcp_servers.logout_ui(str(name))
         self.host.push_state()
 
     def enable_all_mcp(self) -> None:
         profile = remote_profile.active()
         if profile is not None and not profile.mcp:
             raise PermissionError("MCP is disabled in a remote session.")
-        self.host.controller.enable_all_mcp_ui()
+        self.host.controller.mcp_servers.enable_all_ui()
         self.host.push_state()
 
     def cancel_mcp(self) -> None:
-        self.host.controller.cancel_mcp()
+        self.host.controller.mcp_servers.cancel()
         self.host.push_state()
 
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
@@ -725,7 +725,7 @@ class _Client:
         return {"ok": True, "draft": draft}
 
     def cancel_asides(self) -> None:
-        self.host.controller.cancel_asides()
+        self.host.controller.side_questions.cancel()
 
     def dismiss_auth_retry(self) -> None:
         self.host.controller.dismiss_auth_retry()
@@ -764,7 +764,7 @@ class _Client:
 
     def asides_read(self, identities) -> None:
         """The terminal showed these answers; no terminal needs telling they are ready."""
-        for aside in self.host.controller.asides.items:
+        for aside in self.host.controller.side_questions.asides.items:
             if aside.id in identities and not aside.read:
                 aside.read = True
                 self.host.emit_aside(aside)
@@ -1028,7 +1028,9 @@ class HostView:
             return
         controller = self._host.controller
         try:
-            await controller.keep_thread(request.thread, request.action, request.instructions)
+            await controller.side_questions.keep_thread(
+                request.thread, request.action, request.instructions
+            )
         except Exception as error:
             controller.command_failed("/btw", error)
 
@@ -1356,7 +1358,7 @@ class SessionHost:
                 and not controller.conductor_mode
                 and (profile is None or profile.mcp)
             ):
-                controller.start_mcp_defaults()
+                controller.mcp_servers.start_defaults()
         if self.carried is not None:
             # Before the loops start: the continued turn goes ahead of anything
             # a terminal sent while this host booted.
@@ -1539,7 +1541,7 @@ class SessionHost:
         counted = False
         try:
             self.observers.add(peer)
-            asides = self.controller.asides.items
+            asides = self.controller.side_questions.asides.items
             peer.notify("asides", [self.aside_state(aside) for aside in asides])
             # Counted from hello on, as every connection; no longer once it is a drawer.
             self.connections -= 1
@@ -1773,7 +1775,9 @@ class SessionHost:
             "pid": os.getpid(),
             "session": self._state,
             "activity": self.activity.session_fields(),
-            "asides": [self.aside_state(aside) for aside in self.controller.asides.items],
+            "asides": [
+                self.aside_state(aside) for aside in self.controller.side_questions.asides.items
+            ],
             "settled_end": self.settled_end,
             "forked_from": getattr(session, "forked_from", None) or "",
             "fork_requested": getattr(session, "fork_requested", False),
@@ -1819,7 +1823,7 @@ class SessionHost:
             if jobs_reg is not None
             else []
         )
-        asides = controller.asides
+        asides = controller.side_questions.asides
         return {
             "id": self.entry.id,
             "session_id": self.entry.session_id,
@@ -1957,7 +1961,7 @@ class SessionHost:
     def run_began(self, tag) -> None:
         """A `run` command is being handled: note the background work already going."""
         if (run := self.run_for(tag)) is not None:
-            run.work = (self.controller.compact_task, self.controller.mcp_task)
+            run.work = (self.controller.compact_task, self.controller.mcp_servers.task)
 
     # Showing
 
@@ -2344,11 +2348,14 @@ class SessionHost:
                 getattr(controller.runtime, "has_provider_work", lambda: False)(),
                 "the model has background work running",
             ),
-            (controller.asides.running or self._host_asides, "a side question is running"),
+            (
+                controller.side_questions.asides.running or self._host_asides,
+                "a side question is running",
+            ),
             # A thread brought into the conversation from it would be lost.
             (self.view.viewers, "a side-answer viewer is open"),
             # A title asked for beside the first turn, or a name /rename asked for, would be lost.
-            (controller.naming(), "it is naming the session"),
+            (controller.names.naming(), "it is naming the session"),
         )
         return next((reason for busy, reason in work if busy), "")
 
@@ -2560,10 +2567,10 @@ class SessionHost:
         await asyncio.gather(
             *self.tasks, *viewers, *reads, *controller.tasks(), return_exceptions=True
         )
-        await controller.asides.close()
+        await controller.side_questions.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.
-        await controller.side_records_settled()
-        await controller.stop_naming()
+        await controller.side_questions.records_settled()
+        await controller.names.stop_naming()
         if self.server is not None:
             self.server.close()
         if controller.extensions is not None:

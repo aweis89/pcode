@@ -16,6 +16,7 @@ from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
@@ -27,22 +28,18 @@ from pcode.advisor import record as record_advisor
 from pcode.aside import (
     EFFORT_MARK,
     MODEL_MARK,
-    Aside,
-    Asides,
     Bridge,
-    SideReply,
     SideTarget,
     effort_fragment,
     model_fragment,
-    model_labels,
-    parse_models,
     prompt_target,
-    summary_message,
 )
+from pcode.command_jobs import CommandJobs
 from pcode.commands import Command, CommandRegistry
 from pcode.error_report import error_message, workspace_gone
 from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
 from pcode.logins import Logins
+from pcode.mcp_servers import McpServers
 from pcode.preferences import (
     EFFORTS,
     SETTINGS,
@@ -61,8 +58,11 @@ from pcode.preferences import (
     supports_persistent,
 )
 from pcode.rpc import transportable
-from pcode.runtime import CommandOutput, JobFinished, Message, RunStatus, TextDelta, ToolSummary
+from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
+from pcode.session_names import SessionNames
+from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
+from pcode.side_questions import SideQuestions
 from pcode.tool_display import command_text, job_verdict
 
 if TYPE_CHECKING:
@@ -233,15 +233,14 @@ INTENTS = frozenset(
         "set_conductor_context",
     }
 )
-QUERIES = frozenset(
-    {
-        "session_overview",
-        "follow_up_aside",
-        "check_bridge",
-        "keep_thread",
-        "navigate_tree",
-    }
-)
+# Terminals and Pcode.app send these names, so they stay when the code moves.
+QUERIES = {
+    "session_overview": attrgetter("overview.rows"),
+    "follow_up_aside": attrgetter("side_questions.follow_up"),
+    "check_bridge": attrgetter("side_questions.check_bridge"),
+    "keep_thread": attrgetter("side_questions.keep_thread"),
+    "navigate_tree": attrgetter("navigate_tree"),
+}
 
 # Poll interval and lifetime for auto-continuing a turn parked on expired
 # Google Cloud ADC once fresh credentials land on disk.
@@ -806,15 +805,24 @@ class SessionController:
     - Slash commands: registering the commands the session handles.
     - Turn lifecycle: busy state, prompt and command queues, dispatch, turns,
       steering, and cancellation.
-    - Background work: MCP enabling and sign-out, compaction, history rewrites.
+    - Background work: compaction and history rewrites.
     - Shell jobs: the footer's active count, a watched tail, and job wake-ups.
-    - MCP servers: `/mcp` and saving default servers.
     - History: `/compact`, `/autocompact`, `/continue`.
     - The session: skills, extensions and sub-agents, building the runtime,
       switching models, effort, worktrees, startup, and resuming.
-    - Side questions (`/btw`) and conversation branches (`/tree`).
+    - `$MODEL` targets: what a turn or a side question on another model runs on.
+    - Conversation branches (`/tree`).
 
-    Provider sign-in and sign-out live in `pcode.logins.Logins`, held as `logins`.
+    Collaborators own the rest, each with its own state:
+
+    - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
+    - `side_questions` (`pcode.side_questions.SideQuestions`): `/btw` and its threads.
+    - `mcp_servers` (`pcode.mcp_servers.McpServers`): `/mcp`, enabling servers and
+      signing out of them, and their status in Pcode.app. What MCP work holds
+      back (`mcp_idle`, `steering_before_mcp`) stays here with the queues.
+    - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
+    - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
+    - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
     """
 
     def __init__(self, view: SessionView, activity, runtime=None) -> None:
@@ -898,7 +906,7 @@ class SessionController:
         self.interactive = False
         # Work a command asked for, done once its handler returns: a slow job
         # under a system row, a skill's prompt, an extension reload, a sign-in.
-        self.job_requested: tuple[str, str, Callable[[], list[str]]] | None = None
+        self.command_jobs = CommandJobs(self)
         self.skill_requested: str | None = None
         # An extension command's prompt waits for its own turn: steered into a
         # running one, it would miss what the command set up (plan mode's
@@ -911,34 +919,15 @@ class SessionController:
         self.logout_requested: str | None = None
         # Runs the sign-ins and sign-outs those two ask for.
         self.logins = Logins(self)
-        # Side questions run beside the conversation instead of in it, so they
-        # keep their own records and never enter the queue.
-        self.asides = Asides()
-        # The live panel spins a row per running question; share the list so
-        # it needs no refresh hook of its own.
-        self.activity.asides = self.asides.items
-        self.asides.on_failure = self.record_aside_failure
-        self.asides.on_update = lambda aside: self.view.aside_changed(aside)
-        self.asides.on_settle = self.aside_settled
+        # Side questions (/btw), which run beside the conversation and never enter the queue.
+        self.side_questions = SideQuestions(self)
         # Plan usage warnings from `claude:` models; the limits are the
         # account's, so one controller per process speaks for all of them.
         claude_notices.set_notifier(self.rate_limit_notice)
         claude_notices.set_model_notifier(self.model_swap_warning)
-        # Journaling settled side questions, one at a time and in the order
-        # they settled, so a follow-up's node always lands after its parent's.
-        self._side_lock = asyncio.Lock()
-        self._side_records: set[asyncio.Task] = set()
-        # Side threads being summarized for the model (`start_summary`).
-        self._summaries: set[asyncio.Task] = set()
-        # Fan-outs (`Aside.fanout`) whose summary was already sent by the tool.
-        self._fanouts_summarized: set[str] = set()
-        # Titling a session beside its first turn (`session_naming`): the running
-        # request, and the sessions asked already while open, so a failure is
-        # not retried on every turn. Opening a session (/new, /resume) clears it.
-        self.naming_task: asyncio.Task | None = None
-        self._naming_tried: set[str] = set()
-        # A bare /rename asking the conversation's model for a name.
-        self.rename_task: asyncio.Task | None = None
+        self.overview = SessionOverview(self)
+        # The session's title and /rename name, and the requests asking for them.
+        self.names = SessionNames(self)
         self._model_suggestions: tuple[str | None, float, list[str]] | None = None
         # Whether the owner is shutting down, so a cancelled turn is not a Ctrl+C.
         self.closing: Callable[[], bool] = lambda: False
@@ -983,7 +972,6 @@ class SessionController:
         # Commands `consume_commands` took off the queue while a move held it,
         # oldest first: still waiting, for `take_typed` or the loop to have.
         self.held_commands: list[QueuedCommand] = []
-        self.mcp_task: asyncio.Task | None = None
         self.compact_task: asyncio.Task | None = None
         # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
         self.login_task: asyncio.Task | None = None
@@ -999,21 +987,11 @@ class SessionController:
         # The running turn is being cancelled to make way for an "interrupt"
         # message, so its failure must not clear the queue that message is in.
         self.interrupt_pending = False
-        # The MCP server (or "defaults") being enabled or signed out of.
-        self.mcp_enabling: str | None = None
-        # The status row for that work, restored if a turn beside it ends first.
-        self.mcp_status = ""
+        # MCP work: the change in progress, and what is known of each server.
+        self.mcp_servers = McpServers(self)
         # While MCP work is pending or running: how many steering messages sent
         # before it may still reach the running turn. Later ones wait for it.
         self.steering_before_mcp: int | None = None
-        # Servers marked enabled in mcp.json, enabled without a browser after a
-        # conversation starts (startup, /new, resume).
-        self.mcp_defaults_requested = False
-        # Per-session MCP status details for Pcode.app's native indicator and popover.
-        self._mcp_enabling_defaults = False
-        self._mcp_enabling_names: set[str] = set()
-        self._mcp_needs_sign_in: set[str] = set()
-        self._mcp_errors: dict[str, str] = {}
         # The watched job's output tail, as last pinned in the live panel.
         self.pinned: CommandOutput | None = None
         # The slash commands the session handles; the terminal runs the rest.
@@ -1043,7 +1021,7 @@ class SessionController:
                 "Open or start a side thread beside the conversation (alias /side; "
                 "$MODEL ... picks models, +EFFORT the effort); "
                 "bare opens your side threads, where /merge or /summarize brings one into main",
-                self.aside,
+                self.side_questions.ask,
                 aliases=("/side",),
                 free_arguments=True,
                 argument_completer=self.aside_completions,
@@ -1239,7 +1217,7 @@ class SessionController:
             Command(
                 "/rename",
                 "Name this conversation for /resume: NAME | ask model",
-                self.rename,
+                self.names.rename,
                 free_arguments=True,
                 group="Session",
             ),
@@ -1284,10 +1262,10 @@ class SessionController:
                 "/mcp",
                 "Manage MCP servers: list / enable NAME [--save] / enable-all / "
                 "disable NAME [--save] / logout NAME",
-                self.mcp,
+                self.mcp_servers.manage,
                 ("list", "enable", "enable-all", "disable"),
                 free_arguments=True,
-                argument_provider=self.mcp_arguments,
+                argument_provider=self.mcp_servers.arguments,
                 group="Model",
             ),
             Command(
@@ -1417,7 +1395,7 @@ class SessionController:
             # Per-session filesystem/credential sandbox state for Pcode.app's toolbar pill.
             "sandbox": self._sandbox_state(),
             # Per-session MCP server state for Pcode.app's composer strip indicator and popover.
-            "mcp": self._mcp_state(),
+            "mcp": self.mcp_servers.state(),
             # Whether Pcode.app's embedded side-pane browser is enabled for agent control.
             "browser_pane": self._browser_pane_enabled(),
             # A `/browser launch|attach` Chrome that blocks sharing a tab until disconnected.
@@ -1497,79 +1475,6 @@ class SessionController:
 
         return sandbox.status_dict(self.workspace, mcp_state=getattr(self.runtime, "mcp", None))
 
-    def _clear_mcp_ui_state(self) -> None:
-        self._mcp_enabling_defaults = False
-        self._mcp_enabling_names.clear()
-        self._mcp_needs_sign_in.clear()
-        self._mcp_errors.clear()
-
-    def _mcp_state(self) -> dict:
-        from pcode import remote_profile
-        from pcode.mcp import (
-            active_profile_id,
-            config_path,
-            configured_servers,
-            default_state,
-            profile_defaults,
-        )
-
-        profile = remote_profile.active()
-        remote_locked = profile is not None and not profile.mcp
-        state = getattr(self.runtime, "mcp", None)
-        enabled_map = getattr(state, "enabled", None) or {}
-        unavailable_map = getattr(state, "unavailable", None) or {}
-        descriptions_map = getattr(state, "descriptions", None) or {}
-        path = str(config_path())
-        config_error = ""
-        try:
-            configured = configured_servers()
-        except ValueError as error:
-            configured = {}
-            config_error = str(error)
-        overrides = profile_defaults(active_profile_id())
-        enabling_names = set(self._mcp_enabling_names)
-        servers = []
-        for name in sorted(configured.keys() | enabled_map.keys()):
-            raw = configured.get(name)
-            is_dict = isinstance(raw, dict)
-            default_on, default_source = default_state(raw, name, overrides)
-            transport = "stdio" if (is_dict and "command" in raw) else "http"
-            url = raw.get("url") if (is_dict and isinstance(raw.get("url"), str)) else ""
-            raw_desc = raw.get("description") if is_dict else None
-            description = (
-                raw_desc
-                if isinstance(raw_desc, str) and raw_desc
-                else (descriptions_map.get(name) or "")
-            )
-            oauth = bool(is_dict and raw.get("auth") == "oauth")
-            servers.append(
-                {
-                    "name": name,
-                    "enabled": name in enabled_map,
-                    "default_on": default_on,
-                    "default_source": default_source,
-                    "transport": transport,
-                    "url": url,
-                    "description": description,
-                    "oauth": oauth,
-                    "enabling": name in enabling_names,
-                    "needs_sign_in": name in self._mcp_needs_sign_in,
-                    "error": self._mcp_errors.get(name) or unavailable_map.get(name) or "",
-                    "configured": name in configured,
-                }
-            )
-        return {
-            "available": state is not None and not remote_locked,
-            "locked": remote_locked,
-            "can_edit_defaults": profile is None,
-            "config_path": path,
-            "config_error": config_error,
-            "busy": self.mcp_task is not None,
-            "enabling_defaults": self._mcp_enabling_defaults,
-            "status": self.mcp_status,
-            "servers": servers,
-        }
-
     def _trust_state(self) -> dict:
         from pcode.trust import trust_status
 
@@ -1629,7 +1534,7 @@ class SessionController:
             "session_overrides": overrides,
         }
 
-    def _agents_overview_value(self) -> str:
+    def agents_overview_value(self) -> str:
         """One-line summary of effective sub-agent policy for `/status`."""
         eff = agent_policy.effective_worker_model(
             self._policy_session_model(),
@@ -1983,7 +1888,7 @@ class SessionController:
         """One of QUERIES, for a terminal that cannot call the controller directly."""
         if name not in QUERIES:
             raise ValueError(f"Unknown query {name!r}.")
-        result = getattr(self, name)(*args)
+        result = QUERIES[name](self)(*args)
         if inspect.isawaitable(result):
             result = await result
         return result
@@ -1994,7 +1899,7 @@ class SessionController:
         return name in TERMINAL_COMMANDS or self.registry.find(name) is not None
 
     def tasks(self) -> list[asyncio.Task]:
-        work = (self.live_task, self.mcp_task, self.compact_task, self.login_task)
+        work = (self.live_task, self.mcp_servers.task, self.compact_task, self.login_task)
         return [task for task in work if task]
 
     def working(self) -> bool:
@@ -2341,9 +2246,9 @@ class SessionController:
                     task.cancel()
             # A side thread's summary is not such work: it is a message on its
             # way to the model, which would start a turn right after this stop.
-            self.cancel_summaries()
+            self.side_questions.cancel_summaries()
         # Nothing in the foreground: stop what runs beside it, each one saying so.
-        elif not (self.cancel_asides() + self.cancel_background_rename()):
+        elif not (self.side_questions.cancel() + self.names.cancel_background_rename()):
             self.activity.busy = False
             # A command that ended the session cancels nothing the user ran.
             if self.running:
@@ -2470,26 +2375,6 @@ class SessionController:
             self.view.note(message)
         return True
 
-    def cancel_asides(self) -> int:
-        """Stop the running side questions and summaries alone; a running turn carries on."""
-        if stopped := self.asides.cancel():
-            self.view.note(f"Stopped {stopped} side question(s).")
-        return stopped + self.cancel_summaries()
-
-    def cancel_summaries(self) -> int:
-        """Stop the side-thread summaries still being written; returns how many."""
-        return sum(task.cancel() for task in list(self._summaries) if not task.cancelling())
-
-    @property
-    def summarizing(self) -> bool:
-        return bool(self._summaries)
-
-    def cancel_background_rename(self) -> bool:
-        """Ctrl+C with no turn running: a bare /rename's request is what is left to stop."""
-        if stopped := self.cancel_rename():
-            self.view.note("Stopped asking the model for a name.")
-        return stopped
-
     # --- Moving to another process: /detach mid-turn, a restart ---
 
     async def settle_for_handoff(self) -> bool:
@@ -2544,8 +2429,10 @@ class SessionController:
                 self.prompts.put(text, mode, first=True, source=source)
                 self.activity.busy = True
                 interrupted = False
-        self.cancel_asides()  # Summaries too.
-        work = [task for task in (self.mcp_task, self.login_task) if task and not task.done()]
+        self.side_questions.cancel()  # Summaries too.
+        work = [
+            task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
+        ]
         for task in work:
             task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
@@ -2583,7 +2470,7 @@ class SessionController:
     def _steering_limit(self) -> int | None:
         # Like queued prompts, steering sent after MCP work waits for it, so
         # "/mcp enable x" then "use x" reaches the model with x's tools.
-        if self.mcp_task is None and not self.pending_mcp:
+        if self.mcp_servers.task is None and not self.pending_mcp:
             return None
         return self.steering_before_mcp
 
@@ -2709,15 +2596,15 @@ class SessionController:
 
     async def follow_up(self, tag=None) -> None:
         """Do what the command just handled asked for once its handler returned."""
-        if self.job_requested is not None:
-            await self.perform_job()
+        if self.command_jobs.requested is not None:
+            await self.command_jobs.perform()
         if self.skill_requested is not None:
             if self.skill_mcp_requested is not None:
                 skill, names = self.skill_mcp_requested
                 self.skill_mcp_requested = None
                 # Started before the prompt is queued: the consumer then waits
                 # for it on mcp_idle.
-                self.start_skill_mcp(skill, names)
+                self.mcp_servers.start_for_skill(skill, names)
             prompt, self.skill_requested = self.skill_requested, None
             queued, self.skill_queued = self.skill_queued, False
             # Queued like a typed message so send mode, steering, and
@@ -2725,8 +2612,8 @@ class SessionController:
             mode = "queue" if queued else load_preferences().get("send_mode", "steering")
             self.prompts.put(prompt, mode)
             self.activity.busy = True
-        if self.mcp_defaults_requested:
-            self.start_mcp_defaults()
+        if self.mcp_servers.defaults_requested:
+            self.mcp_servers.start_defaults()
         # Not once the terminal shows another controller (/detach, /attach):
         # they share its activity, which this would reset under the new one.
         if not self.running and not self.superseded:
@@ -3157,7 +3044,7 @@ class SessionController:
         if hasattr(runtime, "retained_notice"):
             runtime.retained_notice = self.view.retained_note
         if hasattr(runtime, "title_notice"):
-            runtime.title_notice = self.apply_provider_title
+            runtime.title_notice = self.names.apply_provider_title
         if hasattr(runtime, "provider_wake_notice"):
             runtime.provider_wake_notice = self.on_provider_wake
         failure = None
@@ -3188,7 +3075,7 @@ class SessionController:
             prompt if session is None and not (continuing or wake or provider_wake) else None
         )
         if journaled:
-            self.start_naming(first_prompt)
+            self.names.start_naming(first_prompt)
         try:
             # Inside the try: an Esc during a slow setup script still ends the turn.
             await self.restore_workspace()
@@ -3197,7 +3084,7 @@ class SessionController:
                     if not journaled and getattr(runtime, "session", None) is not None:
                         journaled = True
                         self.view.session_changed()
-                        self.start_naming(first_prompt)
+                        self.names.start_naming(first_prompt)
                     if isinstance(event, RunStatus):
                         self.activity.status = event.text
                     elif isinstance(event, TextDelta):
@@ -3212,12 +3099,14 @@ class SessionController:
         finally:
             # A turn that ended before its first event opened the session all the same.
             if getattr(runtime, "session", None) is not None:
-                self.start_naming(first_prompt)
+                self.names.start_naming(first_prompt)
             self.borrowed_turn = None
             self.turn_compaction_idle.set()
             self.view.turn_ended()
             # MCP work started beside the turn may outlast it.
-            self.activity.status = self.mcp_status if self.mcp_task is not None else ""
+            self.activity.status = (
+                self.mcp_servers.status if self.mcp_servers.task is not None else ""
+            )
         # Abandoning a wait is the exception, not the rule: restore the safe
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
@@ -3348,201 +3237,9 @@ class SessionController:
 
     # --- Work beside the turn loop that holds queued prompts back ---
 
-    def start_mcp_task(
-        self,
-        name,
-        coroutine,
-        *,
-        status: str,
-        cancelled: str,
-        names: tuple[str, ...] | list[str] = (),
-        quiet: bool = False,
-        enabling_defaults: bool = False,
-    ) -> None:
-        """Run MCP work outside the model loop; queued prompts wait for it.
-
-        A running turn carries on beside it and sees the change from its next
-        model request. It keeps its status line and, should this fail, the
-        messages queued behind it, which were not waiting on this change.
-        """
-        self.hold_later_steering()
-        self.mcp_idle.clear()
-        self.mcp_enabling = name
-        self.mcp_status = status
-        self._mcp_enabling_defaults = enabling_defaults
-        self._mcp_enabling_names = set(names)
-        beside_turn = self.turn_running()
-
-        def finished(task):
-            success = False
-            try:
-                task.result()
-                success = True
-            except asyncio.CancelledError:
-                if quiet:
-                    self.activity.flash(cancelled)
-                else:
-                    self.view.warning(cancelled)
-            except Exception as error:
-                if quiet:
-                    self._record_quiet_mcp_error(name, error)
-                else:
-                    self.report_mcp_error(name, error)
-            finally:
-                if not success and not beside_turn:
-                    self.clear_queue()
-                self.mcp_task = None
-                self.refresh_busy()
-                if not self.turn_running():
-                    self.activity.status = ""
-                self.mcp_enabling = None
-                self.mcp_status = ""
-                self._mcp_enabling_defaults = False
-                self._mcp_enabling_names.clear()
-                self.steering_before_mcp = None
-                self.mcp_idle.set()
-                self.view.redraw()
-                self.view.session_changed()
-
-        self.mcp_task = asyncio.create_task(coroutine)
-        # A done callback also handles cancellation before the coroutine starts.
-        self.mcp_task.add_done_callback(finished)
-        # Publish MCP task metadata before flipping `activity.busy` so clients see
-        # `enabling_defaults` before `busy: true` and never flash a turn spinner.
-        self.view.session_changed()
-        if not beside_turn:
-            self.activity.status = status
-        self.activity.busy = True
-
-    def cancel_mcp(self) -> None:
-        """Cancel only the in-flight MCP task without interrupting any running model turn."""
-        if self.mcp_task is not None and not self.mcp_task.done():
-            self.mcp_task.cancel()
-
     def hold_later_steering(self) -> None:
         if self.steering_before_mcp is None:
             self.steering_before_mcp = self.prompts.steering()
-
-    def cancels(self) -> str:
-        """How to abandon MCP work, which Ctrl+C stops along with any turn."""
-        return (
-            "Ctrl+C cancels it and the running turn." if self.turn_running() else "Ctrl+C cancels."
-        )
-
-    def start_mcp_enable(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
-        if not quiet:
-            self.view.note(
-                f"Enabling MCP '{name}'. OAuth sign-in happens now if needed; "
-                f"{self.cancels()} No model request is made."
-            )
-        self._mcp_errors.pop(name, None)
-        self.start_mcp_task(
-            name,
-            self.enable_mcp(name, save=save, quiet=quiet),
-            status=f"Enabling MCP '{name}' — complete browser sign-in if prompted…",
-            cancelled=f"MCP '{name}' sign-in cancelled; server remains off.",
-            names=(name,),
-            quiet=quiet,
-        )
-
-    def start_mcp_enable_all(self, *, quiet: bool = False) -> None:
-        """Enable every configured server not already on."""
-        from pcode.mcp import configured_servers
-
-        names = [
-            name for name in sorted(configured_servers()) if name not in self.runtime.mcp.enabled
-        ]
-        if not names:
-            if not quiet:
-                self.view.note("Every configured MCP server is already enabled.")
-            return
-        if not quiet:
-            self.view.note(
-                f"Enabling MCP {', '.join(names)}. OAuth sign-in happens now if needed; "
-                f"{self.cancels()} No model request is made."
-            )
-        for name in names:
-            self._mcp_errors.pop(name, None)
-        self.start_mcp_task(
-            ", ".join(names),
-            self.enable_mcp_each(names, quiet=quiet),
-            status="Enabling all MCP servers — complete browser sign-in if prompted…",
-            cancelled="MCP enable cancelled; servers not yet enabled remain off.",
-            names=names,
-            quiet=quiet,
-        )
-
-    def start_skill_mcp(self, skill: str, names) -> None:
-        """Enable what `skill` declares before its prompt, which waits on MCP work."""
-        from pcode.mcp import config_path, configured_servers
-
-        state = getattr(self.runtime, "mcp", None)
-        if state is None:
-            return
-        try:
-            configured = configured_servers()
-        except ValueError as error:
-            self.view.error(str(error))
-            return
-        if unknown := [name for name in names if name not in configured]:
-            self.view.warning(
-                f"The {skill} skill asks for MCP {', '.join(unknown)}, "
-                f"not configured in {config_path()}."
-            )
-        wanted = [name for name in names if name in configured and name not in state.enabled]
-        if not wanted:
-            return
-        # Same rule as /mcp enable: one MCP change at a time.
-        if self.mcp_task is not None:
-            listed = " ".join(f"`/mcp enable {name}`" for name in wanted)
-            self.view.warning(
-                f"The {skill} skill asks for MCP {', '.join(wanted)}, which cannot be "
-                f"enabled while another MCP change is in progress. Run {listed} after it."
-            )
-            return
-        self.view.note(
-            f"Enabling MCP {', '.join(wanted)} for the {skill} skill. "
-            f"OAuth sign-in happens now if needed; {self.cancels()}"
-        )
-        self.start_mcp_task(
-            ", ".join(wanted),
-            self.enable_mcp_each(wanted, reason=f" for the {skill} skill"),
-            status=f"Enabling MCP for the {skill} skill — complete sign-in if prompted…",
-            cancelled=f"MCP sign-in for the {skill} skill cancelled; its prompt was not sent.",
-            names=wanted,
-        )
-
-    def start_mcp_defaults(self) -> None:
-        self.mcp_defaults_requested = False
-        if self.conductor_mode or getattr(self.runtime, "mcp", None) is None:
-            return
-        from pcode.mcp import default_servers
-
-        try:
-            names = default_servers()
-        except ValueError as error:
-            self.view.error(str(error))
-            return
-        if not names:
-            return
-        self.start_mcp_task(
-            "defaults",
-            self.enable_mcp_defaults(names),
-            status="Enabling default MCP servers…",
-            cancelled="Default MCP enable cancelled; remaining servers stay off.",
-            names=names,
-            enabling_defaults=True,
-        )
-
-    def start_mcp_logout(self, name: str, *, quiet: bool = False) -> None:
-        self.start_mcp_task(
-            name,
-            self.logout_mcp(name, quiet=quiet),
-            status=f"Signing out of MCP '{name}'…",
-            cancelled=f"MCP '{name}' sign-out cancelled.",
-            names=(name,),
-            quiet=quiet,
-        )
 
     def start_compact(self, focus: str) -> None:
         from pcode.activity import SYSTEM_COMMAND_LABELS
@@ -3559,33 +3256,6 @@ class SessionController:
             cancelled="Compaction cancelled; history unchanged.",
             failed="Compaction failed",
         )
-
-    def start_summary(self, request) -> None:
-        """Summarize a side thread beside whatever runs, then send it to the model.
-
-        Like a side question it only reads the conversation, so it neither
-        waits for a running turn nor holds prompts back; the summary is sent
-        as steering once it is ready (see `summarize_thread`).
-        """
-        follows = self.check_bridge(request.thread, "summary")
-        self.view.note(
-            "Summarizing the side thread; the summary goes to the model when it is ready."
-        )
-        self._track_summary(self.summarize_thread(follows, request.instructions))
-
-    def _track_summary(self, work) -> None:
-        """Run `work`, which sends a side thread's summary, reporting how it ended."""
-
-        def finished(task):
-            self._summaries.discard(task)
-            if task.cancelled():
-                self.view.note("Side thread summary stopped; nothing was sent.")
-            elif (error := task.exception()) is not None:
-                self.view.error(error_message(error), title="Side thread summary failed")
-
-        task = asyncio.create_task(work)
-        self._summaries.add(task)
-        task.add_done_callback(finished)
 
     def start_history_task(
         self, work, *, label, detail, status, note, done, cancelled, failed
@@ -3893,268 +3563,6 @@ class SessionController:
         self.view.note(f"Queued message for worker {handle.id}.")
         return {"ok": True, "message": f"Queued for worker {handle.id}."}
 
-    # --- MCP servers ---
-
-    def mcp_arguments(self) -> tuple[str, ...]:
-        from pcode.mcp import configured_servers, default_servers
-
-        state = getattr(self.runtime, "mcp", None)
-        enabled = state.enabled if state else {}
-        try:
-            names = configured_servers()
-            default_on = set(default_servers())
-        except ValueError:
-            names, default_on = {}, set()
-        oauth = [
-            name
-            for name, raw in sorted(names.items())
-            if isinstance(raw, dict) and raw.get("auth") == "oauth"
-        ]
-        disable = []
-        for name in sorted(enabled.keys() | default_on):
-            if name in enabled:
-                disable.append(f"disable {name}")
-            if name in names:
-                disable.append(f"disable {name} --save")
-        return (
-            "list",
-            *(("enable-all",) if names else ()),
-            *(
-                item
-                for name in sorted(names)
-                for item in (f"enable {name}", f"enable {name} --save")
-                if not (item.endswith("--save") and name in default_on and name in enabled)
-            ),
-            *disable,
-            *(f"logout {name}" for name in oauth),
-        )
-
-    def mcp(self, argument: str) -> None:
-        from pcode.mcp import (
-            active_profile_id,
-            config_path,
-            configured_servers,
-            default_state,
-            profile_defaults,
-        )
-
-        parts = argument.split()
-        save = parts[-1:] == ["--save"]
-        if save:
-            parts = parts[:-1]
-        state = getattr(self.runtime, "mcp", None)
-        enabled = state.enabled if state else {}
-        if not save and (not parts or parts == ["list"]):
-            self.view.note(f"MCP config: {config_path()}")
-            try:
-                names = configured_servers()
-            except ValueError as error:
-                self.view.error(str(error))
-                names = {}
-            overrides = profile_defaults(active_profile_id())
-            for name in sorted(names.keys() | enabled.keys()):
-                status = "enabled" if name in enabled else "off"
-                on, source = default_state(names.get(name), name, overrides)
-                if on:
-                    status += (
-                        " (default on for this profile)"
-                        if source == "profile"
-                        else (" (default on)")
-                    )
-                elif source == "profile":
-                    status += " (default off for this profile)"
-                self.view.note(f"{name}: {status}")
-            if not names and not enabled:
-                self.view.note("No MCP servers configured. Add an mcpServers object here.")
-            self.view.note(
-                'MCP defaults to off unless a server sets "enabled": true. '
-                "Use /mcp enable NAME, /mcp enable-all, /mcp disable NAME, or /mcp logout NAME. "
-                "Add --save to enable or disable to change the default too."
-            )
-            return
-        if (parts != ["enable-all"] or save) and (
-            len(parts) != 2
-            or parts[0] not in ({"enable", "disable"} if save else {"enable", "disable", "logout"})
-        ):
-            raise ValueError(
-                "Usage: /mcp list | /mcp enable NAME [--save] | /mcp enable-all "
-                "| /mcp disable NAME [--save] | /mcp logout NAME"
-            )
-        # Slash commands precede queued prompts, and queued and steering
-        # messages wait for MCP work, so an enable + prompt submitted in one
-        # input batch authenticates first. A running turn sees the change from
-        # its next model request.
-        if self.mcp_task is not None:
-            raise ValueError("Another MCP change is still in progress. Wait for it, then retry.")
-        if state is None:
-            raise ValueError("MCP requires a live model. Start pcode with -m PROVIDER:MODEL.")
-        if parts == ["enable-all"]:
-            self.start_mcp_enable_all()
-            return
-        action, name = parts
-        if action == "enable":
-            if name not in enabled:
-                self.start_mcp_enable(name, save=save)
-                return
-            self.view.note(f"MCP '{name}' is already enabled.")
-        elif action == "logout":
-            self.start_mcp_logout(name)
-            return
-        elif name in enabled or not save:
-            state.disable(name)
-            self._mcp_needs_sign_in.discard(name)
-            self._mcp_errors.pop(name, None)
-            self.view.note(
-                f"MCP '{name}' disabled{self.mid_turn()}. Earlier results remain in history."
-            )
-            self.view.session_changed()
-        if save:
-            self.save_mcp_default(name, action == "enable")
-
-    def save_mcp_default(self, name: str, enabled: bool) -> None:
-        from pcode.mcp import save_default
-        from pcode.profiles import active_profile_name
-
-        try:
-            path = save_default(name, enabled)
-        except Exception as error:
-            # Best effort after the change itself succeeded: never report it as a failure.
-            self.view.warning(f"Could not save the MCP default ({error}); this applies only here.")
-            return
-        default = "on in every new conversation" if enabled else "off by default"
-        if profile := active_profile_name():
-            default += f" for profile {profile}"
-        self.view.note(f"MCP '{name}' is now {default} ({path}).")
-        self.view.session_changed()
-
-    def _mcp_for_enable(self):
-        # Default-on servers skip interactive OAuth, not later tool confirmations.
-        state = self.runtime.mcp
-        if self.interactive:
-            state.confirm = getattr(self.view, "mcp_confirm", None)
-        return state
-
-    async def enable_mcp(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
-        """Authorize outside the model loop; publish only a successfully enabled server."""
-        await self._mcp_for_enable().enable(name, workspace=self.workspace)
-        self._mcp_needs_sign_in.discard(name)
-        self._mcp_errors.pop(name, None)
-        if not quiet:
-            self.view.note(
-                f"MCP '{name}' enabled for this conversation{self.mid_turn()}. "
-                "Its tools can perform actions with the server's permissions. "
-                "OAuth sign-ins are saved for future sessions; /mcp logout NAME forgets one."
-            )
-        if save:
-            self.save_mcp_default(name, True)
-
-    def set_mcp_enabled(self, name: str, enabled: bool) -> None:
-        """Enable or disable one MCP server from Pcode.app's popover without scrollback noise."""
-        from pcode import remote_profile
-
-        name = name.strip()
-        if not name:
-            self.view.session_changed()
-            return
-        profile = remote_profile.active()
-        if enabled and profile is not None and not profile.mcp:
-            self.activity.flash("MCP is disabled in this remote session.")
-            self.view.session_changed()
-            return
-        state = getattr(self.runtime, "mcp", None)
-        if state is None:
-            self.activity.flash("MCP requires a live model.")
-            self.view.session_changed()
-            return
-        if self.mcp_task is not None:
-            self.activity.flash("Another MCP change is still in progress.")
-            self.view.session_changed()
-            return
-        if enabled:
-            # Retrying an enabled server whose latest connection failed re-enables it cleanly.
-            if name in state.enabled:
-                unavailable = getattr(state, "unavailable", None)
-                if unavailable and name in unavailable:
-                    state.disable(name)
-                else:
-                    self._mcp_needs_sign_in.discard(name)
-                    self._mcp_errors.pop(name, None)
-                    self.view.session_changed()
-                    return
-            self.start_mcp_enable(name, quiet=True)
-            return
-        if name in state.enabled:
-            state.disable(name)
-        self._mcp_needs_sign_in.discard(name)
-        self._mcp_errors.pop(name, None)
-        self.view.session_changed()
-
-    def set_mcp_default(self, name: str, enabled: bool) -> None:
-        """Persist a server's default-on state from Pcode.app's native popover."""
-        from pcode import remote_profile
-        from pcode.mcp import save_default
-
-        name = name.strip()
-        if not name:
-            self.view.session_changed()
-            return
-        if remote_profile.active() is not None:
-            self.activity.flash("MCP defaults cannot be changed in a remote session.")
-            self.view.session_changed()
-            return
-        try:
-            save_default(name, enabled)
-        except Exception as error:
-            self.activity.flash(f"Could not save MCP default: {error}")
-        self.view.session_changed()
-
-    def mcp_logout_ui(self, name: str) -> None:
-        """Sign out and disable an OAuth MCP server from Pcode.app's native popover."""
-        from pcode import remote_profile
-
-        name = name.strip()
-        if not name:
-            self.view.session_changed()
-            return
-        if remote_profile.active() is not None:
-            self.activity.flash("MCP sign-ins cannot be changed in a remote session.")
-            self.view.session_changed()
-            return
-        state = getattr(self.runtime, "mcp", None)
-        if state is None:
-            self.activity.flash("MCP requires a live model.")
-            self.view.session_changed()
-            return
-        if self.mcp_task is not None:
-            self.activity.flash("Another MCP change is still in progress.")
-            self.view.session_changed()
-            return
-        self.start_mcp_logout(name, quiet=True)
-
-    def enable_all_mcp_ui(self) -> None:
-        """Enable every configured MCP server from Pcode.app's native popover."""
-        from pcode import remote_profile
-
-        profile = remote_profile.active()
-        if profile is not None and not profile.mcp:
-            self.activity.flash("MCP is disabled in this remote session.")
-            self.view.session_changed()
-            return
-        state = getattr(self.runtime, "mcp", None)
-        if state is None:
-            self.activity.flash("MCP requires a live model.")
-            self.view.session_changed()
-            return
-        if self.mcp_task is not None:
-            self.activity.flash("Another MCP change is still in progress.")
-            self.view.session_changed()
-            return
-        try:
-            self.start_mcp_enable_all(quiet=True)
-        except ValueError as error:
-            self.activity.flash(str(error))
-            self.view.session_changed()
-
     # --- Profile variables and secrets ---
 
     def profile_env_arguments(self) -> tuple[str, ...]:
@@ -4230,112 +3638,6 @@ class SessionController:
         # environment was fixed when the session started.
         profile_secrets.apply(profile_id)
         self.view.note(f"{done}. Shell commands see the change from the next session.")
-
-    def mid_turn(self) -> str:
-        """Says when an MCP change reaches a turn already running."""
-        return ", from the running turn's next model request" if self.turn_running() else ""
-
-    def _store_mcp_error(self, name: str, message: str) -> None:
-        """Store an error for a configured or enabled server without leaking unknown RPC names."""
-        from pcode.mcp import configured_servers
-
-        state = getattr(self.runtime, "mcp", None)
-        enabled = getattr(state, "enabled", None) or {}
-        try:
-            configured = configured_servers()
-        except ValueError:
-            configured = {}
-        if name in configured or name in enabled:
-            self._mcp_errors[name] = message
-        self._mcp_needs_sign_in.discard(name)
-
-    def report_mcp_error(self, name: str, error: Exception) -> None:
-        """Keep MCP setup tracebacks even though no model turn was started."""
-        from pcode.diagnostics import error_report
-        from pcode.mcp import error_message, registration_message
-
-        message = error_message(error)
-        self._store_mcp_error(name, message)
-        self.view.error(f"MCP '{name}' remains off: {message}")
-        saved = getattr(self.runtime, "session", None)
-        path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
-        if path is not None:
-            self.view.note(f"MCP diagnostics: {path}")
-        elif not registration_message(error):
-            # Registration tracebacks can contain arbitrary server response text.
-            # --no-save and failed writes still need actionable frames, but must
-            # not create a session or silently persist a separate diagnostics file.
-            self.view.note(error_report(error))
-
-    def _record_quiet_mcp_error(self, name: str, error: Exception) -> None:
-        """Record an MCP failure for Pcode.app's popover without writing into the transcript."""
-        from pcode.mcp import error_message
-
-        message = error_message(error)
-        self._store_mcp_error(name, message)
-        saved = getattr(self.runtime, "session", None)
-        if saved is not None:
-            saved.record_error(error, run_id=f"mcp:{name}")
-        first_line = message.splitlines()[0] if message else type(error).__name__
-        self.activity.flash(f"MCP '{name}' failed: {first_line[:90]}")
-
-    async def enable_mcp_each(
-        self, names: list[str], *, reason: str = "", quiet: bool = False
-    ) -> None:
-        """Enable servers in order; one that fails stays off, the rest proceed."""
-        for name in names:
-            try:
-                await self._mcp_for_enable().enable(name, workspace=self.workspace)
-            except Exception as error:
-                if quiet:
-                    self._record_quiet_mcp_error(name, error)
-                else:
-                    self.report_mcp_error(name, error)
-            else:
-                self._mcp_needs_sign_in.discard(name)
-                self._mcp_errors.pop(name, None)
-                if not quiet:
-                    self.view.note(f"MCP '{name}' enabled{reason}{self.mid_turn()}.")
-            finally:
-                self._mcp_enabling_names.discard(name)
-                self.view.session_changed()
-
-    async def enable_mcp_defaults(self, names: list[str]) -> None:
-        """Enable `"enabled": true` servers, using saved sign-ins but never a browser.
-
-        Successful default-on servers stay silent in the transcript (like loaded
-        instructions, skills, and extensions): they are expected steady state and
-        appear in Pcode.app's MCP indicator, the terminal footer, and `/mcp list`.
-        """
-        from pcode.mcp_oauth import SignInRequired
-
-        for name in names:
-            try:
-                await self._mcp_for_enable().enable(
-                    name, interactive=False, workspace=self.workspace
-                )
-            except SignInRequired:
-                self._mcp_needs_sign_in.add(name)
-                self._mcp_errors.pop(name, None)
-                self.view.warning(f"MCP '{name}' needs a browser sign-in; run /mcp enable {name}.")
-            except Exception as error:
-                self.report_mcp_error(name, error)
-            else:
-                self._mcp_needs_sign_in.discard(name)
-                self._mcp_errors.pop(name, None)
-            finally:
-                self._mcp_enabling_names.discard(name)
-                self.view.session_changed()
-
-    async def logout_mcp(self, name: str, *, quiet: bool = False) -> None:
-        await self.runtime.mcp.forget(name)
-        self._mcp_needs_sign_in.discard(name)
-        self._mcp_errors.pop(name, None)
-        if not quiet:
-            self.view.note(
-                f"MCP '{name}' signed out and disabled. The next /mcp enable {name} opens a "
-                "browser. This does not revoke the server-side grant."
-            )
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
@@ -5448,7 +4750,7 @@ class SessionController:
         self._persist_model(model)
         self.save_sessions = save
         if starting and not self.conductor_mode:
-            self.mcp_defaults_requested = True
+            self.mcp_servers.defaults_requested = True
         if recovering:
             self.startup_error = None
             if self.resuming and not self.conversation_shown:
@@ -5852,168 +5154,7 @@ class SessionController:
         index = levels.index(current) if current in levels else 1
         self.effort(levels[max(0, min(len(levels) - 1, index + direction))])
 
-    # --- Session overviews ---
-
-    def session_overview(self) -> list[tuple[str, str]]:
-        """Label/value rows describing the live conversation.
-
-        One source for the `/status` notes and popup, so the
-        two can never drift into describing the same session differently.
-        """
-        if not self.model:
-            return [
-                ("Model", "none · tools: none · network: none"),
-                ("Preview turns", str(self.runtime.turns)),
-                ("Mode", "Canned replies only. Pick a model with /model for a real agent."),
-            ]
-        totals = self.runtime.totals
-        saved = self.runtime.session
-        # What the session is called leads: it is what tells sessions apart,
-        # and below the overhead rows it falls off a short terminal.
-        from pcode.trust import is_folder_trusted
-
-        rows = [
-            *([("Name", saved.info.name)] if saved and saved.info.name else []),
-            *([("Title", saved.info.title)] if saved and saved.info.title else []),
-            ("Model", self.model),
-            *(
-                [("Answering", f"{self.served_model} (swapped by the provider)")]
-                if self.served_model
-                else []
-            ),
-            *(
-                [("Team", f"{self.team.spec}: {self.team.lead} → {self.team.worker}")]
-                if self.team
-                else []
-            ),
-            ("Effort", self.current_effort()),
-            *([("Advisor", self.advisor.name)] if self.advisor.name else []),
-            ("Sub-agents", self._agents_overview_value()),
-            ("Workspace", str(self.workspace)),
-            *(
-                [("Trust", "untrusted (authority=none · /trust yes)")]
-                if not is_folder_trusted(self.workspace)
-                else []
-            ),
-            ("Turns", str(self.runtime.turns)),
-            ("Tokens in/out", f"{self.runtime.input_tokens}/{self.runtime.output_tokens}"),
-            # A cache read costs a fraction of an uncached token and a write costs
-            # more than one, so the split is the part worth watching.
-            (
-                "Input cached read/write",
-                f"{totals.cache_read}/{totals.cache_write} (uncached {totals.uncached_input})",
-            ),
-            ("Tools", "Coder tools enabled; no sandbox."),
-            *self.overhead_overview(),
-            (
-                "Automatic compaction",
-                self.autocompact_state() + " · /compact [focus] · /autocompact on|off|200k|auto",
-            ),
-        ]
-        if saved:
-            rows += [
-                ("Session", saved.info.id),
-                ("Saved in", str(saved.directory)),
-                ("Started", saved.info.created[:16]),
-                ("Updated", saved.info.updated[:16]),
-            ]
-        elif self.runtime.session_factory is not None:
-            rows.append(("Session", "Will be saved after your first prompt."))
-        else:
-            rows.append(("Session", "Saving disabled; in memory only."))
-        tree = getattr(self.runtime, "tree", None)
-        if tree and tree.nodes:
-            rows.append(("Branches", f"{len(tree.nodes)} turns in /tree"))
-        mcp = getattr(self.runtime, "mcp", None)
-        if enabled := sorted(getattr(mcp, "enabled", ()) or ()):
-            rows.append(("MCP", ", ".join(enabled)))
-        return rows + self.context_overview()
-
-    def overhead_overview(self) -> list[tuple[str, str]]:
-        """Attribute the fixed part of the prompt: instructions, assets, tool schemas.
-
-        Read from the last request rather than re-derived, so the rows describe
-        what the provider was actually sent. Nothing is available before the
-        first request, where the alternative would be a parallel guess at a
-        system prompt only the agent flow can resolve.
-        """
-        from pcode.context_breakdown import overhead_rows
-        from pcode.context_usage import context_window
-        from pcode.model_metadata import ContextWindowError
-
-        parameters = getattr(self.runtime, "request_parameters", None)
-        if parameters is None:
-            return [("Prompt overhead", "Measured on the first model request.")]
-        try:
-            resolved = getattr(getattr(self.runtime, "agent", None), "model", None)
-            window = context_window(resolved or self.model)
-        except ContextWindowError:
-            window = None
-        if window and (cap := self.compact_cap()):
-            # Measured against the budget compaction actually leaves, as the footer is.
-            window = min(window, cap)
-        return overhead_rows(parameters, window=window)
-
-    # --- Slow command jobs ---
-
-    def defer(self, label: str, detail: str, job: Callable[[], list[str]]) -> None:
-        """Run a slow command's work under a system badge, or inline without a terminal.
-
-        Handlers run on the terminal's event loop, so a job that takes seconds
-        would freeze the screen with nothing to show for it. With a live
-        terminal the work is picked up by the command loop, which paints a
-        `◈ label ▸ detail` row (distinct from a model turn) and runs the job
-        in a thread. The job returns lines for the transcript; a ValueError
-        becomes the usual command error. A job started mid-turn leaves the
-        turn's live row alone and says what it is doing in a notice instead.
-        """
-        if not self.interactive:
-            self._report(job())
-            return
-        self.job_requested = (label, detail, job)
-
-    def _report(self, lines: list[str]) -> None:
-        """Show a job's lines as one note, so its own indentation sets the hierarchy."""
-        if lines:
-            self.view.note("\n".join(lines))
-
-    async def perform_job(self) -> None:
-        assert self.job_requested is not None
-        label, detail, job = self.job_requested
-        self.job_requested = None
-        if self.activity.prompt_state == "running":
-            await self._perform_job_alongside(label, detail, job)
-            return
-        self.activity.busy = True
-        self.activity.start_prompt(label, kind="system", detail=detail)
-        self.view.redraw()
-        state = "failed"
-        try:
-            lines = await asyncio.to_thread(job)
-            state = "done"
-        except ValueError as error:
-            self.view.error(str(error))
-        else:
-            self._report(lines)
-        finally:
-            self.activity.finish_prompt(state)
-            self.activity.busy = bool(self.activity.queued_prompts)
-            self.view.redraw()
-
-    async def _perform_job_alongside(
-        self, label: str, detail: str, job: Callable[[], list[str]]
-    ) -> None:
-        """Run a job beside a live turn without taking over or ending its row."""
-        self.activity.flash(f"{label} \u25b8 {detail}\u2026" if detail else f"{label}\u2026")
-        try:
-            lines = await asyncio.to_thread(job)
-        except ValueError as error:
-            self.view.error(str(error))
-        else:
-            self._report(lines)
-        finally:
-            self.activity.notice = ""
-            self.view.redraw()
+    # --- Plan usage ---
 
     def usage(self, argument: str) -> None:
         from pcode.usage import usage_provider_for, usage_report
@@ -6025,7 +5166,7 @@ class SessionController:
             target = arg
         else:
             target = usage_provider_for(self.model)
-        self.defer("Checking usage", target or "", lambda: usage_report(target))
+        self.command_jobs.defer("Checking usage", target or "", lambda: usage_report(target))
 
     # --- Worktrees ---
 
@@ -6038,7 +5179,9 @@ class SessionController:
             return
         if action == "clean":
             # Works from the mainline too, where the leftovers are most visible.
-            self.defer("Cleaning worktrees", "", lambda: worktree.clean(self.workspace))
+            self.command_jobs.defer(
+                "Cleaning worktrees", "", lambda: worktree.clean(self.workspace)
+            )
             return
         linked = worktree.describe(self.workspace)
         if linked is None:
@@ -6061,7 +5204,9 @@ class SessionController:
         if action == "merge":
             # Allowed mid-turn: merge refuses a dirty tree, so it never runs
             # over uncommitted edits the model has in flight.
-            self.defer("Merging worktree", linked.branch, lambda: [worktree.merge(linked)])
+            self.command_jobs.defer(
+                "Merging worktree", linked.branch, lambda: [worktree.merge(linked)]
+            )
             return
         if self.activity.busy:
             raise ValueError("Wait for the current turn to finish before changing the worktree.")
@@ -6083,7 +5228,7 @@ class SessionController:
                 self._leave_worktree(linked)
                 return [result, "This session's workspace no longer exists; /quit."]
 
-            self.defer("Removing worktree", linked.branch, remove)
+            self.command_jobs.defer("Removing worktree", linked.branch, remove)
         elif action == "finish":
             # Refusals raise before anything is deleted, so the session stays put.
             def finish() -> list[str]:
@@ -6094,7 +5239,7 @@ class SessionController:
                 self.running = False
                 return [f"\u2713 {result}"]
 
-            self.defer("Finishing worktree", linked.branch, finish)
+            self.command_jobs.defer("Finishing worktree", linked.branch, finish)
 
     def _leave_worktree(self, linked) -> None:
         """Point the saved session at the mainline so `pcode -c` still finds a directory."""
@@ -6133,25 +5278,6 @@ class SessionController:
                 self._startup_context_shown.add(line)
                 self.view.warning(line)
 
-    def context_overview(self) -> list[tuple[str, str]]:
-        """`/status` rows for what this session loaded beyond pcode's defaults."""
-        rows = []
-        files = getattr(self.runtime, "instruction_files", None)
-        if files is not None and (labels := files()):
-            rows.append(("Instructions", ", ".join(labels)))
-        if self.skill_command_names:
-            rows.append(("Skills", ", ".join(self.skill_command_names)))
-        if self.extensions is not None:
-            # Shipped defaults are not news; /extensions lists everything.
-            names = [
-                extension.name
-                for extension in self.extensions.extensions
-                if extension.enabled and extension.loaded and extension.scope != "bundled"
-            ]
-            if names:
-                rows.append(("Extensions", ", ".join(names)))
-        return rows
-
     def warn_without_credentials(self) -> None:
         """Say so at startup, not on the first prompt.
 
@@ -6170,119 +5296,6 @@ class SessionController:
         self.view.warning(
             "ANTHROPIC_API_KEY is not set, so prompts will fail. " + anthropic_credential_hint()
         )
-
-    def rename(self, argument: str) -> None:
-        """Name the saved session, so /resume can list and find it by that name.
-
-        Bare, the conversation's own model is asked for a name in the background.
-        """
-        session = getattr(self.runtime, "session", None)
-        if session is None:
-            raise ValueError("Nothing is saved yet; /rename works after the first prompt.")
-        from pcode.tool_display import plain
-
-        # One line, no control characters, and short enough for a list row.
-        name = plain(" ".join(plain(argument, None).split()), 80)
-        if not name:
-            self.start_rename(session)
-            return
-        # A name typed now wins over one still being asked for.
-        self.cancel_rename()
-        self._save_name(session, None if name == "-" else name)
-        self.view.flash(f"Session named: {name}" if name != "-" else "Session name cleared.")
-
-    def _save_name(self, session, name: str | None) -> None:
-        session.info.name = name
-        try:
-            # A name is not activity: the session keeps its place and date in /resume.
-            session.save_info(touch=False)
-        except OSError as error:
-            raise ValueError(f"Could not save the name: {error}") from error
-        self.view.session_changed()
-
-    def start_rename(self, session) -> None:
-        """Ask the conversation's model to name `session`, beside whatever is running.
-
-        In a task, not awaited: a command holds queued prompts back until it
-        returns, and the answer can take as long as a model request does.
-        """
-        if not self.model:
-            raise ValueError("No model to ask for a name. Usage: /rename NAME")
-        if self.startup_pending or self.startup_error is not None:
-            raise ValueError("The model can name this once the agent has started; /rename NAME")
-        runtime = self.runtime
-        # Mid-turn, the request in flight counts: it is what a side question sees.
-        if not (getattr(runtime, "history", None) or getattr(runtime, "context_history", None)):
-            raise ValueError("Nothing to name yet. Usage: /rename NAME")
-        if self.rename_task is not None and not self.rename_task.done():
-            self.view.flash("Already asking the model for a name.")
-            return
-        self.rename_task = asyncio.create_task(self._suggest_name(session))
-        self.view.flash("Asking the model for a name…")
-
-    async def _suggest_name(self, session) -> None:
-        from pcode.aside import ASIDE_TIMEOUT_SECONDS, retire_reply
-        from pcode.diagnostics import provider_context
-        from pcode.error_report import error_message
-        from pcode.session_naming import RENAME_REQUEST, clean_title
-
-        try:
-            # A side question's deadline: a stalled provider must not hold off
-            # every later /rename, and a host's idle stop, for good.
-            async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
-                options = (
-                    await self.target_options(SideTarget())
-                    if self._pending_failover_model is not None
-                    else {}
-                )
-                # Sent as it is: the side question framing would ask for an answer.
-                reply = await self.runtime.aside(
-                    RENAME_REQUEST, framing=str, headless=True, **options
-                )
-        except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
-            # The warning is redacted as a turn's is, so the frames go where a turn's do.
-            agent = getattr(self.runtime, "agent", None)
-            ctx_model = (
-                self.model
-                if self._pending_failover_model is not None and self.model
-                else (agent.model if agent is not None else None)
-            )
-            session.record_error(
-                error,
-                run_id="rename",
-                provider_context=provider_context(ctx_model) if ctx_model is not None else None,
-                detail="Session name request (/rename)",
-            )
-            reason = (
-                f"no answer within {ASIDE_TIMEOUT_SECONDS}s"
-                if isinstance(error, TimeoutError)
-                else error_message(error)
-            )
-            self.view.warning(f"Could not name the session: {reason}")
-            return
-        retire_reply(reply)
-        name = clean_title(reply.answer)
-        if not name:
-            self.view.warning("Could not name the session: the model gave no name.")
-            return
-        # /new and /resume cancel this; anything else that swapped it is not ours.
-        if getattr(self.runtime, "session", None) is not session:
-            return
-        try:
-            self._save_name(session, name)
-        except ValueError as error:
-            self.view.warning(str(error))
-            return
-        self.view.flash(f"Session named: {name}")
-        self.view.redraw()
-
-    def cancel_rename(self) -> bool:
-        """Stop a bare /rename's request; whether one was running."""
-        task = self.rename_task
-        if task is None or task.done():
-            return False
-        task.cancel()
-        return True
 
     def session_title(self) -> str:
         """What the session is called: its /rename name, else its asked-for title."""
@@ -6307,112 +5320,12 @@ class SessionController:
             show = self.view.warning if self.turn_running() else self.view.note
             show(text)
 
-    def start_naming(self, prompt: str | None = None) -> None:
-        """Ask for a title in the background, once, for a saved session that has none.
-
-        `prompt` is the session's first prompt when the caller has it; without
-        one it is read from the journal.
-        """
-        from pcode.models import runs_own_loop
-
-        session = getattr(self.runtime, "session", None)
-        # Antigravity titles its own session (`AgentRuntime.title_notice`).
-        if session is None or not self.model or runs_own_loop(self.model):
-            return
-        info = session.info
-        if info.name or info.title or info.id in self._naming_tried:
-            return
-        if self.naming_task is not None and not self.naming_task.done():
-            return
-        setting = SETTINGS["session_naming"]
-        if load_preferences().get("session_naming", setting.default) != "on":
-            return
-        self._naming_tried.add(info.id)
-        self.naming_task = asyncio.create_task(self._name_session(session, self.model, prompt))
-
-    def apply_provider_title(self, title: str) -> None:
-        """Save a session title pushed by the model itself (`session_info_update`)."""
-        from pcode.session_naming import clean_title
-
-        session = getattr(self.runtime, "session", None)
-        if session is None or session.info.name or session.info.title:
-            return
-        setting = SETTINGS["session_naming"]
-        if load_preferences().get("session_naming", setting.default) != "on":
-            return
-        cleaned = clean_title(title)
-        if not cleaned:
-            return
-        session.info.title = cleaned
-        try:
-            session.save_info(touch=False)
-        except OSError:
-            return
-        self.view.session_changed()
-        self.view.redraw()
-
-    async def _name_session(self, session, model: str, prompt: str | None) -> None:
-        import logging
-
-        from pcode.session_naming import suggest_title
-        from pcode.sessions import session_turns
-
-        try:
-            if not (prompt and prompt.strip()):
-                turns = await asyncio.to_thread(
-                    session_turns, session.info, session.directory.parent
-                )
-                prompt = next(
-                    (turn.prompt for turn in turns or () if turn.prompt.strip() and not turn.side),
-                    "",
-                )
-            if not prompt:
-                return
-            title = await suggest_title(model, prompt, workspace=self.workspace)
-        except Exception as error:  # noqa: BLE001 - a title is never worth an error.
-            logging.getLogger(__name__).debug("session title failed: %s", error)
-            return
-        # Renamed meanwhile. /new and /resume cancel this, so the session is still open.
-        if not title or session.info.name or getattr(self.runtime, "session", None) is not session:
-            return
-        session.info.title = title
-        try:
-            session.save_info(touch=False)
-        except OSError:
-            return
-        self.view.session_changed()
-        self.view.redraw()
-
-    def cancel_naming(self) -> None:
-        """Another conversation is opening: its title and name requests go.
-
-        Its title may be asked again; a name only when /rename asks.
-        """
-        if self.naming_task is not None and not self.naming_task.done():
-            self.naming_task.cancel()
-        self.cancel_rename()
-        self._naming_tried.clear()
-        if hasattr(self.runtime, "title_notice"):
-            self.runtime.title_notice = lambda title: None
-
-    def naming(self) -> bool:
-        """Whether a title or name is being asked for."""
-        return any(
-            task is not None and not task.done() for task in (self.naming_task, self.rename_task)
-        )
-
-    async def stop_naming(self) -> None:
-        """Cancel title and name requests and wait them out, before provider processes stop."""
-        tasks = [task for task in (self.naming_task, self.rename_task) if task is not None]
-        self.cancel_naming()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
     def new(self, argument: str) -> None:
         if argument:
             # The terminal takes `/new PROMPT` (runs_in_terminal); a script cannot.
             raise ValueError("/new PROMPT starts a background session from the terminal.")
-        self.cancel_naming()
-        self._clear_mcp_ui_state()
+        self.names.cancel_naming()
+        self.mcp_servers.clear_status()
         self.runtime.reset()
         # A started task's effort was for its conversation, not the next one.
         if self.session_effort is not None:
@@ -6433,7 +5346,7 @@ class SessionController:
             )
             if self.model and self.runtime.session:
                 self.view.note(f"Saving session: {self.runtime.session.info.id}")
-            self.mcp_defaults_requested = True
+            self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 
@@ -6446,12 +5359,12 @@ class SessionController:
             raise ValueError("Nothing is saved yet; /delete removes a saved session.")
         identity = session.info.id
         root = session.directory.parent
-        await self.stop_naming()
-        self._clear_mcp_ui_state()
+        await self.names.stop_naming()
+        self.mcp_servers.clear_status()
         self.runtime.reset()
         # Drain after reset so no newly-settled /btw starts recording to the old
         # session and any in-flight write finishes before the directory is removed.
-        await self.side_records_settled()
+        await self.side_questions.records_settled()
         error: str | None = None
         try:
             await asyncio.to_thread(delete_session, identity, root)
@@ -6473,7 +5386,7 @@ class SessionController:
                 "marked enabled. Screen cleared; input history is unchanged."
             )
         if not self.conductor_mode:
-            self.mcp_defaults_requested = True
+            self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 
@@ -6956,7 +5869,7 @@ class SessionController:
         elif self.resuming:
             await self.runtime.restore()
             self._show_repair_notice(self.runtime)
-            self.restore_side_threads()
+            self.side_questions.restore()
 
     def _live_model_refresh_target(
         self,
@@ -7058,7 +5971,7 @@ class SessionController:
     async def _finish_startup(self, runtime) -> None:
         """Adopt the first runtime: at launch, or from /model after launch failed."""
         self.runtime = runtime
-        self._clear_mcp_ui_state()
+        self.mcp_servers.clear_status()
         self._needs_runtime = False
         self.register_extension_commands()
         if self.resuming:
@@ -7074,7 +5987,7 @@ class SessionController:
             if saved is not None:
                 self.restore_served_model(saved.info)
             self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
-            self.restore_side_threads()
+            self.side_questions.restore()
             self._seen_stopped_host()
         if self.reload_pending and self.model and hasattr(runtime, "replace_agent"):
             await self.apply_pending_reload()
@@ -7153,7 +6066,7 @@ class SessionController:
             raise
         # Keep the current conversation intact until recovery has succeeded.
         # Its title request ends first: the session it would save to is closing.
-        await self.stop_naming()
+        await self.names.stop_naming()
         if target != self.workspace:
             # The worktree being left is tidied like at exit, but nobody is
             # asked: unmerged work stays put with a note on how to get back.
@@ -7166,18 +6079,18 @@ class SessionController:
                 session_dir=self.session_dir,
             )
         # Side questions settled so far belong in the session being left.
-        await self.side_records_settled()
+        await self.side_questions.records_settled()
         close = getattr(self.runtime, "close", None)
         if close is not None:
             close()
         if target != self.workspace:
             self._switch_workspace(target, extensions)
         self.runtime = runtime
-        self._clear_mcp_ui_state()
+        self.mcp_servers.clear_status()
         if adopt_advisor(self.advisor, saved.info):
             self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
         self._seen_stopped_host()
-        self.restore_side_threads()
+        self.side_questions.restore()
         self.session_effort = None  # a task's effort belongs to the conversation left
         self._model_generation += 1
         self._pending_failover_model = None
@@ -7209,7 +6122,7 @@ class SessionController:
                 f"{retired} is no longer available; continuing this conversation on "
                 f"{saved.info.model}. /model picks another."
             )
-        self.mcp_defaults_requested = True
+        self.mcp_servers.defaults_requested = True
 
     async def restore_workspace(self, *, show_status: bool = True) -> None:
         """Recreate this session's worktree if it was deleted from elsewhere.
@@ -7309,194 +6222,7 @@ class SessionController:
         self.view.commands_changed()
         self.view.note(f"Workspace: {workspace}")
 
-    # --- Side questions (/btw) and conversation branches (/tree) ---
-
-    def aside_settled(self, aside) -> None:
-        self.record_aside(aside)
-        if aside.status == "answered":
-            self.view.aside_answered(aside)
-            # The user asked the thread to send itself (`send_to_host` to self).
-            if summary := getattr(aside.reply, "summary", ""):
-                if aside.fanout and aside.fanout in self._fanouts_summarized:
-                    self.view.note(
-                        f"Another model already sent this side question's summary; "
-                        f"{aside.label or 'this one'}'s was not sent."
-                    )
-                else:
-                    if aside.fanout:
-                        self._fanouts_summarized.add(aside.fanout)
-                    self._track_summary(self.send_side_summary(aside, summary))
-            return
-        if aside.status == "cancelled":
-            self.view.note("Side question stopped.")
-        else:
-            on = f" on {aside.label}" if aside.label else ""
-            self.view.warning(f"Side question{on} {aside.status}. {aside.error}".strip())
-            saved = getattr(self.runtime, "session", None)
-            if saved is not None and (saved.directory / "errors.log").exists():
-                self.view.note(f"Diagnostics: {saved.directory / 'errors.log'}")
-        # Not just a redraw: an attached terminal mirrors the status, and would
-        # otherwise count a stopped or failed question as running forever.
-        self.view.aside_changed(aside)
-
-    def record_aside(self, aside) -> None:
-        """Journal a settled side question as a branch of the conversation tree.
-
-        In the background, since a question settles from a callback; see
-        `AgentRuntime.record_aside`. A thread whose questions were not
-        recorded still works here, but is gone once the session closes.
-        """
-        record = getattr(self.runtime, "record_aside", None)
-        if record is None:
-            return
-        root = (self.asides.thread(aside.thread) or [aside])[0]
-
-        async def run():
-            async with self._side_lock:
-                try:
-                    aside.recorded = await record(aside, root.conversation)
-                except Exception as error:
-                    # The answer is still on screen; only its journal entry is lost.
-                    with suppress(Exception):
-                        self.record_aside_failure(aside, error)
-                    return
-            if aside.recorded:
-                # A terminal attached to a host learns it can be followed up.
-                self.view.aside_changed(aside)
-
-        task = asyncio.create_task(run())
-        self._side_records.add(task)
-        task.add_done_callback(self._side_records.discard)
-
-    async def side_records_settled(self) -> None:
-        """Wait until every settled side question is in the journal."""
-        if self._side_records:
-            await asyncio.gather(*self._side_records, return_exceptions=True)
-
-    def restore_side_threads(self) -> None:
-        """Read the conversation's side threads back from its tree into `/btw`.
-
-        After a resume: each recorded question returns as it settled, read,
-        and a follow-up continues from its saved history (`side_reply`).
-        """
-        from time import monotonic
-
-        if self.conductor_mode:
-            return
-        tree = getattr(self.runtime, "tree", None)
-        if tree is None:
-            return
-        conversation = getattr(self.runtime, "conversation_id", "")
-        restored = []
-        for node in tree.nodes.values():
-            side = node.side
-            if not side:
-                continue
-            status = side.get("status") or {"completed": "answered"}.get(node.status, node.status)
-            aside = Aside(
-                question=node.prompt,
-                id=node.id,
-                model=side.get("model", ""),
-                label=side.get("label", ""),
-                effort=side.get("effort", ""),
-                status=status,
-                answer=node.response,
-                activity="",
-                error=side.get("error", ""),
-                read=True,
-                thread=side.get("thread") or node.id,
-                conversation=conversation,
-                parent=node.parent,
-                bridged=side.get("kept", ""),
-                recorded=True,
-                session_id=side.get("session_id", ""),
-            )
-            if aside.thread == aside.id:
-                aside.base = node.parent
-            aside.finished = monotonic()
-            aside.started = aside.finished - float(side.get("elapsed") or 0)
-            restored.append(aside)
-        for aside in self.asides.restore(restored):
-            self.view.aside_changed(aside)
-
-    async def side_reply(self, follows: Aside, *, resolve_model: bool = True) -> SideReply:
-        """What a follow-up to `follows` continues from: its reply, else its saved node."""
-        if (held := follows.reply) is not None:
-            # A journaled reply released its messages; it is the same reply
-            # (model and all) with them read back, so it replaces the held one.
-            reply = await held.restored()
-            if follows.reply is held:
-                follows.reply = reply
-            if (
-                resolve_model
-                and self._pending_failover_model is not None
-                and follows.model == ""
-                and reply.model is None
-            ):
-                chosen = await self.target_options(SideTarget(effort=follows.effort))
-                model = chosen.get("model")
-                conv_fn = getattr(self.runtime, "_model_conversation", None)
-                conversation_id = (
-                    conv_fn(model, "btw")
-                    if callable(conv_fn)
-                    else getattr(self.runtime, "conversation_id", "")
-                )
-                return SideReply(
-                    answer=reply.answer,
-                    messages=reply.messages,
-                    conversation_id=conversation_id,
-                    model=model,
-                    settings=chosen.get("settings"),
-                )
-            return reply
-        messages = await self.runtime.side_history(follows.id)
-        chosen = (
-            await self.target_options(SideTarget(follows.model, follows.effort))
-            if resolve_model
-            and (follows.model or follows.effort or self._pending_failover_model is not None)
-            else {}
-        )
-        return SideReply(
-            answer=follows.answer,
-            messages=messages,
-            conversation_id=follows.session_id or getattr(self.runtime, "conversation_id", ""),
-            model=chosen.get("model"),
-            settings=chosen.get("settings"),
-        )
-
-    async def _apply_aside_request(self, request) -> None:
-        if request is None:
-            return
-        if request.action == "merge":
-            await self.merge_thread(request.thread)
-        else:
-            self.start_summary(request)
-
-    async def aside(self, argument: str) -> None:
-        """`/btw [$MODEL[+EFFORT] | +EFFORT ...] QUESTION` asks beside the turn.
-
-        Bare `/btw` reads the answers.
-        """
-        if self.conductor_mode:
-            raise ValueError("/btw is not supported in Conductor.")
-        models, question = parse_models(argument)
-        if not question:
-            if not self.asides.items:
-                raise ValueError(
-                    "No side threads yet. Start one with /side or /btw QUESTION; "
-                    "it runs beside the conversation without interrupting it."
-                )
-            await self._apply_aside_request(await self.view.read_asides())
-            return
-        if not self.model:
-            raise ValueError("/btw needs a model; this is a local UI preview.")
-        if self.startup_pending or self.startup_error is not None:
-            raise ValueError("/btw is unavailable until the agent has started.")
-        for target in models:
-            self.check_effort(target)
-        started = await self.start_aside(question, models)
-        if isinstance(started, list) and started:
-            await self._apply_aside_request(await self.view.read_asides(thread=started[-1].thread))
+    # --- `$MODEL` targets, for a turn or a side question, and conversation branches (/tree) ---
 
     def qualified(self, target: SideTarget) -> SideTarget:
         """`target` with a bare model name put under this session's provider.
@@ -7567,250 +6293,6 @@ class SessionController:
             "settings": with_effort(self.model, agent.model, agent.model_settings, target.effort)
         }
 
-    async def start_aside(
-        self, question: str, models: list[SideTarget] | None = None
-    ) -> list[Aside]:
-        """Run a side question in the background, on the context available now.
-
-        With `models`, one side question starts per target. The conversation's
-        own model takes the default path, which shares its prompt cache; every
-        other one is resolved first, so a bad name fails the command before
-        anything starts. An effort on the conversation's own model stays on
-        that path, with the effort applied to its settings for that question.
-        """
-        models = models or [SideTarget()]
-        options = [await self.target_options(target) for target in models]
-        labels = model_labels(models)
-        tree = getattr(self.runtime, "tree", None)
-        fanout = uuid4().hex if len(models) > 1 else ""
-        started: list[Aside] = []
-        for target, chosen in zip(models, options):
-            started.append(
-                self.asides.start(
-                    question,
-                    self._aside_work(question, chosen),
-                    model=target.model,
-                    label=labels[target],
-                    effort=target.effort,
-                    conversation=getattr(self.runtime, "conversation_id", ""),
-                    base=tree.active if tree is not None else None,
-                    fanout=fanout,
-                )
-            )
-        return started
-
-    def _aside_work(
-        self,
-        question: str,
-        options: dict,
-        target: SideTarget | None = None,
-        follows: Aside | None = None,
-    ):
-        """The background run for one side question, streaming into its record.
-
-        `target` is resolved in the run, so a follow-up naming a model it
-        cannot use fails in its thread, where it was asked. So is what a
-        follow-up to `follows` continues from, read back from its node when
-        the thread came from the journal.
-        """
-
-        async def work(aside):
-            from pcode.aside import retire_reply
-
-            def report(answer: str, activity: str) -> None:
-                self.asides.update(aside, answer=answer, activity=activity)
-
-            await self.restore_workspace(show_status=False)
-            chosen = options
-            temporary_after = None
-            try:
-                if follows is not None:
-                    after_reply = await self.side_reply(follows, resolve_model=target is None)
-                    if after_reply is not follows.reply:
-                        temporary_after = after_reply
-                    chosen = {**chosen, "after": after_reply}
-                if target is not None:
-                    chosen = {**chosen, **await self.target_options(target)}
-                result = await self.runtime.aside(question, report=report, **chosen)
-            except BaseException:
-                retire_reply(temporary_after)
-                if follows is not None and follows.reply is not None:
-                    # Read back for this run; journaled, so let it go again.
-                    follows.reply = follows.reply.released()
-                raise
-            retire_reply(temporary_after, keep=result)
-            return result
-
-        return work
-
-    def follow_up_aside(self, thread: str, question: str) -> None:
-        """Ask `question` as a follow-up in a side question's thread.
-
-        It continues from the thread's newest answer, on the model and effort
-        that answered it unless the question holds a `$MODEL[+EFFORT]`
-        or `+EFFORT` of its own, as `/btw` does; see `AgentRuntime.aside`.
-        Raises `ValueError` when there is nothing to continue yet, or the
-        target is unusable, which the viewer shows as is.
-        """
-        models, question = parse_models(question)
-        if len(models) > 1:
-            raise ValueError("A follow-up asks one model; start a new /btw to ask several.")
-        follows = self.asides.follows(thread)
-        target = self.follow_up_target(follows, models[0]) if models else None
-        options = {}
-        if target is not None:
-            options["fresh"] = True
-        self.asides.start(
-            question,
-            self._aside_work(question, options, target, follows),
-            model=target.model if target else follows.model,
-            label=model_labels([target])[target] if target else follows.label,
-            effort=target.effort if target else follows.effort,
-            thread=thread,
-            parent=follows.id,
-        )
-
-    def follow_up_target(self, follows: Aside, target: SideTarget) -> SideTarget | None:
-        """Where a follow-up naming `target` runs, read against its thread; `None` stays put.
-
-        A bare `+EFFORT` keeps the thread's model, and naming the
-        conversation's model means it, not whatever the thread is on. Naming
-        exactly where the thread already runs changes nothing, so the follow-up
-        keeps the thread's cache rather than starting a new session.
-        """
-        model = target.model or follows.model
-        target = SideTarget("" if model == self.model else model, target.effort)
-        stale_home = (
-            follows.model == ""
-            and follows.reply is not None
-            and follows.reply.model is None
-            and (
-                self._pending_failover_model is not None
-                or (
-                    follows.reply.agent is not None
-                    and follows.reply.agent is not getattr(self.runtime, "agent", None)
-                )
-            )
-        )
-        if not stale_home and (target.model, target.effort) == (follows.model, follows.effort):
-            return None
-        self.check_effort(target)
-        return target
-
-    def check_bridge(self, thread: str, action: str = "merge") -> Aside:
-        """The answer a thread would be brought into the conversation from.
-
-        Raises `ValueError` saying why it cannot be yet: like forking in
-        /tree, a merge moves the conversation and so waits for the running
-        turn, and a thread from another conversation has nowhere here to go.
-        A summary goes as a message, so it never waits.
-        """
-        if action == "merge" and (self.activity.busy or self.activity.queued):
-            raise ValueError("Merging into the conversation waits for the running turn")
-        follows = self.asides.follows(thread)
-        root = self.asides.thread(thread)[0]
-        tree = getattr(self.runtime, "tree", None)
-        if (
-            tree is None
-            or root.conversation != getattr(self.runtime, "conversation_id", None)
-            or (root.base is not None and root.base not in tree.nodes)
-        ):
-            raise ValueError("This thread was asked in another conversation")
-        return follows
-
-    async def keep_thread(self, thread: str, action: str, instructions: str = "") -> None:
-        """Bring a side thread into the conversation from the /btw thread view.
-
-        `action` is "merge" or "summary", as the viewer's `Bridge` says; a
-        `ValueError` says why it cannot be yet.
-        """
-        if action == "merge":
-            self.check_bridge(thread, action)
-            # Outside the command queue, so hold prompts back the way a
-            # history task does: none may start on the tree while it moves.
-            self.compact_idle.clear()
-            try:
-                await self.merge_thread(thread)
-            finally:
-                self.compact_idle.set()
-        elif action == "summary":
-            self.start_summary(Bridge(thread, "summary", instructions))
-        else:
-            raise ValueError(f"Unknown way to keep a side thread: {action}")
-
-    async def merge_thread(self, thread: str) -> None:
-        """Continue the conversation from a side thread, which is already a branch of it."""
-        from pcode.diagnostics import strip_controls
-
-        follows = self.check_bridge(thread)
-        await self.side_records_settled()
-        if not follows.recorded:
-            raise ValueError("This thread is not in the conversation tree, so it cannot be merged")
-        root = self.asides.thread(thread)[0]
-        moved = await self.runtime.merge_aside(follows.id, root.base)
-        if not moved:
-            self.view.note(
-                "This side thread is a branch in /tree where it was asked, and the "
-                "conversation has moved on since, so it stays where it is. /tree switches to it."
-            )
-            return
-        follows.bridged = "merged"
-        self.view.aside_changed(follows)
-        tree = self.runtime.tree
-        steps = [
-            tree.nodes[identity]
-            for identity in tree.path(follows.id)
-            if tree.nodes[identity].side.get("thread") == thread
-        ]
-        for node in steps:
-            self.view.user(strip_controls(node.prompt))
-            self.view.show_events((Message(strip_controls(node.response)),))
-        count = f"{len(steps)} side question{'s' if len(steps) > 1 else ''}"
-        self.view.note(
-            f"Merged {count} into the conversation, which continues from the last answer."
-        )
-        self.view.session_changed()
-
-    async def summarize_thread(self, follows: Aside, instructions: str) -> None:
-        """Summarize `follows`'s thread and send the summary to the model.
-
-        Sent as steering: it joins a running turn at its next request, or
-        starts one when the session is idle, so the model acts on it without
-        the user having to say so.
-        """
-        from pcode.aside import retire_reply
-
-        with self.activity.waiting("Summarizing side thread"):
-            reply = None
-            try:
-                reply = await self.side_reply(follows)
-                summary = await self.runtime.summarize_aside(reply, instructions)
-            finally:
-                if reply is not None and reply is not follows.reply:
-                    retire_reply(reply)
-                if follows.reply is not None:
-                    # Read back for the summary; journaled, so let it go again.
-                    follows.reply = follows.reply.released()
-        await self.send_side_summary(follows, summary)
-
-    async def send_side_summary(self, follows: Aside, summary: str) -> None:
-        """Send `summary` of `follows`'s thread to the model and mark the thread summarized."""
-        # Its node may still be on its way to the journal, where the mark goes.
-        await self.side_records_settled()
-        try:
-            # /new or /resume while it was written leaves it nowhere to go.
-            self.check_bridge(follows.thread, "summary")
-        except ValueError as error:
-            self.view.warning(f"Side thread summary not sent: {error}.")
-            return
-        # The model reads it as a plain message; the transcript marks it with
-        # `source="side"` so it renders with the side-thread header and tint.
-        self.submit(summary_message(summary), "steering", source="side")
-        follows.bridged = "summarized"
-        if follows.recorded:
-            self.runtime.mark_side(follows.id, "summarized")
-        self.view.aside_changed(follows)
-
     def aside_completions(self, argument: str):
         """Complete the `$MODEL` word being typed in a prompt or `/btw` from the /model catalog.
 
@@ -7859,33 +6341,6 @@ class SessionController:
             models = [*teams, *chains, *model_catalog(active_providers(self.model), self.model)]
             cached = self._model_suggestions = (self.model, monotonic(), models)
         return cached[2]
-
-    def record_aside_failure(self, aside, error: BaseException) -> None:
-        """Keep a failed side question's frames beside the session's turn failures.
-
-        The viewer shows only the error summary, and nothing about a side
-        question is journaled, so without this its traceback is simply lost.
-        """
-        from pcode.diagnostics import provider_context
-
-        saved = getattr(self.runtime, "session", None)
-        if saved is None:
-            return
-        agent = getattr(self.runtime, "agent", None)
-        ctx_model = (
-            aside.model
-            or (self.model if self._pending_failover_model is not None and self.model else None)
-            or (agent.model if agent is not None else None)
-        )
-        saved.record_error(
-            error,
-            run_id=f"aside {aside.id}",
-            provider_context=provider_context(ctx_model) if ctx_model is not None else None,
-            detail=f"Side question ({aside.status}"
-            + (f" on {aside.model}" if aside.model else "")
-            + (f" at {aside.effort} effort" if aside.effort else "")
-            + f"): {aside.question}",
-        )
 
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:

@@ -39,7 +39,7 @@ class Runtime:
 
 app = PreviewApp(model="test:local", runtime=Runtime())
 app.transcript.live_edits = True
-asides = app.controller.asides
+asides = app.controller.side_questions.asides
 aside = Aside(question="SIDE_QUESTION?", answer="SIDE_ANSWER", activity="")
 aside.settle("answered")
 aside.reply = SideReply("SIDE_ANSWER")
@@ -57,7 +57,7 @@ def follow_up(thread, question):
     app.transcript.note(f"TO_THREAD: {question}")
 
 
-app.controller.follow_up_aside = follow_up
+app.controller.side_questions.follow_up = follow_up
 app.run()
 """
 

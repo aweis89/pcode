@@ -541,10 +541,10 @@ def test_host_client_set_conductor_context_and_isolation(
     client.set_conductor_context({"scope": "project", "project_name": "pcode"})
     assert host.controller.conductor_context == {"scope": "project", "project_name": "pcode"}
 
-    # start_mcp_defaults is a no-op in conductor_mode.
-    host.controller.mcp_defaults_requested = True
-    host.controller.start_mcp_defaults()
-    assert host.controller.mcp_defaults_requested is False
+    # start_defaults is a no-op in conductor_mode.
+    host.controller.mcp_servers.defaults_requested = True
+    host.controller.mcp_servers.start_defaults()
+    assert host.controller.mcp_servers.defaults_requested is False
 
 
 def test_app_spawn_conductor_recovers_from_deleted_saved_session(
@@ -847,7 +847,7 @@ def test_conductor_reset_skips_mcp_note_so_empty_state_returns() -> None:
     controller.new("")
     assert resets == ["New conversation"]
     assert view.notes == []
-    assert controller.mcp_defaults_requested is False
+    assert controller.mcp_servers.defaults_requested is False
 
 
 def test_app_spawn_conductor_never_kills_running_coding_host(
@@ -1604,9 +1604,9 @@ async def test_conductor_omits_and_rejects_btw() -> None:
     assert "/btw" not in names
 
     with pytest.raises(ValueError, match="not supported in Conductor"):
-        await controller.aside("")
+        await controller.side_questions.ask("")
     with pytest.raises(ValueError, match="not supported in Conductor"):
-        await controller.aside("why did this fail?")
+        await controller.side_questions.ask("why did this fail?")
 
     # Saved side nodes from an earlier session are not restored into Conductor's asides.
     side_node = SimpleNamespace(
@@ -1621,8 +1621,8 @@ async def test_conductor_omits_and_rejects_btw() -> None:
         tree=SimpleNamespace(nodes={"side-1": side_node}),
         conversation_id="conv-1",
     )
-    controller.restore_side_threads()
-    assert controller.asides.items == []
+    controller.side_questions.restore()
+    assert controller.side_questions.asides.items == []
 
     # Remote terminal attached to Conductor omits /btw from slash completion
     # while keeping inline $MODEL / +EFFORT completion in regular prompts.

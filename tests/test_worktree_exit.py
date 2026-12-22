@@ -675,7 +675,7 @@ def test_a_side_question_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_
     worktree.remove(created, force=True)
     app.controller.activity.status = "main turn"
     try:
-        assert asyncio.run(app.controller._aside_work("q", {})(None)) == "answer"
+        assert asyncio.run(app.controller.side_questions._work("q", {})(None)) == "answer"
         assert seen == [True]
         assert app.controller.activity.status == "main turn", "the status line is the main turn's"
     finally:

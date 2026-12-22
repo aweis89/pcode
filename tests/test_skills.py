@@ -325,4 +325,4 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
 def test_status_lists_skill_commands(tmp_path):
     write_skill(tmp_path, ".claude", "review")
     app = make_app(tmp_path, model="test:model")
-    assert ("Skills", "/skill:review") in app.controller.context_overview()
+    assert ("Skills", "/skill:review") in app.controller.overview.context()

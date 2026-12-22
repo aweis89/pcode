@@ -144,7 +144,7 @@ def test_startup_warns_once_about_failures_and_status_lists_the_rest(tmp_path):
     # A model switch re-runs it; the warning is not repeated.
     app.controller.show_startup_context()
     assert output.getvalue() == ""
-    assert app.controller.context_overview() == [("Extensions", "fine")]
+    assert app.controller.overview.context() == [("Extensions", "fine")]
 
 
 def test_bad_tool_schema_fails_at_load(tmp_path):

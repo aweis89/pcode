@@ -168,12 +168,12 @@ def test_app_displays_actual_agent_context_and_preview_stays_local(tmp_path, mon
     app.controller.show_startup_context()
     assert output.getvalue() == ""
     # ...and /status carries it instead, without the file's body.
-    rows = dict(app.controller.session_overview())
+    rows = dict(app.controller.overview.rows())
     assert rows["Instructions"] == "AGENTS.md"
     assert rows["Skills"] == "/skill:review"
     assert "do not display this body" not in str(rows)
     preview = PreviewApp(console=Console(file=output), workspace=tmp_path)
-    assert preview.controller.context_overview() == []
+    assert preview.controller.overview.context() == []
 
 
 def test_walk_up_loads_both_filenames_in_ancestor_first_order(tmp_path, monkeypatch):

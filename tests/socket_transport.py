@@ -57,12 +57,16 @@ def host_for(app) -> SessionHost | None:
     target.runtime = source.runtime
     target.activity.thinking_mode = app.activity.thinking_mode
     # A test's stand-in for a controller method (`app.controller.x = fake`) goes too.
-    for name, value in vars(source).items():
-        if callable(getattr(type(source), name, None)) and not name.startswith("__"):
-            setattr(target, name, value)
+    parts = ("logins", "side_questions", "mcp_servers", "command_jobs", "overview", "names")
+    pairs = [(source, target), *((getattr(source, p), getattr(target, p)) for p in parts)]
+    for owner, copy in pairs:
+        for name, value in vars(owner).items():
+            if callable(getattr(type(owner), name, None)) and not name.startswith("__"):
+                setattr(copy, name, value)
     # So do side questions a test asked before starting the terminal.
-    target.asides.items.extend(source.asides.items)
-    source.asides.items.clear()
+    asked = source.side_questions.asides.items
+    target.side_questions.asides.items.extend(asked)
+    asked.clear()
     target.register_skills()
     if target.runtime is not None and not target._needs_runtime:
         target.register_extension_commands()

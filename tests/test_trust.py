@@ -418,7 +418,7 @@ def test_trust_command_shows_status_toggles_skills_and_rebuilds_agent(tmp_path, 
         for style, text in fragments
     )
     assert "/skill:deploy" not in app.skill_command_names
-    assert "untrusted" in dict(app.controller.session_overview())["Trust"]
+    assert "untrusted" in dict(app.controller.overview.rows())["Trust"]
 
     # Bare /trust prints status, scope, authority, and metadata-only assets.
     app.handle("/trust")

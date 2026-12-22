@@ -239,10 +239,10 @@ def test_a_follow_up_naming_a_model_asks_it_and_labels_it(monkeypatch):
             await asyncio.sleep(0.01)
 
     async def run():
-        await app.controller.start_aside("why?")
+        await app.controller.side_questions.start("why?")
         root = app.asides.items[0]
         await settled()
-        app.controller.follow_up_aside(root.thread, "$groq:other+low and you?")
+        app.controller.side_questions.follow_up(root.thread, "$groq:other+low and you?")
         follow = app.asides.items[-1]
         assert (follow.question, follow.model, follow.label, follow.effort) == (
             "and you?",
@@ -252,7 +252,7 @@ def test_a_follow_up_naming_a_model_asks_it_and_labels_it(monkeypatch):
         )
         await settled()
         with pytest.raises(ValueError, match="one model"):
-            app.controller.follow_up_aside(root.thread, "$groq:a $groq:b both?")
+            app.controller.side_questions.follow_up(root.thread, "$groq:a $groq:b both?")
 
     asyncio.run(run())
     question, options = calls[1]
@@ -342,7 +342,7 @@ def test_a_follow_up_target_is_read_against_its_thread(monkeypatch):
     monkeypatch.setattr(app.controller, "check_effort", lambda target: None)
     on_other = Aside("q", model="groq:other", effort="high")
     at_home = Aside("q")
-    follow = app.controller.follow_up_target
+    follow = app.controller.side_questions.follow_up_target
     # A bare effort keeps the thread's model.
     assert follow(on_other, SideTarget(effort="low")) == SideTarget("groq:other", "low")
     # The conversation's model by name is the conversation's own path.

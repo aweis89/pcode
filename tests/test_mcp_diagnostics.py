@@ -65,12 +65,12 @@ def test_mcp_failure_reports_redacted_frames(tmp_path, monkeypatch, storage, sta
 
     async def run():
         if startup:
-            await app.controller.enable_mcp_defaults(["remote"])
+            await app.controller.mcp_servers.enable_defaults(["remote"])
         else:
             try:
-                await app.controller.enable_mcp("remote")
+                await app.controller.mcp_servers.enable("remote")
             except Exception as error:
-                app.controller.report_mcp_error("remote", error)
+                app.controller.mcp_servers.report_error("remote", error)
 
     try:
         asyncio.run(run())
@@ -199,7 +199,7 @@ def test_registration_forbidden_omits_wrapper_and_body_even_without_saved_diagno
     assert "private" not in message
     app = PreviewApp(model="test:local", runtime=SimpleNamespace(session=None, mcp=None))
     app.transcript = Mock()
-    app.controller.report_mcp_error("remote", error)
+    app.controller.mcp_servers.report_error("remote", error)
     assert app.transcript.error.call_args.args == (f"MCP 'remote' remains off: {message}",)
     app.transcript.note.assert_not_called()
 

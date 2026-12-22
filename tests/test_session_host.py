@@ -48,6 +48,7 @@ from pcode.host_protocol import (
     write_entry,
 )
 from pcode.live import AgentRuntime
+from pcode.mcp_servers import McpServers
 from pcode.remote import (
     HostError,
     HostLaunch,
@@ -132,6 +133,21 @@ def test_job_count_round_trips_in_host_snapshot_and_updates():
         for name, value in json.loads(json.dumps(updates[0])).items():
             terminal.apply_field(name, value)
         assert terminal.activity.job_count == count
+
+
+def test_a_terminal_refuses_to_merge_a_side_thread_mid_turn():
+    from pcode.aside import Aside
+
+    terminal = RemoteController(View(), Activity())
+    aside = Aside(question="why?", status="answered", recorded=True)
+    terminal.side_questions.asides.items.append(aside)
+    side = terminal.side_questions
+    assert side.check_bridge(aside.thread) is aside
+
+    terminal.activity.busy = True
+    with pytest.raises(ValueError, match="waits for the running turn"):
+        side.check_bridge(aside.thread)
+    assert side.check_bridge(aside.thread, "summary") is aside
 
 
 def test_cancel_stays_unanswered_until_the_host_is_idle():
@@ -468,7 +484,7 @@ def test_a_session_is_titled_beside_its_first_turn(tmp_path, host_dir, monkeypat
             await until(lambda: view.count("after_turn") == 2)
             assert len(asked) == 1
             # A /rename name wins over the title everywhere it shows.
-            host.controller.rename("Custom name")
+            host.controller.names.rename("Custom name")
             await until(lambda: terminal.session_title() == "Custom name")
             assert list_hosts()[0].title == "Custom name"
             terminal.close()
@@ -938,20 +954,20 @@ def test_an_answer_read_in_one_terminal_is_read_in_every_terminal(tmp_path, host
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             answered = Aside(question="why?", status="answered", answer="because")
-            host.controller.asides.items.append(answered)
+            host.controller.side_questions.asides.items.append(answered)
             reader, view, _ = await attach(host)
             other, _, _ = await attach(host)
-            assert reader.asides.unread == other.asides.unread == 1
+            assert reader.side_questions.asides.unread == other.side_questions.asides.unread == 1
 
             async def read_asides():
-                for aside in reader.asides.items:
+                for aside in reader.side_questions.asides.items:
                     aside.read = True
 
             view.read_asides = read_asides
             reader.command("/btw")
-            await until(lambda: answered.read and other.asides.unread == 0)
+            await until(lambda: answered.read and other.side_questions.asides.unread == 0)
             late, _, _ = await attach(host)
-            assert late.asides.unread == 0
+            assert late.side_questions.asides.unread == 0
             for terminal in (reader, other, late):
                 terminal.close()
         finally:
@@ -983,10 +999,10 @@ def test_asking_btw_opens_the_new_thread_right_away_without_scrollback_note(tmp_
             reader.command("/btw why this?")
             await until(lambda: len(opened) == 1)
             assert opened[0] is not None
-            assert reader.asides.items[-1].thread == opened[0]
+            assert reader.side_questions.asides.items[-1].thread == opened[0]
             assert not any(call[0] == "note" for call in view.calls)
             answered.set()
-            await until(lambda: reader.asides.items[-1].status == "answered")
+            await until(lambda: reader.side_questions.asides.items[-1].status == "answered")
             reader.close()
         finally:
             await stop_host(host)
@@ -1019,10 +1035,10 @@ def test_headless_asking_btw_starts_without_needing_an_interactive_viewer(tmp_pa
         try:
             # No attached terminal: asking `/btw QUESTION` starts the aside without error.
             host.controller.command("/btw headless?")
-            await until(lambda: len(host.controller.asides.items) == 1)
+            await until(lambda: len(host.controller.side_questions.asides.items) == 1)
             assert not any(call[0] == "note" for call in host.buffer)
             answered.set()
-            await until(lambda: host.controller.asides.items[0].status == "answered")
+            await until(lambda: host.controller.side_questions.asides.items[0].status == "answered")
         finally:
             await stop_host(host)
 
@@ -1036,7 +1052,7 @@ def test_an_open_side_answer_viewer_does_not_hold_other_terminals_commands(tmp_p
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
-            host.controller.asides.items.append(
+            host.controller.side_questions.asides.items.append(
                 Aside(question="why?", status="answered", answer="because")
             )
             reader, reader_view, _ = await attach(host)
@@ -1070,7 +1086,7 @@ def test_an_open_side_answer_viewer_does_not_hold_other_terminals_commands(tmp_p
             async def keep_thread(thread, action, instructions=""):
                 kept.append((thread, action))
 
-            host.controller.keep_thread = keep_thread
+            host.controller.side_questions.keep_thread = keep_thread
             close.set()
             await until(lambda: kept == [("thread", "summary")])
             await until(lambda: not host.view.viewers)
@@ -1092,13 +1108,13 @@ def test_a_terminal_stops_side_questions_and_sees_them_settle(tmp_path, host_dir
             async def forever(aside):
                 await asyncio.Event().wait()
 
-            host.controller.asides.start("still going?", forever)
+            host.controller.side_questions.asides.start("still going?", forever)
             terminal, _, _ = await attach(host)
-            await until(lambda: terminal.asides.running == 1)
-            terminal.cancel_asides()
-            await until(lambda: host.controller.asides.running == 0)
-            await until(lambda: terminal.asides.running == 0)
-            assert [aside.status for aside in terminal.asides.items] == ["cancelled"]
+            await until(lambda: terminal.side_questions.asides.running == 1)
+            terminal.side_questions.cancel()
+            await until(lambda: host.controller.side_questions.asides.running == 0)
+            await until(lambda: terminal.side_questions.asides.running == 0)
+            assert [aside.status for aside in terminal.side_questions.asides.items] == ["cancelled"]
             terminal.close()
         finally:
             await stop_host(host)
@@ -1306,7 +1322,7 @@ def test_a_host_says_what_it_is_busy_with(tmp_path, host_dir):
             # A title asked for beside the first turn, or a name a bare /rename asked for.
             for attribute in ("naming_task", "rename_task"):
                 task = asyncio.get_running_loop().create_future()
-                setattr(controller, attribute, task)
+                setattr(controller.names, attribute, task)
                 assert host.busy_with() == "it is naming the session"
                 task.cancel()
                 assert host.busy_with() == ""
@@ -3465,7 +3481,7 @@ def test_a_drawer_watches_side_questions_read_only_and_never_holds_the_host(tmp_
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             aside = Aside(question="why?", status="answered", answer="because")
-            host.controller.asides.items.append(aside)
+            host.controller.side_questions.asides.items.append(aside)
             reader, writer = await asyncio.open_unix_connection(str(host.socket), limit=2**24)
 
             async def message():
@@ -3516,7 +3532,7 @@ def test_the_drawer_viewer_draws_a_hosts_thread_in_its_own_terminal(tmp_path, ho
         try:
             aside = Aside(question="why is it blue?", status="answered")
             aside.answer = "Rayleigh scattering."
-            host.controller.asides.items.append(aside)
+            host.controller.side_questions.asides.items.append(aside)
             process = subprocess.Popen(
                 [sys.executable, "-m", "pcode.btw_tail", "aaaa1111", aside.thread],
                 stdin=slave,
@@ -3716,13 +3732,13 @@ def test_session_context_reaches_transcript_observers(tmp_path, host_dir, monkey
             assert await next_context(reader) == started | {"branch": "topic"}
 
             # MCP servers follow the session state: off or failed is not enabled.
-            mcp = host.controller._mcp_state()
+            mcp = host.controller.mcp_servers.state()
             mcp["servers"] = [
                 {"name": "docs", "enabled": True, "error": ""},
                 {"name": "down", "enabled": True, "error": "Could not connect."},
                 {"name": "off", "enabled": False, "error": ""},
             ]
-            monkeypatch.setattr(host.controller, "_mcp_state", lambda: mcp)
+            monkeypatch.setattr(host.controller.mcp_servers, "state", lambda: mcp)
             host.push_state()
             assert (await next_context(reader))["mcp_servers"] == [
                 {"name": "docs", "enabled": True},
@@ -3846,7 +3862,7 @@ with activity.waiting('checking'):
     assert activity.waits
 assert not activity.waits
 controller = SessionController(None, activity)
-controller.start_mcp_defaults()
+controller.mcp_servers.start_defaults()
 assert 'pcode.mcp' not in sys.modules
 assert 'pcode.ui' not in sys.modules
 assert 'prompt_toolkit' not in sys.modules
@@ -4282,7 +4298,7 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
     monkeypatch.setattr(
         SessionController, "_load_extensions", lambda self, *args: loaded.append(args)
     )
-    monkeypatch.setattr(SessionController, "start_mcp_defaults", lambda self: mcp_started.append(1))
+    monkeypatch.setattr(McpServers, "start_defaults", lambda self: mcp_started.append(1))
 
     async def run():
         from pcode.host import plan_startup
@@ -4387,7 +4403,7 @@ def test_in_process_preview_model_only_swaps_the_runtime(tmp_path, monkeypatch):
         try:
             assert isinstance(controller.runtime, AgentRuntime)
             assert controller.model == "function:script"
-            assert not controller.mcp_defaults_requested
+            assert not controller.mcp_servers.defaults_requested
             assert controller.extensions is None
         finally:
             controller.runtime.close()
@@ -4767,7 +4783,7 @@ def test_a_forks_draft_is_read_from_the_resumed_session_only_while_starting():
         _saved_session=saved,
         startup_pending=False,
         session_state=lambda: {},
-        asides=SimpleNamespace(items=[]),
+        side_questions=SimpleNamespace(asides=SimpleNamespace(items=[])),
     )
     host = SimpleNamespace(
         controller=controller,
