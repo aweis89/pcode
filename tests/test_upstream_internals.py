@@ -96,6 +96,8 @@ OWN_HELPERS = {
         "_usage_update",
     },
     "pcode.antigravity.AcpStream": {
+        "_awaits_report",
+        "_background_running",
         "_cancel",
         "_events",
         "_finish",
@@ -111,6 +113,7 @@ OWN_HELPERS = {
         "_should_hold",
         "_stage_pending_steers",
         "_steer",
+        "_steer_blocks",
         "_tool",
         "_vendor",
     },
