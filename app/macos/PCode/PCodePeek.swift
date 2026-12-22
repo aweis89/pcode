@@ -2518,7 +2518,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.offscreenMeasureRadius = 0
         doc.holdsAtAnswers = true
         doc.webLinks = context.environment.pcodeWebLinks
-        doc.onForkSessionFromTurn = onForkSessionFromTurn
+        doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         applyJournal(to: doc)
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastJournalID = journal.id
@@ -2532,7 +2532,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         let coord = context.coordinator
         let doc = nsView.transcriptDocumentView
         doc.webLinks = context.environment.pcodeWebLinks
-        doc.onForkSessionFromTurn = onForkSessionFromTurn
+        doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         let snap = typography.snapshot
         if coord.lastTheme != theme || coord.lastTypographySnapshot != snap {
             coord.lastTheme = theme

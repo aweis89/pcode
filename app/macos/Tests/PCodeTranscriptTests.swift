@@ -3415,16 +3415,16 @@ struct PCodeTranscriptTests {
         let original = PCodeTranscriptPreferences.shared.promptStyle
         defer { PCodeTranscriptPreferences.shared.promptStyle = original }
         let barItem = try #require(styles.items.first { $0.representedObject as? String == "bar" })
-        doc.setPromptStyleFromMenu(barItem)
+        doc.menus.setPromptStyleFromMenu(barItem)
         #expect(doc.promptStyle == .bar)
 
         // Copy is offered only with a selection; the other two always.
         #expect(!doc.validateUserInterfaceItem(menu.items[0]))
-        #expect(doc.validateUserInterfaceItem(menu.items[1]))
+        #expect(doc.menus.validateUserInterfaceItem(menu.items[1]))
         doc.selectAll(nil)
         #expect(doc.validateUserInterfaceItem(menu.items[0]))
 
-        doc.copyAnswerMarkdown(menu.items[1])
+        doc.menus.copyTextFromMenu(menu.items[1])
         #expect(pasteboard.string(forType: .string) == markdown)
     }
 
@@ -7733,7 +7733,7 @@ struct PCodeTranscriptTests {
 
         // Untagged live continuation never inherits the earlier prompt's turnID.
         let proseBeforeReconcile = doc.items.firstIndex { $0.kind == .prose }!
-        #expect(doc.owningTurn(forItemAt: proseBeforeReconcile) == nil)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: proseBeforeReconcile, in: doc.items) == nil)
 
         // Reconciling with tree snapshot maps prompt -> r1 and continuation -> r2,
         // even when an earlier auto-retry (r_auto) exists on disk for the same prompt.
@@ -7748,12 +7748,12 @@ struct PCodeTranscriptTests {
         let promptIndex = doc.items.firstIndex { $0.kind == .prompt }!
         let contIndex = doc.items.firstIndex { $0.kind == .continuation }!
         let proseIndex = doc.items.firstIndex { $0.kind == .prose }!
-        #expect(doc.owningTurn(forItemAt: promptIndex)?.turnID == "r1")
-        #expect(doc.owningTurn(forItemAt: promptIndex)?.isPromptRow == true)
-        #expect(doc.owningTurn(forItemAt: contIndex)?.turnID == "r2")
-        #expect(doc.owningTurn(forItemAt: proseIndex)?.turnID == "r2")
-        #expect(doc.owningTurn(forItemAt: proseIndex)?.promptText == "Fix the bug")
-        #expect(doc.owningTurn(forItemAt: proseIndex)?.isPromptRow == false)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: promptIndex, in: doc.items)?.turnID == "r1")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: promptIndex, in: doc.items)?.isPromptRow == true)
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: contIndex, in: doc.items)?.turnID == "r2")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: proseIndex, in: doc.items)?.turnID == "r2")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: proseIndex, in: doc.items)?.promptText == "Fix the bug")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: proseIndex, in: doc.items)?.isPromptRow == false)
 
         // Intervening `/btw` side prompt between main prompt and continuation never drops turn actions.
         reducer.apply(.turnStarted(prompt: "Second task", isSide: false, runID: "r3"), reveal: false)
@@ -7763,8 +7763,8 @@ struct PCodeTranscriptTests {
         reducer.apply(.message(markdown: "Second done."), reveal: false)
         reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
         let secondProse = doc.items.lastIndex { $0.kind == .prose }!
-        #expect(doc.owningTurn(forItemAt: secondProse)?.turnID == "r4")
-        #expect(doc.owningTurn(forItemAt: secondProse)?.promptText == "Second task")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: secondProse, in: doc.items)?.turnID == "r4")
+        #expect(PCodeTranscriptRowTurn.owning(itemAt: secondProse, in: doc.items)?.promptText == "Second task")
 
         // Continuation row view configures with positive height and expected selectable text.
         let rowView = PCodeContinuationRowView()

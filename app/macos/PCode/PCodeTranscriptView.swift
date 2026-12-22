@@ -761,21 +761,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastReportedContentHeight: CGFloat = -1
     /// Invoked whenever the turn visible near the top of the viewport changes (drives Tree scroll-spy).
     var onVisibleTurnChanged: ((String?) -> Void)?
-    /// Restores context before `turnID` and puts its prompt in the composer to edit & fork.
-    var onEditAndForkTurn: ((String) -> Void)?
-    /// Restores context after `turnID` so the next message branches from there.
-    var onBranchFromTurn: ((String) -> Void)?
-    /// Switches the active branch to `targetNodeID` (from the inline sibling branch switcher).
-    var onSwitchBranchTarget: ((String) -> Void)?
-    /// Opens the Fork-into-new-session sheet anchored to `turnID`.
-    var onForkSessionFromTurn: ((_ turnID: String, _ turnNumber: Int?, _ promptExcerpt: String) -> Void)?
     /// False while a live Peek shows this transcript: a click there must not take the
     /// keyboard from the selected session.
     var focusesOnClick = true
-    /// Opens the Conversation Tree popup focused on `turnID`.
-    var onShowTurnInTree: ((String) -> Void)?
-    /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag).
-    private(set) var treeSnapshot = PCodeTranscriptTreeSnapshot()
+    /// Right-click menu and the turn actions on rows, with the callbacks and tree state behind them.
+    private(set) lazy var menus = PCodeTranscriptMenus(view: .init(
+        copyText: { [weak self] text in self?.copyToPasteboard(text) },
+        openLink: { [weak self] url, disposition in self?.openLink(url, disposition: disposition) },
+        promptStyle: { [weak self] in self?.promptStyle ?? PCodeTranscriptPreferences.shared.promptStyle },
+        setPromptStyle: { [weak self] style in self?.promptStyle = style },
+        groupTools: { [weak self] in self?.groupTools ?? PCodeTranscriptPreferences.shared.groupTools },
+        setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
     private(set) var lastNotifiedVisibleTurnID: String?
     /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
     private var taggedTurnIndices: [(index: Int, turnID: String)] = []
@@ -1564,8 +1560,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Apply the latest conversation tree snapshot (sibling branches, HEAD turn, busy state)
     /// and refresh mounted prompt and answer-action rows once.
     func applyTreeSnapshot(_ snapshot: PCodeTranscriptTreeSnapshot) {
-        let snapshotChanged = treeSnapshot != snapshot
-        treeSnapshot = snapshot
+        let snapshotChanged = menus.treeSnapshot != snapshot
+        menus.treeSnapshot = snapshot
         let reconciled = reconcilePromptTurnIDsCore(
             snapshot.activePromptTurnIDs,
             continuationsByPromptTurnID: snapshot.continuationsByPromptTurnID)
@@ -1593,206 +1589,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if invalidated, !isReloadingHistory {
             mountViews(in: pcodeClipViewportRect)
         }
-    }
-
-    private var hasAnyTurnAction: Bool {
-        onEditAndForkTurn != nil
-            || onBranchFromTurn != nil
-            || onForkSessionFromTurn != nil
-            || onShowTurnInTree != nil
-    }
-
-    /// Resolve the conversation turn owning `items[index]`, if it belongs to a main turn with a `turnID`.
-    /// Walks backward to the nearest prompt so side turns (`/btw`), `!command` shell rows, and
-    /// untagged in-flight turns never inherit an earlier turn's ID.
-    func owningTurn(forItemAt index: Int) -> (turnID: String, promptText: String, isPromptRow: Bool)? {
-        guard items.indices.contains(index) else { return nil }
-        if case .prompt(_, let text, let isSide) = items[index].payload {
-            guard !isSide, items[index].isMainTurnPrompt, let tid = items[index].turnID, !tid.isEmpty else {
-                return nil
-            }
-            return (tid, text, true)
-        }
-        var continuationTurnID: String?
-        if case .continuation = items[index].payload {
-            guard let tid = items[index].turnID, !tid.isEmpty else { return nil }
-            continuationTurnID = tid
-        }
-        var cursor = index - 1
-        while cursor >= 0 {
-            let item = items[cursor]
-            if case .continuation = item.payload {
-                if continuationTurnID == nil {
-                    guard let tid = item.turnID, !tid.isEmpty else { return nil }
-                    continuationTurnID = tid
-                }
-                cursor -= 1
-                continue
-            }
-            if case .prompt(_, let text, let isSide) = item.payload {
-                if isSide {
-                    if continuationTurnID != nil {
-                        cursor -= 1
-                        continue
-                    }
-                    return nil
-                }
-                if !item.isMainTurnPrompt {
-                    // `!command` runs outside a turn; mid-turn steering continues the enclosing turn.
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
-                        if continuationTurnID != nil {
-                            cursor -= 1
-                            continue
-                        }
-                        return nil
-                    }
-                    cursor -= 1
-                    continue
-                }
-                guard let tid = continuationTurnID ?? item.turnID, !tid.isEmpty else {
-                    return nil
-                }
-                return (tid, text, false)
-            }
-            cursor -= 1
-        }
-        if let tid = continuationTurnID {
-            return (tid, "", false)
-        }
-        return nil
-    }
-
-    private func buildTurnRowActions(
-        forItemAt index: Int,
-        copyMarkdown: String? = nil
-    ) -> PCodeTurnRowActions? {
-        guard hasAnyTurnAction, let turn = owningTurn(forItemAt: index) else { return nil }
-        let turnID = turn.turnID
-        let promptText = turn.promptText
-        let isPromptRow = turn.isPromptRow
-        let isHead = (treeSnapshot.activeHeadTurnID == turnID)
-        let isBusy = treeSnapshot.isBusy
-        return PCodeTurnRowActions(
-            turnID: turnID,
-            promptText: promptText,
-            isActiveHead: isHead,
-            isBusy: isBusy,
-            onEditAndFork: onEditAndForkTurn.map { cb in { cb(turnID) } },
-            onBranchFromHere: onBranchFromTurn.map { cb in { cb(turnID) } },
-            onBuildMoreMenu: { [weak self] in
-                self?.buildTurnMoreMenu(
-                    turnID: turnID,
-                    promptText: promptText,
-                    answerMarkdown: copyMarkdown,
-                    isPromptRow: isPromptRow)
-            })
-    }
-
-    private func buildPromptSiblingActions(for turnID: String?) -> PCodePromptSiblingActions? {
-        guard let turnID,
-              !turnID.isEmpty,
-              let info = treeSnapshot.siblingInfoByTurnID[turnID],
-              let onSwitchBranchTarget
-        else { return nil }
-        return PCodePromptSiblingActions(
-            info: info,
-            isBusy: treeSnapshot.isBusy,
-            onSelectTarget: onSwitchBranchTarget)
-    }
-
-    /// Overflow menu (`⋯`) anchored to a prompt or assistant answer's action row.
-    func buildTurnMoreMenu(
-        turnID: String,
-        promptText: String,
-        answerMarkdown: String?,
-        isPromptRow: Bool
-    ) -> NSMenu? {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let isBusy = treeSnapshot.isBusy
-        let isHead = (treeSnapshot.activeHeadTurnID == turnID)
-        let busyTip = "Wait for or cancel the current turn before branching"
-
-        var addedBranchSection = false
-        if isPromptRow {
-            if !promptText.isEmpty, onEditAndForkTurn != nil {
-                let item = NSMenuItem(
-                    title: "Edit Prompt",
-                    action: #selector(editAndForkTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = turnID
-                item.isEnabled = !isBusy
-                item.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
-                menu.addItem(item)
-                addedBranchSection = true
-            }
-        } else {
-            if !isHead, onBranchFromTurn != nil {
-                let item = NSMenuItem(
-                    title: "Branch from Here",
-                    action: #selector(branchFromTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = turnID
-                item.isEnabled = !isBusy
-                item.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
-                menu.addItem(item)
-                addedBranchSection = true
-            }
-        }
-        if onForkSessionFromTurn != nil {
-            let item = NSMenuItem(
-                title: "Fork into New Session…",
-                action: #selector(forkSessionFromTurnFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = TurnForkMenuPayload(
-                turnID: turnID,
-                turnNumber: treeSnapshot.turnNumberByID[turnID],
-                promptExcerpt: PCodeConversationTurnNode.singleLineExcerpt(promptText, limit: 120))
-            item.isEnabled = true
-            menu.addItem(item)
-            addedBranchSection = true
-        }
-
-        if isPromptRow {
-            if !promptText.isEmpty {
-                if addedBranchSection { menu.addItem(.separator()) }
-                let item = NSMenuItem(
-                    title: "Copy Prompt",
-                    action: #selector(copyAnswerMarkdown(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = promptText
-                item.isEnabled = true
-                menu.addItem(item)
-            }
-        } else if let answerMarkdown, !answerMarkdown.isEmpty {
-            if addedBranchSection { menu.addItem(.separator()) }
-            let item = NSMenuItem(
-                title: "Copy Answer as Markdown",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = answerMarkdown
-            item.isEnabled = true
-            menu.addItem(item)
-        }
-
-        if onShowTurnInTree != nil {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            let item = NSMenuItem(
-                title: "Show in Tree",
-                action: #selector(showTurnInTreeFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = turnID
-            item.isEnabled = true
-            menu.addItem(item)
-        }
-
-        return menu.items.isEmpty ? nil : menu
     }
 
     /// Look up a canonical (ungrouped) item's index by its stable `id` (`O(1)`).
@@ -6802,8 +6598,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 isSide: sideTint,
                 promptSource: item.promptSource)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
-            let actions = isSide ? nil : buildTurnRowActions(forItemAt: index)
-            let siblings = isSide ? nil : buildPromptSiblingActions(for: item.turnID)
+            let actions = isSide ? nil : menus.turnRowActions(forItemAt: index, in: items)
+            let siblings = isSide ? nil : menus.promptSiblingActions(for: item.turnID)
             return view.configure(
                 attributedText: attr,
                 isSidePrompt: sideTint,
@@ -6830,7 +6626,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 indent: indent)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             let actions = showCopyButton
-                ? buildTurnRowActions(forItemAt: index, copyMarkdown: copyMarkdown)
+                ? menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
                 : nil
             return view.configure(
                 attributedText: attr,
@@ -6844,7 +6640,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = pasteboard
-            let actions = buildTurnRowActions(forItemAt: index, copyMarkdown: copyMarkdown)
+            let actions = menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
             return view.configure(
                 copyMarkdown: copyMarkdown,
                 width: width,
@@ -7866,33 +7662,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
         }
-        if item.action == #selector(copyAnswerMarkdown(_:)) {
-            return (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(editAndForkTurnFromMenu(_:)) {
-            return !treeSnapshot.isBusy && onEditAndForkTurn != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(branchFromTurnFromMenu(_:)) {
-            return !treeSnapshot.isBusy && onBranchFromTurn != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(forkSessionFromTurnFromMenu(_:)) {
-            return onForkSessionFromTurn != nil && (item as? NSMenuItem)?.representedObject is TurnForkMenuPayload
-        }
-        if item.action == #selector(showTurnInTreeFromMenu(_:)) {
-            return onShowTurnInTree != nil && (item as? NSMenuItem)?.representedObject is String
-        }
-        if item.action == #selector(setPromptStyleFromMenu(_:)) {
-            if let menuItem = item as? NSMenuItem {
-                menuItem.state = menuItem.representedObject as? String == promptStyle.rawValue ? .on : .off
-            }
-            return true
-        }
-        if item.action == #selector(toggleGroupToolsFromMenu(_:)) {
-            if let menuItem = item as? NSMenuItem {
-                menuItem.state = groupTools ? .on : .off
-            }
-            return true
-        }
         if item.action == #selector(performFindPanelAction(_:)),
            let finder = textFinder,
            let action = NSTextFinder.Action(rawValue: item.tag)
@@ -8015,8 +7784,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             toggleNarrationExpansion(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
-            pasteboard.clearContents()
-            pasteboard.setString(copyMarkdown, forType: .string)
+            copyToPasteboard(copyMarkdown)
             if let actionRow = mountedViews[id] as? PCodeAnswerActionsRowView {
                 actionRow.copyButton.flashCopied()
             }
@@ -8098,167 +7866,37 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     @objc func copy(_ sender: Any?) {
         let copied = selectedPlainText()
         guard !copied.isEmpty else { return }
+        copyToPasteboard(copied)
+    }
+
+    private func copyToPasteboard(_ text: String) {
         pasteboard.clearContents()
-        pasteboard.setString(copied, forType: .string)
+        pasteboard.setString(text, forType: .string)
     }
 
-    /// Right-click menu: Copy for the selection, the whole answer's Markdown when the
-    /// pointer is on an answer's prose, and Select All.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = NSMenu()
-        let clickPoint = convert(event.locationInWindow, from: nil)
-        if let url = linkURL(at: clickPoint), PCodeBrowserLinkTarget.isWebLink(url) {
-            addLinkItems(for: url, to: menu)
-            menu.addItem(.separator())
+        let point = convert(event.locationInWindow, from: nil)
+        var click = PCodeTranscriptMenus.Click()
+        if let url = linkURL(at: point), PCodeBrowserLinkTarget.isWebLink(url) {
+            click.link = .init(url: url, opensInPcode: webLinks.enabled(), hasSession: webLinks.session != nil)
         }
-        if let groupView = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
-            .first(where: { $0.hasInspectAction && $0.frame.contains(clickPoint) })
-        {
-            let inspectItem = NSMenuItem(
-                title: groupView.inspectButton.toolTip ?? "Show in Activity",
-                action: #selector(inspectToolGroupFromMenu(_:)),
-                keyEquivalent: "")
-            inspectItem.target = self
-            inspectItem.representedObject = groupView
-            menu.addItem(inspectItem)
-            menu.addItem(.separator())
-        }
-        let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-        copyItem.target = self
-        menu.addItem(copyItem)
-        if let quote = quoteCopyText(at: clickPoint) {
-            let quoteItem = NSMenuItem(
-                title: "Copy Quote",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            quoteItem.target = self
-            quoteItem.representedObject = quote
-            menu.addItem(quoteItem)
-        }
-        if let markdown = answerMarkdown(at: clickPoint) {
-            let answerItem = NSMenuItem(
-                title: "Copy Answer as Markdown",
-                action: #selector(copyAnswerMarkdown(_:)),
-                keyEquivalent: "")
-            answerItem.target = self
-            answerItem.representedObject = markdown
-            menu.addItem(answerItem)
-        }
-        if hasAnyTurnAction, let turn = turnInfo(at: clickPoint) {
-            if turn.isPromptRow, !turn.promptText.isEmpty {
-                let copyPromptItem = NSMenuItem(
-                    title: "Copy Prompt",
-                    action: #selector(copyAnswerMarkdown(_:)),
-                    keyEquivalent: "")
-                copyPromptItem.target = self
-                copyPromptItem.representedObject = turn.promptText
-                menu.addItem(copyPromptItem)
-            }
-            let isBusy = treeSnapshot.isBusy
-            let isHead = (treeSnapshot.activeHeadTurnID == turn.turnID)
-            let busyTip = "Wait for or cancel the current turn before branching"
-            var turnItems: [NSMenuItem] = []
-            if turn.isPromptRow {
-                if !turn.promptText.isEmpty, onEditAndForkTurn != nil {
-                    let editItem = NSMenuItem(
-                        title: "Edit Prompt",
-                        action: #selector(editAndForkTurnFromMenu(_:)),
-                        keyEquivalent: "")
-                    editItem.target = self
-                    editItem.representedObject = turn.turnID
-                    editItem.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
-                    turnItems.append(editItem)
-                }
-            } else {
-                if !isHead, onBranchFromTurn != nil {
-                    let branchItem = NSMenuItem(
-                        title: "Branch from Here",
-                        action: #selector(branchFromTurnFromMenu(_:)),
-                        keyEquivalent: "")
-                    branchItem.target = self
-                    branchItem.representedObject = turn.turnID
-                    branchItem.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
-                    turnItems.append(branchItem)
-                }
-            }
-            if onForkSessionFromTurn != nil {
-                let forkItem = NSMenuItem(
-                    title: "Fork into New Session…",
-                    action: #selector(forkSessionFromTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                forkItem.target = self
-                forkItem.representedObject = TurnForkMenuPayload(
-                    turnID: turn.turnID,
-                    turnNumber: treeSnapshot.turnNumberByID[turn.turnID],
-                    promptExcerpt: PCodeConversationTurnNode.singleLineExcerpt(turn.promptText, limit: 120))
-                turnItems.append(forkItem)
-            }
-            if onShowTurnInTree != nil {
-                let treeItem = NSMenuItem(
-                    title: "Show in Tree",
-                    action: #selector(showTurnInTreeFromMenu(_:)),
-                    keyEquivalent: "")
-                treeItem.target = self
-                treeItem.representedObject = turn.turnID
-                turnItems.append(treeItem)
-            }
-            if !turnItems.isEmpty {
-                menu.addItem(.separator())
-                for item in turnItems {
-                    menu.addItem(item)
-                }
-            }
-        }
-        menu.addItem(.separator())
-        let selectAllItem = NSMenuItem(title: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
-        selectAllItem.target = self
-        menu.addItem(selectAllItem)
-        menu.addItem(.separator())
-        let groupItem = NSMenuItem(
-            title: "Group Tool Calls",
-            action: #selector(toggleGroupToolsFromMenu(_:)),
-            keyEquivalent: "")
-        groupItem.target = self
-        groupItem.state = groupTools ? .on : .off
-        menu.addItem(groupItem)
-        let styleMenu = NSMenu()
-        for style in PCodePromptStyle.allCases {
-            let item = NSMenuItem(
-                title: style.title,
-                action: #selector(setPromptStyleFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = style.rawValue
-            item.state = style == promptStyle ? .on : .off
-            styleMenu.addItem(item)
-        }
-        let styleItem = NSMenuItem(title: "Prompt Style", action: nil, keyEquivalent: "")
-        styleItem.submenu = styleMenu
-        menu.addItem(styleItem)
-        return menu
+        click.toolGroup = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
+            .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
+        click.quote = quoteCopyText(at: point)
+        click.answerMarkdown = answerMarkdown(at: point)
+        click.turn = rowIndex(under: point).flatMap { PCodeTranscriptRowTurn.owning(itemAt: $0, in: items) }
+        return menus.contextMenu(for: click, textResponder: self)
     }
 
-    @objc func setPromptStyleFromMenu(_ sender: Any?) {
-        guard let raw = (sender as? NSMenuItem)?.representedObject as? String,
-              let style = PCodePromptStyle(rawValue: raw)
-        else { return }
-        PCodeTranscriptPreferences.shared.promptStyle = style
-        promptStyle = style
-    }
-
-    @objc func toggleGroupToolsFromMenu(_ sender: Any?) {
-        let next = !groupTools
-        PCodeTranscriptPreferences.shared.groupTools = next
-        if groupTools != next {
-            groupTools = next
-        }
-    }
-
-    @objc private func inspectToolGroupFromMenu(_ sender: Any?) {
-        guard let groupView = (sender as? NSMenuItem)?.representedObject as? PCodeToolGroupCardView else {
-            return
-        }
-        groupView.triggerInspect()
+    /// The row at `docPoint`. `itemIndex(atY:)` clamps to the nearest row; the point must be on it.
+    private func rowIndex(under docPoint: CGPoint) -> Int? {
+        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
+              items.indices.contains(idx),
+              layoutEngine.entries.indices.contains(idx),
+              docPoint.y >= layoutEngine.entries[idx].yOffset,
+              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
+        else { return nil }
+        return idx
     }
 
     /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any
@@ -8322,107 +7960,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         default:
             return nil
         }
-    }
-
-    private final class LinkMenuPayload: NSObject {
-        let url: URL
-        let disposition: PCodeLinkDisposition?
-        init(url: URL, disposition: PCodeLinkDisposition?) {
-            self.url = url
-            self.disposition = disposition
-        }
-    }
-
-    /// Where a web link can go, with the click that does the same as each.
-    private func addLinkItems(for url: URL, to menu: NSMenu) {
-        func add(_ title: String, _ action: Selector, _ payload: Any, key: String = "") {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.representedObject = payload
-            if !key.isEmpty { item.toolTip = key }
-            menu.addItem(item)
-        }
-        let inPcode = webLinks.enabled()
-        add("Open Link", #selector(openLinkFromMenu(_:)), LinkMenuPayload(url: url, disposition: nil))
-        if inPcode, webLinks.session != nil {
-            add("Open in Background Tab", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .background), key: "⌘-click")
-            add("Open in Browser", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .fullWidth), key: "⇧-click")
-            add("Open in Session Sidepanel", #selector(openLinkFromMenu(_:)),
-                LinkMenuPayload(url: url, disposition: .sessionPreview), key: "⌥-click")
-        }
-        if inPcode {
-            add("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url)
-        }
-        add("Copy Link", #selector(copyAnswerMarkdown(_:)), url.absoluteString)
-    }
-
-    @objc private func openLinkFromMenu(_ sender: Any?) {
-        guard let payload = (sender as? NSMenuItem)?.representedObject as? LinkMenuPayload else { return }
-        openLink(payload.url, disposition: payload.disposition)
-    }
-
-    @objc private func openLinkInDefaultBrowserFromMenu(_ sender: Any?) {
-        guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
-        // With Pcode the default browser, NSWorkspace would hand it straight back.
-        if PCodeSystemURLHandler.isDefaultBrowser {
-            PCodeSystemURLHandler.openInOtherBrowser(url)
-        } else {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc func copyAnswerMarkdown(_ sender: Any?) {
-        guard let markdown = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(markdown, forType: .string)
-    }
-
-    private final class TurnForkMenuPayload: NSObject {
-        let turnID: String
-        let turnNumber: Int?
-        let promptExcerpt: String
-
-        init(turnID: String, turnNumber: Int?, promptExcerpt: String) {
-            self.turnID = turnID
-            self.turnNumber = turnNumber
-            self.promptExcerpt = promptExcerpt
-        }
-    }
-
-    private func turnInfo(at docPoint: CGPoint) -> (turnID: String, promptText: String, isPromptRow: Bool)? {
-        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
-              items.indices.contains(idx),
-              layoutEngine.entries.indices.contains(idx),
-              docPoint.y >= layoutEngine.entries[idx].yOffset,
-              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
-        else { return nil }
-        return owningTurn(forItemAt: idx)
-    }
-
-    @objc func editAndForkTurnFromMenu(_ sender: Any?) {
-        guard !treeSnapshot.isBusy,
-              let turnID = (sender as? NSMenuItem)?.representedObject as? String
-        else { return }
-        onEditAndForkTurn?(turnID)
-    }
-
-    @objc func branchFromTurnFromMenu(_ sender: Any?) {
-        guard !treeSnapshot.isBusy,
-              let turnID = (sender as? NSMenuItem)?.representedObject as? String
-        else { return }
-        onBranchFromTurn?(turnID)
-    }
-
-    @objc func forkSessionFromTurnFromMenu(_ sender: Any?) {
-        guard let payload = (sender as? NSMenuItem)?.representedObject as? TurnForkMenuPayload else { return }
-        onForkSessionFromTurn?(payload.turnID, payload.turnNumber, payload.promptExcerpt)
-    }
-
-    @objc func showTurnInTreeFromMenu(_ sender: Any?) {
-        guard let turnID = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        onShowTurnInTree?(turnID)
     }
 
     override func selectAll(_ sender: Any?) {
@@ -8612,7 +8149,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             width: bounds.width,
             typography: typography,
             toggledEventIDs: toggledEventIDs,
-            siblingInfoByTurnID: treeSnapshot.siblingInfoByTurnID)
+            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
     }
 
     private func cachedProseAttributedString(
