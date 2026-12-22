@@ -70,7 +70,7 @@ struct PCodeProjectGroup: Identifiable {
     /// Resolved sidebar activity per row key (`PCodeSidebarRow.key`), combining live
     /// state, disk state, and error acknowledgments.
     let rowActivities: [String: PCodeSessionPane.Activity]
-    /// The user hid the folder; it is listed only for what keeps it (`buildProjectGroups`).
+    /// The user hid the folder; it is listed only for what keeps it (`PCodeProjectGroupBuilder`).
     let isHidden: Bool
 
     init(

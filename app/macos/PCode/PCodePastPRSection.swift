@@ -22,7 +22,7 @@ struct PCodePastPRSection: View {
     private var inputs: Inputs {
         // A running turn does not invalidate evidence from previous turns.
         let excluded = Set(workspace.resources.taskBoard.tasksByProject.values.joined().filter(\.archived).map(\.sessionID))
-        return Inputs(revision: revision, hidden: workspace.hiddenFolders, excluded: excluded,
+        return Inputs(revision: revision, hidden: workspace.resources.sessionHistory.hiddenFolders, excluded: excluded,
                       live: Set(workspace.deliveryItems.compactMap { PCodePastPR.liveID($0.snapshot) }))
     }
 
@@ -72,15 +72,15 @@ struct PCodePastPRSection: View {
             }
         }
         .padding(.top, 6)
-        .onReceive(workspace.allHistoryChanged) { revision &+= 1 }
-        .onChange(of: workspace.hiddenFolders) { _, hidden in
+        .onReceive(workspace.resources.sessionHistory.allHistoryChanged) { revision &+= 1 }
+        .onChange(of: workspace.resources.sessionHistory.hiddenFolders) { _, hidden in
             checks = checks.filter { !hidden.contains($0.key.project) }
         }
         .onReceive(NotificationCenter.default.publisher(for: PCodeFolderTrust.didChangeNotification)
             .receive(on: DispatchQueue.main)) { _ in refresh() }
         .task(id: key) {
             loading = true
-            await PCodePRHistory.shared.scan(workspace.allHistory, hidden: key.hidden, excluded: key.excluded) { update in
+            await PCodePRHistory.shared.scan(workspace.resources.sessionHistory.allHistory, hidden: key.hidden, excluded: key.excluded) { update in
                 guard !Task.isCancelled, revision == key.revision else { return }
                 progress = update
             }

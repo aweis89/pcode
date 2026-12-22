@@ -145,7 +145,7 @@ struct PCodeSidebarRowPropsTests {
 
         #expect(props.state.content == .session(
             title: "Recent title",
-            subtitle: PCodeWorkspace.sessionSubtitle(
+            subtitle: PCodeSidebarRowList.sessionSubtitle(
                 folderName: "proj", worktreeName: info.worktreeName, updatedDate: info.updatedDate, now: now),
             ageText: PCodeTime.relative(info.updatedDate, now: now)))
         #expect(props.state.sessionID == "r1")
@@ -164,7 +164,7 @@ struct PCodeSidebarRowPropsTests {
         let source = FakeSource()
         #expect(make(.dormant(info), source).state.content == .session(
             title: "Saved label",
-            subtitle: PCodeWorkspace.sessionSubtitle(
+            subtitle: PCodeSidebarRowList.sessionSubtitle(
                 folderName: nil, worktreeName: info.worktreeName, updatedDate: info.updatedDate, now: now),
             ageText: PCodeTime.relative(info.updatedDate, now: now)))
 
@@ -187,7 +187,7 @@ struct PCodeSidebarRowPropsTests {
         let props = make(.hosted(hosted), FakeSource())
         #expect(props.state.content == .session(
             title: hosted.title,
-            subtitle: PCodeWorkspace.sessionSubtitle(
+            subtitle: PCodeSidebarRowList.sessionSubtitle(
                 folderName: nil, worktreeName: info.worktreeName, updatedDate: hosted.updatedDate, now: now),
             ageText: PCodeTime.relative(hosted.updatedDate, now: now)))
 

@@ -1486,7 +1486,7 @@ extension PCodeWorkspace {
         if let pane = panes.first(where: { $0.sessionID == needle || ($0.sessionID?.hasPrefix(needle) ?? false) }) {
             return PCodeTaskSourceLabel.meaningfulTitle(displayTitle(for: pane))
         }
-        if let info = allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
+        if let info = resources.sessionHistory.allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
             return PCodeTaskSourceLabel.meaningfulTitle(info.name) ?? PCodeTaskSourceLabel.meaningfulTitle(info.title)
         }
         return nil

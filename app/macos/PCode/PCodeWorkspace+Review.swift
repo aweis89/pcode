@@ -142,7 +142,7 @@ extension PCodeWorkspace {
 
     fileprivate func reviewProject(_ id: String) -> String? {
         if let pane = panes.first(where: { $0.sessionID == id }) { return projectPath(for: pane) }
-        return savedSessionInfo(id)?.normalizedProjectPath ?? reviewItems[id]?.project
+        return resources.sessionHistory.historyByID[id]?.normalizedProjectPath ?? reviewItems[id]?.project
     }
 
     func reviewOverride(sessionID: String) -> PCodeReviewMode? {
@@ -338,8 +338,8 @@ extension PCodeWorkspace {
 
     func currentReviewForInspection(sessionID: String) -> PCodeReviewItem? {
         guard let item = reviewItems[sessionID], item.id == sessionID, item.snapshot.showsChange,
-              !hiddenFolders.contains(item.project), let pane = panes.first(where: { $0.sessionID == sessionID }),
-              projectPath(for: pane) == item.project, activity(for: .pane(pane)) == .idle,
+              !resources.sessionHistory.hiddenFolders.contains(item.project), let pane = panes.first(where: { $0.sessionID == sessionID }),
+              projectPath(for: pane) == item.project, rowFacts.activity(for: .pane(pane)) == .idle,
               (try? liveCard(item)) != nil else { return nil }
         return item
     }
@@ -460,7 +460,7 @@ extension PCodeWorkspace {
         workMonitor.generation[id, default: 0] &+= 1
         _ = try liveCard(item)
         let existing = panes.first { $0.sessionID == id }
-        guard let pane = existing ?? savedSessionInfo(id).flatMap({ open($0, select: false) }),
+        guard let pane = existing ?? resources.sessionHistory.historyByID[id].flatMap({ open($0, select: false) }),
               pane.sessionID == id else {
             throw PCodeReviewError(error: "Open the original session to send feedback.")
         }

@@ -154,7 +154,7 @@ extension PCodeNativeCommands {
                 let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
                 let running = Set(hosted.map(\.info.id))
                 // Running sessions match by host id too; saved ones by session id.
-                let saved = workspace.allHistory.filter { !running.contains($0.id) }
+                let saved = workspace.resources.sessionHistory.allHistory.filter { !running.contains($0.id) }
                 let candidates = hosted.map { (host: $0.host.hostID, session: $0.info.id, info: $0.info) }
                     + saved.map { (host: "", session: $0.id, info: $0) }
                 switch attachTarget(wanted, among: candidates.map { (host: $0.host, session: $0.session) }) {

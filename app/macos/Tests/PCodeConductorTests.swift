@@ -1031,7 +1031,7 @@ struct PCodeConductorTests {
             }
 
             var conductorProjectGroups: [PCodeProjectGroup] {
-                PCodeWorkspace.buildProjectGroups(
+                PCodeProjectGroupBuilder.groups(
                     panes: panes,
                     projectPathForPane: { _ in projectPath },
                     history: recentInfos + hostedSessions.map(\.info),

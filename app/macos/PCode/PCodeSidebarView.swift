@@ -158,8 +158,8 @@ struct PCodeSidebarView: View {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else if !browserSidebarActive {
                 sessionList
-                if !workspace.archivedHistory.isEmpty {
-                    PCodeArchivedSessionsFooter(count: workspace.archivedHistory.count) {
+                if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
+                    PCodeArchivedSessionsFooter(count: workspace.resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
                     }
                 }
@@ -407,7 +407,9 @@ struct PCodeSidebarView: View {
                               editor: $spaceEditor, path: group.path)
         if let first = sectionPaths.first, first != group.path {
             Button("Move to Top") {
-                workspace.moveFolder(group.path, relativeTo: first, edge: .before)
+                workspace.resources.sessionHistory.moveFolder(
+                    group.path, relativeTo: first, edge: .before,
+                    visiblePaths: workspace.sidebarProjectGroups.map(\.path))
             }
         }
         if folderHeights.custom[group.path] != nil {
@@ -493,7 +495,7 @@ struct PCodeSidebarView: View {
         errorStateItem(.pane(pane))
         workItem(.pane(pane))
         if let id = pane.sessionID {
-            let pinned = workspace.isStarred(id)
+            let pinned = workspace.resources.sessionHistory.isStarred(id)
             Button {
                 workspace.toggleStar(id)
             } label: {
@@ -533,7 +535,7 @@ struct PCodeSidebarView: View {
         Divider()
         readStateItem(.dormant(info))
         errorStateItem(.dormant(info))
-        let pinned = workspace.isStarred(info.id)
+        let pinned = workspace.resources.sessionHistory.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
         } label: {
@@ -566,7 +568,7 @@ struct PCodeSidebarView: View {
         Divider()
         readStateItem(.hosted(hosted))
         errorStateItem(.hosted(hosted))
-        let pinned = workspace.isStarred(hosted.id)
+        let pinned = workspace.resources.sessionHistory.isStarred(hosted.id)
         Button {
             workspace.toggleStar(hosted.id)
         } label: {
@@ -594,7 +596,7 @@ struct PCodeSidebarView: View {
         Divider()
         readStateItem(.recent(info))
         errorStateItem(.recent(info))
-        let pinned = workspace.isStarred(info.id)
+        let pinned = workspace.resources.sessionHistory.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
         } label: {
@@ -701,7 +703,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var pendingSelection: PCodePendingSelection
     /// Re-resolves the short-id map when a pane is retitled (`PCodeSidebarTitleDetail`).
     @ObservedObject var paneTitles: PCodePaneTitleSignal
-    let sections: [PCodeWorkspace.FlatSidebarSection]
+    let sections: [PCodeSidebarRowList.FlatSection]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
@@ -811,7 +813,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         }
         .padding(.top, 2)
         .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: movingQueues)
-        .onChange(of: workspace.starredSessionIDs) { [previous = workspace.starredSessionIDs] current in
+        .onChange(of: workspace.resources.sessionHistory.starredSessionIDs) { [previous = workspace.resources.sessionHistory.starredSessionIDs] current in
             let added = current.subtracting(previous)
             // This onChange captures the old sections, before the row moved.
             guard pinnedCollapsed, !added.isEmpty,

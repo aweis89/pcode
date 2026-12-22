@@ -670,7 +670,7 @@ struct PCodeSidebarTests {
         let old = try makeInfo("old", workspace: proj, created: "2026-01-01T00:00:00+00:00")
         let new = try makeInfo("new", workspace: proj, created: "2026-02-01T00:00:00+00:00")
         let recent = try makeInfo("recent", workspace: proj, created: "2026-03-01T00:00:00+00:00")
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [], projectPathForPane: { $0.projectPath }, history: [recent, new, old],
             detachedHostStatuses: [:], pinnedFolders: [], hiddenFolders: [proj],
             starredSessionIDs: ["old"], dormant: [old, new])
@@ -723,10 +723,10 @@ struct PCodeSidebarTests {
         all += try (1...3).map { try makeInfo("quiet-\($0)", workspace: quiet, updated: "2026-01-0\($0)T00:00:00+00:00") }
         all.sort { $0.updated > $1.updated }
 
-        let slice = PCodeWorkspace.sliceHistory(all, keep: [], recentLimits: [:], defaultLimit: 5)
+        let slice = PCodeHistoryStore.slice(all, keep: [], recentLimits: [:], defaultLimit: 5)
         #expect(slice.sessions.count == 8)
         #expect(slice.remaining == [busy: 295])
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [], projectPathForPane: { $0.projectPath }, history: slice.sessions,
             detachedHostStatuses: [:], pinnedFolders: [], hiddenFolders: [],
             remainingRecentCounts: slice.remaining)
@@ -747,7 +747,7 @@ struct PCodeSidebarTests {
                          updated: "2026-01-01T00:00:00+00:00")
         }
         for size in [12, 62] {
-            let slice = PCodeWorkspace.sliceHistory(
+            let slice = PCodeHistoryStore.slice(
                 all, keep: ["r1"], recentLimits: [:], defaultLimit: 5, pages: [(size, .all)], hidden: [hidden])
             #expect(slice.sessions.filter { $0.normalizedProjectPath == busy }.count == size + 1)
             #expect(slice.remaining[busy] == 94 - size)
@@ -762,9 +762,9 @@ struct PCodeSidebarTests {
             try makeInfo("r\(index)", workspace: index < 150 ? busy : quiet, updated: "2026-01-01T00:00:00+00:00")
         }
         // An All Projects window shares the slice, but not the scoped window's budget.
-        let page = PCodeWorkspace.recentPageSize
+        let page = PCodeHistoryStore.recentPageSize
         for limit in [page, 2 * page] {
-            let slice = PCodeWorkspace.sliceHistory(
+            let slice = PCodeHistoryStore.slice(
                 all, keep: [], recentLimits: [:], defaultLimit: 5,
                 pages: [(page, .all), (limit, .explicit([quiet]))])
             #expect(slice.sessions.filter { $0.normalizedProjectPath == busy }.count == page)
@@ -780,22 +780,22 @@ struct PCodeSidebarTests {
         }
         // A starred, an open, and a hosted session never count against the limit.
         let keep: Set<String> = ["s000", "s050", "s119"]
-        let collapsed = PCodeWorkspace.sliceHistory(all, keep: keep, recentLimits: [:], defaultLimit: 5)
+        let collapsed = PCodeHistoryStore.slice(all, keep: keep, recentLimits: [:], defaultLimit: 5)
         #expect(collapsed.sessions.map(\.id) == ["s000", "s001", "s002", "s003", "s004", "s005", "s050", "s119"])
         #expect(collapsed.remaining == [proj: 112])
 
-        let page = PCodeWorkspace.initialRecentLimit + PCodeWorkspace.recentPageSize
-        let expanded = PCodeWorkspace.sliceHistory(all, keep: keep, recentLimits: [proj: page], defaultLimit: 5)
+        let page = PCodeHistoryStore.initialRecentLimit + PCodeHistoryStore.recentPageSize
+        let expanded = PCodeHistoryStore.slice(all, keep: keep, recentLimits: [proj: page], defaultLimit: 5)
         #expect(expanded.sessions.count == page + keep.count)
         #expect(expanded.remaining == [proj: 117 - page])
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [], projectPathForPane: { $0.projectPath }, history: expanded.sessions,
             detachedHostStatuses: [:], pinnedFolders: [], hiddenFolders: [], starredSessionIDs: keep,
             remainingRecentCounts: expanded.remaining)
         #expect(groups[0].unstarredRecentSessions.count == page)
         #expect(groups[0].remainingRecentCount == 117 - page)
 
-        let everything = PCodeWorkspace.sliceHistory(all, keep: keep, recentLimits: [proj: page + 100], defaultLimit: 5)
+        let everything = PCodeHistoryStore.slice(all, keep: keep, recentLimits: [proj: page + 100], defaultLimit: 5)
         #expect(everything.sessions.count == 120)
         #expect(everything.remaining.isEmpty)
     }
@@ -811,9 +811,9 @@ struct PCodeSidebarTests {
         let host = PCodeHostStatus(
             hostID: "h", pid: 1, sessionID: "b0", state: "idle", title: "", outcome: "", turns: 1, unseen: false, updated: 1)
         let keep: Set<String> = ["a3", "b0"]
-        let slice = PCodeWorkspace.sliceHistory(all, keep: keep, recentLimits: [:], defaultLimit: 5)
+        let slice = PCodeHistoryStore.slice(all, keep: keep, recentLimits: [:], defaultLimit: 5)
         #expect(slice.remaining == [starredOnly: 2, withHost: 2])
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [], projectPathForPane: { $0.projectPath }, history: slice.sessions,
             detachedHostStatuses: ["b0": host], pinnedFolders: [], hiddenFolders: [starredOnly, withHost],
             starredSessionIDs: ["a3"], remainingRecentCounts: slice.remaining, folderOrder: [withHost, starredOnly])
@@ -938,7 +938,7 @@ struct PCodeSidebarTests {
             hostID: "h1", pid: 42, sessionID: "hosted-old", state: "working",
             title: "Hosted", outcome: "", turns: 0, unseen: false, updated: 100)
 
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [newerRecent, visibleRecent, hostedOld, olderRecent],
@@ -1085,11 +1085,11 @@ struct PCodeSidebarTests {
     @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: nil, updatedDate: fourHoursAgo, now: now) == "4h")
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "pcode-83bba31a", updatedDate: fourHoursAgo, now: now) == "4h")
-        #expect(PCodeWorkspace.sessionSubtitle(folderName: "pcode", worktreeName: "fix-ui", updatedDate: fourHoursAgo, now: now) == "pcode · 4h")
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "fix-ui", updatedDate: nil, now: now) == nil)
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: nil, updatedDate: nil, now: now) == nil)
+        #expect(PCodeSidebarRowList.sessionSubtitle(worktreeName: nil, updatedDate: fourHoursAgo, now: now) == "4h")
+        #expect(PCodeSidebarRowList.sessionSubtitle(worktreeName: "pcode-83bba31a", updatedDate: fourHoursAgo, now: now) == "4h")
+        #expect(PCodeSidebarRowList.sessionSubtitle(folderName: "pcode", worktreeName: "fix-ui", updatedDate: fourHoursAgo, now: now) == "pcode · 4h")
+        #expect(PCodeSidebarRowList.sessionSubtitle(worktreeName: "fix-ui", updatedDate: nil, now: now) == nil)
+        #expect(PCodeSidebarRowList.sessionSubtitle(worktreeName: nil, updatedDate: nil, now: now) == nil)
     }
 
     @Test func buildProjectGroupsFloatsStarredToTopOfFolderAndSortsHostedByLastActive() throws {
@@ -1116,7 +1116,7 @@ struct PCodeSidebarTests {
             "hosted-starred": PCodeHostStatus(hostID: "h3", pid: 3, sessionID: "hosted-starred", state: "idle", title: "", outcome: "failed", turns: 1, unseen: true, updated: 50),
         ]
 
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [recentNew, hostedNewer, hostedOlder, hiddenStarred, hostedStarred, recentOldStarred],
@@ -1230,7 +1230,7 @@ struct PCodeSidebarTests {
             {"id":"h1","workspace":"\(proj)","updated":"2026-11-26T03:00:00+00:00","turns":1,"status":"running"}
             """.utf8))
 
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [hostedInfo, failedRecent],
@@ -1243,7 +1243,7 @@ struct PCodeSidebarTests {
         #expect(group.activity == .waiting)
 
         // When the recent failure is acknowledged via rowActivities, hasFailed clears.
-        let ackGroups = PCodeWorkspace.buildProjectGroups(
+        let ackGroups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [failedRecent],
@@ -1281,7 +1281,7 @@ struct PCodeSidebarTests {
             title: "Busy", outcome: "", turns: 3, unseen: true, updated: 999)
 
         // Initial discovery does not prioritize a working host or a dormant pane.
-        let discovered = PCodeWorkspace.folderCandidates(
+        let discovered = PCodeProjectGroupBuilder.folderCandidates(
             panes: [], projectPathForPane: { $0.projectPath },
             history: [dRecent, bHosted, cRecent, aDormant], detachedHostStatuses: ["b1": bHost],
             pinnedFolders: [projE], hiddenFolders: [], dormant: [aDormant])
@@ -1294,7 +1294,7 @@ struct PCodeSidebarTests {
         let saved = PCodeFolderOrdering.move(
             projC, relativeTo: projB, edge: .before, in: original, visiblePaths: original)
         #expect(saved == [projC, projB, projA, projD, projE])
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [dRecent, bHosted, cRecent, aDormant],
@@ -1311,7 +1311,7 @@ struct PCodeSidebarTests {
         let dHost = PCodeHostStatus(
             hostID: "hd", pid: 11, sessionID: "d1", state: "idle",
             title: "D", outcome: "", turns: 1, unseen: false, updated: 1000)
-        let afterTransition = PCodeWorkspace.buildProjectGroups(
+        let afterTransition = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [dRecent, bHosted, cRecent, aDormant],
@@ -1677,7 +1677,7 @@ struct PCodeSidebarTests {
             "recent-hidden", "recent-hidden-starred", "recent-hidden-active",
         ]
 
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: history,
@@ -1687,7 +1687,7 @@ struct PCodeSidebarTests {
             starredSessionIDs: starred,
             dormant: [dormantRow])
         let expected = groups.reduce(0) { $0 + $1.unreadCount(unseen) }
-        let fast = PCodeWorkspace.countUnread(
+        let fast = PCodeSidebarRowList.countUnread(
             panes: [],
             projectPathForPane: { $0.projectPath },
             dormant: [dormantRow],
@@ -1700,7 +1700,7 @@ struct PCodeSidebarTests {
         // Every unseen row except `recent-hidden` (unstarred in an inactive hidden folder) counts.
         #expect(expected == 5)
         #expect(fast == expected)
-        #expect(PCodeWorkspace.countUnread(
+        #expect(PCodeSidebarRowList.countUnread(
             panes: [],
             projectPathForPane: { $0.projectPath },
             dormant: [dormantRow],
@@ -1713,7 +1713,7 @@ struct PCodeSidebarTests {
         // Resolved dormant project path overrides a stale cached dormant path for hidden-folder activity.
         let staleDormant = try makeInfo("dormant-stale", workspace: "/tmp/old-path", updated: "2026-11-26T05:00:00+00:00")
         let hiddenDormantRecent = try makeInfo("hidden-dormant-recent", workspace: hidden, updated: "2026-11-26T01:00:00+00:00")
-        #expect(PCodeWorkspace.countUnread(
+        #expect(PCodeSidebarRowList.countUnread(
             panes: [],
             projectPathForPane: { $0.projectPath },
             dormant: [staleDormant],
@@ -2487,7 +2487,7 @@ extension PCodeSidebarTests {
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
 
-        let groups = PCodeWorkspace.buildProjectGroups(
+        let groups = PCodeProjectGroupBuilder.groups(
             panes: [],
             projectPathForPane: { $0.projectPath },
             history: [

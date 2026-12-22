@@ -1,0 +1,206 @@
+import Foundation
+
+/// What is known about every session, as values read at one moment: enough to give any
+/// sidebar row its status, title and dates without a workspace.
+struct PCodeSidebarRowFacts {
+    var panes: [PCodeSessionPane] = []
+    var historyByID: [String: PCodeSessionInfo] = [:]
+    var hosts: [String: PCodeHostStatus] = [:]
+    var lockedRunningIDs: Set<String> = []
+    var acknowledgedFailures: [String: String] = [:]
+    var attention: [String: PCodeSessionAttention] = [:]
+    var unseenIDs: Set<String> = []
+    var reviewItems: [String: PCodeReviewItem] = [:]
+    var activityTracker = PCodeSidebarActivityTracker()
+
+    func info(for pane: PCodeSessionPane) -> PCodeSessionInfo? {
+        pane.sessionID.flatMap { historyByID[$0] }
+    }
+
+    /// Disk-derived + live-overlaid status for any sidebar row.
+    func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution {
+        switch row {
+        case .pane(let pane):
+            let saved = info(for: pane)
+            let host = pane.hostStatus ?? pane.sessionID.flatMap { hosts[$0] }
+            let browserWaiting = Thread.isMainThread
+                ? MainActor.assumeIsolated { pane.browserStore.hasAnyTabPaused }
+                : false
+            let liveActivity: PCodeSessionPane.Activity = browserWaiting ? .waiting : pane.activity
+            let ack = pane.sessionID.flatMap { acknowledgedFailures[$0] }
+            let isLocked = pane.sessionID.map(lockedRunningIDs.contains) ?? false
+            return PCodeSidebarStatus.resolve(
+                paneActivity: liveActivity,
+                paneFailureReason: pane.liveFailureReason,
+                host: host,
+                info: saved,
+                isLockHeld: isLocked,
+                acknowledgedToken: ack,
+                paneErrorDismissed: pane.paneErrorDismissed,
+                attention: pane.sessionID.flatMap { attention[$0] })
+        case .dormant(let info):
+            let latest = historyByID[info.id] ?? info
+            return PCodeSidebarStatus.resolve(
+                host: hosts[info.id],
+                info: latest,
+                isLockHeld: lockedRunningIDs.contains(info.id),
+                acknowledgedToken: acknowledgedFailures[info.id],
+                attention: attention[info.id])
+        case .hosted(let hosted):
+            let latest = historyByID[hosted.id] ?? hosted.info
+            return PCodeSidebarStatus.resolve(
+                host: hosted.host,
+                info: latest,
+                isLockHeld: lockedRunningIDs.contains(hosted.id),
+                acknowledgedToken: acknowledgedFailures[hosted.id],
+                attention: attention[hosted.id])
+        case .recent(let info):
+            let latest = historyByID[info.id] ?? info
+            return PCodeSidebarStatus.resolve(
+                host: hosts[info.id],
+                info: latest,
+                isLockHeld: lockedRunningIDs.contains(info.id),
+                acknowledgedToken: acknowledgedFailures[info.id],
+                attention: attention[info.id])
+        }
+    }
+
+    func activity(for row: PCodeSidebarRow) -> PCodeSessionPane.Activity {
+        statusResolution(for: row).activity
+    }
+
+    func isUnread(_ row: PCodeSidebarRow) -> Bool {
+        PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
+    }
+
+    /// Parent session ID for a sidebar row, when it was forked from another session.
+    func forkedFrom(for row: PCodeSidebarRow) -> String? {
+        switch row {
+        case .pane(let pane):
+            return pane.forkedFrom ?? info(for: pane)?.forkedFrom ?? pane.hostStatus?.forkedFrom
+        case .dormant(let info), .recent(let info):
+            return info.forkedFrom
+        case .hosted(let hosted):
+            return hosted.info.forkedFrom ?? hosted.host.forkedFrom
+        }
+    }
+
+    /// Parent session ID for a session that may have no row.
+    func forkedFrom(sessionID: String) -> String? {
+        panes.first(where: { $0.sessionID == sessionID })?.forkedFrom
+            ?? historyByID[sessionID]?.forkedFrom
+            ?? hosts[sessionID]?.forkedFrom
+    }
+
+    /// Display title for any sidebar row (used for fork tooltips and Fork sheet headers).
+    func displayTitle(for row: PCodeSidebarRow) -> String {
+        switch row {
+        case .pane(let pane):
+            return PCodeWorkspace.displayTitle(
+                paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info(for: pane)))
+        case .dormant(let info):
+            return PCodeWorkspace.displayTitle(paneTitle: hosts[info.id]?.title ?? "", savedLabel: info.label)
+        case .hosted(let hosted):
+            return hosted.title
+        case .recent(let info):
+            return info.label
+        }
+    }
+
+    // MARK: Dates
+
+    /// When `row`'s latest response finished, as its subtitle shows it.
+    func responseDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane): return pane.lastResponseDate(saved: info(for: pane))
+        case .dormant(let info), .recent(let info): return info.updatedDate
+        case .hosted(let hosted): return hosted.updatedDate
+        }
+    }
+
+    /// When `row`'s session was created (fixed order in Pinned).
+    func createdDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane): return pane.sortDate(saved: info(for: pane))
+        case .dormant(let info), .recent(let info): return info.createdDate
+        case .hosted(let hosted): return hosted.info.createdDate
+        }
+    }
+
+    /// Most recent activity or creation date for `row` (newest-first order in Inactive).
+    func recencyDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane):
+            let saved = info(for: pane)
+            return pane.lastResponseDate(saved: saved) ?? pane.sortDate(saved: saved)
+        case .dormant(let info), .recent(let info):
+            return info.updatedDate ?? info.createdDate
+        case .hosted(let hosted):
+            return hosted.updatedDate ?? hosted.info.createdDate
+        }
+    }
+
+    /// Recent follows turn boundaries, not when the workspace first noticed a running host.
+    /// `host.py` touches `updated` on turn start/finish, not streaming, attach or approval
+    /// updates. Keep the start fixed through mid-turn manifest writes (e.g. compaction).
+    static func recentActivityDate(
+        host: PCodeHostStatus?, updated: Date?, completed: Date?, created: Date?
+    ) -> Date? {
+        var finished: Date?
+        if let host, host.updated > 0 {
+            let boundary = Date(timeIntervalSince1970: host.updated)
+            if host.isWorking { return boundary }
+            if host.state == "idle" { finished = boundary }
+        }
+        return [updated, completed, finished].compactMap { $0 }.max() ?? created
+    }
+
+    func recentActivityDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane):
+            guard let id = pane.sessionID else { return pane.sortDate(saved: nil) }
+            let saved = historyByID[id]
+            let host = pane.hostStatus?.sessionID == id ? pane.hostStatus : hosts[id]
+            return Self.recentActivityDate(
+                host: host, updated: saved?.updatedDate,
+                completed: pane.lastResponseDate, created: pane.sortDate(saved: saved))
+        case .dormant(let info), .recent(let info):
+            let saved = historyByID[info.id] ?? info
+            return Self.recentActivityDate(
+                host: hosts[info.id], updated: saved.updatedDate, completed: nil, created: saved.createdDate)
+        case .hosted(let hosted):
+            return Self.recentActivityDate(
+                host: hosted.host, updated: hosted.info.updatedDate, completed: nil, created: hosted.info.createdDate)
+        }
+    }
+
+    // MARK: Grouping
+
+    /// `row` as `PCodeSidebarGrouping` sorts it into sections, known there by `id`.
+    func candidate(
+        id: Int, row: PCodeSidebarRow, in group: PCodeProjectGroup
+    ) -> PCodeSidebarGrouping.Candidate<Int> {
+        let isDraft: Bool
+        if case .pane(let pane) = row {
+            isDraft = group.draftPaneIDs.contains(pane.id)
+        } else {
+            isDraft = false
+        }
+        return PCodeSidebarGrouping.Candidate(
+            id: id,
+            key: row.key,
+            sessionID: row.sessionID,
+            forkedFrom: forkedFrom(for: row),
+            isDraft: isDraft,
+            isStarred: row.sessionID.map(group.starredSessionIDs.contains) == true,
+            activity: group.rowActivities[row.key] ?? activity(for: row),
+            workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
+            isUnread: isUnread(row),
+            waitingSince: activityTracker.waitingSince[row.key],
+            finishedAt: responseDate(for: row),
+            runningSince: activityTracker.runningSince[row.key],
+            recencyDate: recencyDate(for: row),
+            createdDate: createdDate(for: row)
+        )
+    }
+}
