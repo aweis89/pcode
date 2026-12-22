@@ -43,6 +43,22 @@ struct PCodeComposerStyleTests {
         #expect(editor.textView.textContainerInset.width == PCodeComposerEditorView.horizontalInset)
     }
 
+    /// The controls row must fit the narrowest pane, so the buttons give it their room there.
+    @Test func narrowCardsMoveTheButtonsBesideTheText() {
+        for style in [Style.studio, .line] {
+            #expect(style.buttonsInToolbar(cardWidth: PCodeNativeSessionPaneContent.maxCardWidth))
+            #expect(!style.buttonsInToolbar(cardWidth: 328))
+        }
+        #expect(!Style.classic.buttonsInToolbar(cardWidth: 700) && !Style.slim.buttonsInToolbar(cardWidth: 700))
+    }
+
+    @Test func aToolbarAloneKeepsRoomAboveIt() {
+        let host = NSHostingView(rootView: PCodeComposerStack(toolbarBelow: true, spacing: 0) {
+            Color.clear.frame(height: 24).layoutValue(key: PCodeComposerToolbarKey.self, value: true)
+        })
+        #expect(host.fittingSize.height == 24 + PCodeComposerStack.loneToolbarInset)
+    }
+
     @Test func toolbarGoesUnderEverythingElse() {
         func positions(toolbarBelow: Bool) -> [String: CGFloat] {
             var found: [String: CGFloat] = [:]

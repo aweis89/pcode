@@ -59,7 +59,8 @@ struct PCodeNativeSessionPaneContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeOverviewHidesComposer) private var overviewHidesComposer
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
-    @State private var contentHeight: CGFloat = 40
+    /// Zero until the editor reports: the style's minimum height stands in.
+    @State private var contentHeight: CGFloat = 0
     /// This view's entry in the session's viewers, which decide whether its host streams
     /// every delta or merges them (`PCodeComposerSession.setViewer`).
     @State private var viewerID = UUID()
@@ -469,11 +470,12 @@ struct PCodeNativeSessionPaneContent: View {
                     // The controls and the text share one surface; otherwise only the text has one.
                     let unified = !hideComposer && style.isUnified(controlsAboveEditor: ownsModel)
                     let toolbarBelow = unified && style.toolbarBelow
-                    let toolbarButtons = toolbarBelow && workerID == nil
+                    let buttonsInToolbar = style.buttonsInToolbar(cardWidth: cardWidth)
+                    let toolbarButtons = toolbarBelow && buttonsInToolbar && workerID == nil
                     PCodeComposerStack(toolbarBelow: toolbarBelow, spacing: unified ? 0 : Self.stripCardSpacing) {
                         if showStrip || toolbarButtons {
                             HStack(spacing: 4) {
-                                if toolbarButtons { leadingControls(inlineAgents: !showStrip && showsResult) }
+                                if toolbarButtons { leadingControls(inToolbar: true, inlineAgents: !showStrip && showsResult) }
                                 if showStrip {
                                     fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
                                         if let workerID {
@@ -523,10 +525,13 @@ struct PCodeNativeSessionPaneContent: View {
                                 } else {
                                     Spacer(minLength: 0)
                                 }
-                                if toolbarButtons { trailingControls }
+                                if toolbarButtons { trailingControls(inToolbar: true) }
                             }
+                            // As tall as the buttons even when a snapshot leaves them out.
+                            .frame(minHeight: toolbarButtons ? PCodeComposerToolbarLayout.buttonSide * controlScale : nil)
                             .padding(style.controlsPadding(unified: unified))
-                            .padding(.horizontal, toolbarBelow && !toolbarButtons ? style.buttonInsets.leading : 0)
+                            .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
+                            .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
                             .overlay(alignment: .bottom) {
                                 if unified, !toolbarBelow {
                                     Rectangle().fill(surfaceColors.foreground.opacity(0.09))
@@ -546,7 +551,8 @@ struct PCodeNativeSessionPaneContent: View {
                                         .id(workerID)
                                 } else {
                                     composerCard(
-                                        editorHeight: editorHeight, inlineAgents: !showStrip && showsResult)
+                                        editorHeight: editorHeight, inlineButtons: !buttonsInToolbar,
+                                        inlineAgents: !showStrip && showsResult)
                                 }
                             }
                                 .background { if !unified { cardSurface } }
@@ -795,24 +801,30 @@ struct PCodeNativeSessionPaneContent: View {
             .allowsHitTesting(false)
     }
 
-    /// The attachment menu, beside the text or in the toolbar under it.
+    /// The attachment menu, beside the text or in the toolbar under it. The toolbar keeps
+    /// its buttons' places while dictation hides them, so its other controls don't shift.
     @ViewBuilder
-    private func leadingControls(inlineAgents: Bool) -> some View {
-        if interactive && !dictation.isActive(for: session) {
-            messageMenu.padding(.leading, style.buttonInsets.leading)
-            if inlineAgents {
-                PCodeComposerAgentsButton(
-                    pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
-                    canSwitchAgents: true, accent: theme.accent, isDark: theme.isDark,
-                    workspace: workspace, compact: true)
+    private func leadingControls(inToolbar: Bool, inlineAgents: Bool) -> some View {
+        let dictating = dictation.isActive(for: session)
+        if interactive && (inToolbar || !dictating) {
+            HStack(spacing: 0) {
+                messageMenu.padding(.leading, inToolbar ? 0 : style.buttonInsets.leading)
+                if inlineAgents {
+                    PCodeComposerAgentsButton(
+                        pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
+                        canSwitchAgents: true, accent: theme.accent, isDark: theme.isDark,
+                        workspace: workspace, compact: true)
+                }
             }
+            .modifier(PCodeHiddenInPlace(hidden: dictating))
         }
     }
 
     /// Context (when the controls row doesn't have it), microphone and send.
     @ViewBuilder
-    private var trailingControls: some View {
-        if !dictation.isActive(for: session) {
+    private func trailingControls(inToolbar: Bool) -> some View {
+        let dictating = dictation.isActive(for: session)
+        if inToolbar || !dictating {
             HStack(spacing: 5) {
                 if !contextAboveEditor, !activeContext.isEmpty {
                     PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
@@ -823,19 +835,20 @@ struct PCodeNativeSessionPaneContent: View {
                 actionButton
             }
             .fixedSize()
-            .padding(.trailing, style.buttonInsets.trailing)
+            .padding(.trailing, inToolbar ? 0 : style.buttonInsets.trailing)
+            .modifier(PCodeHiddenInPlace(hidden: dictating))
         }
     }
 
-    private func composerCard(editorHeight: CGFloat, inlineAgents: Bool) -> some View {
+    private func composerCard(editorHeight: CGFloat, inlineButtons: Bool, inlineAgents: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: style.cornerRadius, style: style.cornerStyle)
         let destination = self.destination
-        // Slim keeps its buttons on the last line as the text grows; Classic centers them.
-        let buttonHeight = style == .slim ? style.oneLineHeight(font: typography.snapshot.proseNSFont()) : nil
+        // Buttons stay on the last line as the text grows; Classic centers them.
+        let buttonHeight = style != .classic ? style.oneLineHeight(font: typography.snapshot.proseNSFont()) : nil
         return VStack(spacing: 0) {
-            HStack(alignment: style == .slim ? .bottom : .center, spacing: 0) {
-                if !style.toolbarBelow {
-                    HStack(spacing: 0) { leadingControls(inlineAgents: inlineAgents) }.frame(height: buttonHeight)
+            HStack(alignment: style == .classic ? .center : .bottom, spacing: 0) {
+                if inlineButtons {
+                    leadingControls(inToolbar: false, inlineAgents: inlineAgents).frame(height: buttonHeight)
                 }
                 Group {
                     if interactive {
@@ -886,7 +899,7 @@ struct PCodeNativeSessionPaneContent: View {
                     }
                 }
 
-                if !style.toolbarBelow { trailingControls.frame(height: buttonHeight) }
+                if inlineButtons { trailingControls(inToolbar: false).frame(height: buttonHeight) }
             }
             .overlay {
                 if dictation.isActive(for: session) {

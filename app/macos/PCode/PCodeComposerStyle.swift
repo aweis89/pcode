@@ -38,6 +38,11 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     /// The controls sit under the text, in one row with the attachment and send buttons.
     var toolbarBelow: Bool { self == .studio || self == .line }
 
+    /// Whether the attachment and send buttons join the controls under the text. In a narrow
+    /// card they sit beside the text, leaving the controls the whole row: a busy turn's
+    /// need 340pt (`PCodeComposerStripDensity.minimal`) and the buttons about 110 more.
+    func buttonsInToolbar(cardWidth: CGFloat) -> Bool { toolbarBelow && cardWidth >= 460 }
+
     /// Whether the controls and the text are drawn on one surface.
     func isUnified(controlsAboveEditor: Bool) -> Bool {
         toolbarBelow || (self == .classic && controlsAboveEditor)
@@ -132,15 +137,23 @@ struct PCodeComposerStack: Layout {
     let toolbarBelow: Bool
     let spacing: CGFloat
 
+    /// Room over a toolbar with no editor above it (a finished worker's composer).
+    static let loneToolbarInset: CGFloat = 8
+
+    private func topInset(_ subviews: Subviews) -> CGFloat {
+        toolbarBelow && !subviews.isEmpty && subviews.allSatisfy { $0[PCodeComposerToolbarKey.self] }
+            ? Self.loneToolbarInset : 0
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
         return CGSize(
             width: proposal.width ?? sizes.map(\.width).max() ?? 0,
-            height: sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1)))
+            height: topInset(subviews) + sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1)))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
+        var y = bounds.minY + topInset(subviews)
         let ordered = toolbarBelow
             ? subviews.filter { !$0[PCodeComposerToolbarKey.self] } + subviews.filter { $0[PCodeComposerToolbarKey.self] }
             : Array(subviews)
@@ -151,6 +164,18 @@ struct PCodeComposerStack: Layout {
                 proposal: .init(width: bounds.width, height: size.height))
             y += size.height + spacing
         }
+    }
+}
+
+/// Hides a view without giving up its place.
+struct PCodeHiddenInPlace: ViewModifier {
+    let hidden: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
     }
 }
 

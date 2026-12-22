@@ -32,7 +32,7 @@ Sub-agents are participants. Delegation adds no rows to the conversation. The ed
 
 What accumulates during a turn shows where it already lives: the plan in the pinned plan card at the bottom right of the transcript, attention in the banner above it, approvals above the composer. There is no result block while a turn runs. Instead, a transient footer at the end of the transcript shows the live phase and elapsed time. Scrolling away offers Latest above the editor in place of the ordinary jump button. Stop stays there independently of the draft and dictation.
 
-The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them above the editor.
+The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them with the editor. The composer style (`PCodeComposerStyle`, also in Settings → Editor) decides whether that row shares the editor's card, floats above it, or sits under the text.
 
 ## The result
 

@@ -161,7 +161,7 @@ private struct PCodeWorkerDraftEditor: View {
             }
         } else if !input.draft.isEmpty {
             // A worker can finish mid-edit. Leave the unsent text available to copy.
-            ScrollView { Text(input.draft).textSelection(.enabled) }.frame(maxHeight: 70)
+            ScrollView { Text(input.draft).textSelection(.enabled) }.frame(height: 70)
                 .padding(.horizontal, 12).accessibilityLabel("Unsent draft")
         }
         if let error = input.error {
