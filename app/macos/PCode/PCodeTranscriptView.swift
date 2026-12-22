@@ -418,6 +418,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 settlePresentationToggle: true)
         }
     }
+    /// When `true` (default), a finished turn's work folds into one row above its answer.
+    var foldsFinishedWork: Bool = PCodeTranscriptPreferences.shared.foldFinishedWork {
+        didSet { if foldsFinishedWork != oldValue { refoldFinishedWork() } }
+    }
+    /// The Find bar is up, which keeps finished work unfolded.
+    var isFinding = false {
+        didSet { if isFinding != oldValue, foldsFinishedWork { refoldFinishedWork() } }
+    }
+
+    private func refoldFinishedWork() {
+        clearActiveFoldGhostLayers()
+        syncProjectedItems(
+            revealNewIDs: [], foldSnapshot: nil, animateShift: true, settlePresentationToggle: true)
+    }
+
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
     private var animateShowThinkingChanges = true
@@ -561,6 +576,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// `Commands` section (see `holdCommandSectionFolds`).
     private var tailHeldCommandIDs: Set<String> = []
     private var sectionFoldCheckPending = false
+    /// Finished turns kept itemized because folding them would take rows from under the
+    /// reader, and the rows each fold would take (see `projectRawItemsHoldingFolds`).
+    private var itemizedTurnRows: [String: [String]] = [:]
+    /// Seconds each turn took, by `PCodeTurnWork.turnID`.
+    private var turnElapsed: [String: Double] = [:]
     /// Rows the reader just expanded or collapsed: their next height change is theirs.
     private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
@@ -1238,6 +1258,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         streamingTurnCounter = max(streamingTurnCounter, prepared.streamingTurnCounter)
         streamingMessageCounter = max(streamingMessageCounter, prepared.streamingMessageCounter)
+        turnElapsed = prepared.turnElapsed
         let effectiveThinking = prepared.showThinkingOverride ?? thinking ?? showThinking
         if effectiveThinking != showThinking {
             isReloadingHistory = true
@@ -1283,6 +1304,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         heldShrinkIDs.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
         tailHeldCommandIDs.removeAll(keepingCapacity: false)
+        itemizedTurnRows.removeAll(keepingCapacity: false)
         userResizedIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
         for item in newItems where PCodeToolGrouper.isActive(item) {
@@ -1294,7 +1316,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rawItems = newItems
         resetBottomSlack()
         rebuildRawItemIndexMap()
-        let projection = precomputedProjection?.groupingEvents(open: toggledEventIDs) ?? projectRawItems()
+        let projection = precomputedProjection.map(projectionInputs.finishing) ?? projectRawItems()
         var projectedItems = projection.items
         if precomputedProjection == nil {
             Self.normalizeStackedToolSpacings(&projectedItems)
@@ -1387,10 +1409,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         staging.groupTools = groupTools
         staging.autoExpand = autoExpand
         staging.demoteNotes = demoteNotes
+        staging.foldsFinishedWork = foldsFinishedWork
         replay(staging)
 
         streamingTurnCounter = staging.streamingTurnCounter
         streamingMessageCounter = staging.streamingMessageCounter
+        turnElapsed = staging.turnElapsed
         isReloadingHistory = true
         setShowThinking(staging.showThinking, animate: false)
         isReloadingHistory = false
@@ -2327,8 +2351,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         owningExpandedGroupIDForLiveSettle(rawIndex: rawIndex) != nil
     }
 
-    private func projectRawItems() -> PCodeToolGrouper.Projection {
-        let inputs = PCodeProjectionInputs(
+    private var projectionInputs: PCodeProjectionInputs {
+        PCodeProjectionInputs(
             groupTools: groupTools,
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
@@ -2338,10 +2362,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             expandedNoteIDs: expandedNoteIDs,
             expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
             listedSectionIDs: listedSectionIDs,
-            openEventIDs: toggledEventIDs)
+            openEventIDs: toggledEventIDs,
+            foldFinishedWork: foldsFinishedWork && !isFinding,
+            itemizedTurnIDs: Set(itemizedTurnRows.keys),
+            turnElapsed: turnElapsed)
+    }
+
+    private func projectRawItems() -> PCodeToolGrouper.Projection {
         let unchanged = rawItemsNotedMutationCount == rawItemsMutationCount ? rawItemsUnchangedPrefix : 0
         let projection = incrementalProjector.project(
-            rows: rawItems, unchangedPrefixCount: unchanged, inputs: inputs)
+            rows: rawItems, unchangedPrefixCount: unchanged, inputs: projectionInputs)
         // Intersect across *every* pass, including probes, command holds and pulse retries.
         // Spacing depends on the following row, so compare the seam again too.
         matchingDisplayPrefix = min(matchingDisplayPrefix, max(0, incrementalProjector.reusedItemCount - 1))
@@ -2433,27 +2463,98 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return projection
     }
 
+    // MARK: Folding a finished turn's work
+    //
+    // A turn that ends live has its work on display, and folding it takes those rows away. It
+    // waits in `itemizedTurnRows` until none of them is on screen or in use, so nothing the
+    // reader is looking at ever disappears or moves. Only a projection asked to
+    // (`foldingTurnWork`: the turn just ended, or a later check) lets a turn go: with
+    // nothing else changing, the scroll position makes up for the lost rows exactly. History
+    // has nothing on display and folds as it loads.
+
+    /// Whether folding `rowIDs` away would take something the reader can see or is using.
+    private func turnFoldDisturbsReader(_ rowIDs: [String]) -> Bool {
+        let viewport = enclosingScrollView?.contentView.bounds ?? .zero
+        return rowIDs.contains { id in
+            guard let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return false }
+            if expandedGroupIDs.contains(id) || expandedNoteIDs.contains(id) || isInUse(rawItem: items[index]) {
+                return true
+            }
+            let entry = layoutEngine.entries[index]
+            return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > viewport.minY + 0.5
+        }
+    }
+
+    /// Project `rawItems`, keeping back every fold that would take rows from the reader.
+    private func projectRawItemsHoldingFolds(
+        bypassCommandSectionHolds: Bool, bypassTurnHolds: Bool, foldingTurnWork: Bool
+    ) -> PCodeToolGrouper.Projection {
+        if bypassTurnHolds {
+            itemizedTurnRows.removeAll()
+        } else if foldingTurnWork {
+            itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value) }
+        }
+        let projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
+        guard foldsFinishedWork, !bypassTurnHolds else { return projection }
+        var holds = false
+        for item in projection.items {
+            guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork,
+                  !payload.isExpanded, itemIndexByID[item.id] == nil,
+                  foldingTurnWork
+                    ? turnFoldDisturbsReader(work.rowIDs)
+                    : work.rowIDs.contains(where: { itemIndexByID[$0] != nil })
+            else { continue }
+            itemizedTurnRows[work.turnID, default: []] += work.rowIDs
+            holds = true
+        }
+        return holds
+            ? projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
+            : projection
+    }
+
+    /// Fold the finished turns whose work is out of the reader's way.
+    private func foldFinishedTurns() {
+        guard foldsFinishedWork, !isReloadingHistory else { return }
+        flushPendingProjection()
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, foldingTurnWork: true)
+    }
+
+    /// True while a finished turn is kept itemized (for tests).
+    func isHoldingTurnFold(turnID: String) -> Bool { itemizedTurnRows[turnID] != nil }
+
+    /// Time the turn being replayed, or the live one now ending.
+    func noteTurnElapsed(_ seconds: Double) {
+        if let id = PCodeTurnWork.latestTurnID(in: rawItems) { turnElapsed[id] = seconds }
+    }
+
     private var isSectionFoldCheckDeferred: Bool {
         stickyBottom.isLiveScrolling || inLiveResize || isWidthSettling
             || isSettlingBottom || isStreamingAnimationActive
     }
 
+    private var canFoldHeldTurn: Bool {
+        itemizedTurnRows.values.contains { !turnFoldDisturbsReader($0) }
+    }
+
     /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
     /// so look again once this layout pass is over (projecting inside one would re-enter it).
     private func scheduleSectionFoldCheck(after delay: TimeInterval = 0) {
-        guard !sectionFoldCheckPending, !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty else { return }
+        guard !sectionFoldCheckPending,
+              !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty || canFoldHeldTurn
+        else { return }
         sectionFoldCheckPending = true
         let effectiveDelay = (delay > 0 || isSectionFoldCheckDeferred) ? max(delay, 0.15) : 0
         let work: () -> Void = { [weak self] in
             guard let self else { return }
             self.sectionFoldCheckPending = false
             guard !self.isReloadingHistory, self.projectionBatchDepth == 0,
-                  !self.listedSectionIDs.isEmpty || !self.tailHeldCommandIDs.isEmpty
+                  !self.listedSectionIDs.isEmpty || !self.tailHeldCommandIDs.isEmpty || self.canFoldHeldTurn
             else { return }
             if self.isSectionFoldCheckDeferred {
                 self.scheduleSectionFoldCheck(after: 0.15)
                 return
             }
+            if self.canFoldHeldTurn { self.foldFinishedTurns() }
             let viewportTop = self.enclosingScrollView?.contentView.bounds.origin.y ?? 0
             var anyCanFold = false
             var anyOnScreen = false
@@ -2738,7 +2839,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         settlePresentationToggle: Bool = false,
         isUserToggle: Bool = false,
         bypassCommandSectionHolds: Bool = false,
-        inheritSplitWorkGroupOpenState: Bool = false
+        inheritSplitWorkGroupOpenState: Bool = false,
+        foldingTurnWork: Bool = false
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2822,7 +2924,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         // First projection to discover target group ID for any absorb pulse.
-        var projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
+        var projection = projectRawItemsHoldingFolds(
+            bypassCommandSectionHolds: bypassCommandSectionHolds,
+            bypassTurnHolds: settlePresentationToggle, foldingTurnWork: foldingTurnWork)
 
         // If a brand-new collapsed work group forms while the reader already has one of its
         // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
@@ -4409,6 +4513,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
             isTurnStreaming = mainTurnStreaming
             if !wasSide {
+                if let answerStartedAt { noteTurnElapsed(CACurrentMediaTime() - answerStartedAt) }
+                foldFinishedTurns()
                 if status == .complete, !isReloadingHistory { installAnswerHeading(live: reveal) }
                 answerStartedAt = nil
             }
@@ -4732,7 +4838,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard viewport > 0, bounds.width > 1 else { return }
         answerRevealPending = false
         guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
-        guard let answer = PCodeNarration.latestAnswerStart(in: items),
+        guard let answer = PCodeNarration.leadingAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else {
             scrollToBottomAndPin()
@@ -4757,7 +4863,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             answerHoldDoneID = nil
             return
         }
-        answerHoldDoneID = answer.messageID
+        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID ?? answer.messageID
         heldAnswerID = answer.messageID
         setHasUnreadStreamingContent(true)
         updateVisibleTurnIfNeeded()
@@ -4812,7 +4918,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
         guard viewport > 0, bounds.width > 1 else { return }
         if preferUnreadAnswer, !isTurnStreaming,
-           let answer = PCodeNarration.latestAnswerStart(in: items),
+           let answer = PCodeNarration.leadingAnswerStart(in: items),
            layoutEngine.entries.indices.contains(answer.index),
            answer.index >= (newDividerRowIndex() ?? 0) {
             newDividerScrollPending = false
@@ -4961,14 +5067,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func installAnswerHeading(live: Bool, duringReset: Bool = false) {
         guard resultFooterView != nil, answerHeading == nil, !isTurnStreaming,
-              let answer = PCodeNarration.latestAnswerStart(in: items),
-              let last = items.last(where: { PCodeNarration.messageID(for: $0) == answer.messageID })
+              let latest = PCodeNarration.latestAnswerStart(in: items),
+              let last = items.last(where: { PCodeNarration.messageID(for: $0) == latest.messageID })
         else { return }
         // Only the final message gets copy actions. Don't label a partial replay as an answer.
         switch last.payload {
         case .answerActions, .prose(_, _, _, true, _, _): break
         default: return
         }
+        // It heads the write-up when the last message only signs that off.
+        let answer = PCodeNarration.fullerReply(before: latest.index, in: items) ?? latest
         guard let prompt = items[..<answer.index].last(where: {
             $0.kind == .prompt && $0.isMainTurnPrompt
         }), case .prompt(_, let text, false) = prompt.payload, !text.isEmpty else { return }

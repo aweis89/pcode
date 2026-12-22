@@ -38,7 +38,7 @@ The native editor grows with its text, not focus or turn state. Model and effort
 
 The result is what came out of the session, and nothing else. It should be readable in a few seconds. Top to bottom:
 
-1. **Question and final answer.** The prompt that produced the answer, then the model's own text in full. In the transcript an Answer divider and a one-line prompt sit above the existing answer. Click the prompt to read it in full without moving the answer. A light tint connects the answer to the result block below it. Where the result stands alone (Peek) the question and answer lead the card.
+1. **Question and final answer.** The prompt that produced the answer, then the model's own text in full. In the transcript an Answer divider and a one-line prompt sit above the existing answer, or above the write-up when the last message only signs it off. Click the prompt to read it in full without moving the answer. A light tint connects the answer to the result block below it. Where the result stands alone (Peek) the question and answer lead the card.
 2. **Work.** The session's tracked work items ([work-types.md](work-types.md)): type, phase, summary, next step, any question, and attachments. These are the agent's reports.
 3. **Changes.** The session's pull request and local changes. This is observed state: what Git and GitHub report.
 4. **Plan.** Steps remaining and steps done. The model's claim.

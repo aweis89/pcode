@@ -12,9 +12,14 @@ struct PCodeProjectionInputs {
     var expansion: PCodeGroupExpansion = .init()
     var listedSectionIDs: Set<String> = []
     var openEventIDs: Set<String> = []
+    var foldFinishedWork: Bool = false
+    /// Finished turns left itemized for now, by `PCodeTurnWork.turnID`.
+    var itemizedTurnIDs: Set<String> = []
+    /// Seconds each turn took, by `PCodeTurnWork.turnID`.
+    var turnElapsed: [String: Double] = [:]
 
     func project(_ rows: [PCodeTranscriptItem]) -> PCodeToolGrouper.Projection {
-        PCodeToolGrouper.project(
+        finishing(PCodeToolGrouper.project(
             rawItems: rows,
             groupTools: groupTools,
             hideThinking: hideThinking,
@@ -24,7 +29,16 @@ struct PCodeProjectionInputs {
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs,
             expansion: expansion,
-            listedSectionIDs: listedSectionIDs).groupingEvents(open: openEventIDs)
+            listedSectionIDs: listedSectionIDs))
+    }
+
+    /// The passes over whole projected rows, also run on a projection prepared off the main
+    /// thread (`PCodePreparedHistory`).
+    func finishing(_ projection: PCodeToolGrouper.Projection) -> PCodeToolGrouper.Projection {
+        let grouped = projection.groupingEvents(open: openEventIDs)
+        guard foldFinishedWork else { return grouped }
+        return grouped.foldingFinishedTurns(
+            itemized: itemizedTurnIDs, expanded: expandedGroupIDs, elapsed: turnElapsed)
     }
 }
 
@@ -283,6 +297,7 @@ struct PCodeIncrementalProjector {
         guard old.groupTools == new.groupTools,
               old.hideThinking == new.hideThinking,
               old.demoteNotes == new.demoteNotes,
+              old.foldFinishedWork == new.foldFinishedWork,
               old.expansion.automatic == new.expansion.automatic
         else { return false }
         func agree(_ a: Set<String>, _ b: Set<String>) -> Bool {
@@ -294,8 +309,15 @@ struct PCodeIncrementalProjector {
               agree(old.expandedNoteIDs, new.expandedNoteIDs),
               agree(old.expansion.collapsed, new.expansion.collapsed),
               agree(old.listedSectionIDs, new.listedSectionIDs),
-              agree(old.openEventIDs, new.openEventIDs)
+              agree(old.openEventIDs, new.openEventIDs),
+              agree(old.itemizedTurnIDs, new.itemizedTurnIDs)
         else { return false }
+        if old.turnElapsed != new.turnElapsed {
+            for key in Set(old.turnElapsed.keys).union(new.turnElapsed.keys)
+            where old.turnElapsed[key] != new.turnElapsed[key] && mayConcern(key, baseIDs: baseIDs) {
+                return false
+            }
+        }
         if old.absorbPulses != new.absorbPulses {
             for key in Set(old.absorbPulses.keys).union(new.absorbPulses.keys)
             where old.absorbPulses[key] != new.absorbPulses[key] && mayConcern(key, baseIDs: baseIDs) {

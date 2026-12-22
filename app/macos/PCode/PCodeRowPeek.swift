@@ -495,7 +495,8 @@ enum PCodeRowPeekContent {
         let s = Styles(typography: typography, theme: theme)
         let out = NSMutableAttributedString()
         out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
-        if let total = payload.formattedTotalElapsed {
+        // A finished turn says how long it took; its tools' summed time would contradict it.
+        if payload.turnWork == nil, let total = payload.formattedTotalElapsed {
             out.append(s.run("  \(total)", s.dim, font: s.label))
         }
         for step in payload.workSteps.prefix(maxEntries) {

@@ -41,6 +41,10 @@ Automated messages use **event cards** instead of your prompt style. Click a car
 
 Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
+Once a turn finishes, everything between your prompt and the answer folds into one line, such as `Worked for 3m 12s · 42 tools · 5 edits`. Click it to see the turn as it ran, and again to put it away. Work that is still on your screen when the turn ends stays open until you have scrolled past it, so nothing you are reading moves. Warnings, errors, and replies to messages you sent mid-turn stay in view, and opening Find (⌘F) unfolds everything so it can be searched. To keep finished turns open, turn off **Fold finished work** in **Settings > Transcript**.
+
+When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
+
 Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill in the title bar (an eye icon in narrow windows; above the composer in Peek) or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
 
 When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌃⌘[` and `⌃⌘]` to cycle through Main and the workers.

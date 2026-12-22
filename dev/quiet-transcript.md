@@ -22,7 +22,8 @@ Every display update runs from canonical `rawItems` through a fixed pipeline:
 2. `PCodeNarration.project` (when `demoteNotes == true`) collapses intermediary messages into `.narration` rows and builds `narrationIDByRawItemID`.
 3. `PCodeToolGrouper.project` (when `groupTools == true`) folds consecutive standalone settled tool/edit runs into `.toolGroup` rows, rolls each sub-agent's nested calls into an inline `PCodeDelegateNestedSummary` on the sub-agent's own row, emits nested groups for non-delegate parents (such as workflows), and builds `groupIDByRawItemID`.
 4. `PCodeToolGrouper.foldWorkBlocks` (when `groupTools == true && demoteNotes == true`) folds each contiguous settled top-level stretch containing at least one `.narration` and one settled tool/edit/group into a single expandable work-group `.toolGroup` (`work-group-<anchor>`, `noteCount > 0`), leaving pure tool runs, lone notes without settled tools, active/held-open tools, sub-agents, background shell jobs, and non-delegate nested parents outside.
-5. `PCodeTranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
+5. `foldingFinishedTurns` (when `foldFinishedWork == true`, the default) folds each finished turn's work into one row (`turn-work-<turn row id>`). See "Finished turns".
+6. `PCodeTranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
 
 Key files:
 
@@ -38,6 +39,19 @@ Key files:
 - `app/macos/PCode/PCodeBtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
 - `app/macos/PCode/PCodeTranscriptSettingsPane.swift`: live **Dim progress notes** toggle (off by default, stored under `PCodeTranscriptDimNotes`).
 - `app/macos/Tests/PCodeQuietTranscriptTests.swift`: unit and document-level tests for demotion, one-line sub-agents, in-place background jobs, quiet pills, and edge cases.
+
+## Finished turns
+
+`PCodeTurnWork.swift` folds the rows between a prompt (or continuation) and its answer into a `.toolGroup` whose payload has `turnWork` set.
+
+- **Finished** means the answer carries the copy action, which only `finishStreamingTurn` adds. Failed and stopped turns, side questions, and turns with anything still running stay itemized.
+- **Kept out of the fold:** warning and error notes, steering messages and the reply to each, and a write-up that a short last message signs off (`PCodeNarration.fullerReply`). Each splits the work into separate folds; only the first shows the turn's time.
+- **Expanded**, the row is followed by the turn's rows exactly as the earlier passes left them, at their own depth.
+- **Never under the reader.** The document keeps a live turn itemized (`itemizedTurnRows`) while any row the fold would take is on screen, open or selected. Only a sync with `foldingTurnWork: true` lets go of one (at turn end, or from `scheduleSectionFoldCheck`), because then nothing else changes and the scroll origin can make up for the lost height exactly. An ordinary sync that also changed the tail would turn the shrink into bottom slack and pull the answer up.
+- **Find** searches displayed rows, so finished turns unfold while the Find bar is up (`isFinding`).
+- **Elapsed time** is measured live, and comes from the journal's record times on replay (`PCodeJournalTurnClock`, `.turnElapsed`).
+
+`fullerReply` also places the Answer heading and Peek's opening scroll position (`leadingAnswerStart`). It uses Results' size rule (`PCodeSessionResults.isFuller`), which `pcode.copy_ui.fuller_block` repeats for the terminal's `/copy`. The live answer hold still follows the last message.
 
 ## Rules and exceptions
 

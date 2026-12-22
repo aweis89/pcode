@@ -478,7 +478,11 @@ class CopyBrowser(TreeBrowser):
             }
             if index:
                 rendered.append(Text(""))
-            rendered.append(SnippetMarkdown(block, marks, code_theme=self.code_theme))
+            markdown = SnippetMarkdown(block, marks, code_theme=self.code_theme)
+            for part, snippet in enumerate(found):
+                if snippet.kind == "answer" and snippet.block == index:
+                    markdown = marked(markdown, _mark((node.id, False, part)))
+            rendered.append(markdown)
         rendered[-1] = marked(rendered[-1], _mark((node.id, False, 0)))
         return Group(*rendered)
 

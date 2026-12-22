@@ -382,3 +382,47 @@ def test_whole_response_copies_soft_wrapped_prose_joined_as_it_renders():
 )
 def test_whole_response_unwrap_edge_cases(response, copied):
     assert snippets(response)[0].text == copied
+
+
+def signed_off_tree(last: str = "Already covered above.") -> ConversationTree:
+    """One turn whose write-up is followed by a short last word."""
+    tree = ConversationTree()
+    tree.consume({"kind": "turn_started", "run_id": "t0", "parent_id": None, "prompt": "ask"})
+    write_up = "Merged and tested. " * 40 + "\n\n> Paste me.\n"
+    for markdown in ("Looking first.", write_up, last):
+        tree.consume({"kind": "Message", "markdown": markdown})
+    return tree
+
+
+def test_copy_offers_the_write_up_a_short_last_word_signs_off():
+    from pcode.copy_ui import answers
+
+    [answer] = answers(signed_off_tree())
+    found = answer.snippets()
+    assert [(s.kind, s.label, s.block) for s in found] == [
+        ("response", "Whole response", 2),
+        ("answer", "Full answer", 1),
+        ("quote", "Quote", 1),
+    ]
+    assert found[1].text.startswith("Merged and tested.") and "Paste me." in found[1].text
+    # A last block of its own weight is the answer, and nothing else is offered.
+    [answer] = answers(signed_off_tree("It works now. " * 40))
+    assert [s.kind for s in answer.snippets()] == ["response", "quote"]
+
+
+def test_copy_browser_highlights_the_write_up():
+    from pcode.tree_ui import CopyBrowser
+
+    with create_pipe_input() as pipe:
+        browser = CopyBrowser(signed_off_tree(), input=pipe, output=DummyOutput())
+        pane = browser.detail
+        browser.list.buffer.cursor_down(1)
+        assert browser.chosen().kind == "answer"
+        first, last = pane.span(pane.mark, 60)
+        shown = "\n".join(row.text for row in pane.rows(60)[first : last + 1])
+        assert "Merged and tested." in shown and "Paste me." in shown
+        assert "Looking first." not in shown and "Already covered" not in shown
+        # The quote inside it still has a highlight of its own.
+        browser.list.buffer.cursor_down(1)
+        first, last = pane.span(pane.mark, 60)
+        assert "Merged" not in "\n".join(row.text for row in pane.rows(60)[first : last + 1])
