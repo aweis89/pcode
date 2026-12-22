@@ -931,7 +931,7 @@ struct PCodeTranscriptTests {
     }
 
     @Test @MainActor func estimatedLineCountWrapsEachLineAndHalvesParagraphBreaks() {
-        let count = PCodeTranscriptDocumentView.estimatedLineCount
+        let count = PCodeTranscriptHeightEstimator.wrappedLineCount
         #expect(count("", 100, 40) == 1)
         #expect(count(String(repeating: "a", count: 100), 100, 40) == 1)
         #expect(count(String(repeating: "a", count: 101), 100, 40) == 2)
@@ -969,14 +969,14 @@ struct PCodeTranscriptTests {
             let height = view.configure(
                 attributedText: attr, width: column.proseWidth - PCodeProseRowView.textInsetX * 2)
             let measured = Int((height / snap.lineHeight()).rounded())
-            let estimated = PCodeTranscriptDocumentView.estimatedLineCount(
-                of: markdown, charsPerLine: doc.estimatedCharsPerLine(), cap: 40)
+            let estimated = PCodeTranscriptHeightEstimator.wrappedLineCount(
+                of: markdown, charsPerLine: doc.heightEstimator.charsPerLine(), cap: 40)
             #expect(abs(estimated - measured) <= max(1, measured / 7), "repeats \(repeats): \(estimated) vs \(measured)")
         }
         // A narrow pane fits fewer characters a line.
         let narrow = PCodeTranscriptDocumentView(typography: snap, theme: theme)
         narrow.frame = CGRect(x: 0, y: 0, width: 420, height: 600)
-        #expect(narrow.estimatedCharsPerLine() < doc.estimatedCharsPerLine())
+        #expect(narrow.heightEstimator.charsPerLine() < doc.heightEstimator.charsPerLine())
     }
 
     @Test func orderedListNumbersRightAlignAcrossDigitCounts() {

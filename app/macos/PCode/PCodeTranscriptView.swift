@@ -1325,8 +1325,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastMountedRange = 0..<0
 
         layoutEngine.backingScale = window?.backingScaleFactor ?? 2
+        let estimator = heightEstimator
         let estimates = items.map { item in
-            (id: item.id, estimatedHeight: estimatedHeight(for: item), spacingAfter: item.spacingAfter)
+            (id: item.id, estimatedHeight: estimator.height(for: item), spacingAfter: item.spacingAfter)
         }
         layoutEngine.reset(items: estimates)
         answerStartedAt = nil
@@ -2879,7 +2880,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let targetIdx = insertAt.map { min(max(0, $0), items.count) } ?? items.count
-        let estHeight = estimatedHeight(for: item)
+        let estHeight = heightEstimator.height(for: item)
         if targetIdx == items.count {
             items.append(item)
             indexDisplayItem(item, at: targetIdx)
@@ -3418,7 +3419,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     layoutEngine.insert(
                         at: idx,
                         id: it.id,
-                        height: estimatedHeight(for: it),
+                        height: heightEstimator.height(for: it),
                         spacingAfter: it.spacingAfter,
                         measured: false)
                 }
@@ -3466,7 +3467,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 runningToolIDs.remove(it.id)
             }
             if revealNewIDs.contains(it.id) {
-                enqueueRevealIfNeeded(for: it, estimatedHeight: estimatedHeight(for: it))
+                enqueueRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
             }
         }
         syncLiveRunningTimer()
@@ -3950,7 +3951,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
-            let estHeight = estimatedHeight(for: item)
+            let estHeight = heightEstimator.height(for: item)
             let idx = items.count
             items.append(item)
             itemIndexByID[item.id] = idx
@@ -4318,7 +4319,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
-            let estHeight = estimatedHeight(for: item)
+            let estHeight = heightEstimator.height(for: item)
             let idx = items.count
             items.append(item)
             itemIndexByID[item.id] = idx
@@ -4601,7 +4602,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     noteRawItemsMutation(from: rawItems.count)
                     rawItems.append(actionsItem)
                     rawItemIndexByID[actionsItem.id] = rawIdx
-                    let estHeight = estimatedHeight(for: actionsItem)
+                    let estHeight = heightEstimator.height(for: actionsItem)
                     let idx = items.count
                     items.append(actionsItem)
                     itemIndexByID[actionsItem.id] = idx
@@ -8553,7 +8554,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    // MARK: - Attributed String Cache & Height Estimates
+    // MARK: - Row Text Caches
 
     private func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
@@ -8605,115 +8606,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return meta
     }
 
-    private static func utf8LineCount(of text: String, cap: Int = Int.max) -> Int {
-        var lines = 1
-        for byte in text.utf8 where byte == 0x0A {
-            lines += 1
-            if lines >= cap { return cap }
-        }
-        return lines
-    }
-
-    /// Characters of `scale`-sized prose that fit on one line of the reading column. The
-    /// measure is `typography.proseWidth` characters (114 by default) whenever the pane is
-    /// wide enough, fewer in a narrow one. Estimates used to assume 72, so every long
-    /// paragraph started up to ~1.6× too tall and the document shrank as rows were measured.
-    func estimatedCharsPerLine(scale: CGFloat = 1) -> CGFloat {
-        var chars = CGFloat(typography.proseWidth)
-        if bounds.width > 0 {
-            let measure = Self.readingMeasures(for: typography).prose
-            let column = columnMetrics(forAvailableWidth: bounds.width)
-            // A prose row's text sits inside `textInsetX` on both sides.
-            let textWidth = column.proseWidth - PCodeProseRowView.textInsetX * 2
-            if measure > 0 { chars *= min(1, textWidth / measure) }
-        }
-        return max(16, chars / max(0.5, scale))
-    }
-
-    /// Lines `text` wraps to at `charsPerLine`, line by line, so lists and short lines each
-    /// take a line of their own; a blank line (paragraph break) counts as half a line, about
-    /// what paragraph spacing adds. Counts Unicode scalars, with East Asian wide ones (CJK,
-    /// Hangul, fullwidth forms, emoji) as two columns. A trailing newline adds nothing.
-    static func estimatedLineCount(of text: String, charsPerLine: CGFloat, cap: Int) -> Int {
-        let perLine = max(1, Int(charsPerLine))
-        let capHalves = cap * 2
-        var halfLines = 0
-        var run = 0
-        func wrappedHalves() -> Int { 2 * ((run + perLine - 1) / perLine) }
-        for scalar in text.unicodeScalars {
-            if scalar.value == 0x0A {
-                halfLines += run == 0 ? 1 : wrappedHalves()
-                run = 0
-                if halfLines >= capHalves { return cap }
-            } else {
-                run += isWideScalar(scalar) ? 2 : 1
-                // A huge single line needn't be scanned to the end once it fills the cap.
-                if halfLines + wrappedHalves() >= capHalves { return cap }
-            }
-        }
-        if run > 0 { halfLines += wrappedHalves() }
-        return max(1, min(cap, (halfLines + 1) / 2))
-    }
-
-    /// Scalars that take two columns in prose fonts (East Asian wide and fullwidth, emoji).
-    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
-             0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
-        switch item.payload {
-        case .tool: return PCodeToolRowHeader.height
-        case .toolGroup(let payload):
-            let rows = payload.windowEntries.count
-            guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
-            return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
-        case .note(_, let tone) where tone.isHeading:
-            return PCodeToolRowHeader.height
-        case .note(let text, _):
-            let lines = Self.estimatedLineCount(
-                of: text, charsPerLine: estimatedCharsPerLine(scale: PCodeNoteRowView.fontScale), cap: 40)
-            return 2 + CGFloat(lines) * typography.lineHeight(scale: PCodeNoteRowView.fontScale)
-        case .status: return 24
-        case .continuation: return PCodeContinuationRowView.estimatedHeight
-        case .answerActions: return PCodeAnswerActionsRowView.rowHeight
-        case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
-        case .prompt(let label, let text, let isSide):
-            if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) { return 32 }
-            let newlineLines = Self.utf8LineCount(of: text, cap: 28)
-            let wrappedLines = text.utf8.count / 68 + 1
-            let lines = max(1, min(28, max(newlineLines, wrappedLines)))
-            let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
-                ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
-                : 0
-            return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra
-        case .prose(let markdown, _, _, _, _, _):
-            let lines = Self.estimatedLineCount(of: markdown, charsPerLine: estimatedCharsPerLine(), cap: 40)
-            // Plus the row's own `textInsetY` above and below its text, which every prose row has.
-            return CGFloat(lines) * typography.lineHeight() + PCodeProseRowView.textInsetY * 2
-        case .codeBlock(_, let code, _, let showHeader, _, _):
-            let lineCount = Self.utf8LineCount(of: code)
-            return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
-        case .table(let table):
-            return PCodeTableBlockView.estimatedHeight(for: table, typography: typography)
-        case .diff(let diff, let isExpanded):
-            guard isExpanded else { return PCodeDiffCardView.headerHeight }
-            let lineCount = Self.utf8LineCount(of: diff.patch, cap: 200)
-            return PCodeDiffCardView.headerHeight + 40 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
-        case .thinking(let thinking):
-            // Always shown in full, so long thoughts need an honest estimate.
-            let lines = Self.estimatedLineCount(
-                of: thinking.text,
-                charsPerLine: estimatedCharsPerLine(scale: PCodeThinkingCardView.bodyScale),
-                cap: 400)
-            return PCodeThinkingCardView.verticalPadding * 2
-                + CGFloat(lines) * typography.lineHeight(scale: PCodeThinkingCardView.bodyScale)
-        }
+    /// Reads the view's own width, look and row state for estimating unmeasured heights.
+    var heightEstimator: PCodeTranscriptHeightEstimator {
+        PCodeTranscriptHeightEstimator(
+            width: bounds.width,
+            typography: typography,
+            toggledEventIDs: toggledEventIDs,
+            siblingInfoByTurnID: treeSnapshot.siblingInfoByTurnID)
     }
 
     private func cachedProseAttributedString(
