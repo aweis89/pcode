@@ -104,9 +104,9 @@ extension PCodeTranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
-    @Test func mixedJobWakeHighlightsFailureInsteadOfFolding() {
+    @Test func mixedJobWakeNamesTheFailureButStaysCompact() {
         let card = PCodeTranscriptEventCard(source: "job", text: "[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
-        #expect(card?.expanded == true)
+        #expect(card?.expanded == false)
         #expect(card?.quiet == false)
         #expect(card?.target == "j2")
         #expect(card?.title.contains("failed") == true)
@@ -2095,7 +2095,7 @@ extension PCodeTranscriptTests {
         #expect(liveHeight > PCodeToolRowHeader.height * 3)
         let answerYBefore = try #require(Self.screenY("answer", doc, scrollView))
 
-        // Settling into a 3-line conspicuous failure (shorter than 5 live lines) must hold height.
+        // Settling into a one-line failed row (shorter than 5 live lines) must hold height.
         let failed = PCodePeekToolCall(
             id: 1, name: "shell", detail: "make build", failed: false,
             elapsedSeconds: 4, command: "make build", output: fiveLines + "\nFAILED target",

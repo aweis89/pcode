@@ -33,7 +33,8 @@ struct PCodeTranscriptEventCard {
                 preview = String(line[end...].dropFirst(2)).components(separatedBy: ". Read ")[0]
             }
             quiet = !notices.isEmpty && notices.allSatisfy { $0.contains(" → exit 0 after ") }
-            expanded = !quiet
+            // The title and tint already say how it ended; the output is a click away.
+            expanded = notices.isEmpty
             title = failed != nil ? "Job failed" : stopped != nil ? "Job stopped" : "Job finished"
             if notices.count > 1 {
                 title = quiet ? "\(notices.count) jobs finished" : "\(title) · \(notices.count) jobs"

@@ -3973,17 +3973,13 @@ struct PCodeTranscriptTests {
         // Active edit preview stays below the settled group until it completes.
         reducer.apply(.editPreview(callID: "e3", path: "c.swift", text: "+wip", kind: "edit"), reveal: false)
 
-        // Failed calls keep their own conspicuous row rather than being buried in a group.
-        #expect(doc.items.count == 4) // prompt + toolGroup([e1, e2]) + failed tool(s1) + e3(preview)
-        #expect(doc.items[1].kind == .toolGroup)
-        #expect(doc.items[2].kind == .tool)
-        #expect(doc.items[2].id == "call-s1")
-        #expect(doc.items[3].kind == .diff)
+        // The failed call folds in with the edits, and the summary counts it.
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .diff])
         if case .toolGroup(let payload) = doc.items[1].payload {
-            #expect(payload.totalCount == 2)
+            #expect(payload.totalCount == 3)
             #expect(payload.succeededCount == 2)
-            #expect(payload.failedCount == 0)
-            #expect(payload.plainSummaryText == "2 edits")
+            #expect(payload.failedCount == 1)
+            #expect(payload.plainSummaryText.hasSuffix(" · 1 failed"))
         } else {
             Issue.record("Expected toolGroup payload")
         }
@@ -6670,7 +6666,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected single-category toolGroup for 5 reads")
         }
 
-        // A failed call stays on its own conspicuous row instead of folding into the group.
+        // A failed call folds into the group, which counts it.
         var withFailure = Array(fiveReads.prefix(2))
         withFailure.append(PCodeTranscriptItem(
             id: "call-fail",
@@ -6683,14 +6679,11 @@ struct PCodeTranscriptTests {
             groupTools: true,
             expandedGroupIDs: [],
             absorbPulses: [:])
-        #expect(failedProjection.items.map(\.kind) == [.toolGroup, .tool])
-        #expect(failedProjection.items[1].id == "call-fail")
+        #expect(failedProjection.items.map(\.kind) == [.toolGroup])
         if case .toolGroup(let payload) = failedProjection.items[0].payload {
-            #expect(payload.plainSummaryText == "2 reads")
-            let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
-            #expect(rendered.string == "2 reads")
+            #expect(payload.plainSummaryText == "3 reads · 1 failed")
         } else {
-            Issue.record("Expected single-category toolGroup before failed row")
+            Issue.record("Expected the failed read in the toolGroup")
         }
         // Group payload summary formatting still appends the quiet failure count when a group carries failures.
         let failedSummary = PCodeToolGroupPayload(

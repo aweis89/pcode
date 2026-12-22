@@ -701,14 +701,14 @@ enum PCodeToolGrouper {
     }
 
     /// Whether a row joins a run of tool calls that folds into one group. Sub-agents and
-    /// background jobs are followed on their own rows; a failure keeps its own row so it is
-    /// never buried in a collapsed group (`PCodePeekToolCall.isConspicuousFailure`).
+    /// background jobs are followed on their own rows. A failure folds like any other call:
+    /// most are retried straight away, and the group's summary counts them.
     static func isGroupable(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, _):
-            return !isDelegateTool(call.name) && !call.isBackgroundJob && !call.isConspicuousFailure
-        case .diff(let diff, _):
-            return !diff.failed
+            return !isDelegateTool(call.name) && !call.isBackgroundJob
+        case .diff:
+            return true
         default:
             return false
         }

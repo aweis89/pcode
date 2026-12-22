@@ -525,8 +525,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// How many of a running command's newest lines its row shows. Enough to follow a build
     /// or a test run without opening the row; a background job keeps its single line.
     static let liveOutputLineLimit = 5
-    /// How many closing lines a failed call keeps on its row once settled.
-    static let failureOutputLineLimit = 3
 
     /// The newest lines a running shell-like call has printed (`latestOutputLine` is the
     /// last of them): up to `liveOutputLineLimit`, or one for a background job, whose row
@@ -537,14 +535,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
               call.showsLiveOutput(now: now)
         else { return [] }
         return outputTail(call.output, limit: call.isBackgroundJob ? 1 : liveOutputLineLimit)
-    }
-
-    /// What a failed call says for itself, shown under its header so the reason is on screen
-    /// without opening the row: the closing lines of its output, or its error. Empty for a
-    /// call that is not a `PCodePeekToolCall.isConspicuousFailure`.
-    static func failureOutputLines(for call: PCodePeekToolCall) -> [String] {
-        guard call.isConspicuousFailure else { return [] }
-        return outputTail(call.output, limit: failureOutputLineLimit)
     }
 
     /// The last `limit` lines of `output` worth a glance, each bounded for one row. Blank
@@ -702,11 +692,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         // The line count and job id ride in the trailing label (`trailingMetaText`).
         let liveLines = isExpanded ? [] : latestOutputLines(for: call, now: now)
-        let failureLines = isExpanded ? [] : failureOutputLines(for: call)
-        if !liveLines.isEmpty || !failureLines.isEmpty {
-            // A running command's newest lines (or a failed call's last ones), on lines of
-            // their own so a long command on the header can't push them out of view. A dim
-            // connector sits under the `$` and the text starts on the header text's column;
+        if !liveLines.isEmpty {
+            // A running command's newest lines, on lines of their own so a long command on
+            // the header can't push them out of view. A dim connector sits under the `$` and the text starts on the header text's column;
             // the spinner already says live.
             let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: nameFont]).width)
             let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
@@ -715,17 +703,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             liveStyle.defaultTabInterval = column
             let laterStyle = (liveStyle.mutableCopy() as? NSMutableParagraphStyle) ?? liveStyle
             laterStyle.paragraphSpacingBefore = 0
-            // Quieter than the header they hang under: a glimpse, not the subject. A failure's
-            // lines take the failure colour, so the reason reads as part of the verdict.
-            let lines = liveLines.isEmpty ? failureLines : liveLines
-            let lineColor = liveLines.isEmpty
-                ? theme.toolFailureForeground
-                : theme.secondaryForeground.withAlphaComponent(0.78)
-            for (index, line) in lines.enumerated() {
+            // Quieter than the header they hang under: a glimpse, not the subject.
+            let lineColor = theme.secondaryForeground.withAlphaComponent(0.78)
+            for (index, line) in liveLines.enumerated() {
                 let lineStyle = index == 0 ? liveStyle : laterStyle
                 out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
                 out.append(NSAttributedString(
-                    string: (index == lines.count - 1 ? "╰" : "│") + "\t",
+                    string: (index == liveLines.count - 1 ? "╰" : "│") + "\t",
                     attributes: [
                         .font: font,
                         // The layout fragment strokes the connector so rows join across the
@@ -897,7 +881,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let pinsTrailing = !isExpanded && (durationWidth != nil || metaWidth != nil)
         let usedWidth = pinsTrailing ? textWidth : header.usedWidth(of: textView)
-        // The header and the output lines under it (`latestOutputLines`, `failureOutputLines`).
+        // The header and the output lines under it (`latestOutputLines`).
         let visibleLines = isExpanded
             ? 1
             : textView.lineFrames(limit: 1 + Self.liveOutputLineLimit).frames.count

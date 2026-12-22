@@ -2023,7 +2023,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
-        // A call that settles as a failure keeps its own row (`PCodeToolGrouper.isGroupable`):
+        // A call that settles as a background job keeps its own row (`PCodeToolGrouper.isGroupable`):
         // it folds nowhere, so it has nothing to wait for or animate towards.
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
             && PCodeToolGrouper.isGroupable(item)
