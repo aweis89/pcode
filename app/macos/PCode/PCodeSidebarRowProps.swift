@@ -127,11 +127,11 @@ struct PCodeSidebarRowProps: Equatable {
     ) -> String? {
         switch activity {
         case .running, .waiting:
-            guard let since, since <= now, let age = PCodeWorkspace.relativeTime(since, now: now) else { return nil }
+            guard let since, since <= now, let age = PCodeTime.relative(since, now: now) else { return nil }
             let duration = age == "now" ? "<1m" : age
             return "\(duration) elapsed"
         case .idle, .failed:
-            return PCodeWorkspace.relativeTime(updated, now: now)
+            return PCodeTime.relative(updated, now: now)
         }
     }
 
@@ -172,7 +172,7 @@ struct PCodeSidebarRowProps: Equatable {
         let resolution = source.statusResolution(for: row)
         let showsProject = flatSection != nil || folderName != nil
         var activitySince = showsProject && resolution.activity == .waiting
-            ? resolution.attention.flatMap { PCodeWorkspace.parseISO8601($0.createdAt) } : nil
+            ? resolution.attention.flatMap { PCodeTime.parseISO8601($0.createdAt) } : nil
         if showsProject, resolution.activity == .running {
             // Working hosts stamp the turn start; streaming and attach don't touch it.
             let host: PCodeHostStatus?
@@ -193,7 +193,7 @@ struct PCodeSidebarRowProps: Equatable {
                 currentDate: currentDate)
             let age = showsProject
                 ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: rowNow)
-                : PCodeWorkspace.relativeTime(updated, now: rowNow)
+                : PCodeTime.relative(updated, now: rowNow)
             return .session(title: title, subtitle: subtitle(project: folderName, age: age), ageText: age)
         }
         let sessionID = row.sessionID

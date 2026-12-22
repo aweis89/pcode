@@ -227,9 +227,9 @@ struct PCodeBoardView: View {
         var seen = Set<String>()
         var result: [(String, String, Int)] = []
         let add: (String) -> Void = { raw in
-            let norm = PCodeWorkspace.normalizePath(raw)
+            let norm = PCodePaths.normalize(raw)
             guard !norm.isEmpty, seen.insert(norm).inserted else { return }
-            let name = norm == PCodeWorkspace.normalizePath(NSHomeDirectory())
+            let name = norm == PCodePaths.normalize(NSHomeDirectory())
                 ? "~"
                 : ((norm as NSString).lastPathComponent.isEmpty ? norm : (norm as NSString).lastPathComponent)
             let pending = workspace.tasks(for: norm).filter { !$0.done && $0.sessionID.isEmpty }.count
@@ -865,7 +865,7 @@ struct PCodeBoardView: View {
     }
 
     private func projectDisplayName(_ path: String) -> String {
-        if path == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
+        if path == PCodePaths.normalize(NSHomeDirectory()) { return "~" }
         let last = (path as NSString).lastPathComponent
         return last.isEmpty ? path : last
     }
@@ -1180,7 +1180,7 @@ private struct PCodeBoardCardView: View {
                     .lineLimit(1)
                     .layoutPriority(-1)
             }
-            if let date = card.updatedDate, let rel = PCodeWorkspace.relativeTime(date) {
+            if let date = card.updatedDate, let rel = PCodeTime.relative(date) {
                 Text(rel)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -1295,7 +1295,7 @@ private struct PCodeBoardCardView: View {
             }
             .disabled(!reopen && card.hasOutstandingWork)
             Button("Copy Task ID") {
-                PCodeWorkspace.copy(task.id)
+                PCodeSystemActions.copy(task.id)
             }
             Divider()
             Button("Delete Task", role: .destructive) {

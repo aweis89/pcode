@@ -194,6 +194,8 @@ final class PCodeWorkspace: ObservableObject {
     /// This window's Conductor presentation (shown, docked or popped out, scope).
     let conductor = PCodeConductorPresentation()
     private var conductorSubscription: AnyCancellable?
+    let navigator = PCodeNavigationStore()
+    private var navigatorSubscription: AnyCancellable?
     /// Temporarily suppresses `select(_:)` auto-focus when a Conductor RPC switches sessions in split mode.
     var suppressNextSelectFocus = false
     /// Account profile ID used by Conductor (defaults to Default profile).
@@ -514,6 +516,9 @@ final class PCodeWorkspace: ObservableObject {
             self?.objectWillChange.send()
         }
         conductorSubscription = conductor.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        navigatorSubscription = navigator.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         globalBrowserSubscription = globalBrowser.objectWillChange.sink { [weak self] _ in
@@ -1309,7 +1314,7 @@ final class PCodeWorkspace: ObservableObject {
         } else if let info = notificationInfo(sessionID: sessionID) {
             openedPane = open(info, select: true)
         } else if allowWorkspaceFallback, !workspacePath.isEmpty {
-            let norm = Self.normalizePath(workspacePath)
+            let norm = PCodePaths.normalize(workspacePath)
             if let pane = panes.first(where: { self.projectPath(for: $0) == norm }) {
                 select(pane)
                 openedPane = pane
@@ -2055,7 +2060,7 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// Collapsed project folders in the sidebar.
     @Published var collapsedFolders: Set<String> = Set(
-        (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.collapsedKey) ?? []).map(PCodeWorkspace.normalizePath)
+        (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.collapsedKey) ?? []).map(PCodePaths.normalize)
     ) {
         didSet { UserDefaults.standard.set(Array(collapsedFolders), forKey: Self.collapsedKey) }
     }
@@ -2147,13 +2152,13 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
-        let normalized = Self.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         let clamped = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
         folderHeights.set(clamped, for: normalized)
     }
 
     func resetFolderHeight(for path: String) {
-        folderHeights.set(nil, for: Self.normalizePath(path))
+        folderHeights.set(nil, for: PCodePaths.normalize(path))
     }
 
     func effectiveSidebarWidth(in totalWidth: CGFloat) -> CGFloat {
@@ -2465,14 +2470,14 @@ final class PCodeWorkspace: ObservableObject {
             result.append(PCodeDirectoryCandidate(
                 path: path,
                 name: PCodeProjectGroup.displayName(forPath: path, profileName: { profileNames[$0] }),
-                abbreviatedPath: Self.abbreviatePath(path),
+                abbreviatedPath: PCodePaths.abbreviate(path),
                 openCount: 0,
                 recentCount: recentCounts[path] ?? 0,
                 isCurrent: currentProject == path,
                 isPinned: false,
                 isRawPath: false))
         }
-        let home = Self.normalizePath(NSHomeDirectory())
+        let home = PCodePaths.normalize(NSHomeDirectory())
         if seen.insert(home).inserted, includesProject(home) {
             result.append(PCodeDirectoryCandidate(
                 path: home,
@@ -2513,7 +2518,7 @@ final class PCodeWorkspace: ObservableObject {
     func newSession(directory: String? = nil, reuseDraft: Bool = true, fromPicker: Bool = false) -> PCodeSessionPane? {
         let dir: String
         if let directory {
-            dir = Self.normalizePath(directory)
+            dir = PCodePaths.normalize(directory)
         } else if let pane = selectedPane {
             dir = projectPath(for: pane)
         } else {
@@ -2578,7 +2583,7 @@ final class PCodeWorkspace: ObservableObject {
             sessionID: info.id,
             // As its sidebar row is titled: a host still holding the session may have a newer name.
             title: Self.displayTitle(paneTitle: hostStatus(forSession: info.id)?.title ?? "", savedLabel: info.label),
-            subtitle: info.worktreeName ?? Self.relativeTime(info.updatedDate),
+            subtitle: info.worktreeName ?? PCodeTime.relative(info.updatedDate),
             directory: info.workspace,
             turnsHint: info.turns,
             updatedDate: info.updatedDate,
@@ -2591,7 +2596,7 @@ final class PCodeWorkspace: ObservableObject {
         PCodePeekTarget(
             sessionID: hosted.id,
             title: hosted.title,
-            subtitle: hosted.info.worktreeName ?? Self.relativeTime(hosted.updatedDate),
+            subtitle: hosted.info.worktreeName ?? PCodeTime.relative(hosted.updatedDate),
             directory: hosted.info.workspace,
             turnsHint: max(hosted.info.turns, hosted.host.turns),
             updatedDate: hosted.updatedDate,
@@ -2768,7 +2773,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleCollapsed(_ path: String) {
         peek.clearHoverAndUnpinned()
-        let normalized = Self.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         if collapsedFolders.contains(normalized) {
             collapsedFolders.remove(normalized)
         } else {
@@ -2781,7 +2786,7 @@ final class PCodeWorkspace: ObservableObject {
     func addFolder(_ path: String) -> Bool {
         // A newly added folder may sit behind a symlink created since we last looked.
         PCodePathMemos.invalidateAll()
-        let normalized = Self.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
         withDeferredFolderOrderSync {
@@ -2800,7 +2805,7 @@ final class PCodeWorkspace: ObservableObject {
     /// recents, which a hidden folder doesn't list), so nothing idle keeps it showing.
     func removeFolder(_ path: String) {
         peek.clearHoverAndUnpinned()
-        let normalized = Self.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         // Matched as `buildProjectGroups` lists them.
         closeDormant(ids: Set(dormant.filter { $0.normalizedProjectPath == normalized }.map(\.id)))
         withDeferredFolderOrderSync {
@@ -2935,14 +2940,14 @@ final class PCodeWorkspace: ObservableObject {
             }
             return existing
         }
-        let normalizedDir = Self.normalizePath(directory)
+        let normalizedDir = PCodePaths.normalize(directory)
         let resolvedProjectRaw: String
         if let projectPath, !projectPath.isEmpty {
             resolvedProjectRaw = projectPath
         } else {
             resolvedProjectRaw = PCodeTaskStore.resolveMainCheckout(for: normalizedDir)
         }
-        let normalizedProject = Self.normalizePath(resolvedProjectRaw)
+        let normalizedProject = PCodePaths.normalize(resolvedProjectRaw)
         let cleanTaskID = taskID.flatMap { $0.isEmpty ? nil : $0 }
         var createdPane: PCodeSessionPane?
         withDeferredFolderOrderSync {
@@ -3319,7 +3324,7 @@ final class PCodeWorkspace: ObservableObject {
             peek.dismiss(restoreFocus: false)
             showingDirectoryPicker = false
         }
-        let project = Self.normalizePath(target.projectPath)
+        let project = PCodePaths.normalize(target.projectPath)
         var createdPane: PCodeSessionPane?
         withDeferredFolderOrderSync {
             hiddenFolders.remove(project)
@@ -3365,7 +3370,7 @@ final class PCodeWorkspace: ObservableObject {
 
     var effectiveBoardProjectPath: String {
         if let explicit = boardProjectPath, !explicit.isEmpty, includesProject(explicit) {
-            return Self.normalizePath(explicit)
+            return PCodePaths.normalize(explicit)
         }
         if let pane = selectedPane {
             return projectPath(for: pane)
@@ -3387,7 +3392,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Tasks with a session pane open in `projectPath`, even before the host binds the session.
     /// Terminal panes have no composer, so `launchedTaskID` covers them.
     func startingTaskIDs(in projectPath: String) -> Set<String> {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         var ids = Set<String>()
         for pane in panes where self.projectPath(for: pane) == normalized {
             if let id = pane.launchedTaskID { ids.insert(id) }
@@ -3397,7 +3402,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func tasks(for projectPath: String) -> [PCodeTask] {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else { return [] }
         if let cached = tasksByProject[normalized] {
             return cached
@@ -3409,14 +3414,14 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func taskPrerequisites(for projectPath: String) -> [String: PCodeTask] {
-        let project = Self.normalizePath(projectPath)
+        let project = PCodePaths.normalize(projectPath)
         return PCodeTaskBoard.prerequisites(tasks(for: project), trackedWork: trackedWorkIndex.board[project] ?? [:])
     }
 
     // MARK: Scheduled prompts
 
     func schedules(for projectPath: String) -> [PCodeSchedule] {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else { return [] }
         if let cached = schedulesByProject[normalized] {
             return cached
@@ -3446,11 +3451,11 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func isScheduleGroupCollapsed(_ projectPath: String) -> Bool {
-        collapsedScheduleFolders.contains(Self.normalizePath(projectPath))
+        collapsedScheduleFolders.contains(PCodePaths.normalize(projectPath))
     }
 
     func toggleScheduleGroupCollapsed(_ projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         if collapsedScheduleFolders.remove(normalized) == nil {
             collapsedScheduleFolders.insert(normalized)
         }
@@ -3459,7 +3464,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Open the sheet for a new schedule in `projectPath`; `session` makes it one that
     /// sends its prompt to that existing session.
     func presentNewSchedule(projectPath: String, session: (id: String, title: String)? = nil) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else { return }
         peek.dismiss(restoreFocus: false)
         editingSchedule = PCodeScheduleEditTarget(
@@ -3483,7 +3488,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         let title = schedule.sessionID.isEmpty ? "" : (savedSession(schedule.sessionID)?.label ?? "")
         editingSchedule = PCodeScheduleEditTarget(
-            projectPath: Self.normalizePath(projectPath), schedule: schedule,
+            projectPath: PCodePaths.normalize(projectPath), schedule: schedule,
             sessionID: schedule.sessionID, sessionTitle: title)
     }
 
@@ -3509,7 +3514,7 @@ final class PCodeWorkspace: ObservableObject {
     func runScheduleCommand(
         _ arguments: [String], projectPath: String, completion: @escaping (Int32, String) -> Void
     ) {
-        let project = Self.normalizePath(projectPath)
+        let project = PCodePaths.normalize(projectPath)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
             let result = PCodeNativeCommands.runPcode(arguments, directory: dir)
@@ -3522,7 +3527,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// A one-word schedule command from a row's menu: `pause`, `resume`, `delete`, or `run` (now).
     func scheduleAction(_ verb: String, schedule: PCodeSchedule, projectPath: String) {
-        let project = Self.normalizePath(projectPath)
+        let project = PCodePaths.normalize(projectPath)
         var arguments = ["schedules", verb, schedule.id]
         if verb == "run" { arguments.append("--detach") }
         runScheduleCommand(arguments + ["-C", project], projectPath: project) { [weak self] status, output in
@@ -3575,11 +3580,11 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Sidebar Backlog sections start collapsed; only folders the user opened are tracked.
     func isBacklogCollapsed(_ projectPath: String) -> Bool {
-        !expandedBacklogFolders.contains(Self.normalizePath(projectPath))
+        !expandedBacklogFolders.contains(PCodePaths.normalize(projectPath))
     }
 
     func toggleBacklogCollapsed(_ projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         if expandedBacklogFolders.remove(normalized) != nil {
             return
         }
@@ -3588,7 +3593,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleBoard(for projectPath: String? = nil) {
         if showingBoard {
-            if let projectPath, Self.normalizePath(projectPath) != effectiveBoardProjectPath {
+            if let projectPath, PCodePaths.normalize(projectPath) != effectiveBoardProjectPath {
                 openBoard(for: projectPath)
             } else {
                 closeBoard()
@@ -3599,7 +3604,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openBoard(for projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         if !normalized.isEmpty, !includesProject(normalized) {
             let target = revealProject(normalized)
             if target !== self { return target.openBoard(for: normalized) }
@@ -3626,8 +3631,8 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openQuickAddTask(for projectPath: String? = nil) {
-        let target = projectPath.map(Self.normalizePath) ?? effectiveBoardProjectPath
-        let resolved = target.isEmpty ? Self.normalizePath(NSHomeDirectory()) : target
+        let target = projectPath.map(PCodePaths.normalize) ?? effectiveBoardProjectPath
+        let resolved = target.isEmpty ? PCodePaths.normalize(NSHomeDirectory()) : target
         quickAddProjectPath = resolved
         showingQuickAddTask = true
     }
@@ -3640,7 +3645,7 @@ final class PCodeWorkspace: ObservableObject {
         model: String = "",
         projectPath: String
     ) -> PCodeTask? {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard let created = try? PCodeTaskStore.create(
             projectPath: normalized,
             title: title,
@@ -3656,7 +3661,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @discardableResult
     func saveTask(_ task: PCodeTask, projectPath: String) -> PCodeTask? {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         let saved = try? PCodeTaskStore.save(task, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
         return saved
@@ -3665,7 +3670,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Saves a task's launch options as soon as they're picked, so the Peek, the task
     /// popup and the board all show the same model and effort.
     func setTaskLaunchOptions(model: String, effort: String, id: String, projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard var latest = PCodeTaskStore.get(id: id, projectPath: normalized),
               latest.model != model || latest.effort != effort else { return }
         latest.model = model
@@ -3674,7 +3679,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func setTaskDone(_ done: Bool, id: String, projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard let saved = try? PCodeTaskStore.setDone(done, id: id, projectPath: normalized) else { return }
         var decisions = PCodeBoardDecision.load(normalized)
         forgetWork(saved.sessionID)
@@ -3687,7 +3692,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func deleteTask(id: String, projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         PCodeTaskStore.delete(id: id, projectPath: normalized)
         closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
@@ -3705,7 +3710,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func moveTask(id: String, projectPath: String, to column: PCodeTaskColumn) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         let all = tasks(for: normalized)
         guard let task = all.first(where: { $0.id == id }) else { return }
         switch column {
@@ -3732,7 +3737,7 @@ final class PCodeWorkspace: ObservableObject {
         switchToSession: Bool = true,
         addingPrompt: String = ""
     ) -> PCodeSessionPane? {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         // Re-read from disk so we never double-start a card that was already claimed or started.
         var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
         let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: normalized))
@@ -3967,7 +3972,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func boardColumns(for projectPath: String) -> [PCodeTaskColumn: [PCodeBoardCard]] {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else {
             return Dictionary(uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) })
         }
@@ -4085,79 +4090,18 @@ final class PCodeWorkspace: ObservableObject {
         )
     }
 
-    // MARK: Path & time helpers
-
-    /// Memoized (see `PCodePathMemo`): `standardizingPath` stats the disk, and the
-    /// sidebar normalizes every folder on each recompute.
-    static func normalizePath(_ path: String) -> String {
-        PCodePathMemos.workspacePaths(path)
-    }
-
-    static func uncachedNormalizePath(_ path: String) -> String {
-        let expanded = (path as NSString).expandingTildeInPath
-        let standardized = (expanded as NSString).standardizingPath
-        if standardized.count > 1, standardized.hasSuffix("/") {
-            return String(standardized.dropLast())
-        }
-        return standardized
-    }
-
-    static func abbreviatePath(_ path: String) -> String {
-        let home = normalizePath(NSHomeDirectory())
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
-    }
-
-    private static let isoWithFractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    private static let isoBasic: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    static func parseISO8601(_ iso: String) -> Date? {
-        isoWithFractional.date(from: iso) ?? isoBasic.date(from: iso)
-    }
-
-    static func relativeTime(_ date: Date?, now: Date = Date()) -> String? {
-        guard let date else { return nil }
-        let seconds = max(0, Int(now.timeIntervalSince(date)))
-        if seconds < 60 { return "now" }
-        if seconds < 3600 { return "\(seconds / 60)m" }
-        if seconds < 86_400 { return "\(seconds / 3600)h" }
-        if seconds < 86_400 * 14 { return "\(seconds / 86_400)d" }
-        return "\(seconds / (86_400 * 7))w"
-    }
-
     /// A row's metadata string: folder name (in the unread flat list) and how long ago it last answered.
     /// Worktree names are omitted from the sidebar to keep room for titles and status icons;
     /// the active worktree stays visible in the top titlebar.
     static func sessionSubtitle(
         folderName: String? = nil, worktreeName: String? = nil, updatedDate: Date?, now: Date = Date()
     ) -> String? {
-        let parts = [folderName, relativeTime(updatedDate, now: now)]
+        let parts = [folderName, PCodeTime.relative(updatedDate, now: now)]
             .compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: Sidebar actions
-
-    static func reveal(_ directory: String) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: directory)])
-    }
-
-    static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
 
     /// Delete a session for good, after asking (the Archived Sessions sheet offers it).
     func confirmDelete(info: PCodeSessionInfo) {
@@ -5479,7 +5423,7 @@ final class PCodeWorkspace: ObservableObject {
         preSearchSpace = spaceLayout.focused
         let roots: Set<String>? = activeSpace.projectScope == .all ? nil
             : Set(allHistory.map(\.normalizedProjectPath)).filter(includesProject).union(projectGroups.map(\.path))
-        sessionSearch.begin(projectPath: (projectPath ?? selectedPane.map { self.projectPath(for: $0) }).map(Self.normalizePath),
+        sessionSearch.begin(projectPath: (projectPath ?? selectedPane.map { self.projectPath(for: $0) }).map(PCodePaths.normalize),
                             spaceID: activeSpaceID, projects: roots, explicitProject: projectPath != nil)
         sessionSearchActive = true
     }
@@ -6080,7 +6024,7 @@ final class PCodeWorkspace: ObservableObject {
                 reportUnavailableProject(directory)
                 return nil
             }
-            let home = Self.normalizePath(NSHomeDirectory())
+            let home = PCodePaths.normalize(NSHomeDirectory())
             resolvedDir = home
             resolvedProject = home
         }
@@ -6377,6 +6321,20 @@ extension PCodeWorkspace {
     /// workspace starts the watchers, restores sessions and reconciles hosts.
     /// Presentations read and mutate these same collections, never copies.
     final class Resources: ObservableObject {
+        let taskBoard = PCodeTaskBoardStore()
+        let readState = PCodeReadStateStore()
+        let sessionHistory = PCodeHistoryStore()
+        private var storeSubscriptions: Set<AnyCancellable> = []
+
+        /// Views still observe the whole workspace, so a store's change reaches them through here.
+        init() {
+            for change in [
+                taskBoard.objectWillChange, readState.objectWillChange, sessionHistory.objectWillChange,
+            ] {
+                change.sink { [weak self] in self?.objectWillChange.send() }.store(in: &storeSubscriptions)
+            }
+        }
+
         /// Provided by the host, in focus order. The model doesn't own the windows.
         var activePresentations: () -> [PCodeWorkspace] = { [] }
         @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
@@ -6522,9 +6480,9 @@ extension PCodeWorkspace {
         var historyGeneration = 0
         var pendingHistoryCallbacks: [([PCodeSessionInfo]) -> Void] = []
         @Published var pinnedFolders: [String] = (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.pinnedKey) ?? [])
-            .map(PCodeWorkspace.normalizePath)
+            .map(PCodePaths.normalize)
         @Published var hiddenFolders: Set<String> = Set(
-            (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.hiddenKey) ?? []).map(PCodeWorkspace.normalizePath)
+            (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.hiddenKey) ?? []).map(PCodePaths.normalize)
         )
         @Published var folderOrder = UserDefaults.standard.stringArray(forKey: PCodeFolderOrdering.orderKey) ?? []
         /// Defer order reconciliation until a compound transition has finished.

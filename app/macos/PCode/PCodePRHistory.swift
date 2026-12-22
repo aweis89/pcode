@@ -28,12 +28,12 @@ struct PCodePastPR: Identifiable, Equatable, Sendable {
     init?(_ receipt: Receipt, session: PCodeSessionInfo) {
         let parts = receipt.repo.split(separator: "/", omittingEmptySubsequences: false)
         guard receipt.sessionID == session.id, receipt.project.hasPrefix("/"),
-              PCodeWorkspace.normalizePath(receipt.project) == session.normalizedProjectPath,
+              PCodePaths.normalize(receipt.project) == session.normalizedProjectPath,
               parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
               parts[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
               parts[1] != ".", parts[1] != "..",
               parts[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }),
-              receipt.number > 0, let date = PCodeWorkspace.parseISO8601(receipt.recordedAt),
+              receipt.number > 0, let date = PCodeTime.parseISO8601(receipt.recordedAt),
               let url = URL(string: "https://github.com/\(receipt.repo)/pull/\(receipt.number)") else { return nil }
         sessionID = session.id
         label = session.label

@@ -635,7 +635,7 @@ struct PCodeHostClientState: Equatable {
 
     @MainActor var activeReasoningDeadline: Date? {
         guard busy, effort == "persistent", !reasoningDeadline.isEmpty else { return nil }
-        return PCodeWorkspace.parseISO8601(reasoningDeadline)
+        return PCodeTime.parseISO8601(reasoningDeadline)
     }
 
     // session_state

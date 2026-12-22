@@ -146,7 +146,7 @@ struct PCodeCommandPalette: Equatable {
 
         /// `worktree · age`, either part left out when missing.
         static func detail(worktreeName: String?, updated: Date?, now: Date = Date()) -> String? {
-            let parts = [worktreeName, PCodeWorkspace.relativeTime(updated, now: now)].compactMap { $0 }
+            let parts = [worktreeName, PCodeTime.relative(updated, now: now)].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
     }

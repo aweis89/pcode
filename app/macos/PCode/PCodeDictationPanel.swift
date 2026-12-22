@@ -453,7 +453,7 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
         let hadPane = workspace.conductorPane != nil
         var switchedProfile = false
         if let path {
-            let normalized = PCodeWorkspace.normalizePath(path)
+            let normalized = PCodePaths.normalize(path)
             PCodeProfileStore.shared.reload()
             let profileID = PCodeProfileStore.shared.profile(forProject: normalized).id
             if profileID != workspace.conductorProfileID {

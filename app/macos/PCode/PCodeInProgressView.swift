@@ -94,7 +94,7 @@ struct PCodeInProgressView: View {
                 } else if files.isEmpty {
                     Text("No session edits in this snapshot.").foregroundStyle(.secondary)
                 } else {
-                    PCodeReviewFiles(files: files, selection: $index) { PCodeWorkspace.copy($0) }
+                    PCodeReviewFiles(files: files, selection: $index) { PCodeSystemActions.copy($0) }
                         .id(displayedGeneration)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)

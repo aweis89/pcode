@@ -144,7 +144,7 @@ struct PCodeEmptyPaneView: View {
             ForEach(recents, id: \.id) { info in
                 PCodeEmptyPaneRecentRow(
                     title: info.label,
-                    age: PCodeWorkspace.relativeTime(info.updatedDate),
+                    age: PCodeTime.relative(info.updatedDate),
                     font: Font(typography.snapshot.proseNSFont(scale: 0.9)),
                     ageFont: Font(typography.snapshot.proseNSFont(scale: 0.78)),
                     titleColor: primary,

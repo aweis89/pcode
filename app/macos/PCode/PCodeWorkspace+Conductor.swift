@@ -151,11 +151,11 @@ extension PCodeWorkspace {
     @MainActor
     func selectConductorProject(_ path: String?, recordHistory: Bool = true) {
         if recordHistory, conductor.isShowing,
-           path.map(Self.normalizePath) != conductor.selectedProjectPath || (path == nil && conductor.scope != .all) {
+           path.map(PCodePaths.normalize) != conductor.selectedProjectPath || (path == nil && conductor.scope != .all) {
             leaveNavigationLocation()
         }
         if let raw = path, !raw.isEmpty {
-            conductor.selectedProjectPath = Self.normalizePath(raw)
+            conductor.selectedProjectPath = PCodePaths.normalize(raw)
             setConductorScope(.currentProject)
         } else {
             conductor.selectedProjectPath = nil
@@ -176,7 +176,7 @@ extension PCodeWorkspace {
     /// Open Conductor pre-scoped to `projectPath` and its resolved account profile.
     @MainActor
     func openConductor(forProject projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else {
             showConductor(followActiveProject: true)
             return

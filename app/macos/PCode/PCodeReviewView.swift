@@ -276,7 +276,7 @@ private struct PCodeFocusedReview: View {
                     // The AppKit diff also accepts ⌘L independently of SwiftUI's
                     // disabled controls. Freeze the draft until submission returns.
                     guard !submitting else { return }
-                    if delivered || unverified { PCodeWorkspace.copy(reference); return }
+                    if delivered || unverified { PCodeSystemActions.copy(reference); return }
                     if !feedback.isEmpty { feedback += "\n" }
                     feedback += reference
                 }

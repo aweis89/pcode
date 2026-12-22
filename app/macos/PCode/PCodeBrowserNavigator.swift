@@ -3,8 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private func browserProjectName(_ path: String) -> String {
-    let normalized = PCodeWorkspace.normalizePath(path)
-    if normalized == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
+    let normalized = PCodePaths.normalize(path)
+    if normalized == PCodePaths.normalize(NSHomeDirectory()) { return "~" }
     let last = (normalized as NSString).lastPathComponent
     return last.isEmpty ? normalized : last
 }

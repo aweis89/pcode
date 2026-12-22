@@ -236,7 +236,7 @@ struct PCodeScheduleStoreTests {
     @Test @MainActor func openingCheckInNeverEditsOrFallsBackToPrefixOrLastRun() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = PCodeWorkspace(ghostty: ghostty)
-        let root = PCodeWorkspace.normalizePath("/tmp/schedule-\(UUID())")
+        let root = PCodePaths.normalize("/tmp/schedule-\(UUID())")
         let id = UUID().uuidString.lowercased()
         let session = PCodeComposerSession(
             directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")

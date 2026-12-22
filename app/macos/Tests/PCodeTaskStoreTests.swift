@@ -186,7 +186,7 @@ struct PCodeTaskStoreTests {
 
         let watcher = PCodeTaskWatcher(root: root)
         watcher.setProjects([project.path])
-        let key = PCodeWorkspace.normalizePath(project.path)
+        let key = PCodePaths.normalize(project.path)
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(watcher.itemsByProject[key]?.isEmpty ?? true)
 

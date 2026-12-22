@@ -12,7 +12,7 @@ struct PCodeNativeCommandsTests {
         let first = PCodeWorkspace(ghostty: ghostty)
         let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
         first.resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
-        let root = PCodeWorkspace.normalizePath("/tmp/commands-\(UUID())")
+        let root = PCodePaths.normalize("/tmp/commands-\(UUID())")
         let session = PCodeComposerSession(
             directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")
         let pane = PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "test")

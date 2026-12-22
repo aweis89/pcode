@@ -121,8 +121,8 @@ struct PCodeProjectGroup: Identifiable {
         ) {
             return conductorName
         }
-        let normalized = PCodeWorkspace.normalizePath(path)
-        if normalized == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
+        let normalized = PCodePaths.normalize(path)
+        if normalized == PCodePaths.normalize(NSHomeDirectory()) { return "~" }
         let last = (normalized as NSString).lastPathComponent
         return last.isEmpty ? path : last
     }
@@ -132,7 +132,7 @@ struct PCodeProjectGroup: Identifiable {
         return Self.displayName(forPath: path)
     }
 
-    var abbreviatedPath: String { PCodeWorkspace.abbreviatePath(path) }
+    var abbreviatedPath: String { PCodePaths.abbreviate(path) }
 
     var starredOpenPanes: [PCodeSessionPane] {
         openPanes.filter { pane in pane.sessionID.map(starredSessionIDs.contains) == true }

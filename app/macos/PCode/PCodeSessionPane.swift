@@ -566,7 +566,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     ) {
         self.composer = composer
         self.directory = directory
-        self.projectPath = PCodeWorkspace.normalizePath(projectPath ?? directory)
+        self.projectPath = PCodePaths.normalize(projectPath ?? directory)
         self.resuming = sessionID != nil || restoringHost || forkedFrom != nil
         self.sessionID = sessionID
         self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
@@ -1103,7 +1103,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Worktree directory name when this pane runs in a worktree under `projectPath`.
     var worktreeName: String? {
-        let dir = PCodeWorkspace.normalizePath(directory)
+        let dir = PCodePaths.normalize(directory)
         return dir != projectPath ? (dir as NSString).lastPathComponent : nil
     }
 

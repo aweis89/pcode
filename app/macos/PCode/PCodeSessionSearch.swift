@@ -463,7 +463,7 @@ final class PCodeSessionSearchModel: ObservableObject {
         let matches = query.isEmpty ? [] : tabs.filter { tab in
             guard tab.matches(query) else { return false }
             if scope == .all { return true }
-            if let project = tab.projectPath.map(PCodeWorkspace.normalizePath) {
+            if let project = tab.projectPath.map(PCodePaths.normalize) {
                 return (path == nil || project == path) && (projects?.contains(project) ?? true)
             }
             return path == nil && tab.belongs(to: spaceID)
@@ -525,7 +525,7 @@ final class PCodeSessionSearchModel: ObservableObject {
             let info = infos[hit.sessionID]
             // Older installed helpers can ignore the projects field. Prefer the
             // canonical root over a worktree's folder when metadata is available.
-            if let projects, !projects.contains(info?.normalizedProjectPath ?? PCodeWorkspace.normalizePath(hit.workspace)) {
+            if let projects, !projects.contains(info?.normalizedProjectPath ?? PCodePaths.normalize(hit.workspace)) {
                 return nil
             }
             return PCodeSessionSearchRow(
@@ -533,7 +533,7 @@ final class PCodeSessionSearchModel: ObservableObject {
                 title: info?.label ?? (hit.title.isEmpty ? "Untitled session" : hit.title),
                 workspace: info?.workspace ?? hit.workspace,
                 worktreeName: info?.worktreeName,
-                updatedDate: info?.updatedDate ?? PCodeWorkspace.parseISO8601(hit.updated),
+                updatedDate: info?.updatedDate ?? PCodeTime.parseISO8601(hit.updated),
                 turns: hit.turns)
         }
         return (titleRows, contentRows)

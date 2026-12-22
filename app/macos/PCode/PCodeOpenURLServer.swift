@@ -31,8 +31,8 @@ final class PCodeOpenURLServer {
         /// --project) should navigate away from the current Space.
         func destinationProject(history: [PCodeSessionInfo], projects: [String]) -> String? {
             guard let path = projectPath ?? cwd, !path.isEmpty else { return nil }
-            let normalized = PCodeWorkspace.normalizePath(path)
-            if let session = history.first(where: { PCodeWorkspace.normalizePath($0.workspace) == normalized }) {
+            let normalized = PCodePaths.normalize(path)
+            if let session = history.first(where: { PCodePaths.normalize($0.workspace) == normalized }) {
                 return session.normalizedProjectPath
             }
             if projectPath != nil { return normalized }

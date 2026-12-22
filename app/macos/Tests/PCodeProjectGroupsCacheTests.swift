@@ -48,8 +48,8 @@ struct PCodeProjectGroupsCacheTests {
         return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
     }
 
-    private let projectA = PCodeWorkspace.normalizePath("/tmp/groups-cache-a")
-    private let projectB = PCodeWorkspace.normalizePath("/tmp/groups-cache-b")
+    private let projectA = PCodePaths.normalize("/tmp/groups-cache-a")
+    private let projectB = PCodePaths.normalize("/tmp/groups-cache-b")
 
     @Test func repeatedReadsWithoutChangesBuildOnce() throws {
         let fixture = Fixture()
@@ -185,7 +185,7 @@ struct PCodeProjectGroupsCacheTests {
         }
 
         let profileID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
-        let conductorPath = PCodeWorkspace.normalizePath(
+        let conductorPath = PCodePaths.normalize(
             "/tmp/pcode-cache-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())")
         let session = try info("cond-1", project: conductorPath)
         let profileStore = PublishedProfileStore()

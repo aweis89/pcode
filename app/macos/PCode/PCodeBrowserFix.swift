@@ -240,7 +240,7 @@ enum PCodeBrowserFixHandoff {
             guard let found = workspace.panes.first(where: { $0.id == id }) else { return NSSound.beep() }
             pane = found
         case .newSession(let path):
-            let directory = PCodeWorkspace.normalizePath(path)
+            let directory = PCodePaths.normalize(path)
             let before = workspace.selectedPane
             guard let created = workspace.newSession(directory: directory, reuseDraft: false),
                   workspace.projectPath(for: created) == directory,
@@ -353,14 +353,14 @@ struct PCodeBrowserFixReview: View {
 
     private var targets: [PCodeBrowserFixTarget] {
         let project = workspace.browserRegistry.entries.first { $0.id == tab.id }?.projectPath
-            .map(PCodeWorkspace.normalizePath)
+            .map(PCodePaths.normalize)
         let panes = workspace.panes.map { pane in
             PCodeBrowserFixTargets.Candidate(
                 id: pane.id, projectPath: workspace.projectPath(for: pane),
                 ownsTab: pane.browserStore.tab(withID: tab.id) === tab)
         }
         return PCodeBrowserFixTargets.ordered(
-            panes: panes, tabProject: project, projects: workspace.browserProjectPaths.map(PCodeWorkspace.normalizePath))
+            panes: panes, tabProject: project, projects: workspace.browserProjectPaths.map(PCodePaths.normalize))
     }
 
     private var target: PCodeBrowserFixTarget? {

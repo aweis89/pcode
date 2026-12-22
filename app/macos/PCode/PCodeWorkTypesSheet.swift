@@ -38,11 +38,11 @@ struct PCodeWorkTarget: Identifiable {
             paneID = nil
             directory = hosted.info.workspace
         }
-        project = directory.flatMap { $0.hasPrefix("/") ? PCodeWorkspace.normalizePath($0) : nil } ?? ""
+        project = directory.flatMap { $0.hasPrefix("/") ? PCodePaths.normalize($0) : nil } ?? ""
     }
 
     private func matches(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> Bool {
-        pane.sessionID == sessionID && Self.checkout(pane, in: workspace).map(PCodeWorkspace.normalizePath) == project
+        pane.sessionID == sessionID && Self.checkout(pane, in: workspace).map(PCodePaths.normalize) == project
     }
 
     func stillInCheckout(in workspace: PCodeWorkspace) -> Bool {
@@ -54,7 +54,7 @@ struct PCodeWorkTarget: Identifiable {
         if let pane = workspace.panes.first(where: { $0.sessionID == sessionID }) {
             return matches(pane, in: workspace)
         }
-        return workspace.savedSession(sessionID).map { PCodeWorkspace.normalizePath($0.workspace) } == project
+        return workspace.savedSession(sessionID).map { PCodePaths.normalize($0.workspace) } == project
     }
 
     /// A resume can open a fork. Don't put work commands in the outbox: the requested
@@ -64,7 +64,7 @@ struct PCodeWorkTarget: Identifiable {
         return composer.connection == .attached && !composer.isConductor && state.saving &&
             !state.startupPending && state.startupError.isEmpty && composer.pendingPromptAfterReset == nil &&
             state.sessionID == (sessionID ?? "") && !state.workspace.isEmpty &&
-            PCodeWorkspace.normalizePath(state.workspace) == project
+            PCodePaths.normalize(state.workspace) == project
     }
 
     @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) async -> Bool {

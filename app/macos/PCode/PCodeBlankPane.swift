@@ -84,9 +84,9 @@ enum PCodeBlankPane {
     /// in that same directory (paths compared normalized), if any. When `allowDraft` is
     /// false (e.g. `/new PROMPT`), a blank pane holding an unsent draft is left alone.
     static func reusableIndex(in candidates: [Candidate], directory: String, allowDraft: Bool = true) -> Int? {
-        let target = PCodeWorkspace.normalizePath(directory)
+        let target = PCodePaths.normalize(directory)
         return candidates.firstIndex {
-            $0.isBlank && (allowDraft || !$0.hasDraft) && PCodeWorkspace.normalizePath($0.directory) == target
+            $0.isBlank && (allowDraft || !$0.hasDraft) && PCodePaths.normalize($0.directory) == target
         }
     }
 
@@ -98,7 +98,7 @@ enum PCodeBlankPane {
     static func recentSessions(
         _ history: [PCodeSessionInfo], project: String, openIDs: Set<String>, limit: Int = recentLimit
     ) -> [PCodeSessionInfo] {
-        let project = PCodeWorkspace.normalizePath(project)
+        let project = PCodePaths.normalize(project)
         let matching = history.filter {
             $0.normalizedProjectPath == project && !openIDs.contains($0.id) && $0.hasActivity
         }
@@ -147,14 +147,14 @@ enum PCodeGitHead {
         guard text.hasPrefix("gitdir:") else { return nil }
         let path = text.dropFirst(7).trimmingCharacters(in: .whitespaces)
         guard !path.isEmpty else { return nil }
-        if path.hasPrefix("/") { return PCodeWorkspace.normalizePath(path) }
-        return PCodeWorkspace.normalizePath((base as NSString).appendingPathComponent(path))
+        if path.hasPrefix("/") { return PCodePaths.normalize(path) }
+        return PCodePaths.normalize((base as NSString).appendingPathComponent(path))
     }
 
     /// The branch checked out in `directory` or the nearest enclosing repository;
     /// nil outside one.
     static func branch(in directory: String, fileManager: FileManager = .default) -> String? {
-        var current = PCodeWorkspace.normalizePath(directory)
+        var current = PCodePaths.normalize(directory)
         while true {
             let dotGit = (current as NSString).appendingPathComponent(".git")
             var isDir: ObjCBool = false

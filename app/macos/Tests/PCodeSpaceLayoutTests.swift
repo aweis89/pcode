@@ -191,7 +191,7 @@ struct PCodeSpaceLayoutTests {
     }
 
     @Test func shellDrawerLayoutDisplayPathPrefersNonEmptyPwd() {
-        let home = PCodeWorkspace.normalizePath(NSHomeDirectory())
+        let home = PCodePaths.normalize(NSHomeDirectory())
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "/tmp/sub", fallback: "/tmp/root") == "/tmp/sub")
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "  /tmp/sub/  ", fallback: "/tmp/root") == "/tmp/sub")
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "/", fallback: "/tmp/root") == "/")

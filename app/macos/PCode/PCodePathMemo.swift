@@ -89,8 +89,8 @@ final class PCodePathMemo<Value: Sendable>: @unchecked Sendable {
 
 /// The app's shared path memos.
 enum PCodePathMemos {
-    /// `PCodeWorkspace.normalizePath`.
-    static let workspacePaths = PCodePathMemo<String> { PCodeWorkspace.uncachedNormalizePath($0) }
+    /// `PCodePaths.normalize`.
+    static let workspacePaths = PCodePathMemo<String> { PCodePaths.uncachedNormalize($0) }
     /// `PCodeProfilesConfig.normalizedPath`.
     static let profilePaths = PCodePathMemo<String> { PCodeProfilesConfig.uncachedNormalizedPath($0) }
     /// `PCodeProfilesConfig` path components of an already-normalized path.

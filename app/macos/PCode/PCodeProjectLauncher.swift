@@ -72,7 +72,7 @@ struct PCodeProjectLauncher: View {
 
         if PCodePathCompleter.isPathQuery(query) {
             let knownByPath = Dictionary(base.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-            let home = PCodeWorkspace.normalizePath(NSHomeDirectory())
+            let home = PCodePaths.normalize(NSHomeDirectory())
             var result: [PCodeDirectoryCandidate] = []
             var seen: Set<String> = []
 
@@ -84,7 +84,7 @@ struct PCodeProjectLauncher: View {
                     result.append(PCodeDirectoryCandidate(
                         path: path,
                         name: path == home ? "~" : (last.isEmpty ? path : last),
-                        abbreviatedPath: PCodeWorkspace.abbreviatePath(path),
+                        abbreviatedPath: PCodePaths.abbreviate(path),
                         openCount: 0,
                         recentCount: 0,
                         isCurrent: false,
@@ -410,7 +410,7 @@ struct PCodeProjectLauncher: View {
 
     private func openCandidateInEditor(_ item: PCodeDirectoryCandidate) {
         var isDir: ObjCBool = false
-        let path = PCodeWorkspace.normalizePath(item.path)
+        let path = PCodePaths.normalize(item.path)
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
               PCodeExternalEditor.openDirectory(path: path)
         else {

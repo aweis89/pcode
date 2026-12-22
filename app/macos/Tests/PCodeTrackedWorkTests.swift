@@ -232,7 +232,7 @@ struct PCodeTrackedWorkTests {
         #expect(PCodeTrackedWorkSnapshot.read(in: directory) == .unavailable)
         try FileManager.default.removeItem(at: file)
         let watcher = PCodeTrackedWorkWatcher(root: root)
-        let key = PCodeWorkspace.normalizePath(project)
+        let key = PCodePaths.normalize(project)
         let valid = try data()
         let corrupt = Data("[{".utf8)
         let items = try fixture()

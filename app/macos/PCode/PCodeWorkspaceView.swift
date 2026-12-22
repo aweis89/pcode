@@ -890,15 +890,15 @@ enum PCodeShellDrawerLayout {
         if let pwd {
             let trimmed = pwd.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                return PCodeWorkspace.normalizePath(trimmed)
+                return PCodePaths.normalize(trimmed)
             }
         }
         let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedFallback.isEmpty ? "" : PCodeWorkspace.normalizePath(trimmedFallback)
+        return trimmedFallback.isEmpty ? "" : PCodePaths.normalize(trimmedFallback)
     }
 
     static func displayPath(pwd: String?, fallback: String) -> String {
-        PCodeWorkspace.abbreviatePath(effectivePath(pwd: pwd, fallback: fallback))
+        PCodePaths.abbreviate(effectivePath(pwd: pwd, fallback: fallback))
     }
 
     static func clampedHeight(
@@ -1059,7 +1059,7 @@ private struct PCodeShellDrawerHeader: View {
 
     var body: some View {
         let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: pane.directory)
-        let displayPath = PCodeWorkspace.abbreviatePath(effectivePath)
+        let displayPath = PCodePaths.abbreviate(effectivePath)
         HStack {
             PCodeShellTabStrip(
                 pane: pane, shells: shells, activeShell: shell, workspace: interactive ? workspace : nil

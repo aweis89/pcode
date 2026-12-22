@@ -81,13 +81,13 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
         archivedAt = (try c.decodeIfPresent(String.self, forKey: .archivedAt))
             .flatMap { $0.isEmpty ? nil : $0 }
         let rawProject = project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace
-        normalizedProjectPath = PCodeWorkspace.normalizePath(rawProject)
-        let normalizedWorkspace = PCodeWorkspace.normalizePath(workspace)
+        normalizedProjectPath = PCodePaths.normalize(rawProject)
+        let normalizedWorkspace = PCodePaths.normalize(workspace)
         worktreeName = normalizedWorkspace != normalizedProjectPath
             ? (normalizedWorkspace as NSString).lastPathComponent
             : nil
-        createdDate = created.flatMap(PCodeWorkspace.parseISO8601)
-        updatedDate = PCodeWorkspace.parseISO8601(updated)
+        createdDate = created.flatMap(PCodeTime.parseISO8601)
+        updatedDate = PCodeTime.parseISO8601(updated)
     }
 
     /// Rebuild a session from its persisted index row, derived fields included

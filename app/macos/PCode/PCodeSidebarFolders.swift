@@ -23,7 +23,7 @@ final class PCodeFolderHeights: ObservableObject {
         let stored = defaults.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
         var result: [String: Height] = [:]
         for (path, value) in stored where value > 0 {
-            result[PCodeWorkspace.normalizePath(path)] = Height(PCodeSidebarLayout.clampedFolderHeight(CGFloat(value)))
+            result[PCodePaths.normalize(path)] = Height(PCodeSidebarLayout.clampedFolderHeight(CGFloat(value)))
         }
         custom = result
     }

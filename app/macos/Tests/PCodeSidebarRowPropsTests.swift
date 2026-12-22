@@ -147,7 +147,7 @@ struct PCodeSidebarRowPropsTests {
             title: "Recent title",
             subtitle: PCodeWorkspace.sessionSubtitle(
                 folderName: "proj", worktreeName: info.worktreeName, updatedDate: info.updatedDate, now: now),
-            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now)))
+            ageText: PCodeTime.relative(info.updatedDate, now: now)))
         #expect(props.state.sessionID == "r1")
         #expect(props.state.folderName == "proj")
         #expect(props.state.resolution == failed)
@@ -166,7 +166,7 @@ struct PCodeSidebarRowPropsTests {
             title: "Saved label",
             subtitle: PCodeWorkspace.sessionSubtitle(
                 folderName: nil, worktreeName: info.worktreeName, updatedDate: info.updatedDate, now: now),
-            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now)))
+            ageText: PCodeTime.relative(info.updatedDate, now: now)))
 
         source.hosts["d1"] = PCodeHostStatus(
             hostID: "h1", pid: 1, sessionID: "d1", state: "idle",
@@ -189,7 +189,7 @@ struct PCodeSidebarRowPropsTests {
             title: hosted.title,
             subtitle: PCodeWorkspace.sessionSubtitle(
                 folderName: nil, worktreeName: info.worktreeName, updatedDate: hosted.updatedDate, now: now),
-            ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now)))
+            ageText: PCodeTime.relative(hosted.updatedDate, now: now)))
 
         // A new live title or heartbeat time is a change.
         let retitled = PCodeHostedSession(info: info, host: PCodeHostStatus(
@@ -632,7 +632,7 @@ struct PCodeSidebarRowPropsTests {
         let recovered = PCodeSidebarRowProps.effectiveNow(
             clockNow: clock, responseDate: newerResponse, currentDate: { realNow })
         #expect(recovered == realNow)
-        #expect(PCodeWorkspace.relativeTime(newerResponse, now: recovered) == "5m")
+        #expect(PCodeTime.relative(newerResponse, now: recovered) == "5m")
 
         // Stale clock predating a fresh running turn's start -> advances so elapsed shows immediately.
         let runningStart = clock.addingTimeInterval(15)

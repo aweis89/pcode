@@ -29,11 +29,11 @@ enum PCodePathCompleter {
     /// Format `expandedPath` back into `~/` form when `preserveTilde` is true and the path is under `home`.
     static func formatPath(
         _ expandedPath: String,
-        home: String = PCodeWorkspace.normalizePath(NSHomeDirectory()),
+        home: String = PCodePaths.normalize(NSHomeDirectory()),
         preserveTilde: Bool,
         trailingSlash: Bool = false
     ) -> String {
-        let normalized = PCodeWorkspace.normalizePath(expandedPath)
+        let normalized = PCodePaths.normalize(expandedPath)
         let base: String
         if preserveTilde {
             if normalized == home {
@@ -53,7 +53,7 @@ enum PCodePathCompleter {
     /// Split a path query into its expanded parent directory and the typed child prefix.
     static func split(
         _ query: String,
-        home: String = PCodeWorkspace.normalizePath(NSHomeDirectory())
+        home: String = PCodePaths.normalize(NSHomeDirectory())
     ) -> (parent: String, prefix: String, preserveTilde: Bool, isBareTilde: Bool)? {
         let cleaned = cleanQuery(query)
         guard cleaned.hasPrefix("/") || cleaned.hasPrefix("~") else { return nil }
@@ -76,12 +76,12 @@ enum PCodePathCompleter {
         guard expanded.hasPrefix("/") else { return nil }
 
         if expanded.hasSuffix("/") {
-            let parent = PCodeWorkspace.normalizePath(expanded)
+            let parent = PCodePaths.normalize(expanded)
             return (parent, "", preserveTilde, false)
         }
 
         let ns = expanded as NSString
-        let parent = PCodeWorkspace.normalizePath(ns.deletingLastPathComponent)
+        let parent = PCodePaths.normalize(ns.deletingLastPathComponent)
         let prefix = ns.lastPathComponent
         return (parent, prefix, preserveTilde, false)
     }
@@ -120,7 +120,7 @@ enum PCodePathCompleter {
     /// and places any exact directory match first, followed by matching subdirectories.
     static func directorySuggestions(
         for query: String,
-        home: String = PCodeWorkspace.normalizePath(NSHomeDirectory()),
+        home: String = PCodePaths.normalize(NSHomeDirectory()),
         limit: Int = 40,
         fileManager: FileManager = .default
     ) -> [String] {
@@ -152,7 +152,7 @@ enum PCodePathCompleter {
         } else {
             exactPath = parts.parent == "/" ? "/\(parts.prefix)" : "\(parts.parent)/\(parts.prefix)"
         }
-        let normalizedExact = PCodeWorkspace.normalizePath(exactPath)
+        let normalizedExact = PCodePaths.normalize(exactPath)
         var isDir: ObjCBool = false
         if fileManager.fileExists(atPath: normalizedExact, isDirectory: &isDir), isDir.boolValue {
             if seen.insert(normalizedExact).inserted {
@@ -183,7 +183,7 @@ enum PCodePathCompleter {
     static func complete(
         query: String,
         selectedPath: String? = nil,
-        home: String = PCodeWorkspace.normalizePath(NSHomeDirectory()),
+        home: String = PCodePaths.normalize(NSHomeDirectory()),
         fileManager: FileManager = .default
     ) -> CompletionResult? {
         let cleaned = cleanQuery(query)
@@ -230,7 +230,7 @@ enum PCodePathCompleter {
                 return CompletionResult(completed: formatted, isUnique: false)
             }
             if let selectedPath, !selectedPath.isEmpty {
-                let normalizedSelected = PCodeWorkspace.normalizePath(selectedPath)
+                let normalizedSelected = PCodePaths.normalize(selectedPath)
                 let formatted = formatPath(
                     normalizedSelected,
                     home: home,

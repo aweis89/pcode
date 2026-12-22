@@ -35,7 +35,7 @@ struct PCodeWorkTypesTests {
     @MainActor @Test func targetRejectsAChangedCheckoutOrConversation() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = PCodeWorkspace(ghostty: ghostty)
-        let root = PCodeWorkspace.normalizePath("/tmp/work-\(UUID())")
+        let root = PCodePaths.normalize("/tmp/work-\(UUID())")
         let id = UUID().uuidString.lowercased()
         let composer = PCodeComposerSession(directory: root, resumeSessionID: nil, launchHostID: "cafe1234")
         let pane = PCodeSessionPane(composer: composer, directory: root, sessionID: id)

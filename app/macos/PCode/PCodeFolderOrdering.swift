@@ -34,7 +34,7 @@ enum PCodeFolderOrdering {
         var result: [String] = []
         var seen: Set<String> = []
         for raw in paths {
-            let path = PCodeWorkspace.normalizePath(raw)
+            let path = PCodePaths.normalize(raw)
             guard !path.isEmpty, seen.insert(path).inserted else { continue }
             result.append(path)
         }
@@ -49,7 +49,7 @@ enum PCodeFolderOrdering {
         var result: [String] = []
         var seen: Set<String> = []
         for raw in savedOrder {
-            let path = PCodeWorkspace.normalizePath(raw)
+            let path = PCodePaths.normalize(raw)
             guard candidateSet.contains(path), seen.insert(path).inserted else { continue }
             result.append(path)
         }
@@ -66,8 +66,8 @@ enum PCodeFolderOrdering {
         edge: PCodeFolderDropEdge,
         visiblePaths: [String]
     ) -> Bool {
-        let normalizedMoving = PCodeWorkspace.normalizePath(moving)
-        let normalizedTarget = PCodeWorkspace.normalizePath(target)
+        let normalizedMoving = PCodePaths.normalize(moving)
+        let normalizedTarget = PCodePaths.normalize(target)
         guard normalizedMoving != normalizedTarget else { return false }
         let normalizedVisible = normalize(visiblePaths)
         guard let fromIndex = normalizedVisible.firstIndex(of: normalizedMoving),
@@ -91,8 +91,8 @@ enum PCodeFolderOrdering {
         in order: [String],
         visiblePaths: [String]
     ) -> [String] {
-        let moving = PCodeWorkspace.normalizePath(movingPath)
-        let target = PCodeWorkspace.normalizePath(targetPath)
+        let moving = PCodePaths.normalize(movingPath)
+        let target = PCodePaths.normalize(targetPath)
         let normalizedVisible = normalize(visiblePaths)
         guard wouldChangeVisibleOrder(
             moving: moving,
@@ -140,7 +140,7 @@ final class PCodeSidebarFolderDragState: ObservableObject {
 
     func begin(path: String) {
         let wasDragging = dragging != nil
-        dragging = PCodeWorkspace.normalizePath(path)
+        dragging = PCodePaths.normalize(path)
         target = nil
         mouseUpObservedAt = nil
         lastDropActivityAt = Date()

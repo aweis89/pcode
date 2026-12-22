@@ -414,8 +414,8 @@ struct PCodeSidebarView: View {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
         }
         Divider()
-        Button("Reveal in Finder") { PCodeWorkspace.reveal(group.path) }
-        Button("Copy Path") { PCodeWorkspace.copy(group.path) }
+        Button("Reveal in Finder") { PCodeSystemActions.reveal(group.path) }
+        Button("Copy Path") { PCodeSystemActions.copy(group.path) }
         let hide = group.hideState
         if hide != .hidden {
             Divider()
@@ -518,9 +518,9 @@ struct PCodeSidebarView: View {
             }
         }
         Divider()
-        Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(pane.directory) }
+        Button("Reveal Directory in Finder") { PCodeSystemActions.reveal(pane.directory) }
         if let id = pane.sessionID {
-            Button("Copy Session ID") { PCodeWorkspace.copy(id) }
+            Button("Copy Session ID") { PCodeSystemActions.copy(id) }
         }
     }
 
@@ -552,8 +552,8 @@ struct PCodeSidebarView: View {
             Label("Archive Session", systemImage: "archivebox")
         }
         Divider()
-        Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
-        Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
+        Button("Reveal Directory in Finder") { PCodeSystemActions.reveal(info.workspace) }
+        Button("Copy Session ID") { PCodeSystemActions.copy(info.id) }
     }
 
     @ViewBuilder private func hostedMenu(_ hosted: PCodeHostedSession) -> some View {
@@ -580,8 +580,8 @@ struct PCodeSidebarView: View {
         workItem(.hosted(hosted))
         scheduleItem(.hosted(hosted))
         Divider()
-        Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(hosted.info.workspace) }
-        Button("Copy Session ID") { PCodeWorkspace.copy(hosted.id) }
+        Button("Reveal Directory in Finder") { PCodeSystemActions.reveal(hosted.info.workspace) }
+        Button("Copy Session ID") { PCodeSystemActions.copy(hosted.id) }
     }
 
     @ViewBuilder private func recentMenu(_ info: PCodeSessionInfo) -> some View {
@@ -611,8 +611,8 @@ struct PCodeSidebarView: View {
             Label("Archive Session", systemImage: "archivebox")
         }
         Divider()
-        Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
-        Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
+        Button("Reveal Directory in Finder") { PCodeSystemActions.reveal(info.workspace) }
+        Button("Copy Session ID") { PCodeSystemActions.copy(info.id) }
     }
 }
 

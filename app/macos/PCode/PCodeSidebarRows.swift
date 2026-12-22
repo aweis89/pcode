@@ -265,7 +265,7 @@ struct PCodePaneRow<Actions: View>: View {
             let age = flatSection != nil || folderName != nil
                 ? PCodeSidebarRowProps.timing(
                     activity: activity, since: activitySince, updated: responseDate, now: effectiveNow)
-                : PCodeWorkspace.relativeTime(responseDate, now: effectiveNow)
+                : PCodeTime.relative(responseDate, now: effectiveNow)
             PCodeSessionRow(
                 title: title,
                 subtitle: PCodeSidebarRowProps.subtitle(project: folderName, age: age),

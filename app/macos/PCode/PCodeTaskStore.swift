@@ -936,7 +936,7 @@ class PCodeProjectSnapshotWatcher<Snapshot: Equatable>: ObservableObject {
     }
 
     func setProjects(_ projectPaths: [String]) {
-        let normalized = Array(Set(projectPaths.map { PCodeWorkspace.normalizePath($0) })).sorted()
+        let normalized = Array(Set(projectPaths.map { PCodePaths.normalize($0) })).sorted()
         queue.async { [weak self] in
             guard let self else { return }
             let explicitChanged = self.explicitProjects != normalized
@@ -948,7 +948,7 @@ class PCodeProjectSnapshotWatcher<Snapshot: Equatable>: ObservableObject {
     }
 
     func ensureWatched(_ projectPath: String) {
-        let normalized = PCodeWorkspace.normalizePath(projectPath)
+        let normalized = PCodePaths.normalize(projectPath)
         guard !normalized.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
@@ -970,7 +970,7 @@ class PCodeProjectSnapshotWatcher<Snapshot: Equatable>: ObservableObject {
         var combined = Set(explicitProjects)
         if let discovered = discoverProjects?() {
             for path in discovered {
-                let normalized = PCodeWorkspace.normalizePath(path)
+                let normalized = PCodePaths.normalize(path)
                 if !normalized.isEmpty { combined.insert(normalized) }
             }
         }

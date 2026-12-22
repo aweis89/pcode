@@ -257,7 +257,7 @@ struct PCodeSidebarTests {
         try Data("hi".utf8).write(to: pDir.appendingPathComponent("pcode-file.txt"))
         defer { try? fm.removeItem(at: fakeHome) }
 
-        let homePath = PCodeWorkspace.normalizePath(fakeHome.path)
+        let homePath = PCodePaths.normalize(fakeHome.path)
 
         #expect(PCodePathCompleter.isPathQuery("~"))
         #expect(PCodePathCompleter.isPathQuery("~/p"))
@@ -431,7 +431,7 @@ struct PCodeSidebarTests {
         #expect(PCodeArchivedSessions.matching(archived, query: "def4").map(\.id) == ["def456"])
         #expect(PCodeArchivedSessions.matching(archived, query: "nothing").isEmpty)
 
-        let now = PCodeWorkspace.parseISO8601("2026-11-27T05:00:00+00:00")!
+        let now = PCodeTime.parseISO8601("2026-11-27T05:00:00+00:00")!
         let alpha = try #require(archived.first { $0.id == "abc123" })
         #expect(PCodeArchivedSessions.subtitle(alpha, now: now) == "alpha · archived 5h ago")
         #expect(PCodeSessionCommand.archive.flag == "--archive-session")
@@ -541,8 +541,8 @@ struct PCodeSidebarTests {
         #expect(secondLoad.map(\.label) == ["A again", "B", "zero"])
         // Rows rebuilt from the index match freshly parsed ones, derived fields included.
         #expect(secondLoad.dropFirst() == firstLoad.filter { $0.id != "a" }[...])
-        #expect(secondLoad[1].createdDate == PCodeWorkspace.parseISO8601("2026-11-25T12:00:00.25+00:00"))
-        #expect(secondLoad[1].updatedDate == PCodeWorkspace.parseISO8601("2026-11-26T02:00:00.5+00:00"))
+        #expect(secondLoad[1].createdDate == PCodeTime.parseISO8601("2026-11-25T12:00:00.25+00:00"))
+        #expect(secondLoad[1].updatedDate == PCodeTime.parseISO8601("2026-11-26T02:00:00.5+00:00"))
 
         // Unchanged since: a third launch parses nothing.
         second.flush()
@@ -666,7 +666,7 @@ struct PCodeSidebarTests {
     }
 
     @Test func dormantSessionsAreOpenRowsNotRecents() throws {
-        let proj = PCodeWorkspace.normalizePath("/tmp/dormant-proj")
+        let proj = PCodePaths.normalize("/tmp/dormant-proj")
         let old = try makeInfo("old", workspace: proj, created: "2026-01-01T00:00:00+00:00")
         let new = try makeInfo("new", workspace: proj, created: "2026-02-01T00:00:00+00:00")
         let recent = try makeInfo("recent", workspace: proj, created: "2026-03-01T00:00:00+00:00")
@@ -714,8 +714,8 @@ struct PCodeSidebarTests {
     }
 
     @Test func quietProjectKeepsItsFolderAndExactCounts() throws {
-        let busy = PCodeWorkspace.normalizePath("/tmp/busy-proj")
-        let quiet = PCodeWorkspace.normalizePath("/tmp/quiet-proj")
+        let busy = PCodePaths.normalize("/tmp/busy-proj")
+        let quiet = PCodePaths.normalize("/tmp/quiet-proj")
         // 300 newer sessions in one project, then three old ones in another.
         var all = try (0..<300).map { i in
             try makeInfo("busy-\(1000 - i)", workspace: busy, updated: "2026-11-26T\(String(format: "%02d", 23 - i / 60)):\(String(format: "%02d", 59 - i % 60)):00+00:00")
@@ -739,9 +739,9 @@ struct PCodeSidebarTests {
     }
 
     @Test func globalHistoryPageDoesNotSkipBusyProjectsOrSpendSlotsOnPins() throws {
-        let busy = PCodeWorkspace.normalizePath("/tmp/busy")
-        let quiet = PCodeWorkspace.normalizePath("/tmp/quiet")
-        let hidden = PCodeWorkspace.normalizePath("/tmp/hidden")
+        let busy = PCodePaths.normalize("/tmp/busy")
+        let quiet = PCodePaths.normalize("/tmp/quiet")
+        let hidden = PCodePaths.normalize("/tmp/hidden")
         let all = try (0..<100).map { index in
             try makeInfo("r\(index)", workspace: index == 0 ? hidden : (index > 95 ? quiet : busy),
                          updated: "2026-01-01T00:00:00+00:00")
@@ -756,8 +756,8 @@ struct PCodeSidebarTests {
     }
 
     @Test func firstOlderPageIgnoresNewerRowsOutsideTheSpace() throws {
-        let busy = PCodeWorkspace.normalizePath("/tmp/busy")
-        let quiet = PCodeWorkspace.normalizePath("/tmp/quiet")
+        let busy = PCodePaths.normalize("/tmp/busy")
+        let quiet = PCodePaths.normalize("/tmp/quiet")
         let all = try (0..<210).map { index in
             try makeInfo("r\(index)", workspace: index < 150 ? busy : quiet, updated: "2026-01-01T00:00:00+00:00")
         }
@@ -774,7 +774,7 @@ struct PCodeSidebarTests {
     }
 
     @Test func showingMoreReslicesFromMemoryWithExactRemaining() throws {
-        let proj = PCodeWorkspace.normalizePath("/tmp/more-proj")
+        let proj = PCodePaths.normalize("/tmp/more-proj")
         let all = try (0..<120).map { i in
             try makeInfo(String(format: "s%03d", i), workspace: proj, updated: String(format: "2026-11-26T01:%02d:%02d+00:00", 59 - i / 60, 59 - i % 60))
         }
@@ -801,8 +801,8 @@ struct PCodeSidebarTests {
     }
 
     @Test func hiddenFolderCountsRemainingOnlyWhenItListsUnstarredSessions() throws {
-        let starredOnly = PCodeWorkspace.normalizePath("/tmp/hidden-starred-only")
-        let withHost = PCodeWorkspace.normalizePath("/tmp/hidden-with-host")
+        let starredOnly = PCodePaths.normalize("/tmp/hidden-starred-only")
+        let withHost = PCodePaths.normalize("/tmp/hidden-with-host")
         let all = try (0..<8).map { i in
             try makeInfo("a\(i)", workspace: starredOnly, updated: "2026-11-26T0\(9 - i):00:00+00:00")
         } + (0..<8).map { i in
@@ -830,7 +830,7 @@ struct PCodeSidebarTests {
     }
 
     @Test func hideStateIgnoresDormantAndStarredButNotLiveSessions() throws {
-        let proj = PCodeWorkspace.normalizePath("/tmp/hideable")
+        let proj = PCodePaths.normalize("/tmp/hideable")
         let info = try makeInfo("r1", workspace: proj, updated: "2026-11-26T09:00:00+00:00")
         let recents = PCodeProjectGroup(path: proj, openPanes: [], hostedSessions: [], recentSessions: [info])
         #expect(recents.hideState == .available)
@@ -852,8 +852,8 @@ struct PCodeSidebarTests {
     }
 
     @Test func openSessionsExpireWhenUntouched() throws {
-        let proj = PCodeWorkspace.normalizePath("/tmp/expiry")
-        let now = try #require(PCodeWorkspace.parseISO8601("2026-12-10T12:00:00+00:00"))
+        let proj = PCodePaths.normalize("/tmp/expiry")
+        let now = try #require(PCodeTime.parseISO8601("2026-12-10T12:00:00+00:00"))
         let day: TimeInterval = 86_400
         func info(_ id: String, daysAgo: Double, status: String = "complete") throws -> PCodeSessionInfo {
             let updated = ISO8601DateFormatter().string(from: now.addingTimeInterval(-daysAgo * day))
@@ -927,8 +927,8 @@ struct PCodeSidebarTests {
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
 
-        let hiddenPath = PCodeWorkspace.normalizePath("/tmp/hidden-proj")
-        let visiblePath = PCodeWorkspace.normalizePath("/tmp/visible-proj")
+        let hiddenPath = PCodePaths.normalize("/tmp/hidden-proj")
+        let visiblePath = PCodePaths.normalize("/tmp/visible-proj")
         let newerRecent = try makeInfo(id: "newer-recent", workspace: hiddenPath, updated: "2026-11-26T03:00:00+00:00")
         let hostedOld = try makeInfo(id: "hosted-old", workspace: hiddenPath, updated: "2026-11-26T01:00:00+00:00")
         let olderRecent = try makeInfo(id: "older-recent", workspace: hiddenPath, updated: "2026-11-25T23:00:00+00:00")
@@ -1100,8 +1100,8 @@ struct PCodeSidebarTests {
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
 
-        let proj = PCodeWorkspace.normalizePath("/tmp/star-proj")
-        let hiddenProj = PCodeWorkspace.normalizePath("/tmp/hidden-star-proj")
+        let proj = PCodePaths.normalize("/tmp/star-proj")
+        let hiddenProj = PCodePaths.normalize("/tmp/hidden-star-proj")
 
         let recentNew = try makeInfo(id: "recent-new", workspace: proj, updated: "2026-11-26T05:00:00+00:00")
         let recentOldStarred = try makeInfo(id: "recent-old-starred", workspace: proj, updated: "2026-11-25T01:00:00+00:00")
@@ -1156,7 +1156,7 @@ struct PCodeSidebarTests {
             {"id":"s1","workspace":"/tmp/proj","created":"\(created)","updated":"2026-11-26T20:00:00+00:00","title":"Old","turns":12}
             """.utf8)
         )
-        #expect(PCodeSessionPane.sortDate(saved: infoWithCreated, createdAt: paneOpenedAt) == PCodeWorkspace.parseISO8601(created))
+        #expect(PCodeSessionPane.sortDate(saved: infoWithCreated, createdAt: paneOpenedAt) == PCodeTime.parseISO8601(created))
 
         // Saved session missing `created` falls back to pane open time rather than bouncing on `updated`.
         let infoWithoutCreated = try makeInfo("s2", workspace: "/tmp/proj", updated: "2026-11-26T21:00:00+00:00")
@@ -1215,7 +1215,7 @@ struct PCodeSidebarTests {
     }
 
     @Test func projectGroupBubblesWaitingAndDiskFailedAcrossDormantAndRecentRows() throws {
-        let proj = PCodeWorkspace.normalizePath("/tmp/status-proj")
+        let proj = PCodePaths.normalize("/tmp/status-proj")
         let failedRecent = try JSONDecoder().decode(
             PCodeSessionInfo.self,
             from: Data("""
@@ -1265,11 +1265,11 @@ struct PCodeSidebarTests {
     // MARK: Folder ordering & drag-to-reorder
 
     @Test func buildProjectGroupsKeepsDraggedOrderAcrossHostTransitions() throws {
-        let projA = PCodeWorkspace.normalizePath("/tmp/order-a")
-        let projB = PCodeWorkspace.normalizePath("/tmp/order-b")
-        let projC = PCodeWorkspace.normalizePath("/tmp/order-c")
-        let projD = PCodeWorkspace.normalizePath("/tmp/order-d")
-        let projE = PCodeWorkspace.normalizePath("/tmp/order-e")
+        let projA = PCodePaths.normalize("/tmp/order-a")
+        let projB = PCodePaths.normalize("/tmp/order-b")
+        let projC = PCodePaths.normalize("/tmp/order-c")
+        let projD = PCodePaths.normalize("/tmp/order-d")
+        let projE = PCodePaths.normalize("/tmp/order-e")
 
         let aDormant = try makeInfo("a1", workspace: projA, updated: "2026-11-26T01:00:00+00:00")
         let bHosted = try makeInfo("b1", workspace: projB, updated: "2026-11-26T05:00:00+00:00")
@@ -1329,9 +1329,9 @@ struct PCodeSidebarTests {
         let suite = "pcode-folder-order-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let a = PCodeWorkspace.normalizePath("/tmp/a")
-        let b = PCodeWorkspace.normalizePath("/tmp/b")
-        let c = PCodeWorkspace.normalizePath("/tmp/c")
+        let a = PCodePaths.normalize("/tmp/a")
+        let b = PCodePaths.normalize("/tmp/b")
+        let c = PCodePaths.normalize("/tmp/c")
         defaults.set([b, a], forKey: "PCodeWorkspaceActiveFolderOrder")
         defaults.set([a, c, b], forKey: "PCodeWorkspaceInactiveFolderOrder")
         // Only A is live. B belongs in its remembered inactive slot after C.
@@ -1346,11 +1346,11 @@ struct PCodeSidebarTests {
     }
 
     @Test func folderOrderingMovePreservesRememberedHiddenEntries() {
-        let a = PCodeWorkspace.normalizePath("/tmp/mv-a")
-        let b = PCodeWorkspace.normalizePath("/tmp/mv-b")
-        let c = PCodeWorkspace.normalizePath("/tmp/mv-c")
-        let hiddenX = PCodeWorkspace.normalizePath("/tmp/mv-x")
-        let hiddenY = PCodeWorkspace.normalizePath("/tmp/mv-y")
+        let a = PCodePaths.normalize("/tmp/mv-a")
+        let b = PCodePaths.normalize("/tmp/mv-b")
+        let c = PCodePaths.normalize("/tmp/mv-c")
+        let hiddenX = PCodePaths.normalize("/tmp/mv-x")
+        let hiddenY = PCodePaths.normalize("/tmp/mv-y")
 
         let visible = [a, b, c]
         let saved = [hiddenX, a, hiddenY, b, c]
@@ -2473,12 +2473,12 @@ extension PCodeSidebarTests {
     @Test func buildProjectGroupsResolvesConductorProfileDisplayNamesInsteadOfRawUUIDs() throws {
         let profileID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
         let deletedProfileID = try #require(UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
-        let workConductorPath = PCodeWorkspace.normalizePath(
+        let workConductorPath = PCodePaths.normalize(
             "/tmp/pcode-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())")
-        let deletedConductorPath = PCodeWorkspace.normalizePath(
+        let deletedConductorPath = PCodePaths.normalize(
             "/tmp/pcode-state/pcode/conductor/profiles/\(deletedProfileID.uuidString.lowercased())")
-        let defaultConductorPath = PCodeWorkspace.normalizePath("/tmp/pcode-state/pcode/conductor")
-        let repoPath = PCodeWorkspace.normalizePath("/tmp/work/pcode")
+        let defaultConductorPath = PCodePaths.normalize("/tmp/pcode-state/pcode/conductor")
+        let repoPath = PCodePaths.normalize("/tmp/work/pcode")
 
         func makeInfo(_ id: String, workspace: String) throws -> PCodeSessionInfo {
             let json = """

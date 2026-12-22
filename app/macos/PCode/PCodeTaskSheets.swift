@@ -33,7 +33,7 @@ struct PCodeQuickAddTaskOverlay: View {
         self.workspace = workspace
         self.initialProjectPath = initialProjectPath
         self.onDismiss = onDismiss
-        _selectedProject = State(initialValue: PCodeWorkspace.normalizePath(initialProjectPath))
+        _selectedProject = State(initialValue: PCodePaths.normalize(initialProjectPath))
     }
 
     private var projectChoices: [(name: String, path: String)] {
@@ -50,7 +50,7 @@ struct PCodeQuickAddTaskOverlay: View {
         var seen = Set<String>()
         var result: [(String, String)] = []
         let add: (String) -> Void = { raw in
-            let norm = PCodeWorkspace.normalizePath(raw)
+            let norm = PCodePaths.normalize(raw)
             guard !norm.isEmpty, seen.insert(norm).inserted else { return }
             let name = (norm as NSString).lastPathComponent
             result.append((name.isEmpty ? norm : name, norm))
@@ -347,7 +347,7 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var projectDisplayName: String {
-        let norm = PCodeWorkspace.normalizePath(projectPath)
+        let norm = PCodePaths.normalize(projectPath)
         let last = (norm as NSString).lastPathComponent
         return last.isEmpty ? norm : last
     }
@@ -601,7 +601,7 @@ struct PCodeTaskDetailSheet: View {
             jira: activeJira,
             onAddDetails: { isEditing = true },
             onCopyCode: { code in
-                PCodeWorkspace.copy(code)
+                PCodeSystemActions.copy(code)
                 flashNotice("Code copied")
             }
         )
@@ -742,7 +742,7 @@ struct PCodeTaskDetailSheet: View {
 
             Button {
                 let draft = draftTask
-                PCodeWorkspace.copy(draft.promptText)
+                PCodeSystemActions.copy(draft.promptText)
                 copiedBody = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                     copiedBody = false
@@ -1420,18 +1420,18 @@ struct PCodeTaskIDMenu: View {
     var body: some View {
         Menu {
             Button("Copy Task ID (\(taskID))") {
-                PCodeWorkspace.copy(taskID)
+                PCodeSystemActions.copy(taskID)
                 onCopied("Task ID copied")
             }
             if !sourceSessionID.isEmpty {
                 Button("Copy Source Session ID (\(String(sourceSessionID.prefix(8))))") {
-                    PCodeWorkspace.copy(sourceSessionID)
+                    PCodeSystemActions.copy(sourceSessionID)
                     onCopied("Session ID copied")
                 }
             }
             if !linkedSessionID.isEmpty {
                 Button("Copy Linked Session ID (\(String(linkedSessionID.prefix(8))))") {
-                    PCodeWorkspace.copy(linkedSessionID)
+                    PCodeSystemActions.copy(linkedSessionID)
                     onCopied("Session ID copied")
                 }
             }
@@ -1828,7 +1828,7 @@ struct PCodeTaskPeekCard: View {
     }
 
     private var projectDisplayName: String {
-        let norm = PCodeWorkspace.normalizePath(projectPath)
+        let norm = PCodePaths.normalize(projectPath)
         let last = (norm as NSString).lastPathComponent
         return last.isEmpty ? norm : last
     }
@@ -1942,7 +1942,7 @@ struct PCodeTaskPeekCard: View {
                 isDark: isDark,
                 onAddDetails: { onOpenDetail(true) },
                 onCopyCode: { code in
-                    PCodeWorkspace.copy(code)
+                    PCodeSystemActions.copy(code)
                     flashNotice("Code copied")
                 }
             )
@@ -1969,7 +1969,7 @@ struct PCodeTaskPeekCard: View {
 
             HStack(spacing: 10) {
                 Button {
-                    PCodeWorkspace.copy(current.promptText)
+                    PCodeSystemActions.copy(current.promptText)
                     copiedBody = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                         copiedBody = false

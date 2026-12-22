@@ -32,12 +32,12 @@ struct PCodePathMemoTests {
         let fixture = try makeSymlinkFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         for path in representativePaths(fixture) {
-            let expected = PCodeWorkspace.uncachedNormalizePath(path)
+            let expected = PCodePaths.uncachedNormalize(path)
             // Twice: a miss, then (barring a concurrent flush) a hit; both must match.
-            #expect(PCodeWorkspace.normalizePath(path) == expected, "\(path)")
-            #expect(PCodeWorkspace.normalizePath(path) == expected, "\(path)")
+            #expect(PCodePaths.normalize(path) == expected, "\(path)")
+            #expect(PCodePaths.normalize(path) == expected, "\(path)")
         }
-        #expect(PCodeWorkspace.normalizePath("/private/tmp/") == PCodeWorkspace.uncachedNormalizePath("/tmp"))
+        #expect(PCodePaths.normalize("/private/tmp/") == PCodePaths.uncachedNormalize("/tmp"))
     }
 
     @Test func memoizedProfileNormalizationMatchesUncached() throws {

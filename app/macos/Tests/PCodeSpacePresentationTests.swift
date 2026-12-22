@@ -63,7 +63,7 @@ struct PCodeSpacePresentationTests {
         let registry = first.browserRegistry
         let one = registry.activeSpaceID
         let two = registry.addSpace(name: "Second").id
-        let root = PCodeWorkspace.normalizePath("/tmp/presentation-\(UUID())")
+        let root = PCodePaths.normalize("/tmp/presentation-\(UUID())")
         let panes = (0..<3).map { index in
             let hostID = "cafe000\(index)"
             let session = PCodeComposerSession(
@@ -134,7 +134,7 @@ struct PCodeSpacePresentationTests {
         let resources = first.resources
         let registry = first.browserRegistry
         let one = registry.activeSpaceID, two = registry.addSpace(name: "Second").id
-        let path = PCodeWorkspace.normalizePath("/tmp/drafts-\(UUID())")
+        let path = PCodePaths.normalize("/tmp/drafts-\(UUID())")
         let drafts = (0..<3).map { index in
             let host = "beef000\(index)"
             let composer = PCodeComposerSession(
@@ -197,7 +197,7 @@ struct PCodeSpacePresentationTests {
         recent.sidebarSortMode = .classic
         stable.sidebarGroupMode = .project
         stable.sidebarSortMode = .stable
-        let path = PCodeWorkspace.normalizePath("/tmp/page-\(UUID())")
+        let path = PCodePaths.normalize("/tmp/page-\(UUID())")
         let outside = path + "-other"
         let registry = recent.browserRegistry
         recent.presentedSpaceID = registry.activeSpaceID
@@ -233,7 +233,7 @@ struct PCodeSpacePresentationTests {
         let workspace = PCodeWorkspace(ghostty: ghostty)
         defer { workspace.browserRegistry.stop() }
         let id = workspace.browserRegistry.activeSpaceID
-        let root = PCodeWorkspace.normalizePath("/tmp/launcher-\(UUID())")
+        let root = PCodePaths.normalize("/tmp/launcher-\(UUID())")
         let saved = try PCodeSessionSearchTests.info("aa000001", name: "Saved", workspace: root + "/.worktrees/a", project: root)
         workspace.resources.allHistory = [saved, try PCodeSessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
         workspace.resources.hiddenFolders = [root]
@@ -243,7 +243,7 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.pickerCandidates.map(\.path) == [root])
         #expect(workspace.pickerCandidates.first?.recentCount == 1)
         workspace.updateProjectScope(.all, in: id)
-        #expect(workspace.pickerCandidates.contains { $0.path == PCodeWorkspace.normalizePath(NSHomeDirectory()) })
+        #expect(workspace.pickerCandidates.contains { $0.path == PCodePaths.normalize(NSHomeDirectory()) })
     }
 
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {

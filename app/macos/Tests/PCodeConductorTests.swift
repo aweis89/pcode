@@ -520,10 +520,10 @@ struct PCodeConductorTests {
             projectOverrides: ["/tmp/override-work": workID]
         )
         let groups = [
-            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/personal/pcode"), openPanes: [], recentSessions: []),
-            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
-            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/web"), openPanes: [], recentSessions: []),
-            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/override-work"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodePaths.normalize("/tmp/personal/pcode"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodePaths.normalize("/tmp/work/api"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodePaths.normalize("/tmp/work/web"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodePaths.normalize("/tmp/override-work"), openPanes: [], recentSessions: []),
         ]
 
         let defaultGroups = PCodeConductor.filterProjects(groups, forProfile: PCodeProfile.defaultID, config: config)
@@ -539,7 +539,7 @@ struct PCodeConductorTests {
             selectedPanePath: "/tmp/personal/pcode",
             boardPath: nil
         )
-        #expect(workFocused == PCodeWorkspace.normalizePath("/tmp/work/api"))
+        #expect(workFocused == PCodePaths.normalize("/tmp/work/api"))
 
         // Explicit project choice within the active profile wins over selected pane.
         let workExplicit = PCodeConductor.resolveFocusedProject(
@@ -548,7 +548,7 @@ struct PCodeConductorTests {
             selectedPanePath: "/tmp/work/api",
             boardPath: nil
         )
-        #expect(workExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+        #expect(workExplicit == PCodePaths.normalize("/tmp/work/web"))
 
         // Explicit choice from a different profile is rejected cleanly.
         let staleExplicit = PCodeConductor.resolveFocusedProject(
@@ -557,7 +557,7 @@ struct PCodeConductorTests {
             selectedPanePath: "/tmp/work/web",
             boardPath: nil
         )
-        #expect(staleExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+        #expect(staleExplicit == PCodePaths.normalize("/tmp/work/web"))
 
         // Open Board takes precedence over a hidden selected pane behind it.
         let boardFocused = PCodeConductor.resolveFocusedProject(
@@ -566,7 +566,7 @@ struct PCodeConductorTests {
             selectedPanePath: "/tmp/work/api",
             boardPath: "/tmp/work/web"
         )
-        #expect(boardFocused == PCodeWorkspace.normalizePath("/tmp/work/web"))
+        #expect(boardFocused == PCodePaths.normalize("/tmp/work/web"))
 
         // Board belonging to another profile falls back to the selected pane in the active profile.
         let otherProfileBoard = PCodeConductor.resolveFocusedProject(
@@ -575,13 +575,13 @@ struct PCodeConductorTests {
             selectedPanePath: "/tmp/work/api",
             boardPath: "/tmp/personal/pcode"
         )
-        #expect(otherProfileBoard == PCodeWorkspace.normalizePath("/tmp/work/api"))
+        #expect(otherProfileBoard == PCodePaths.normalize("/tmp/work/api"))
     }
 
     @Test
     func conductorActiveWindowProjectPrefersVisibleBoardOverSelectedPane() {
-        let board = PCodeWorkspace.normalizePath("/tmp/work/web")
-        let pane = PCodeWorkspace.normalizePath("/tmp/personal/pcode")
+        let board = PCodePaths.normalize("/tmp/work/web")
+        let pane = PCodePaths.normalize("/tmp/personal/pcode")
 
         #expect(
             PCodeConductor.resolveActiveWindowProject(
@@ -760,13 +760,13 @@ struct PCodeConductorTests {
     @Test
     func conductorProjectNamePrefersGroupNameThenHomeThenLastComponent() {
         let groups = [
-            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodePaths.normalize("/tmp/work/api"), openPanes: [], recentSessions: []),
         ]
-        let api = PCodeWorkspace.normalizePath("/tmp/work/api")
+        let api = PCodePaths.normalize("/tmp/work/api")
         #expect(PCodeWorkspace.conductorProjectName(path: api, in: groups) == groups[0].name)
         #expect(PCodeWorkspace.conductorProjectName(path: "/tmp/elsewhere/web", in: groups) == "web")
         #expect(PCodeWorkspace.conductorProjectName(
-            path: PCodeWorkspace.normalizePath(NSHomeDirectory()), in: []) == "~")
+            path: PCodePaths.normalize(NSHomeDirectory()), in: []) == "~")
         #expect(PCodeWorkspace.conductorProjectName(path: nil, in: groups) == nil)
         #expect(PCodeWorkspace.conductorProjectName(path: "", in: groups) == nil)
     }
@@ -955,7 +955,7 @@ struct PCodeConductorTests {
         try FileManager.default.createDirectory(at: stoppedDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 
-        let projectPath = PCodeWorkspace.normalizePath("/tmp/pcode-markdone-proj")
+        let projectPath = PCodePaths.normalize("/tmp/pcode-markdone-proj")
         func writeSessionJSON(id: String, title: String, turns: Int) throws -> PCodeSessionInfo {
             let dir = sessionsRoot.appendingPathComponent(id, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1104,12 +1104,12 @@ struct PCodeConductorTests {
             }
 
             func tasks(for projectPath: String) -> [PCodeTask] {
-                tasksByProject[PCodeWorkspace.normalizePath(projectPath)] ?? []
+                tasksByProject[PCodePaths.normalize(projectPath)] ?? []
             }
 
             func setTaskDone(_ done: Bool, id: String, projectPath: String) {
                 taskDoneCalls.append((id: id, done: done))
-                let key = PCodeWorkspace.normalizePath(projectPath)
+                let key = PCodePaths.normalize(projectPath)
                 guard var list = tasksByProject[key],
                       let idx = list.firstIndex(where: { $0.id == id })
                 else { return }

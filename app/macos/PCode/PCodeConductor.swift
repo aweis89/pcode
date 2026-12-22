@@ -44,7 +44,7 @@ enum PCodeConductor {
             .flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
         let raw = (base as NSString).appendingPathComponent("pcode/conductor")
-        return PCodeWorkspace.normalizePath(raw)
+        return PCodePaths.normalize(raw)
     }
 
     /// Dedicated workspace directory for Conductor's host for `profileID` (never `~` or a project repo).
@@ -59,7 +59,7 @@ enum PCodeConductor {
         guard profileID != PCodeProfile.defaultID else { return base }
         let raw = ((base as NSString).appendingPathComponent("profiles") as NSString)
             .appendingPathComponent(profileID.uuidString.lowercased())
-        return PCodeWorkspace.normalizePath(raw)
+        return PCodePaths.normalize(raw)
     }
 
     static func ensureDirectoryExists(
@@ -89,7 +89,7 @@ enum PCodeConductor {
     /// `XDG_STATE_HOME` override in the current process environment.
     private static func defaultBaseDirectoryPath() -> String {
         let raw = (NSHomeDirectory() as NSString).appendingPathComponent(".local/state/pcode/conductor")
-        return PCodeWorkspace.normalizePath(raw)
+        return PCodePaths.normalize(raw)
     }
 
     /// Extract the Conductor profile UUID from `path` when it points at (or inside)
@@ -98,7 +98,7 @@ enum PCodeConductor {
         forWorkspace path: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> UUID? {
-        let normalized = PCodeWorkspace.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         guard !normalized.isEmpty else { return nil }
         let conductorDir = baseDirectoryPath(environment: environment)
         let profilesPrefix = conductorDir + "/profiles/"
@@ -133,7 +133,7 @@ enum PCodeConductor {
         _ path: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        let normalized = PCodeWorkspace.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         guard !normalized.isEmpty else { return false }
         let conductorDir = baseDirectoryPath(environment: environment)
         if normalized == conductorDir || normalized.hasPrefix(conductorDir + "/") {
@@ -165,7 +165,7 @@ enum PCodeConductor {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         profileName: (UUID) -> String? = { _ in nil }
     ) -> String? {
-        let normalized = PCodeWorkspace.normalizePath(path)
+        let normalized = PCodePaths.normalize(path)
         guard !normalized.isEmpty else { return nil }
         if let profileID = profileID(forWorkspace: normalized, environment: environment) {
             if let rawName = profileName(profileID) {
@@ -385,10 +385,10 @@ enum PCodeConductor {
         selectedPanePath: String?
     ) -> String? {
         if showingBoard, let boardPath, !boardPath.isEmpty {
-            return PCodeWorkspace.normalizePath(boardPath)
+            return PCodePaths.normalize(boardPath)
         }
         if let selectedPanePath, !selectedPanePath.isEmpty {
-            return PCodeWorkspace.normalizePath(selectedPanePath)
+            return PCodePaths.normalize(selectedPanePath)
         }
         return nil
     }
@@ -449,15 +449,15 @@ enum PCodeConductor {
     ) -> String? {
         let eligiblePaths = Set(eligible.map(\.path))
         if let explicitPath, !explicitPath.isEmpty {
-            let norm = PCodeWorkspace.normalizePath(explicitPath)
+            let norm = PCodePaths.normalize(explicitPath)
             if eligiblePaths.contains(norm) { return norm }
         }
         if let boardPath, !boardPath.isEmpty {
-            let norm = PCodeWorkspace.normalizePath(boardPath)
+            let norm = PCodePaths.normalize(boardPath)
             if eligiblePaths.contains(norm) { return norm }
         }
         if let selectedPanePath, !selectedPanePath.isEmpty {
-            let norm = PCodeWorkspace.normalizePath(selectedPanePath)
+            let norm = PCodePaths.normalize(selectedPanePath)
             if eligiblePaths.contains(norm) { return norm }
         }
         return eligible.first?.path
@@ -631,7 +631,7 @@ struct PCodeConductorFleetSummary: Equatable {
         groups: [PCodeProjectGroup],
         projectPath: String? = nil
     ) -> PCodeConductorFleetSummary {
-        let filterPath = projectPath.map(PCodeWorkspace.normalizePath)
+        let filterPath = projectPath.map(PCodePaths.normalize)
         var seen = Set<String>()
         var unread = 0
         var running = 0
@@ -805,7 +805,7 @@ enum PCodeConductorWorkspaceRPC {
         guard raw.hasPrefix("/") else {
             return ["ok": false, "error": "add_project needs an absolute directory path."]
         }
-        let path = PCodeWorkspace.normalizePath(raw)
+        let path = PCodePaths.normalize(raw)
         guard workspace.addFolder(path) else {
             return ["ok": false, "error": "Not a directory: \(path)"]
         }
@@ -837,7 +837,7 @@ enum PCodeConductorWorkspaceRPC {
     ) -> [String: Any] {
         let exactProjectPath = ((params["project_path"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodePaths.normalize(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -897,7 +897,7 @@ enum PCodeConductorWorkspaceRPC {
     ) -> [String: Any] {
         let exactProjectPath = ((params["project_path"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodePaths.normalize(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -933,7 +933,7 @@ enum PCodeConductorWorkspaceRPC {
         let applyAll = (params["all"] as? Bool) ?? false
         let exactProjectPath = ((params["project_path"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodePaths.normalize(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -1400,7 +1400,7 @@ enum PCodeConductorWorkspaceRPC {
         in workspace: PCodeWorkspace
     ) -> String? {
         let groups = workspace.conductorProjectGroups
-        let normalized = PCodeWorkspace.normalizePath(query)
+        let normalized = PCodePaths.normalize(query)
         if let exact = groups.first(where: { $0.path == normalized }) {
             return exact.path
         }

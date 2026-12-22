@@ -143,9 +143,9 @@ private struct NotificationCard: View {
                 Text(source.isEmpty ? event.label : source)
                     .lineLimit(1).truncationMode(.middle).help(source)
                 Spacer(minLength: 0)
-                if let date = PCodeWorkspace.parseISO8601(event.createdAt) {
+                if let date = PCodeTime.parseISO8601(event.createdAt) {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text(PCodeWorkspace.relativeTime(date, now: context.date) ?? "now")
+                        Text(PCodeTime.relative(date, now: context.date) ?? "now")
                             .lineLimit(1).help(date.formatted())
                     }
                 }

@@ -48,8 +48,8 @@ enum PCodeArchivedSessions {
         let folder = PCodeProjectGroup.displayName(forPath: info.projectPath, profileName: profileName)
         let worktree = info.worktreeName.map { " (\($0))" } ?? ""
         let archived = info.archivedAt
-            .flatMap(PCodeWorkspace.parseISO8601)
-            .flatMap { PCodeWorkspace.relativeTime($0, now: now) }
+            .flatMap(PCodeTime.parseISO8601)
+            .flatMap { PCodeTime.relative($0, now: now) }
             .map { $0 == "now" ? "archived just now" : "archived \($0) ago" }
         return [folder + worktree, archived].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -147,8 +147,8 @@ struct PCodeArchivedSessionsSheet: View {
         }
         .padding(.vertical, 2)
         .contextMenu {
-            Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
-            Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
+            Button("Reveal Directory in Finder") { PCodeSystemActions.reveal(info.workspace) }
+            Button("Copy Session ID") { PCodeSystemActions.copy(info.id) }
         }
     }
 }

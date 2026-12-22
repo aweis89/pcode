@@ -45,8 +45,8 @@ final class PCodeSidebarAutoHideTests {
     @Test func draggingOneFolderOnlyPublishesItsIntermediateSizesToThatSection() throws {
         let (_, _, defaults) = make()
         let heights = PCodeFolderHeights(defaults: defaults)
-        let a = PCodeWorkspace.normalizePath("/tmp/sidebar-a")
-        let b = PCodeWorkspace.normalizePath("/tmp/sidebar-b")
+        let a = PCodePaths.normalize("/tmp/sidebar-a")
+        let b = PCodePaths.normalize("/tmp/sidebar-b")
         heights.set(200, for: a)
         heights.set(200, for: b)
         let first = try #require(heights.custom[a])
