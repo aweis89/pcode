@@ -84,11 +84,7 @@ extension PCodeTranscriptRowHosting {
             maskLayer = existing
         } else {
             let created = CAGradientLayer()
-            created.colors = [
-                NSColor.white.withAlphaComponent(1.0).cgColor,
-                NSColor.white.withAlphaComponent(1.0).cgColor,
-                NSColor.white.withAlphaComponent(0.0).cgColor,
-            ]
+            created.colors = PCodeRevealEffectRenderer.softEdge.map { CGColor(gray: 1, alpha: $0.alpha) }
             created.startPoint = CGPoint(x: 0.5, y: 0.0)
             created.endPoint = CGPoint(x: 0.5, y: 1.0)
             layer.mask = created
@@ -103,11 +99,9 @@ extension PCodeTranscriptRowHosting {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         maskLayer.frame = bounds
-        maskLayer.locations = [
-            NSNumber(value: 0.0),
-            NSNumber(value: Double(solidEnd)),
-            NSNumber(value: Double(lead)),
-        ]
+        maskLayer.locations = PCodeRevealEffectRenderer.softEdge.map {
+            NSNumber(value: Double(solidEnd + (lead - solidEnd) * $0.location))
+        }
         PCodeCurtainEdge.update(
             in: self, layer: layer, effect: effect, params: params,
             solidEndY: solidEnd * h, leadY: lead * h)

@@ -1391,8 +1391,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
         style.maximumLineHeight = lh
         style.paragraphSpacingBefore = spacingBefore
         style.paragraphSpacing = spacingAfter
-        // `.standard` lets AppKit avoid a lone last word on the final line; no hyphenation.
-        style.lineBreakStrategy = .standard
+        // No orphan avoidance (`.standard`) or hyphenation: as a streamed paragraph grows, it
+        // pulls a word down to join a lone last one, then puts it back up a word later.
+        style.lineBreakStrategy = []
         style.hyphenationFactor = 0
 
         var leftIndent: CGFloat = 0

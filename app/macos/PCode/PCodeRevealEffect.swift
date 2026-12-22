@@ -139,19 +139,26 @@ enum PCodeRevealEffectRenderer {
         context.restoreGState()
     }
 
+    /// Opacity across a reveal's soft edge, solid to clear. Eased at both ends: a straight ramp
+    /// shows as a visible line where it meets the solid text.
+    static let softEdge: [(location: CGFloat, alpha: CGFloat)] = [
+        (0, 1), (0.25, 0.844), (0.5, 0.5), (0.75, 0.156), (1, 0),
+    ]
+
+    private static let softEdgeGradient: CGGradient? = CGColorSpace(name: CGColorSpace.sRGB).flatMap {
+        CGGradient(
+            colorsSpace: $0,
+            colors: softEdge.map { CGColor(gray: 1, alpha: $0.alpha) } as CFArray,
+            locations: softEdge.map(\.location))
+    }
+
     /// Fade the current transparency layer to clear over the `featherWidth` points before the
     /// frontier. Effects can reuse this so their band ends in the same soft edge.
     static func applyTrailingFade(_ l: PCodeRevealFrontierLine, in rect: CGRect) {
         let feather = max(8, l.params.featherWidth)
         let gradStartX = max(rect.minX, l.revealX - feather)
         let gradEndX = l.revealX
-        guard gradEndX > gradStartX,
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let gradient = CGGradient(
-                  colorsSpace: space,
-                  colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
-                  locations: [0.0, 1.0])
-        else { return }
+        guard gradEndX > gradStartX, let gradient = softEdgeGradient else { return }
         l.context.saveGState()
         l.context.setBlendMode(.destinationIn)
         l.context.drawLinearGradient(
