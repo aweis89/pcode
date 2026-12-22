@@ -147,6 +147,18 @@ struct PCodeSessionSplitTests {
         #expect(spotlight.target == nil)
     }
 
+    @Test @MainActor func hoveringOutlinesOnlyThatSessionAndOnlyBesideOthers() {
+        let spotlight = PCodeColumnSpotlight()
+        spotlight.show(a, .hovered)
+        spotlight.reveal()
+        #expect(spotlight.reason(for: a, alone: false) == .hovered)
+        #expect(spotlight.reason(for: b, alone: false) == nil)
+        #expect(spotlight.reason(for: a, alone: true) == nil)
+        // Beside a Browser, the one session on screen can still be the one that goes.
+        spotlight.show(a, .replacing)
+        #expect(spotlight.reason(for: a, alone: true) == .replacing)
+    }
+
     @Test func columnsOnScreenAlwaysShareTheWidthEqually() {
         #expect(PCodeSessionSplit.columnWidth(count: 3, in: 1816, gap: 8) == 600)
         #expect(PCodeSessionSplit.columnWidth(count: 2, in: 1208, gap: 8) == 600)

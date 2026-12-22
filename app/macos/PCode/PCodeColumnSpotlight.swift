@@ -48,30 +48,37 @@ final class PCodeColumnSpotlight: ObservableObject {
         if target != requested { target = requested }
     }
 
+    /// Why this session's panel is outlined now, if it is. Hovering the only session on screen
+    /// has nothing to tell it apart from; being replaced matters even then.
+    func reason(for paneID: UUID, alone: Bool) -> Reason? {
+        guard let target, target.paneID == paneID else { return nil }
+        return target.reason == .hovered && alone ? nil : target.reason
+    }
+
     private func clear() {
         requested = nil
         reveal()
     }
 }
 
-/// Drawn over a session's column, whether or not there are others beside it.
-struct PCodeColumnSpotlightOverlay: View {
+/// Tints the hairline around a session's conversation panel. The panel already has that edge,
+/// so nothing is washed over the text and nothing beside it (Peek, inspector) is marked.
+struct PCodeColumnSpotlightOutline: View {
     @ObservedObject var spotlight: PCodeColumnSpotlight
     let paneID: UUID
+    let alone: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let target = spotlight.target.flatMap { $0.paneID == paneID ? $0 : nil }
+        let reason = spotlight.reason(for: paneID, alone: alone)
         ZStack {
-            if let target {
-                let color: Color = target.reason == .replacing ? .orange : .accentColor
-                let shape = RoundedRectangle(cornerRadius: PCodeChromeStyle.panelCornerRadius, style: .continuous)
-                shape.fill(color.opacity(0.05))
-                    .overlay(shape.strokeBorder(color.opacity(0.75), lineWidth: 2))
+            if let reason {
+                RoundedRectangle(cornerRadius: PCodeChromeStyle.panelCornerRadius, style: .continuous)
+                    .strokeBorder((reason == .replacing ? Color.orange : .accentColor).opacity(0.5), lineWidth: 1)
                     .transition(.opacity)
             }
         }
-        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: target)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: reason)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
