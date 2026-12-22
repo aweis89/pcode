@@ -12,6 +12,9 @@ final class PCodeQuickJump: ObservableObject {
     /// The first letter of a two-letter label.
     @Published private(set) var typed = ""
 
+    /// Counts the jumps. A row takes the number as it is drawn, so one that has been removed
+    /// and is only fading out still has an old one and gets no letter.
+    private(set) var round = 0
     let targets = NSHashTable<PCodeQuickJumpMarker>.weakObjects()
     /// Letters typed before the rows had theirs, so `⌃ j a` works at full speed.
     private var early: [Character] = []
@@ -39,6 +42,7 @@ final class PCodeQuickJump: ObservableObject {
     /// `settling` when the list is about to animate, which it may not have begun yet.
     func start(in workspace: PCodeWorkspace, settling: Bool = false, ready: @escaping ([Character]?) -> Void) {
         end()
+        round += 1
         workspaceID = ObjectIdentifier(workspace)
         attempt(
             until: ProcessInfo.processInfo.systemUptime + Self.patience, after: settling ? 0.25 : 0.01, seen: [:], ready)
@@ -97,7 +101,7 @@ final class PCodeQuickJump: ObservableObject {
 
     private var shownTargets: [PCodeQuickJumpMarker] {
         targets.allObjects
-            .filter { $0.workspaceID == workspaceID }
+            .filter { $0.round == round }
             .compactMap { marker in marker.shownFrame.map { (marker, $0) } }
             // Window coordinates run upwards.
             .sorted { ($0.1.maxY, $1.1.minX) > ($1.1.maxY, $0.1.minX) }
@@ -169,7 +173,7 @@ final class PCodeQuickJump: ObservableObject {
 /// a row its scroll views leave showing.
 final class PCodeQuickJumpMarker: NSView {
     var id = UUID()
-    var workspaceID: ObjectIdentifier?
+    var round = 0
     var title: () -> String = { "" }
     var open: () -> Void = {}
     var alongside: () -> Void = {}
@@ -200,7 +204,7 @@ final class PCodeQuickJumpMarker: NSView {
 
 private struct PCodeQuickJumpMarkerView: NSViewRepresentable {
     let id: UUID
-    let workspaceID: ObjectIdentifier
+    let round: Int
     let title: () -> String
     let open: () -> Void
     let alongside: () -> Void
@@ -213,7 +217,7 @@ private struct PCodeQuickJumpMarkerView: NSViewRepresentable {
 
     func updateNSView(_ view: PCodeQuickJumpMarker, context: Context) {
         view.id = id
-        view.workspaceID = workspaceID
+        view.round = round
         view.title = title
         view.open = open
         view.alongside = alongside
@@ -235,7 +239,7 @@ private struct PCodeQuickJumpBadge: View {
     var body: some View {
         if jump.workspaceID == ObjectIdentifier(workspace) {
             PCodeQuickJumpMarkerView(
-                id: id, workspaceID: ObjectIdentifier(workspace), title: title, open: open, alongside: alongside)
+                id: id, round: jump.round, title: title, open: open, alongside: alongside)
                 // Beside the title, clear of the session's age.
                 .overlay(alignment: .topTrailing) {
                     if let label = jump.labels[id], label.hasPrefix(jump.typed) {

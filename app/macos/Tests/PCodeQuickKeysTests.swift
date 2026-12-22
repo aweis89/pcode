@@ -288,7 +288,6 @@ struct PCodeQuickKeysTests {
         let log = Log()
         for row in 0..<count {
             let marker = PCodeQuickJumpMarker(frame: NSRect(x: 0, y: CGFloat(row) * 40, width: 300, height: 40))
-            marker.workspaceID = ObjectIdentifier(workspace)
             marker.open = { log.opened.append("\(row)") }
             marker.alongside = { log.opened.append("beside \(row)") }
             document.addSubview(marker)
@@ -298,6 +297,12 @@ struct PCodeQuickKeysTests {
         keys.end()
     }
 
+    /// Start, with every row drawn again for it as SwiftUI would.
+    @MainActor private func jump(_ keys: PCodeQuickKeys, _ workspace: PCodeWorkspace) {
+        keys.startJump(in: workspace)
+        for marker in keys.jump.targets.allObjects { marker.round = keys.jump.round }
+    }
+
     @MainActor private func waitForLabels(_ keys: PCodeQuickKeys) async throws {
         for _ in 0..<100 where keys.jump.labels.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(!keys.jump.labels.isEmpty)
@@ -305,7 +310,7 @@ struct PCodeQuickKeysTests {
 
     @MainActor @Test func jumpLettersOnlyWhatIsOnScreen() async throws {
         try await withRows(20) { keys, workspace, _, opened in
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             try await waitForLabels(keys)
             #expect(Set(keys.jump.labels.values) == ["a", "s", "d", "f", "g"])
             #expect(keys.press(.character("z")))  // No such row, and not the composer's either.
@@ -316,7 +321,7 @@ struct PCodeQuickKeysTests {
             #expect(keys.jump.labels.isEmpty)
 
             // Shift opens it beside the current one.
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             try await waitForLabels(keys)
             _ = keys.press(.character("S"))
             #expect(opened() == ["2", "beside 1"])
@@ -325,7 +330,7 @@ struct PCodeQuickKeysTests {
 
     @MainActor @Test func jumpKeepsLettersTypedBeforeTheyShow() async throws {
         try await withRows(20) { keys, workspace, _, opened in
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             #expect(keys.press(.character("f")))
             #expect(opened().isEmpty)
             for _ in 0..<100 where keys.state != nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -336,7 +341,7 @@ struct PCodeQuickKeysTests {
     @MainActor @Test func jumpWaitsForTheListToHoldStill() async throws {
         try await withRows(20) { keys, workspace, scroll, opened in
             let rows = scroll.documentView?.subviews.compactMap { $0 as? PCodeQuickJumpMarker } ?? []
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             // Rows opening up above push the first five down and away.
             for _ in 0..<10 {
                 for row in rows.prefix(5) { row.frame.origin.y += 40 }
@@ -351,9 +356,20 @@ struct PCodeQuickKeysTests {
         }
     }
 
+    @MainActor @Test func jumpSkipsRowsThatAreFadingOut() async throws {
+        try await withRows(20) { keys, workspace, scroll, opened in
+            jump(keys, workspace)
+            let rows = scroll.documentView?.subviews.compactMap { $0 as? PCodeQuickJumpMarker } ?? []
+            rows[0].round -= 1
+            try await waitForLabels(keys)
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["1"])
+        }
+    }
+
     @MainActor @Test func jumpPagesToRowsBelow() async throws {
         try await withRows(20) { keys, workspace, scroll, opened in
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             try await waitForLabels(keys)
             _ = keys.press(.up)  // Already at the top.
             #expect(keys.state?.misses == 1)
@@ -367,7 +383,7 @@ struct PCodeQuickKeysTests {
 
     @MainActor @Test func jumpWithNothingToOpenGivesUp() async throws {
         try await withRows(0) { keys, workspace, _, _ in
-            keys.startJump(in: workspace)
+            jump(keys, workspace)
             #expect(keys.isJumping(in: workspace))
             for _ in 0..<200 where keys.state != nil { try await Task.sleep(for: .milliseconds(10)) }
             #expect(keys.state == nil)
