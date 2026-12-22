@@ -113,7 +113,8 @@ struct PCodeSpacePresentationTests {
         resources.panes = panes
         var saved = PCodeSpacePresentation()
         saved.selection = PCodeSpacePane(panes[0])
-        saved.alongside = PCodeSpacePane(panes[1])
+        saved.columns = [PCodeSpacePane(panes[1]), PCodeSpacePane(panes[0])]
+        saved.columnWeights = [2, 1]
         saved.terminal = PCodeSpacePane(panes[2])
         resources.spacePresentations[two] = saved
         first.presentedSpaceID = one
@@ -122,7 +123,7 @@ struct PCodeSpacePresentationTests {
         second.waitingForSceneRestore = true
         first.restorePresentations(legacySelectionID: panes[0].sessionID)
         #expect(first.selected == nil && first.terminalPane == nil)
-        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
+        #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
         #expect(second.terminalPane === panes[2])
         #expect(first.otherOwner(of: panes[2]) === second)
         #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
@@ -140,7 +141,7 @@ struct PCodeSpacePresentationTests {
         #expect(first.destination(for: "test-0", project: root) === second)
         #expect(first.presentWokenPeek(panes[1]) === second)
         #expect(first.peek.target == nil && first.selected == nil)
-        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
+        #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
 
         let opened = try #require(first.openSessionFromNotification(sessionID: event.sessionID))
         #expect(opened === panes[0])
@@ -187,7 +188,7 @@ struct PCodeSpacePresentationTests {
         second.presentedSpaceID = two
         var state = PCodeSpacePresentation()
         state.selection = PCodeSpacePane(drafts[0])
-        state.alongside = PCodeSpacePane(drafts[1])
+        state.columns = [PCodeSpacePane(drafts[0]), PCodeSpacePane(drafts[1])]
         state.terminal = PCodeSpacePane(drafts[1])
         resources.spacePresentations[one] = try JSONDecoder().decode(
             PCodeSpacePresentation.self, from: JSONEncoder().encode(state))
@@ -197,7 +198,46 @@ struct PCodeSpacePresentationTests {
         first.restorePresentations(legacySelectionID: nil)
         #expect(second.selectedPane === drafts[2])
         #expect(first.selectedPane === drafts[0])
-        #expect(first.alongsidePane === drafts[1] && first.terminalPane === drafts[1])
+        #expect(first.splitPanes.map(\.id) == [drafts[0].id, drafts[1].id] && first.terminalPane === drafts[1])
+    }
+
+    @Test @MainActor func sessionColumnsOpenCloseAndSurviveALostSession() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let root = PCodePaths.normalize("/tmp/columns-\(UUID())")
+        let panes = (0..<4).map { index in
+            let hostID = "c01a000\(index)"
+            let session = PCodeComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "column-\(index)")
+        }
+        defer {
+            workspace.browserRegistry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+        }
+        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.resources.panes = panes
+        workspace.selected = panes[0].id
+        // Room for two: the session just asked for shows, and an older one waits.
+        workspace.detailSize = CGSize(width: 1200, height: 800)
+        workspace.addSessionColumn(panes[1])
+        workspace.addSessionColumn(panes[2])
+        #expect(workspace.selectedPane === panes[0] && workspace.splitPanes.count == 3)
+        #expect(workspace.isShowingColumn(panes[2].id) && !workspace.isShowingColumn(panes[1].id))
+
+        // Leaving the split keeps the session open, and focus moves to a column still in it.
+        workspace.closeFocusedColumn()
+        #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[1].id])
+        #expect(workspace.selectedPane === panes[2] && workspace.panes.contains { $0 === panes[0] })
+
+        var saved = PCodeSpacePresentation()
+        saved.columns = panes[1...3].map(PCodeSpacePane.init)
+        saved.selection = PCodeSpacePane(panes[1])
+        workspace.selected = nil
+        workspace.resources.panes = [panes[0], panes[2], panes[3]]
+        workspace.restoreSpacePanes(saved)
+        #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[3].id])
+        #expect(workspace.selectedPane === panes[2])
     }
 
     /// Peek only draws over Sessions, so a notification's Peek from the browser has

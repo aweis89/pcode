@@ -960,6 +960,11 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             .pickerStyle(.menu)
             Divider()
         }
+        if !state.isSelected {
+            Button { workspace.openAlongside(row) } label: {
+                Label("Open Alongside", systemImage: "rectangle.split.2x1")
+            }
+        }
         menu(row)
     }
 
@@ -1006,7 +1011,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
             onArchive: archive,
             onHoverChange: { hovering in
-                guard pane.id != workspace.selected, pane.id != workspace.alongsideID else { return }
+                guard !workspace.sessionSplit.contains(pane.id) else { return }
                 // A new draft has no saved transcript to preview in a second window.
                 if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)

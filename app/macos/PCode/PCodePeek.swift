@@ -2059,7 +2059,7 @@ struct PCodePeekOverlay: View {
     static let cardVerticalInset: CGFloat = 14
     /// Space kept clear on each side of a centered Peek title: the open and close buttons
     /// (two 26pt buttons 6pt apart) plus a gap.
-    static let peekButtonsClearance: CGFloat = 70
+    static let peekButtonsClearance: CGFloat = 102
 
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -2084,6 +2084,7 @@ struct PCodePeekOverlay: View {
     /// Wake a closed/dormant/hosted session into a live interactive Peek without switching selection.
     let onWakeAndInteract: (PCodePeekTarget, PCodePeekWakeAction) -> Void
     let onOpen: (PCodePeekTarget) -> Void
+    let onOpenAlongside: (PCodePeekTarget) -> Void
 
     private var cardBackground: Color {
         let base = NSColor(surfaceColors.background)
@@ -2284,6 +2285,15 @@ struct PCodePeekOverlay: View {
                 cardBackground: cardBackground
             ) {
                 onOpen(target)
+            }
+
+            PCodePeekIconButton(
+                systemImage: "rectangle.split.2x1",
+                help: "Open alongside the current session",
+                accessibilityLabel: "Open alongside",
+                cardBackground: cardBackground
+            ) {
+                onOpenAlongside(target)
             }
 
             if peek.pinned {

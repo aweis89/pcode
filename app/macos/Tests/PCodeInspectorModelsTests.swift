@@ -44,11 +44,8 @@ struct PCodeInspectorModelsTests {
         UserDefaults.standard.removeObject(forKey: key)
 
         let state = PCodeInspectorState(windowWidth: 2000)
-        #expect(state.isOpen)
-        #expect(state.diffScope == .session)
-
-        state.close()
         #expect(!state.isOpen)
+        #expect(state.diffScope == .session)
 
         state.toggleCollapsed(filePath: "a.swift")
         #expect(state.collapsedFiles.contains("a.swift"))
@@ -69,7 +66,7 @@ struct PCodeInspectorModelsTests {
         #expect(!state.isExpanded)
     }
 
-    @Test @MainActor func userCloseBecomesTheDefaultForNewInspectors() {
+    @Test @MainActor func userChoiceBecomesTheDefaultForNewInspectors() {
         let key = PCodeInspectorState.openByDefaultKey
         let previous = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(previous, forKey: key) }
@@ -77,22 +74,22 @@ struct PCodeInspectorModelsTests {
 
         // Code-driven opens and closes leave the default alone.
         let state = PCodeInspectorState(windowWidth: 2000)
-        state.close()
-        #expect(PCodeInspectorState(windowWidth: 2000).isOpen)
-
         state.openChanges()
-        state.setOpenByUser(false)
-        #expect(!state.isOpen)
         #expect(!PCodeInspectorState(windowWidth: 2000).isOpen)
+        state.close()
 
         state.toggle()
         #expect(state.isOpen)
         #expect(PCodeInspectorState(windowWidth: 2000).isOpen)
+        state.close()
+        #expect(PCodeInspectorState(windowWidth: 2000).isOpen)
+
+        state.setOpenByUser(false)
+        #expect(!PCodeInspectorState(windowWidth: 2000).isOpen)
     }
 
-    /// A laptop-sized window starts with the inspector closed and a wide one with it open,
-    /// and each size remembers its own choice.
-    @Test @MainActor func inspectorOpensByDefaultOnlyInWideWindows() throws {
+    /// The inspector starts closed in any window, and each size remembers its own choice.
+    @Test @MainActor func inspectorStartsClosedAndEachWindowSizeRemembersItsChoice() throws {
         let suite = "PCodeInspectorOpenByDefaultTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -101,30 +98,17 @@ struct PCodeInspectorModelsTests {
         }
 
         let threshold = PCodeInspectorState.openByDefaultMinWindowWidth
-        #expect(!state(1512).isOpen)
-        #expect(state(1728).isOpen)
+        for width in [1512, threshold - 1, threshold, 2560] { #expect(!state(width).isOpen) }
+        #expect(!PCodeInspectorState.opensByDefault(windowWidth: nil, defaults: defaults))
+
+        // Opening it in a wide window sticks there and leaves laptops alone, and vice versa.
+        state(2560).setOpenByUser(true)
         #expect(state(threshold).isOpen)
         #expect(!state(threshold - 1).isOpen)
-        // Nothing to measure: open, as it was before sizes mattered.
-        #expect(PCodeInspectorState.opensByDefault(windowWidth: nil, defaults: defaults))
-
-        // Opening it on a laptop sticks there and leaves wide windows alone.
         state(1512).setOpenByUser(true)
-        #expect(state(1470).isOpen)
-        #expect(state(2560).isOpen)
-
-        // Closing it in a wide window sticks there and leaves the laptop's choice alone.
         state(2560).setOpenByUser(false)
+        #expect(state(1470).isOpen)
         #expect(!state(1920).isOpen)
-        #expect(state(1512).isOpen)
-
-        // A panel opened by hand before sizes mattered stays open on a laptop; one
-        // closed back then says nothing new there.
-        defaults.removeObject(forKey: PCodeInspectorState.openByDefaultCompactKey)
-        defaults.set(true, forKey: PCodeInspectorState.openByDefaultKey)
-        #expect(state(1512).isOpen)
-        defaults.set(false, forKey: PCodeInspectorState.openByDefaultKey)
-        #expect(!state(1512).isOpen)
     }
 
     /// Resizing across the threshold opens or closes the inspector by the same rule.
@@ -133,6 +117,7 @@ struct PCodeInspectorModelsTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        defaults.set(true, forKey: PCodeInspectorState.openByDefaultKey)
         let state = PCodeInspectorState(windowWidth: 1920, openDefaults: defaults)
         state.isExpanded = true
         #expect(state.isOpen)
@@ -140,11 +125,6 @@ struct PCodeInspectorModelsTests {
         #expect(!state.isOpen)
         #expect(!state.isExpanded)
         state.windowSizeClassChanged(windowWidth: 1920)
-        #expect(state.isOpen)
-
-        // A remembered choice for a size wins over the built-in default.
-        defaults.set(true, forKey: PCodeInspectorState.openByDefaultCompactKey)
-        state.windowSizeClassChanged(windowWidth: 1512)
         #expect(state.isOpen)
     }
 

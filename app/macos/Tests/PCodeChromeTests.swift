@@ -180,7 +180,6 @@ struct PCodeChromeTests {
         #expect(PCodeChromeStyle.panelChannelWidth >= 6 && PCodeChromeStyle.panelChannelWidth <= 12)
         #expect(PCodeChromeStyle.panelOuterInset >= 6 && PCodeChromeStyle.panelOuterInset <= 12)
         #expect(PCodeNativeSessionPaneContent.cornerRadius >= 14 && PCodeNativeSessionPaneContent.cornerRadius <= 16)
-        #expect(PCodeNativeSessionPaneContent.maxCardWidth == PCodeTranscriptDocumentView.maxContentWidth + 28)
     }
 
     @Test @MainActor func composerCardGrowsWithAWidenedProseColumn() {
@@ -190,16 +189,15 @@ struct PCodeChromeTests {
             PCodeTypographySnapshot(
                 style: style, size: size, weight: .medium, codeFamilyAvailable: false, proseWidth: proseWidth)
         }
-        let stock = PCodeNativeSessionPaneContent.maxCardWidth
-        // Default and narrower columns keep the stock card; a wider one pulls it along.
-        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(80)) == stock)
-        // A column grown only by font size or Mono style, at the default width, does not.
+        // A narrow column keeps a card the toolbar fits; past that the card follows it,
+        // whether the setting, the font size or the style widened it.
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(60)) == PCodeNativeSessionPaneContent.minFullCardWidth)
         let defaultWidth = PCodeTypography.defaultProseWidth
-        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(defaultWidth, size: 22)) == stock)
-        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(defaultWidth, style: .mono)) == stock)
-        let wide = snap(PCodeTypography.maxProseWidth)
-        #expect(PCodeNativeSessionPaneContent.cardWidth(for: wide)
-            == PCodeTranscriptDocumentView.readingMeasures(for: wide).prose + 28)
+        for wide in [snap(PCodeTypography.maxProseWidth), snap(defaultWidth, size: 22), snap(defaultWidth, style: .mono)] {
+            #expect(PCodeNativeSessionPaneContent.cardWidth(for: wide)
+                == max(PCodeNativeSessionPaneContent.minFullCardWidth,
+                       PCodeTranscriptDocumentView.readingMeasures(for: wide).prose + 28))
+        }
     }
 
     @Test func compactUsageSummaryPrefersActiveProviderAndHighestSeverityWindow() throws {

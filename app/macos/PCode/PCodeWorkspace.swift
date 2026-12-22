@@ -69,28 +69,21 @@ final class PCodeWorkspace: ObservableObject {
             if selected != oldValue {
                 pendingSplit = nil
                 hideDrawerForTerminalSpace()
-                if selected == alongsideID || selected == nil { alongsideID = nil }
+                sessionSplit.select(selected)
             }
         }
     }
-    @Published var alongsideID: UUID?
-    private var pendingSplit: String?
-    var alongsidePane: PCodeSessionPane? {
-        guard let alongsideID, alongsideID != selected else { return nil }
-        return panes.first { $0.id == alongsideID }
-    }
-
-    func dismissAlongside() {
-        alongsideID = nil
-        selectedPane?.focusInput()
-    }
+    /// The sessions shown side by side. `selected` is the focused one.
+    @Published var sessionSplit = PCodeSessionSplit()
+    /// The saved session a split is waiting on while its old host exits.
+    var pendingSplit: String?
 
     /// Only the main pane hosts the overview. Promote an interactive secondary pane
     /// through normal selection, but never switch sessions for a background request.
     @MainActor
     func prepareForAgentOverview(_ pane: PCodeSessionPane) {
         if Self.shouldPromoteForAgentOverview(
-            pane.id, selected: selected, alongside: alongsideID, peeked: peek.target?.paneID
+            pane.id, selected: selected, alongside: sessionSplit.paneIDs, peeked: peek.target?.paneID
         ), panes.contains(where: { $0 === pane }) {
             select(pane)
         }
@@ -98,9 +91,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     static func shouldPromoteForAgentOverview(
-        _ target: UUID, selected: UUID?, alongside: UUID?, peeked: UUID?
+        _ target: UUID, selected: UUID?, alongside: [UUID], peeked: UUID?
     ) -> Bool {
-        target != selected && (target == alongside || target == peeked)
+        target != selected && (alongside.contains(target) || target == peeked)
     }
 
     let spaceSwipe = PCodeSpaceSwipeProgress()
@@ -735,7 +728,7 @@ final class PCodeWorkspace: ObservableObject {
     private func hibernateIdlePanes(now: Date) {
         guard !restarting, hasRestored else { return }
         let after = Self.hibernateMinutes * 60
-        let mounted = Set(presentations.flatMap { [$0.selected, $0.peek.target?.paneID, $0.alongsideID, $0.terminals.pinnedID].compactMap { $0 } })
+        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + [$0.selected, $0.peek.target?.paneID, $0.terminals.pinnedID].compactMap { $0 } })
         for pane in panes {
             if mounted.contains(pane.id) || otherOwner(of: pane) != nil {
                 pane.lastShownAt = now
@@ -777,7 +770,7 @@ final class PCodeWorkspace: ObservableObject {
             // Still out of sight, still quiet, and still this session: nothing
             // changed while the request was out.
             let stillIdle = !self.restarting && pane.id != self.selected && pane.id != self.peek.target?.paneID
-                && pane.id != self.alongsideID && self.otherOwner(of: pane) == nil
+                && !self.sessionSplit.contains(pane.id) && self.otherOwner(of: pane) == nil
                 && Date().timeIntervalSince(pane.lastShownAt) >= after
                 && pane.shell == nil && pane.work?.isQuiet == true && pane.sessionID == sessionID
             guard stillIdle, let index = self.panes.firstIndex(where: { $0 === pane }) else {
@@ -942,7 +935,7 @@ final class PCodeWorkspace: ObservableObject {
         return .init(paneID: pane?.id, sessionID: pane?.sessionID, board: board,
                      boardSearch: showingBoard ? boardSearch : "", conductor: conductorLocation,
                      inspector: inspector, position: pane?.navigationPosition?(), title: title,
-                     responder: window?.firstResponder as? NSView, alongsideID: alongsidePane?.id)
+                     responder: window?.firstResponder as? NSView, split: sessionSplit)
     }
 
     /// Called by explicit navigation commands, not by observers of selected or activeFilePath.
@@ -1009,9 +1002,13 @@ final class PCodeWorkspace: ObservableObject {
                 select(pane)
             }
             pendingSplit = nil
-            alongsideID = panes.first {
-                $0.id == location.alongsideID && $0 !== pane && includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil
-            }?.id
+            if var split = location.split, split.contains(pane.id) {
+                split.select(pane.id)
+                split.retain { id in
+                    panes.contains { $0.id == id && includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil }
+                }
+                replaceSplit(with: split)
+            }
             location.inspector?.restore(in: pane)
         }
         if let board = location.board {
@@ -2204,25 +2201,30 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func openAlongside(_ row: PCodeSidebarRow) {
         guard selectedPane != nil else { choose(row); return }
+        switch row {
+        case .pane(let pane): openAlongside(peekTarget(for: pane))
+        case .recent(let info), .dormant(let info): openAlongside(peekTarget(for: info))
+        case .hosted(let hosted): openAlongside(peekTarget(for: hosted))
+        }
+    }
+
+    @MainActor
+    func openAlongside(_ target: PCodePeekTarget) {
+        let project = target.paneID.flatMap { id in panes.first { $0.id == id } }.map { projectPath(for: $0) }
+            ?? target.info?.normalizedProjectPath
+        // A session from another Space can't join this one's split; opening it goes there.
+        guard selectedPane != nil, project.map(includesProject) != false else { return openPeekTarget(target) }
         navigator.supersede()
+        if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
-        pendingSplit = row.sessionID
-        func show(_ pane: PCodeSessionPane) {
-            pendingSplit = nil
-            guard pane.id != selected, includesProject(projectPath(for: pane)) else { return }
-            if let owner = otherOwner(of: pane) {
-                PCodeWorkspaceController.focus(owner)
-                return
+        pendingSplit = target.sessionID
+        if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
+            addSessionColumn(pane)
+        } else {
+            openForPeek(target, forSplit: true) { [weak self] pane in
+                MainActor.assumeIsolated { self?.addSessionColumn(pane) }
             }
-            alongsideID = pane.id
-        }
-        switch row {
-        case .pane(let pane): show(pane)
-        case .recent(let info), .dormant(let info):
-            openForPeek(peekTarget(for: info), forSplit: true, onReady: show)
-        case .hosted(let hosted):
-            openForPeek(peekTarget(for: hosted), forSplit: true, onReady: show)
         }
     }
 
@@ -2323,8 +2325,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// The main and alongside editors cannot also mount inside Peek. Use them in
-    /// place when visible: selecting the alongside pane would tear down the split.
+    /// A session already in a column cannot also mount inside Peek. Use it in place.
     @MainActor
     func presentWokenPeek(_ pane: PCodeSessionPane) -> PCodeWorkspace {
         // The saved transcript may have been opened from another Space, or
@@ -2335,20 +2336,20 @@ final class PCodeWorkspace: ObservableObject {
             peek.dismiss(restoreFocus: false)
             let target = owner ?? revealProject(projectPath(for: pane))
             if owner != nil { PCodeWorkspaceController.focus(target) }
-            if target.selected != pane.id && target.alongsideID != pane.id {
+            if !target.sessionSplit.contains(pane.id) {
                 target.select(pane)
-            } else if target.spaceLayout.focused != .sessions || (target.alongsideID == pane.id && target.spaceLayout.isSplit) {
+            } else if target.spaceLayout.focused != .sessions || !target.isShowingColumn(pane.id) {
                 target.select(pane)
             }
             return target
         }
-        guard pane.id == selected || pane.id == alongsideID else {
+        guard sessionSplit.contains(pane.id) else {
             peek.promoteToLive(peekTarget(for: pane))
             return self
         }
         endSessionSearch(openedID: pane.sessionID)
         peek.dismiss(restoreFocus: false)
-        if spaceLayout.focused != .sessions || (pane.id == alongsideID && spaceLayout.isSplit) {
+        if spaceLayout.focused != .sessions || !isShowingColumn(pane.id) {
             select(pane)
         }
         return self
@@ -3426,7 +3427,7 @@ final class PCodeWorkspace: ObservableObject {
         let visibleIDs = Set(visibleWindows.flatMap { workspace -> [UUID] in
             var ids = [workspace.peek.target?.paneID]
             if workspace.spaceLayout.visible.contains(.sessions) {
-                ids += [workspace.selected, workspace.alongsideID]
+                ids += [workspace.selected] + workspace.visibleSessionColumns.map(\.paneID)
             }
             return ids.compactMap { $0 }
         })
@@ -3459,8 +3460,8 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
                 guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
-                if self.alongsidePane === pane {
-                    // Only the main pane mounts an inspector. Selection records the split for Back.
+                if self.selectedPane !== pane, self.sessionSplit.contains(pane.id) {
+                    // Navigating in an unfocused column focuses it. Selection records the split for Back.
                     self.select(pane)
                     return
                 }
@@ -4119,7 +4120,7 @@ final class PCodeWorkspace: ObservableObject {
     /// already have an AppKit parent, so preview their saved transcript instead.
     @MainActor
     func peekSession(_ pane: PCodeSessionPane) -> Bool {
-        if pane.id != selected, pane.id != alongsideID, otherOwner(of: pane) == nil {
+        if !sessionSplit.contains(pane.id), otherOwner(of: pane) == nil {
             peek.peekFromMenu(peekTarget(for: pane))
         } else if let saved = info(for: pane) {
             peek.peekFromMenu(peekTarget(for: saved))
@@ -4165,7 +4166,7 @@ final class PCodeWorkspace: ObservableObject {
            PCodeConductorLayout.shouldUseOverlay(totalWidth: width) {
             self.dismissConductor(recordHistory: false)
         }
-        if !self.spaceLayout.isSplit, self.alongsidePane != nil { width = (width - 1) / 2 }
+        width = self.sessionColumnWidth(of: pane.id, in: width)
         pane.uncoverSearchResult(width: width)
         // After the selection settles, so a pane already loaded scrolls now.
         let generation = self.navigator.generation
@@ -4201,7 +4202,9 @@ final class PCodeWorkspace: ObservableObject {
         defer { PCodeHangWatchdog.shared.record(.selectEnd) }
         if recordHistory && (showingBoard || selected != pane.id) { leaveNavigationLocation() }
         if !preservePeekPromotion {
-            peekPromotion = peek.promoteToActive(paneID: pane.id, sessionID: pane.sessionID)
+            let promotion = peek.promoteToActive(paneID: pane.id, sessionID: pane.sessionID)
+            // The reveal grows the card over the whole session area, which a split doesn't have.
+            peekPromotion = sessionSplit.isSplit ? nil : promotion
         }
         spaceLayout.activate(.sessions)
         let previous = selectedPane
@@ -4249,7 +4252,7 @@ final class PCodeWorkspace: ObservableObject {
         // A new session left untouched goes away rather than lingering in the sidebar.
         // Selection has already moved, so `close` leaves it alone; and a pane `close`
         // removed first is no longer `selectedPane` when it selects the next one.
-        if let previous, previous !== pane,
+        if let previous, previous !== pane, !sessionSplit.contains(previous.id),
            PCodeBlankPane.shouldDiscardOnDeselect(
                isBlank: previous.isBlank,
                hasDraft: previous.hasDraft,
@@ -4316,7 +4319,8 @@ final class PCodeWorkspace: ObservableObject {
         if let owner = otherOwner(of: pane) {
             return owner.close(pane, stopHost: stopHost, preserveLayout: preserveLayout)
         }
-        if alongsideID == pane.id { alongsideID = nil }
+        // In a split, closing the focused session moves on to the column beside it.
+        let neighbourID = sessionSplit.remove(pane.id)
         peek.clearHover(paneID: pane.id)
         resources.taskBoard.forgetTakenTasks(paneID: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -4359,7 +4363,7 @@ final class PCodeWorkspace: ObservableObject {
                     launcherFocusTrigger += 1
                 }
             } else {
-                let fallback = eligible[min(index, eligible.count - 1)]
+                let fallback = eligible.first { $0.id == neighbourID } ?? eligible[min(index, eligible.count - 1)]
                 if preserveNonSessionLayout {
                     // Keep split/maximized layout, space focus, and unread dwell untouched
                     // while updating the background session selection to the fallback pane.

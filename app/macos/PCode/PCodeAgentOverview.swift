@@ -270,7 +270,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             .animation(previousPane == pane.id && dragStart == nil
                        ? PCodeMotion.panel(reduceMotion: reduceMotion) : nil,
                        value: state.composerVisibleWhileDocked)
-            .background(PCodeInspectorEscapeMonitor(enabled: expanded && !covered) {
+            .background(PCodeInspectorEscapeMonitor(enabled: expanded && !covered, paneID: pane.id) {
                 if state.threadID != nil { state.threadID = nil }
                 else if state.focusedID != nil { state.focusedID = nil }
                 else { state.toggleExpanded(); pane.focusInput() }

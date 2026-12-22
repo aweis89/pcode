@@ -30,7 +30,7 @@ struct PCodeClosedSessionComposerTrayTests {
     }
 
     @Test func narrowTrayMovesControlsIntoOverflow() {
-        let wide = Layout.make(width: PCodeNativeSessionPaneContent.maxCardWidth, content: Self.content())
+        let wide = Layout.make(width: PCodeNativeSessionPaneContent.minFullCardWidth, content: Self.content())
         #expect(wide.tier == .wide)
         #expect(!wide.showsOverflow)
 

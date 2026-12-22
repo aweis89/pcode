@@ -155,7 +155,7 @@ enum PCodeSidebarLayout {
     @MainActor
     static func searchPresentation(
         sidebarWidth: CGFloat, totalWidth: CGFloat, layout: PCodeSpaceLayout = .init(),
-        fraction: CGFloat = 0.5, alongside: Bool = false
+        fraction: CGFloat = 0.5, sessionColumns: Int = 1
     ) -> SearchPresentation {
         let width = searchWidth(sidebarWidth, totalWidth: totalWidth)
         // Don't turn a split Inspector, Conductor or side chat into an overlay just by
@@ -164,7 +164,7 @@ enum PCodeSidebarLayout {
         var available = detail
         if layout.visible.contains(.sessions) {
             available = layout.width(of: .sessions, in: detail, fraction: fraction)
-            if alongside && !layout.isSplit { available = (available - 1) / 2 }
+            available /= CGFloat(max(1, sessionColumns))
         } else if layout.isSplit, let right = layout.right {
             // Without a session, protect both spaces (especially a running terminal).
             available = min(layout.width(of: layout.left, in: detail, fraction: fraction),
@@ -213,6 +213,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
     static let actions: [PCodeShortcutAction] = [
         .showSessions, .showBrowser, .showTerminal, .splitSessions, .splitBrowser, .splitTerminal,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
+        .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
         .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
@@ -296,7 +297,7 @@ struct PCodeWorkspaceView: View {
                         ? PCodeSidebarLayout.searchPresentation(
                             sidebarWidth: sidebarWidth, totalWidth: totalWidth,
                             layout: workspace.spaceLayout, fraction: workspace.spaceFraction,
-                            alongside: workspace.alongsideID != nil)
+                            sessionColumns: workspace.visibleSessionColumns.count)
                         : PCodeSidebarLayout.SearchPresentation(panelWidth: sidebarWidth, reflows: true)
                     let panelWidth = search.panelWidth
                     let sidebarVisible = sidebar.visible
@@ -575,7 +576,7 @@ struct PCodeWorkspaceView: View {
         PCodePeekOverlay(
             workspace: workspace, peek: workspace.peek, sideInset: sideInset,
             resolveLivePane: { paneID in
-                guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
+                guard !workspace.sessionSplit.contains(paneID) else { return nil }
                 return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
             },
             onForkFromTurn: { target, turnID, turnNumber, excerpt in
@@ -585,7 +586,8 @@ struct PCodeWorkspaceView: View {
                 }
             },
             onWakeAndInteract: { target, action in workspace.wakePeekTarget(target, action: action) },
-            onOpen: { workspace.openPeekTarget($0) }
+            onOpen: { workspace.openPeekTarget($0) },
+            onOpenAlongside: { workspace.openAlongside($0) }
         )
     }
 
@@ -605,52 +607,19 @@ struct PCodeWorkspaceView: View {
             )
 
             let panelIsDark = !NSColor(surfaceColors.background).isLightColor
-            let suppressInspector = conductorVisible || (workspace.spaceLayout.isSplit && totalWidth < 700)
 
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     ZStack {
-                        if let pane = workspace.selectedPane {
-                            // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
-                            // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
-                            // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
-                            // to the main session pane so it never sweeps across the right inspector/activity panel.
-                            PCodeInspectorSplit(
-                                pane: pane, suppressInspector: suppressInspector, sidebarPeek: peekOverlay()
-                            ) {
-                                ZStack {
-                                    PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
-                                        .environment(\.pcodeWorkspace, workspace)
-                                        .id(pane.id)
-
-                                    if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                                        let bgNSColor = NSColor(surfaceColors.background)
-                                        let leftPaneWidth = conductorIsSplit
-                                            ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
-                                            : totalWidth
-                                        PCodePeekRevealOverlay(
-                                            token: activePromotion.token,
-                                            // Where the card was laid out: clear of the then-selected
-                                            // session's split Inspector.
-                                            detailWidth: max(1, leftPaneWidth - activePromotion.placement.trailingReserve),
-                                            splitWidth: activePromotion.placement.splitWidth,
-                                            surfaceBackground: bgNSColor,
-                                            startCornerRadius: 12,
-                                            reduceMotion: reduceMotion,
-                                            onComplete: {
-                                                workspace.clearPeekPromotion(token: activePromotion.token)
-                                            }
-                                        )
-                                        .allowsHitTesting(false)
-                                    }
-                                }
-                            }
-                            .modifier(PCodeDetailCoverage(
-                                coveredByPanel: conductorIsOverlay
-                                    || workspace.showingDirectoryPicker
-                                    || workspace.showingQuickAddTask))
-                            .environment(\.pcodeWorkspace, workspace)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if workspace.selectedPane != nil {
+                            PCodeSessionColumns(
+                                workspace: workspace,
+                                width: totalWidth - (conductorIsSplit
+                                    ? PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth) : 0),
+                                conductorVisible: conductorVisible,
+                                conductorIsOverlay: conductorIsOverlay,
+                                peekOverlay: peekOverlay()
+                            )
                         } else {
                             PCodeProjectLauncher(workspace: workspace, mode: .inline)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -662,28 +631,6 @@ struct PCodeWorkspaceView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if !workspace.spaceLayout.isSplit, let side = workspace.alongsidePane {
-                        Divider()
-                        VStack(spacing: 0) {
-                            HStack {
-                                Text(workspace.peekTarget(for: side).title).lineLimit(1)
-                                Spacer()
-                                Button { workspace.select(side) } label: {
-                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                }.help("Show as Main Session")
-                                Button {
-                                    workspace.dismissAlongside()
-                                } label: { Image(systemName: "xmark") }.help("Dismiss Split")
-                            }
-                            .buttonStyle(.borderless)
-                            .padding(8)
-                            PCodeSessionPaneView(pane: side, showInspector: false)
-                                .environment(\.pcodeWorkspace, workspace)
-                                .id(side.id)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
 
                     if conductorIsSplit {
                         Color.clear
@@ -702,7 +649,11 @@ struct PCodeWorkspaceView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { workspace.detailSize = proxy.size }
-            .onChange(of: proxy.size) { workspace.detailSize = $0 }
+            .onChange(of: proxy.size) {
+                workspace.detailSize = $0
+                // Widening can bring back a session column that was waiting for room.
+                if workspace.sessionSplit.isSplit { workspace.syncOcclusion() }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1253,7 +1204,7 @@ enum PCodeDestinationLayout {
 /// overlay Conductor with its scrim or full-window modal overlays
 /// like the directory picker and Quick Add Task), so it pauses following the bottom. A split
 /// Conductor and the Usage card sit beside or above the text and don't.
-private struct PCodeDetailCoverage: ViewModifier {
+struct PCodeDetailCoverage: ViewModifier {
     @Environment(\.pcodeDetailCovered) private var coveredBySearch
     let coveredByPanel: Bool
 

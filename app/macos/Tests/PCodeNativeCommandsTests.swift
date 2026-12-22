@@ -24,10 +24,10 @@ struct PCodeNativeCommandsTests {
         first.presentedSpaceID = first.browserRegistry.activeSpaceID
         second.presentedSpaceID = first.browserRegistry.addSpace(name: "Second").id
         first.resources.panes = [pane]
-        second.alongsideID = pane.id
+        second.selected = pane.id
         let target = try #require(first.commandPane(for: session))
         #expect(first.commandPresentation(for: target) === second)
-        second.alongsideID = nil
+        second.selected = nil
         first.selected = pane.id
         #expect(second.commandPresentation(for: target) === first)
         first.resources.panes = []
@@ -56,7 +56,7 @@ struct PCodeNativeCommandsTests {
         let main = UUID(), side = UUID(), peek = UUID()
         func promotes(_ target: UUID) -> Bool {
             PCodeWorkspace.shouldPromoteForAgentOverview(
-                target, selected: main, alongside: side, peeked: peek)
+                target, selected: main, alongside: [main, side], peeked: peek)
         }
         #expect(promotes(side))
         #expect(promotes(peek))

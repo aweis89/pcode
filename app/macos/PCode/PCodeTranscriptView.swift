@@ -87,9 +87,6 @@ private final class PCodeDisplayLinkProxy: NSObject {
 /// frame-coalesced streaming.
 final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving, PCodeTaskLinkResolving, PCodeVirtualizedDocumentView {
     static let horizontalPadding: CGFloat = 24
-    /// Reference transcript width the dock and composer cards size against. The reading
-    /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
-    static let maxContentWidth: CGFloat = 820
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
     static let wideCodeColumns: CGFloat = 106
     /// A code card's width beyond its text: insets on both sides plus the line slack.

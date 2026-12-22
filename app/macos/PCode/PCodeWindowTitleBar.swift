@@ -474,9 +474,25 @@ private struct PCodeSpaceLayoutMenu: View {
     @ObservedObject var workspace: PCodeWorkspace
     let spaces: [PCodeSurface]
 
+    private func command(_ action: PCodeShortcutAction) -> some View {
+        Button(PCodeShortcutStore.shared.help(action.title, action)) { workspace.performShortcut(action) }
+            .disabled(!workspace.canPerform(action))
+    }
+
     var body: some View {
         let layout = workspace.spaceLayout
         return Menu {
+            if workspace.sessionSplit.isSplit {
+                Section("Sessions") {
+                    command(.rotateSplits)
+                    command(.moveSplitLeft)
+                    command(.moveSplitRight)
+                    command(.zoomSplit)
+                    Button("Equal Session Widths") { workspace.equalizeSessionColumns() }
+                    Button("Remove Focused Session from Split") { workspace.closeFocusedColumn() }
+                }
+                Divider()
+            }
             ForEach(spaces.filter { $0 != layout.focused }, id: \.rawValue) { space in
                 Button("Split with \(space.rawValue.capitalized)") { workspace.splitWith(space) }
             }
@@ -875,7 +891,7 @@ private struct PCodeActivePaneUsageCard: View {
     /// Width of the split Inspector column at the trailing edge, when the session fills the
     /// detail area: the panel moves to the session's own corner, left of that column.
     private var inspectorReserve: CGFloat {
-        guard !workspace.spaceLayout.isSplit, workspace.alongsideID == nil else { return 0 }
+        guard !workspace.spaceLayout.isSplit, !workspace.sessionSplit.isSplit else { return 0 }
         // The detail area includes the window's trailing margin; the sessions pane doesn't.
         let sessionsWidth = detailSize.width - PCodeChromeStyle.panelOuterInset
         let reserve = PCodeInspectorSplit<EmptyView>.reservedSplitWidth(

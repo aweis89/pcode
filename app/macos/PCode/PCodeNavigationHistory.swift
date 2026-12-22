@@ -67,7 +67,7 @@ struct PCodeNavigationLocation {
     let position: PCodeTranscriptPosition?
     let title: String
     weak var responder: NSView?
-    var alongsideID: UUID? = nil
+    var split: PCodeSessionSplit? = nil
 }
 
 /// The current location lives in the UI. Sample it only when leaving, so scrolling,

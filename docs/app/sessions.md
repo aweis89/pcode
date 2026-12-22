@@ -35,6 +35,23 @@ Right-click a project to **Add to Space** (keep it in both), **Move to Space** (
 
 Choosing an already open Space brings its window forward. Even if a project belongs to both Spaces, opening a live session, shell, or page already displayed elsewhere focuses it instead of creating a second live view. Closing a window doesn't close its sessions. On relaunch, Pcode restores the Spaces and positions of windows left open.
 
+## Put sessions side by side
+
+Follow two or three agents at once on a wide screen. `⌘`-click a session in the sidebar, choose **Open Alongside** from its right-click menu, or press the split button on its [Peek card](#peek-and-quick-reply-without-switching-sessions). It opens to the right and your cursor stays where it was.
+
+Click a session to focus it. The dot beside its name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
+
+| To | Do this |
+| --- | --- |
+| Focus the session to the left or right | `⌃⌘[` / `⌃⌘]` |
+| Swap sides | Drag a session's name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
+| Rotate every session one place right | `⌃⌥⌘R` |
+| Zoom one session, then restore the split | `⌃⌥⌘\` |
+| Resize | Drag the gap; double-click it for equal widths |
+| Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
+
+Three sessions show when each has room for a full line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. The split comes back when you reopen Pcode.
+
 ## Work side by side
 
 Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
@@ -94,7 +111,7 @@ Peek also stays on the session you're reading when the sidebar reorders under yo
 
 In a narrow composer, the row above the editor shortens its labels to symbols, then moves the less urgent controls into its `…` menu. The model, the plan and **Stop** always stay in view.
 
-Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
+Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it, or the split button to keep it as a [column beside your current session](#put-sessions-side-by-side). If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
 
 ## Session work in the Inbox
 

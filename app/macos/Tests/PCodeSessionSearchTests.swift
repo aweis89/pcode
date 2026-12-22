@@ -159,7 +159,7 @@ struct PCodeSessionSearchTests {
         #expect(!reflows(0.7))
         #expect(reflows(0.3))
         #expect(!PCodeSidebarLayout.searchPresentation(
-            sidebarWidth: 250, totalWidth: 1400, alongside: true).reflows)
+            sidebarWidth: 250, totalWidth: 1400, sessionColumns: 2).reflows)
     }
 
     @Test @MainActor func searchProtectsBothPanesWhenNeitherIsSessions() {

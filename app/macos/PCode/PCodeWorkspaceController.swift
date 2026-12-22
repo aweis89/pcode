@@ -246,7 +246,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         guard let last = lastWindowWasCompact, last != compact else { return }
         // Panes are shared: resizing here must not close another window's inspector.
         let panes = Self.windows.open.count > 1
-            ? [workspace.selectedPane, workspace.alongsidePane].compactMap { $0 }
+            ? workspace.splitPanes
             : workspace.panes
         for pane in panes { pane.inspectorState.windowSizeClassChanged(windowWidth: width) }
     }
@@ -345,17 +345,16 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             }
             return
         }
-        let side = workspace.alongsidePane
-        let closingSplit = side?.ownsFocus(window?.firstResponder) == true
-        guard let pane = closingSplit ? side : workspace.selectedPane else { return }
+        guard let pane = workspace.selectedPane else { return }
         if pane.shellVisible, let shell = pane.shell, let surface = shell.surface,
            let responder = window?.firstResponder as? NSView,
            responder === shell || responder.isDescendant(of: shell) {
             workspace.ghostty.requestClose(surface: surface)
             return
         }
-        if closingSplit {
-            workspace.dismissAlongside()
+        // A split gives up one column at a time; its session keeps running in the sidebar.
+        if workspace.sessionSplit.isSplit {
+            MainActor.assumeIsolated { workspace.closeFocusedColumn() }
         } else {
             workspace.requestClose(pane)
         }

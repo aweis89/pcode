@@ -327,7 +327,7 @@ extension PCodeWorkspace {
                 return true
             }
             let peeked = other.peek.target?.paneID.flatMap { id in other.panes.first { $0.id == id } }
-            return [other.selectedPane, other.alongsidePane, other.terminalPane, peeked].contains { pane in
+            return (other.splitPanes + [other.selectedPane, other.terminalPane, peeked]).contains { pane in
                 guard let pane else { return false }
                 return pane.browserStore === store || pane.browserPreviewID == store.activeTabID
             }
