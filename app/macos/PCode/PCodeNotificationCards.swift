@@ -310,7 +310,7 @@ struct PCodeInboxProjection {
             }
         }
         self.init(history: watcher.history, resolved: watcher.resolvedIDs,
-                  persisted: workspace.sessionAttention, queue: workspace.reviewQueue, live: live,
+                  persisted: workspace.resources.attention.bySession, queue: workspace.reviewQueue, live: live,
                   trackedRequests: workspace.resources.taskBoard.trackedWorkIndex.requests)
     }
 

@@ -113,7 +113,7 @@ extension PCodeWorkspace {
         MainActor.assumeIsolated {
             guard let space = browserRegistry.spaces.first(where: { $0.id == id }) else { return 0 }
             if space.projectScope == .all { return unreadCount }
-            return allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? unreadCount(in: $1) : 0) }
+            return allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
         }
     }
 

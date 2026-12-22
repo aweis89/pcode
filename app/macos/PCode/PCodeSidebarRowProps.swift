@@ -27,6 +27,7 @@ extension PCodeWorkspace: PCodeSidebarRowPropsSource {
     func scheduleTitle(forSession sessionID: String?) -> String? {
         resources.taskBoard.scheduleTitle(forSession: sessionID)
     }
+    var trafficCues: [String: PCodeSessionTraffic.Cue] { resources.attention.trafficCues }
 }
 
 /// Everything one sidebar session row shows, resolved by the list that owns it.

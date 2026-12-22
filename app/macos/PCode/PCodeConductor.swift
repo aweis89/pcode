@@ -714,6 +714,8 @@ protocol PCodeConductorSessionStore: AnyObject {
 
 extension PCodeWorkspace: PCodeConductorSessionStore {
     func tasks(for projectPath: String) -> [PCodeTask] { resources.taskBoard.tasks(for: projectPath) }
+    var unseenIDs: Set<String> { resources.readState.unseenIDs }
+    func attention(for sessionID: String?) -> PCodeSessionAttention? { resources.attention.event(for: sessionID) }
 }
 
 /// Handles `workspace_action` requests sent by the Conductor host over `PCodeHostRPCClient`.
@@ -823,7 +825,7 @@ enum PCodeConductorWorkspaceRPC {
             [
                 "name": group.name,
                 "path": group.path,
-                "unread_count": workspace.unreadCount(in: group),
+                "unread_count": group.unreadCount(workspace.resources.readState.unseenIDs),
                 "session_count": group.visualRows.count,
             ]
         }

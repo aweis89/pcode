@@ -266,23 +266,6 @@ final class PCodeWorkspace: ObservableObject {
     /// The saved session with this exact ID, if the history list has it.
     func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
     private var hostWatcherSubscription: AnyCancellable?
-    var notificationWatcher: PCodeNotificationWatcher { resources.notificationWatcher }
-    private(set) var trafficCues: [String: PCodeSessionTraffic.Cue] {
-        get { resources.trafficCues }
-        set { resources.trafficCues = newValue }
-    }
-    /// Active `notify_user` attention flags persisted per session (`attention.json`).
-    private(set) var sessionAttention: [String: PCodeSessionAttention] {
-        get { resources.sessionAttention }
-        set {
-            let oldValue = resources.sessionAttention
-            resources.sessionAttention = newValue
-            // Covers dismiss/reply, a new turn, and removals discovered by history reload.
-            for (id, old) in oldValue where newValue[id]?.id != old.id {
-                MainActor.assumeIsolated { notificationWatcher.resolve(sessionID: id, id: old.id) }
-            }
-        }
-    }
     @Published var editingSchedule: PCodeScheduleEditTarget?
     @Published var collapsedScheduleFolders: Set<String> = []
     @Published var boardProjectPath: String?
@@ -360,31 +343,6 @@ final class PCodeWorkspace: ObservableObject {
     /// A one-time copy of the open list from before open sessions expired (`sweepExpiredOpen`).
     private static let openBackupKey = "PCodeWorkspaceOpenSessions.backupPreExpiry"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
-    private static let unseenKey = "PCodeWorkspaceUnseenSessions"
-    private static let lastSeenKey = "PCodeWorkspaceLastSeenPositions"
-    private static let lastSeenTurnsKey = "PCodeWorkspaceLastSeenTurns"
-    private static let lastSeenTurnsSeededKey = "PCodeWorkspaceLastSeenTurnsSeeded"
-    private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
-    private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
-    private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
-    private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
-    private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
-
-    /// Sessions whose latest response hasn't been looked at in this app.
-    private(set) var unseenIDs: Set<String> {
-        get { resources.unseenIDs }
-        set {
-            let oldValue = resources.unseenIDs
-            resources.unseenIDs = newValue
-            if unseenIDs != oldValue {
-                for id in oldValue.subtracting(unseenIDs) {
-                    resolveAlerts(sessionID: id, kinds: ["failed", "completed"])
-                }
-                UserDefaults.standard.set(Array(unseenIDs), forKey: Self.unseenKey)
-                publishHistory()
-            }
-        }
-    }
 
     /// Sessions whose `session.json` says `"running"` without a live host, where `.lock`
     /// is still held (e.g. a plain CLI `pcode` session mid-turn). Probed off-main in `reloadHistory`.
@@ -395,27 +353,6 @@ final class PCodeWorkspace: ObservableObject {
             resources.activeDiskGeneration &+= 1
         }
     }
-
-    /// Failures explicitly cleared by the user (or seeded on first migration), keyed by
-    /// session ID -> `PCodeSidebarStatus.failureToken(turns:status:)`.
-    private(set) var acknowledgedFailures: [String: String] {
-        get { resources.acknowledgedFailures }
-        set {
-            let oldValue = resources.acknowledgedFailures
-            resources.acknowledgedFailures = newValue
-            if acknowledgedFailures != oldValue {
-                resources.activeDiskGeneration &+= 1
-                UserDefaults.standard.set(acknowledgedFailures, forKey: Self.acknowledgedFailuresKey)
-                publishHistory()
-            }
-        }
-    }
-
-
-
-
-
-
 
     /// The sidebar lists only unread sessions, flat. Not kept across launches.
     @Published var unreadFilterOn = false {
@@ -490,6 +427,14 @@ final class PCodeWorkspace: ObservableObject {
         terminals.shownTabChanged = { [weak self] in self?.syncOcclusion() }
         terminals.lastTabClosed = { [weak self] pane, hadFocus in
             self?.lastShellTabClosed(in: pane, hadFocus: hadFocus)
+        }
+        if sharedOwner == nil {
+            resources.readState.unseenChanged = { [weak self] in self?.publishHistory() }
+            resources.readState.acknowledgedFailuresChanged = { [weak self] in
+                guard let self else { return }
+                self.resources.activeDiskGeneration &+= 1
+                self.publishHistory()
+            }
         }
         globalBrowserSubscription = globalBrowser.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -702,14 +647,16 @@ final class PCodeWorkspace: ObservableObject {
         if PCodeTaskBoardStore.firesSchedules {
             workMonitor.start(self)
         }
-        notificationWatcher.onTraffic = { [weak self] event in
+        let attention = resources.attention
+        let notificationWatcher = attention.notificationWatcher
+        notificationWatcher.onTraffic = { [weak attention] event in
             MainActor.assumeIsolated {
-                self?.showTraffic(event)
+                attention?.showTraffic(event)
             }
         }
-        notificationWatcher.onEvent = { [weak self] event in
+        notificationWatcher.onEvent = { [weak attention] event in
             MainActor.assumeIsolated {
-                self?.handleNotificationEvent(event)
+                attention?.receive(event)
             }
         }
         notificationWatcher.isForeground = { [weak self] in
@@ -914,6 +861,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func handleHostStatusesUpdate(_ statuses: [String: PCodeHostStatus]) {
+        let readState = resources.readState
         let previous = allHostStatuses
         allHostStatuses = statuses
         for (id, host) in statuses where host.isWorking && previous[id]?.isWorking != true {
@@ -931,7 +879,7 @@ final class PCodeWorkspace: ObservableObject {
         // restart) is a baseline, never a newly completed turn.
         for (id, old) in prevDetached where old.waitingForUser {
             if newDetached[id]?.hostID != old.hostID || newDetached[id]?.waitingForUser != true {
-                resolveAlerts(sessionID: id, kinds: ["approval"])
+                resources.attention.resolveAlerts(sessionID: id, kinds: ["approval"])
             }
         }
         for (id, host) in newDetached {
@@ -939,27 +887,25 @@ final class PCodeWorkspace: ObservableObject {
             if !old.waitingForUser && host.waitingForUser {
                 announceTransition(sessionID: id, title: host.title, kind: "approval")
             } else if !host.isWorking, old.isWorking || host.turns > old.turns,
-                      hostReportsUnseen(host), host.outcome == "done" || host.isFailedOutcome {
+                      readState.hostReportsUnseen(host), host.outcome == "done" || host.isFailedOutcome {
                 announceTransition(sessionID: id, title: host.title, kind: host.isFailedOutcome ? "failed" : "completed")
             }
         }
 
         // Persist unseen responses from detached hosts so the badge survives host idle-stop
         // and non-selected pane opens (`reopen()`).
-        for (id, host) in newDetached where hostReportsUnseen(host) && !unseenIDs.contains(id) {
-            unseenIDs.insert(id)
-        }
+        for (id, host) in newDetached { readState.absorbUnseen(id, from: host) }
         // A dormant row shows its host's state while one runs (still letting go
         // after hibernating, or a terminal attached to it elsewhere).
         let dormantIDs = dormant.map(\.id)
-        for id in dormantIDs where statuses[id].map(hostReportsUnseen) == true && !unseenIDs.contains(id) {
-            unseenIDs.insert(id)
+        for id in dormantIDs {
+            if let host = statuses[id] { readState.absorbUnseen(id, from: host) }
         }
         // Reopened open panes (e.g. across app restart) also inherit a background host's unseen flag
         // unless the user is actively viewing that pane right now.
         for pane in panes {
             guard let id = pane.sessionID, let host = statuses[id],
-                  hostReportsUnseen(host) else { continue }
+                  readState.hostReportsUnseen(host) else { continue }
             let owner = presentation(for: pane)
             if !owner.isViewed(pane) { owner.markUnseen(pane) }
         }
@@ -969,18 +915,10 @@ final class PCodeWorkspace: ObservableObject {
         // or a reconnect to an already-working host never wipes live attention.
         let now = Date()
         for (id, host) in statuses where host.isWorking {
-            if acknowledgedFailures[id] != nil {
-                acknowledgedFailures.removeValue(forKey: id)
-            }
-            if previous[id]?.isWorking == false,
-               sessionAttention[id] != nil,
-               now.timeIntervalSince(resources.liveAttentionReceivedAt[id] ?? .distantPast) > 2.5
-            {
-                resources.attentionGeneration &+= 1
-                sessionAttention.removeValue(forKey: id)
-            }
+            if readState.acknowledgedFailures[id] != nil { readState.clearAcknowledgedFailure(id) }
+            if previous[id]?.isWorking == false { resources.attention.turnStarted(id, now: now) }
         }
-        resources.hostUnseenDismissed = PCodeUnread.pruneDismissedHosts(resources.hostUnseenDismissed, liveStatuses: statuses)
+        readState.pruneDismissedHosts(liveStatuses: statuses)
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] }) {
             resources.objectWillChange.send()
         }
@@ -1156,80 +1094,11 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Session Attention & Notifications (`notify_user`)
 
-    private func showTraffic(_ event: PCodeSessionTraffic) {
-        let cues = event.cues(now: Date())
-        guard let expires = cues.values.first?.expires else { return }
-        trafficCues.merge(cues) { old, new in old.expires > new.expires ? old : new }
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires.timeIntervalSinceNow)) { [weak self] in
-            guard let self else { return }
-            // A newer exchange may have reused either endpoint.
-            self.trafficCues = self.trafficCues.filter { $0.value.expires > expires }
-        }
-    }
-
-    private func resolveAlerts(sessionID: String, kinds: Set<String>) {
-        MainActor.assumeIsolated {
-            for event in notificationWatcher.history where event.sessionID == sessionID && kinds.contains(event.kind)
-                && !notificationWatcher.resolvedIDs.contains(event.id) {
-                notificationWatcher.resolve(sessionID: sessionID, id: event.id)
-            }
-        }
-    }
-
     @discardableResult
     private func announceTransition(sessionID: String, title: String, kind: String) -> Bool {
         if kind == "completed" { workMonitor.settled(sessionID, in: self) }
-        guard !sessionID.isEmpty, notificationWatcher.isViewingSession?(sessionID) != true,
-              sessionAttention[sessionID] == nil,
-              Date().timeIntervalSince(resources.liveAttentionReceivedAt[sessionID] ?? .distantPast) > 2.5,
-              // The host writes attention.json before the watcher sees the explicit request.
-              PCodeSessionAttention.load(sessionID: sessionID) == nil else { return false }
-        let message: String
-        switch kind {
-        case "approval": message = "Waiting for your input."
-        case "failed": message = "The turn failed."
-        default: message = "The turn finished."
-        }
-        let event = PCodeSessionAttention(
-            id: UUID().uuidString, sessionID: sessionID, kind: kind, message: message,
-            workspace: historyByID[sessionID]?.workspace ?? "", title: title,
-            createdAt: ISO8601DateFormatter().string(from: Date()))
-        MainActor.assumeIsolated { notificationWatcher.deliver(event) }
-        return true
-    }
-
-    func attention(for sessionID: String?) -> PCodeSessionAttention? {
-        guard let sessionID, !sessionID.isEmpty else { return nil }
-        return sessionAttention[sessionID]
-    }
-
-    @MainActor
-    func handleNotificationEvent(_ event: PCodeSessionAttention) {
-        guard !event.sessionID.isEmpty else { return }
-        if event.kind == "info" { resources.liveAttentionReceivedAt[event.sessionID] = Date() }
-        if event.isPersistentAttention {
-            resources.attentionGeneration &+= 1
-            resources.dismissedAttentionIDs.removeValue(forKey: event.sessionID)
-            resources.liveAttentionReceivedAt[event.sessionID] = Date()
-            if sessionAttention[event.sessionID] != event {
-                sessionAttention[event.sessionID] = event
-            }
-        }
-    }
-
-    @MainActor
-    func dismissAttention(for sessionID: String) {
-        guard !sessionID.isEmpty else { return }
-        resources.attentionGeneration &+= 1
-        if let existing = sessionAttention.removeValue(forKey: sessionID), !existing.id.isEmpty {
-            resources.dismissedAttentionIDs[sessionID] = existing.id
-        }
-        resources.liveAttentionReceivedAt.removeValue(forKey: sessionID)
-        // Single local unlink; deleting synchronously avoids racing an overlapping reloadHistory.
-        if let dismissed = resources.dismissedAttentionIDs[sessionID],
-           PCodeSessionAttention.load(sessionID: sessionID)?.id == dismissed {
-            _ = PCodeSessionAttention.clear(sessionID: sessionID)
-        }
+        return resources.attention.announceTransition(
+            sessionID: sessionID, title: title, workspace: historyByID[sessionID]?.workspace ?? "", kind: kind)
     }
 
     @MainActor
@@ -1332,7 +1201,7 @@ final class PCodeWorkspace: ObservableObject {
     private func replyToSessionAttention(_ event: PCodeSessionAttention, answer: String, inline: Bool) async -> Bool {
         let sessionID = event.sessionID
         guard !answer.isEmpty, !sessionID.isEmpty,
-              let current = sessionAttention[sessionID], current.isPersistentAttention,
+              let current = resources.attention.bySession[sessionID], current.isPersistentAttention,
               current.id == event.id,
               PCodeSessionAttention.load(sessionID: sessionID)?.id == current.id else { return false }
         let existing = panes.first { $0.sessionID == sessionID }
@@ -1347,7 +1216,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard composer.connection == .attached,
               panes.contains(where: { $0 === pane }), pane.sessionID == sessionID,
-              sessionAttention[sessionID]?.id == event.id,
+              resources.attention.bySession[sessionID]?.id == event.id,
               PCodeSessionAttention.load(sessionID: sessionID)?.id == event.id else { return false }
         // Keep the composer's one-shot override for the user's next typed prompt.
         let accepted: Bool = await withCheckedContinuation { continuation in
@@ -1357,7 +1226,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard accepted else { return false }
         composer.noteUserSubmit()
-        if sessionAttention[sessionID]?.id == current.id { dismissAttention(for: sessionID) }
+        if resources.attention.bySession[sessionID]?.id == current.id { resources.attention.dismiss(sessionID) }
         return true
     }
 
@@ -1524,7 +1393,7 @@ final class PCodeWorkspace: ObservableObject {
         // shown session, nor one a host holds or a restart just moved.
         let expired = Self.expiredOpenIDs(
             saved.compactMap { infos[$0] }.filter { !hosted.contains($0.id) && !marked.contains($0.id) && $0.id != selectedID && !requested.contains($0.id) },
-            touched: resources.openTouched, unseen: unseenIDs, now: Date())
+            touched: resources.openTouched, unseen: resources.readState.unseenIDs, now: Date())
         var asleep: [PCodeSessionInfo] = []
         for id in saved + extra where !expired.contains(id) {
             guard let info = infos[id] else { continue }
@@ -1558,15 +1427,10 @@ final class PCodeWorkspace: ObservableObject {
         resources.lastHistoryReload = Date()
         resources.historyGeneration += 1
         let generation = resources.historyGeneration
-        let attnGen = resources.attentionGeneration
-        let unseen = unseenIDs
+        let attnGen = resources.attention.generation
         let starred = starredSessionIDs
         let asleep = Set(dormant.map(\.id))
-        let tracked = unseen.union(starred).union(asleep)
-            .union(acknowledgedFailures.keys)
-            .union(resources.lastSeenTurns.keys)
-            .union(resources.stoppedUnseenAbsorbed.keys)
-            .union(resources.hostUnseenDismissed.keys)
+        let tracked = resources.readState.trackedSessionIDs.union(starred).union(asleep)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
             let split = PCodeSessionInfo.loadSplit(hosted: hosted)
@@ -1591,23 +1455,9 @@ final class PCodeWorkspace: ObservableObject {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.resources.historyGeneration else { return }
+                let readState = self.resources.readState
                 if all != self.allHistory { self.allHistory = all }
-                var mergedAttention = attentionMap.filter { sid, attn in
-                    self.resources.dismissedAttentionIDs[sid] != attn.id
-                }
-                if attnGen != self.resources.attentionGeneration {
-                    // Preserve any live kqueue notifications received while reloadHistory was scanning.
-                    for (sid, liveAttn) in self.sessionAttention {
-                        if self.resources.dismissedAttentionIDs[sid] != liveAttn.id {
-                            mergedAttention[sid] = liveAttn
-                        }
-                    }
-                }
-                // Drop dismissed IDs once disk no longer reports them.
-                for (sid, dismissedID) in self.resources.dismissedAttentionIDs where attentionMap[sid]?.id != dismissedID {
-                    self.resources.dismissedAttentionIDs.removeValue(forKey: sid)
-                }
-                if mergedAttention != self.sessionAttention { self.sessionAttention = mergedAttention }
+                self.resources.attention.merge(disk: attentionMap, scanGeneration: attnGen)
                 if archived != self.archivedHistory { self.archivedHistory = archived }
                 // Archived elsewhere (CLI, /resume) while dormant here: it leaves the sidebar too.
                 let archivedIDs = Set(archived.map(\.id))
@@ -1618,65 +1468,27 @@ final class PCodeWorkspace: ObservableObject {
                 self.resources.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
-                    // Only assign what loses an entry: a no-op write to a published property still publishes.
-                    if let kept = Self.pruning(self.unseenIDs, gone: gone) { self.unseenIDs = kept }
-                    if let kept = Self.pruning(self.resources.lastSeenPositions, gone: gone) { self.resources.lastSeenPositions = kept }
-                    if let kept = Self.pruning(self.resources.lastSeenTurns, gone: gone) { self.resources.lastSeenTurns = kept }
-                    if let kept = Self.pruning(self.resources.stoppedUnseenAbsorbed, gone: gone) { self.resources.stoppedUnseenAbsorbed = kept }
-                    if let kept = Self.pruning(self.resources.hostUnseenDismissed, gone: gone) { self.resources.hostUnseenDismissed = kept }
-                    if let kept = Self.pruning(self.acknowledgedFailures, gone: gone) { self.acknowledgedFailures = kept }
-                    if let kept = Self.pruning(self.starredSessionIDs, gone: gone) { self.starredSessionIDs = kept }
+                    readState.prune(gone: gone)
+                    if let kept = PCodeUnread.pruning(self.starredSessionIDs, gone: gone) { self.starredSessionIDs = kept }
                     if self.dormant.contains(where: { gone.contains($0.id) }) {
                         self.dormant.removeAll { gone.contains($0.id) }
                         self.saveOpen()
                     }
                 }
-                // First launch with disk-derived failure indicators (and one-time upgrade for
-                // pre-existing installs that seeded listed sessions before archived ones):
-                // acknowledge pre-existing old failures so historical sessions don't flood
-                // the sidebar red or light up inconsistently on unarchive.
-                if !self.resources.failuresSeeded || !self.resources.archivedFailuresSeeded {
-                    let seeded = PCodeSidebarStatus.applyFailureSeeding(
-                        listed: all,
-                        archived: archived,
-                        hosted: hosted,
-                        hostStatuses: self.allHostStatuses,
-                        lockedRunning: lockedRunning,
-                        failuresSeeded: self.resources.failuresSeeded,
-                        archivedFailuresSeeded: self.resources.archivedFailuresSeeded,
-                        existing: self.acknowledgedFailures)
-                    if seeded.acknowledged != self.acknowledgedFailures {
-                        self.acknowledgedFailures = seeded.acknowledged
-                    }
-                    self.resources.failuresSeeded = seeded.failuresSeeded
-                    self.resources.archivedFailuresSeeded = seeded.archivedFailuresSeeded
-                }
+                readState.seedFailures(
+                    listed: all, archived: archived, hosted: hosted,
+                    hostStatuses: self.allHostStatuses, lockedRunning: lockedRunning)
                 // Reconcile unread state from persisted turn counts and remembered stopped hosts.
                 let viewedID = self.presentations.lazy.compactMap { workspace in
                     workspace.selectedPane.flatMap { workspace.isViewed($0) ? $0.sessionID : nil }
                 }.first
-                let reconciled = PCodeUnread.reconcileTurnCounts(
-                    sessions: all.map { ($0.id, $0.turns) },
-                    lastSeenTurns: self.resources.lastSeenTurns,
-                    seeded: self.resources.lastSeenTurnsSeeded,
-                    currentUnseen: self.unseenIDs,
-                    viewedSessionID: viewedID,
-                    stoppedUnseen: stoppedEntries.mapValues(\.updated),
-                    stoppedAbsorbed: self.resources.stoppedUnseenAbsorbed,
-                    stoppedUnseenTokens: stoppedEntries.compactMapValues(\.hostUnseenToken),
-                    dismissedHostTokens: self.resources.hostUnseenDismissed)
-                self.resources.lastSeenTurns = reconciled.lastSeenTurns
-                self.resources.stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
-                self.resources.hostUnseenDismissed = reconciled.dismissedHostTokens
-                if !self.resources.lastSeenTurnsSeeded { self.resources.lastSeenTurnsSeeded = true }
-                if !reconciled.newlyUnseen.isEmpty {
-                    for id in reconciled.newlyUnseen {
-                        if let pane = self.panes.first(where: { $0.sessionID == id }) {
-                            self.presentation(for: pane).markUnseen(pane)
-                        } else {
-                            self.resources.hostUnseenDismissed[id] = nil
-                            self.unseenIDs.insert(id)
-                        }
+                let newlyUnseen = readState.reconcileTurnCounts(
+                    sessions: all, viewedSessionID: viewedID, stoppedEntries: stoppedEntries)
+                for id in newlyUnseen {
+                    if let pane = self.panes.first(where: { $0.sessionID == id }) {
+                        self.presentation(for: pane).markUnseen(pane)
+                    } else {
+                        readState.markUnread(id)
                     }
                 }
                 self.publishHistory()
@@ -1688,16 +1500,6 @@ final class PCodeWorkspace: ObservableObject {
                 callbacks.forEach { $0(all) }
             }
         }
-    }
-
-    /// `ids` without the `gone` ones, or nil when none of them is gone.
-    static func pruning(_ ids: Set<String>, gone: Set<String>) -> Set<String>? {
-        ids.isDisjoint(with: gone) ? nil : ids.subtracting(gone)
-    }
-
-    /// `entries` without the `gone` keys, or nil when none of them is gone.
-    static func pruning<Value>(_ entries: [String: Value], gone: Set<String>) -> [String: Value]? {
-        entries.keys.contains(where: gone.contains) ? entries.filter { !gone.contains($0.key) } : nil
     }
 
     /// Reload history shortly, folding in every request until then: at launch
@@ -1731,7 +1533,7 @@ final class PCodeWorkspace: ObservableObject {
         let hostedOnly = allHistory.lazy.filter { $0.turns == 0 && self.resources.hostedAtLastLoad.contains($0.id) }.map(\.id)
         let activeDisk = activeDiskSessionIDs(open: open)
         return starredSessionIDs
-            .union(unseenIDs)
+            .union(resources.readState.unseenIDs)
             .union(open)
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
@@ -1789,7 +1591,7 @@ final class PCodeWorkspace: ObservableObject {
                     host: nil,
                     info: info,
                     isLockHeld: lockedRunningIDs.contains(info.id),
-                    acknowledgedToken: acknowledgedFailures[info.id])
+                    acknowledgedToken: resources.readState.acknowledgedFailures[info.id])
                 if res.activity == .failed || res.activity == .running || res.activity == .waiting {
                     ids.insert(info.id)
                 }
@@ -1807,7 +1609,7 @@ final class PCodeWorkspace: ObservableObject {
                 host: host,
                 info: info,
                 isLockHeld: lockedRunningIDs.contains(id),
-                acknowledgedToken: acknowledgedFailures[id])
+                acknowledgedToken: resources.readState.acknowledgedFailures[id])
             if res.activity == .failed || res.activity == .running || res.activity == .waiting {
                 result.insert(id)
             } else {
@@ -1836,7 +1638,7 @@ final class PCodeWorkspace: ObservableObject {
                 host: host,
                 info: saved,
                 isLockHeld: lockedRunningIDs.contains(id),
-                acknowledgedToken: acknowledgedFailures[id])
+                acknowledgedToken: resources.readState.acknowledgedFailures[id])
             let fallback = host.updated > 0 ? Date(timeIntervalSince1970: host.updated) : nil
             entries.append((PCodeUnread.key(sessionID: id, paneID: nil), res.activity, fallback))
         }
@@ -3445,7 +3247,7 @@ final class PCodeWorkspace: ObservableObject {
         guard let info = historyByID[id], !info.isArchived else { return false }
         if panes.contains(where: { $0.sessionID == id }) || dormant.contains(where: { $0.id == id }) { return false }
         if allHostStatuses[id] != nil || resources.hostedAtLastLoad.contains(id) || lockedRunningIDs.contains(id) { return false }
-        if unseenIDs.contains(id) || sessionAttention[id] != nil || starredSessionIDs.contains(id) { return false }
+        if resources.readState.unseenIDs.contains(id) || resources.attention.bySession[id] != nil || starredSessionIDs.contains(id) { return false }
         let status = statusResolution(for: .recent(info))
         return status.activity == .idle && !status.hasUnderlyingFailure
     }
@@ -3776,7 +3578,7 @@ final class PCodeWorkspace: ObservableObject {
             planTotal: planCount.total,
             planHeadline: headline,
             updatedDate: updated,
-            attention: sessionID.isEmpty ? nil : attention(for: sessionID)
+            attention: sessionID.isEmpty ? nil : resources.attention.event(for: sessionID)
         )
     }
 
@@ -3839,7 +3641,7 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: hosted.updatedDate,
-                    attention: attention(for: hosted.info.id)
+                    attention: resources.attention.event(for: hosted.info.id)
                 ))
             }
             for saved in group.recentSessions where seenSessionIDs.insert(saved.id).inserted {
@@ -3858,7 +3660,7 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: saved.updatedDate,
-                    attention: attention(for: saved.id)
+                    attention: resources.attention.event(for: saved.id)
                 ))
             }
         }
@@ -3884,7 +3686,7 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: saved.updatedDate,
-                    attention: attention(for: saved.id)
+                    attention: resources.attention.event(for: saved.id)
                 ))
             }
         }
@@ -4046,7 +3848,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         let candidates = dormant.filter { !inUse.contains($0.id) && resources.releasing[$0.id] == nil }
         let expired = Self.expiredOpenIDs(
-            candidates.map { historyByID[$0.id] ?? $0 }, touched: resources.openTouched, unseen: unseenIDs, now: now)
+            candidates.map { historyByID[$0.id] ?? $0 }, touched: resources.openTouched, unseen: resources.readState.unseenIDs, now: now)
         if !expired.isEmpty {
             NSLog("pcode: closed %d expired open session(s) to recents", expired.count)
             closeDormant(ids: expired)
@@ -4123,7 +3925,7 @@ final class PCodeWorkspace: ObservableObject {
                     return
                 }
                 if status == 0, action != .unarchive {
-                    self.unseenIDs.remove(id)
+                    self.resources.readState.forgetUnread(id)
                     // An archived session keeps its star for when it is restored.
                     if action == .delete { self.starredSessionIDs.remove(id) }
                     self.peek.clearHover(sessionID: id)
@@ -4216,10 +4018,8 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         if let id = pane.sessionID {
-            if unseenIDs.contains(id) { pane.unseen = true }
-            if resources.lastSeenTurns[id] == nil {
-                resources.lastSeenTurns[id] = historyByID[id]?.turns ?? 0
-            }
+            if resources.readState.unseenIDs.contains(id) { pane.unseen = true }
+            resources.readState.startCounting(id, from: historyByID[id]?.turns ?? 0)
         }
         let initialKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
         resources.activityTracker.record(key: initialKey, activity: activity(for: .pane(pane)))
@@ -4247,7 +4047,7 @@ final class PCodeWorkspace: ObservableObject {
                 let old = previousActivity
                 previousActivity = pane.activity
                 if old != pane.activity, let id = pane.sessionID {
-                    if old == .waiting { self.resolveAlerts(sessionID: id, kinds: ["approval"]) }
+                    if old == .waiting { self.resources.attention.resolveAlerts(sessionID: id, kinds: ["approval"]) }
                     if pane.activity == .waiting, old == .running {
                         self.announceTransition(sessionID: id, title: pane.title, kind: "approval")
                     } else if pane.activity == .failed, pane.hasUnannouncedFailure {
@@ -4289,10 +4089,6 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Unread responses
 
-    func unreadCount(in group: PCodeProjectGroup) -> Int {
-        group.unreadCount(unseenIDs)
-    }
-
     /// Whether the user is looking at `pane`: it is the one shown, in the key
     /// window (no window is key while the app is in the background), and that
     /// window is on screen (a locked screen or asleep display leaves it key).
@@ -4301,24 +4097,17 @@ final class PCodeWorkspace: ObservableObject {
             && spaceLayout.visible.contains(.sessions) && !isConductorSplitOverlay
     }
 
-    /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
-    private func hostReportsUnseen(_ host: PCodeHostStatus) -> Bool {
-        PCodeUnread.hostReportsUnseen(host, dismissedHostTokens: resources.hostUnseenDismissed)
-    }
-
     private func markUnseen(_ pane: PCodeSessionPane) {
         if !pane.unseen {
             pane.unseen = true
             objectWillChange.send()  // collapsed folder headers
         }
-        if let id = pane.sessionID {
-            resources.hostUnseenDismissed[id] = nil
-            if !unseenIDs.contains(id) { unseenIDs.insert(id) }
-        }
+        if let id = pane.sessionID { resources.readState.responseUnseen(id) }
         if pane.id == selected { captureSelectedPosition() }
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
+        let notificationWatcher = resources.attention.notificationWatcher
         if let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true {
             MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
@@ -4327,19 +4116,8 @@ final class PCodeWorkspace: ObservableObject {
             objectWillChange.send()
         }
         if let id = pane.sessionID {
-            let liveHost = allHostStatuses[id] ?? pane.hostStatus
-            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
-            PCodeUnread.applyMarkRead(
-                sessionID: id,
-                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
-                savedTurns: historyByID[id]?.turns,
-                liveHost: liveHost,
-                stoppedEntry: stoppedEntry,
-                unseenIDs: &unseenIDs,
-                lastSeenTurns: &resources.lastSeenTurns,
-                dismissedHostTokens: &resources.hostUnseenDismissed,
-                stoppedAbsorbed: &resources.stoppedUnseenAbsorbed
-            )
+            resources.readState.markRead(
+                id, savedTurns: historyByID[id]?.turns, liveHost: allHostStatuses[id] ?? pane.hostStatus)
         }
     }
 
@@ -4347,9 +4125,8 @@ final class PCodeWorkspace: ObservableObject {
     /// first report): carry an unseen response over to the new ID.
     private func sessionIDChanged(_ pane: PCodeSessionPane, from old: String?) {
         guard old != pane.sessionID else { return }
-        if let id = pane.sessionID, resources.lastSeenTurns[id] == nil {
-            resources.lastSeenTurns[id] = historyByID[id]?.turns ?? 0
-        }
+        let readState = resources.readState
+        if let id = pane.sessionID { readState.startCounting(id, from: historyByID[id]?.turns ?? 0) }
         let oldKey = PCodeUnread.key(sessionID: old, paneID: pane.id)
         let newKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
         if old == nil {
@@ -4372,9 +4149,9 @@ final class PCodeWorkspace: ObservableObject {
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
         objectWillChange.send()
         // A response that ended before the new ID arrived belongs to it, not the old one.
-        let carried = pane.unseen && (old.map { unseenIDs.contains($0) } ?? true)
-        if let old, carried { unseenIDs.remove(old) }
-        if carried || pane.sessionID.map(unseenIDs.contains) == true {
+        let carried = pane.unseen && (old.map { readState.unseenIDs.contains($0) } ?? true)
+        if let old, carried { readState.forgetUnread(old) }
+        if carried || pane.sessionID.map(readState.unseenIDs.contains) == true {
             markUnseen(pane)
             if pane.id == selected { restartDwell() }
         } else if pane.unseen {
@@ -4407,8 +4184,7 @@ final class PCodeWorkspace: ObservableObject {
     func selectedMaybeSeen() {
         // A session can finish while its window is in the background, without a remount.
         if let pane = selectedPane, pane.unseen, pane.newDividerPosition == nil, isViewed(pane),
-           let position = pane.sessionID.flatMap({ resources.lastSeenPositions[$0] })
-            .flatMap(PCodeNewDivider.Position.init(encoded:)) {
+           let position = pane.sessionID.flatMap(resources.readState.lastSeenPosition) {
             pane.newDividerPosition = position
             let completed = pane.activity == .idle
             pane.shownTranscript?.transcriptDocumentView.showNewDivider(
@@ -4442,6 +4218,7 @@ final class PCodeWorkspace: ObservableObject {
     private func restartDwell() {
         cancelDwell()
         guard let pane = selectedPane, isViewed(pane) else { return }
+        let notificationWatcher = resources.attention.notificationWatcher
         if !pane.unseen {
             guard let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true,
                   notificationWatcher.history.contains(where: {
@@ -4450,14 +4227,14 @@ final class PCodeWorkspace: ObservableObject {
         }
         viewedSince = Date()
         let id = pane.id
-        let work = DispatchWorkItem { [weak self] in
+        let work = DispatchWorkItem { [weak self, notificationWatcher] in
             guard let self, let pane = self.selectedPane, pane.id == id, self.isViewed(pane),
                   PCodeUnread.dwellElapsed(viewedSince: self.viewedSince, now: Date()) else { return }
             self.viewedSince = nil
             if pane.unseen {
                 self.markSeen(pane)
-            } else if let id = pane.sessionID, self.notificationWatcher.isViewingSession?(id) == true {
-                MainActor.assumeIsolated { self.notificationWatcher.acknowledge(sessionID: id) }
+            } else if let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true {
+                MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
             }
         }
         dwellWork = work
@@ -4477,8 +4254,8 @@ final class PCodeWorkspace: ObservableObject {
         let prompts = document.mainPromptCount
         guard prompts > 0 else { return }
         pane.previousReadingPosition = document.navigationPosition(snapshotBottom: true)
-        resources.lastSeenPositions[id] = PCodeNewDivider.Position(
-            prompts: prompts, complete: pane.activity != .running && pane.activity != .waiting).encoded
+        resources.readState.recordLastSeen(PCodeNewDivider.Position(
+            prompts: prompts, complete: pane.activity != .running && pane.activity != .waiting), for: id)
     }
 
     /// Context menu or shortcut: mark a session unread or read, whatever kind of row shows it.
@@ -4487,7 +4264,7 @@ final class PCodeWorkspace: ObservableObject {
             peek.clearHover(sessionID: sid)
         }
         if !unread, let id = row.sessionID {
-            MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
+            MainActor.assumeIsolated { resources.attention.notificationWatcher.acknowledge(sessionID: id) }
         }
         // Explicit actions may move a row; the automatic read dwell never releases it.
         if statusGroupSticky?.key == row.key {
@@ -4502,8 +4279,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let id = row.sessionID else { return }
         if unread {
-            resources.hostUnseenDismissed[id] = nil
-            unseenIDs.insert(id)
+            resources.readState.markUnread(id)
         } else {
             let liveHost: PCodeHostStatus?
             if case .hosted(let hosted) = row {
@@ -4511,19 +4287,8 @@ final class PCodeWorkspace: ObservableObject {
             } else {
                 liveHost = allHostStatuses[id]
             }
-            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
-            PCodeUnread.applyMarkRead(
-                sessionID: id,
-                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
-                savedTurns: historyByID[id]?.turns,
-                liveHost: liveHost,
-                stoppedEntry: stoppedEntry,
-                rowTurns: row.sessionTurns ?? 0,
-                unseenIDs: &unseenIDs,
-                lastSeenTurns: &resources.lastSeenTurns,
-                dismissedHostTokens: &resources.hostUnseenDismissed,
-                stoppedAbsorbed: &resources.stoppedUnseenAbsorbed
-            )
+            resources.readState.markRead(
+                id, savedTurns: historyByID[id]?.turns, liveHost: liveHost, rowTurns: row.sessionTurns ?? 0)
             pruneExpandedActiveForkParents()
         }
     }
@@ -4555,7 +4320,7 @@ final class PCodeWorkspace: ObservableObject {
                 ? MainActor.assumeIsolated { pane.browserStore.hasAnyTabPaused }
                 : false
             let liveActivity: PCodeSessionPane.Activity = browserWaiting ? .waiting : pane.activity
-            let ack = pane.sessionID.flatMap { acknowledgedFailures[$0] }
+            let ack = pane.sessionID.flatMap { resources.readState.acknowledgedFailures[$0] }
             let isLocked = pane.sessionID.map(lockedRunningIDs.contains) ?? false
             return PCodeSidebarStatus.resolve(
                 paneActivity: liveActivity,
@@ -4565,31 +4330,31 @@ final class PCodeWorkspace: ObservableObject {
                 isLockHeld: isLocked,
                 acknowledgedToken: ack,
                 paneErrorDismissed: pane.paneErrorDismissed,
-                attention: pane.sessionID.flatMap { sessionAttention[$0] })
+                attention: pane.sessionID.flatMap { resources.attention.bySession[$0] })
         case .dormant(let info):
             let latest = historyByID[info.id] ?? info
             return PCodeSidebarStatus.resolve(
                 host: allHostStatuses[info.id],
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(info.id),
-                acknowledgedToken: acknowledgedFailures[info.id],
-                attention: sessionAttention[info.id])
+                acknowledgedToken: resources.readState.acknowledgedFailures[info.id],
+                attention: resources.attention.bySession[info.id])
         case .hosted(let hosted):
             let latest = historyByID[hosted.id] ?? hosted.info
             return PCodeSidebarStatus.resolve(
                 host: hosted.host,
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(hosted.id),
-                acknowledgedToken: acknowledgedFailures[hosted.id],
-                attention: sessionAttention[hosted.id])
+                acknowledgedToken: resources.readState.acknowledgedFailures[hosted.id],
+                attention: resources.attention.bySession[hosted.id])
         case .recent(let info):
             let latest = historyByID[info.id] ?? info
             return PCodeSidebarStatus.resolve(
                 host: allHostStatuses[info.id],
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(info.id),
-                acknowledgedToken: acknowledgedFailures[info.id],
-                attention: sessionAttention[info.id])
+                acknowledgedToken: resources.readState.acknowledgedFailures[info.id],
+                attention: resources.attention.bySession[info.id])
         }
     }
 
@@ -4601,7 +4366,7 @@ final class PCodeWorkspace: ObservableObject {
     func setErrorAcknowledged(_ acknowledged: Bool, row: PCodeSidebarRow) {
         if let sid = row.sessionID {
             peek.clearHover(sessionID: sid)
-            if acknowledged { resolveAlerts(sessionID: sid, kinds: ["failed"]) }
+            if acknowledged { resources.attention.resolveAlerts(sessionID: sid, kinds: ["failed"]) }
         }
         if case .pane(let pane) = row {
             peek.clearHover(paneID: pane.id)
@@ -4616,10 +4381,10 @@ final class PCodeWorkspace: ObservableObject {
                 if acknowledged {
                     let host = pane.hostStatus ?? allHostStatuses[id]
                     if let token = PCodeSidebarStatus.currentFailureToken(host: host, info: historyByID[id]) {
-                        acknowledgedFailures[id] = token
+                        resources.readState.acknowledgeFailure(id, token: token)
                     }
                 } else {
-                    acknowledgedFailures.removeValue(forKey: id)
+                    resources.readState.clearAcknowledgedFailure(id)
                 }
             }
             if acknowledged { pruneExpandedActiveForkParents() }
@@ -4630,11 +4395,11 @@ final class PCodeWorkspace: ObservableObject {
         if acknowledged {
             let host = allHostStatuses[id]
             if let token = PCodeSidebarStatus.currentFailureToken(host: host, info: historyByID[id]) {
-                acknowledgedFailures[id] = token
+                resources.readState.acknowledgeFailure(id, token: token)
             }
             pruneExpandedActiveForkParents()
         } else {
-            acknowledgedFailures.removeValue(forKey: id)
+            resources.readState.clearAcknowledgedFailure(id)
         }
         objectWillChange.send()
     }
@@ -4642,13 +4407,13 @@ final class PCodeWorkspace: ObservableObject {
     /// Forget any persisted error acknowledgment for `pane`'s session when a new turn starts or the user submits.
     private func clearAcknowledgedFailure(for pane: PCodeSessionPane) {
         pane.paneErrorDismissed = false
-        if let id = pane.sessionID, acknowledgedFailures[id] != nil {
-            acknowledgedFailures.removeValue(forKey: id)
+        if let id = pane.sessionID, resources.readState.acknowledgedFailures[id] != nil {
+            resources.readState.clearAcknowledgedFailure(id)
         }
     }
 
     func isUnread(_ row: PCodeSidebarRow) -> Bool {
-        PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
+        PCodeProjectGroup.isUnread(row, unseenIDs: resources.readState.unseenIDs)
     }
 
     /// A temporary view filter, never applied to discovery, counts or other sidebar modes.
@@ -4659,7 +4424,7 @@ final class PCodeWorkspace: ObservableObject {
         guard hideInactiveProjects else { return groups }
         let pinned = Set(pinnedFolders)
         return groups.filter { group in
-            pinned.contains(group.path) || group.hasWorkspaceContent(unseen: unseenIDs) { id in
+            pinned.contains(group.path) || group.hasWorkspaceContent(unseen: resources.readState.unseenIDs) { id in
                 reviewItems[id]?.snapshot.status.needsAction == true
             }
         }
@@ -5073,7 +4838,7 @@ final class PCodeWorkspace: ObservableObject {
             detachedHostStatuses: detachedHostStatuses,
             hiddenFolders: hiddenFolders,
             starredSessionIDs: starredSessionIDs,
-            unseenIDs: unseenIDs
+            unseenIDs: resources.readState.unseenIDs
         )
     }
 
@@ -5391,7 +5156,7 @@ final class PCodeWorkspace: ObservableObject {
         if changing {
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
-                ? pane.sessionID.flatMap { resources.lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))
+                ? pane.sessionID.flatMap(resources.readState.lastSeenPosition)
                 : nil
             let selectedKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
             if unreadFilterOn {
@@ -6018,13 +5783,17 @@ extension PCodeWorkspace {
     final class Resources: ObservableObject {
         let taskBoard = PCodeTaskBoardStore()
         let readState = PCodeReadStateStore()
+        let attention = PCodeSessionAttentionStore()
         let sessionHistory = PCodeHistoryStore()
         private var storeSubscriptions: Set<AnyCancellable> = []
 
         /// Views still observe the whole workspace, so a store's change reaches them through here.
         init() {
+            readState.sessionRead = { [attention] id in
+                attention.resolveAlerts(sessionID: id, kinds: ["failed", "completed"])
+            }
             for change in [
-                taskBoard.objectWillChange, readState.objectWillChange, sessionHistory.objectWillChange,
+                taskBoard.objectWillChange, readState.objectWillChange, attention.objectWillChange, sessionHistory.objectWillChange,
             ] {
                 change.sink { [weak self] in self?.objectWillChange.send() }.store(in: &storeSubscriptions)
             }
@@ -6066,95 +5835,18 @@ extension PCodeWorkspace {
         let groupInputsChanged = PassthroughSubject<Void, Never>()
         var allHostStatuses: [String: PCodeHostStatus] = [:]
         var historyByID: [String: PCodeSessionInfo] = [:]
-        let notificationWatcher = PCodeNotificationWatcher()
-        @Published var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
-        @Published var sessionAttention: [String: PCodeSessionAttention] = [:]
-        /// Monotonic generation bumped on live `handleNotificationEvent` / `dismissAttention`
-        /// so an overlapping `reloadHistory` merges instead of clobbering newer state.
-        var attentionGeneration: UInt64 = 0
-        /// Event IDs dismissed in memory (by session ID) so an overlapping disk scan cannot resurrect them.
-        var dismissedAttentionIDs: [String: String] = [:]
-        /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
-        var liveAttentionReceivedAt: [String: Date] = [:]
         let workMonitor = PCodeWorkMonitor()
         @Published var reviewItems: [String: PCodeReviewItem] = [:]
         let paneTitles = PCodePaneTitleSignal()
         let usageStore = PCodeUsageStore(routing: { .shared })
-        @Published var unseenIDs: Set<String> = Set(
-            UserDefaults.standard.stringArray(forKey: PCodeWorkspace.unseenKey) ?? []
-        )
         @Published var lockedRunningIDs: Set<String> = []
         /// Bumped whenever an input of `activeDiskSessionIDs` changes.
         var activeDiskGeneration = 0
         var activeDiskMemo: (generation: Int, ids: Set<String>)?
-        @Published var acknowledgedFailures: [String: String] =
-            (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.acknowledgedFailuresKey) as? [String: String]) ?? [:]
-        var failuresSeeded: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.failuresSeededKey) {
-            didSet {
-                if failuresSeeded != oldValue {
-                    UserDefaults.standard.set(failuresSeeded, forKey: PCodeWorkspace.failuresSeededKey)
-                }
-            }
-        }
-        var archivedFailuresSeeded: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.archivedFailuresSeededKey) {
-            didSet {
-                if archivedFailuresSeeded != oldValue {
-                    UserDefaults.standard.set(archivedFailuresSeeded, forKey: PCodeWorkspace.archivedFailuresSeededKey)
-                }
-            }
-        }
-        /// Per session, the highest completed turn count (`session.json.turns`) the user has seen.
-        /// Drives unread detection across restarts and host idle-stops.
-        var lastSeenTurns: [String: Int] =
-            (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.lastSeenTurnsKey) as? [String: Int]) ?? [:] {
-            didSet {
-                if lastSeenTurns != oldValue {
-                    UserDefaults.standard.set(lastSeenTurns, forKey: PCodeWorkspace.lastSeenTurnsKey)
-                }
-            }
-        }
-        var lastSeenTurnsSeeded: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.lastSeenTurnsSeededKey) {
-            didSet {
-                if lastSeenTurnsSeeded != oldValue {
-                    UserDefaults.standard.set(lastSeenTurnsSeeded, forKey: PCodeWorkspace.lastSeenTurnsSeededKey)
-                }
-            }
-        }
-        /// `hosts/stopped/<session_id>.json` timestamps already absorbed into `unseenIDs`,
-        /// so marking read doesn't re-trigger unread while the stopped file remains for CLI `/attach`.
-        var stoppedUnseenAbsorbed: [String: Double] =
-            (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.stoppedUnseenAbsorbedKey) as? [String: Double]) ?? [:] {
-            didSet {
-                if stoppedUnseenAbsorbed != oldValue {
-                    UserDefaults.standard.set(stoppedUnseenAbsorbed, forKey: PCodeWorkspace.stoppedUnseenAbsorbedKey)
-                }
-            }
-        }
-        /// Per session, how much of its transcript the user had seen when they last left
-        /// it read (`PCodeNewDivider.Position`, encoded), for the transcript's "New" divider.
-        var lastSeenPositions: [String: String] =
-            (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.lastSeenKey) as? [String: String]) ?? [:] {
-            didSet {
-                if lastSeenPositions != oldValue {
-                    UserDefaults.standard.set(lastSeenPositions, forKey: PCodeWorkspace.lastSeenKey)
-                }
-            }
-        }
         var stableSessionOrder = PCodeProjectSessionOrder()
         var actionableReviewIDs: Set<String> = []
         /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
         var activityTracker = PCodeSidebarActivityTracker()
-        /// Hosts whose `unseen` flag the user answered with Mark as Read, keyed by
-        /// `sessionID -> "<hostID>:<turns>"`: the flag stays up until someone attaches, so
-        /// persist dismissals across app restarts and host idle-stops without colliding across hosts.
-        var hostUnseenDismissed: [String: String] =
-            (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.hostUnseenDismissedKey) as? [String: String]) ?? [:] {
-            didSet {
-                if hostUnseenDismissed != oldValue {
-                    UserDefaults.standard.set(hostUnseenDismissed, forKey: PCodeWorkspace.hostUnseenDismissedKey)
-                }
-            }
-        }
         var lastHistoryReload = Date.distantPast
         var restoring = false
         var hasRestored = false

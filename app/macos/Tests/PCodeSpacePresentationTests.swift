@@ -120,7 +120,7 @@ struct PCodeSpacePresentationTests {
         first.select(panes[0])
         #expect(first.selected == nil && first.pendingSelection.rowKey == nil)
         let event = PCodeSessionAttention(id: "notice", sessionID: "test-0", kind: "question", message: "Ready?")
-        first.handleNotificationEvent(event)
+        first.resources.attention.receive(event)
         #expect(second.attention(for: "test-0") == event)
         #expect(first.activeSpaceID == one && first.selected == nil)
         #expect(first.destination(for: "test-0", project: root) === second)
