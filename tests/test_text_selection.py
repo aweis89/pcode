@@ -139,7 +139,11 @@ def test_drag_highlights_and_copies_on_release_and_a_click_copies_nothing():
 def test_double_click_takes_a_word_and_triple_click_the_whole_wrapped_line():
     pane = _pane(Text("one two " * 10 + "\nnext"))
     copied = []
-    with patch("pcode.popup_ui.copy_selected", side_effect=copied.append):
+    # A fixed clock: on a busy machine real clicks can land too far apart to count together.
+    with (
+        patch("pcode.popup_ui.copy_selected", side_effect=copied.append),
+        patch("pcode.text_selection.time.monotonic", return_value=100.0),
+    ):
         for _ in range(3):
             pane.selection.handle(_event(MouseEventType.MOUSE_DOWN, 1, 1))
             pane.selection.handle(_event(MouseEventType.MOUSE_UP, 1, 1, MouseButton.NONE))
