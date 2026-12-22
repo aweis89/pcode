@@ -326,7 +326,7 @@ struct PCodeWorkspaceView: View {
                                     )
                                 }
                                 if PCodeWorkspaceController.existing?.workspace === workspace {
-                                    PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+                                    PCodeInAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher)
                                         .padding(.trailing, PCodeChromeStyle.panelOuterInset)
                                 }
                             }

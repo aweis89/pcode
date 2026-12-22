@@ -755,15 +755,15 @@ struct PCodeSessionAttentionHost: View {
     var body: some View {
         if let sid = pane.sessionID,
            !sid.isEmpty,
-           let attention = workspace.attention(for: sid)
+           let attention = workspace.resources.attention.event(for: sid)
         {
             PCodeSessionAttentionBanner(
                 attention: attention,
                 onSelectOption: { option in
-                    Task { _ = await workspace.notificationWatcher.reply(attention, answer: option, inline: true) }
+                    Task { _ = await workspace.resources.attention.notificationWatcher.reply(attention, answer: option, inline: true) }
                 },
                 onDismiss: {
-                    if workspace.attention(for: sid)?.id == attention.id { workspace.dismissAttention(for: sid) }
+                    if workspace.resources.attention.event(for: sid)?.id == attention.id { workspace.resources.attention.dismiss(sid) }
                 }
             )
         }

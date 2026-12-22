@@ -266,6 +266,16 @@ enum PCodeUnread {
         unseenIDs.remove(sessionID)
     }
 
+    /// `ids` without the `gone` ones, or nil when none of them is gone.
+    static func pruning(_ ids: Set<String>, gone: Set<String>) -> Set<String>? {
+        ids.isDisjoint(with: gone) ? nil : ids.subtracting(gone)
+    }
+
+    /// `entries` without the `gone` keys, or nil when none of them is gone.
+    static func pruning<Value>(_ entries: [String: Value], gone: Set<String>) -> [String: Value]? {
+        entries.keys.contains(where: gone.contains) ? entries.filter { !gone.contains($0.key) } : nil
+    }
+
     /// Compare loaded saved sessions against `lastSeenTurns` and remembered stopped hosts so
     /// turns that finish while Pcode.app is down (or across restarts) reliably mark unread.
     static func reconcileTurnCounts(

@@ -103,7 +103,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             PCodeFolderHeader(
                 group: group,
                 isCollapsed: collapsed,
-                unreadCount: group.unreadCount(workspace.unseenIDs),
+                unreadCount: group.unreadCount(workspace.resources.readState.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) },

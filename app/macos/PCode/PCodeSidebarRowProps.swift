@@ -23,7 +23,9 @@ extension PCodeSidebarRowPropsSource {
     func reviewOverride(sessionID: String) -> PCodeReviewMode? { nil }
 }
 
-extension PCodeWorkspace: PCodeSidebarRowPropsSource {}
+extension PCodeWorkspace: PCodeSidebarRowPropsSource {
+    var trafficCues: [String: PCodeSessionTraffic.Cue] { resources.attention.trafficCues }
+}
 
 /// Everything one sidebar session row shows, resolved by the list that owns it.
 ///

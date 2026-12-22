@@ -442,7 +442,7 @@ extension PCodeWorkspace {
             if let item = current?.snapshot.status.needsAction == true ? current : next {
                 openInboxReview(item)
             } else {
-                notificationWatcher.setHistoryPresented(true, by: self)
+                resources.attention.notificationWatcher.setHistoryPresented(true, by: self)
             }
         case .openInEditor: openSelectedInEditor()
         case .quickOpenFile: openQuickFilePicker()
