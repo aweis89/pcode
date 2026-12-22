@@ -39,7 +39,7 @@ Choosing an already open Space brings its window forward. Even if a project belo
 
 Follow two or three agents at once on a wide screen. `⌘`-click a session in the sidebar, choose **Open Alongside** from its right-click menu, or press the split button on its [Peek card](#peek-and-quick-reply-without-switching-sessions). It opens to the right and your cursor stays where it was.
 
-Click a session to focus it. The dot beside its name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
+Each session's name and status sit in the title bar, right above it. When the columns are too narrow for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
 
 | To | Do this |
 | --- | --- |
@@ -47,10 +47,9 @@ Click a session to focus it. The dot beside its name shows which one your typing
 | Swap sides | Drag a session's name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
 | Rotate every session one place right | `⌃⌥⌘R` |
 | Zoom one session, then restore the split | `⌃⌥⌘\` |
-| Resize | Drag the gap; double-click it for equal widths |
 | Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
 
-Three sessions show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
+Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
 ## Work side by side
 

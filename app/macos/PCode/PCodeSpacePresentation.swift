@@ -35,7 +35,6 @@ struct PCodeSpacePresentation: Codable {
     var selection: PCodeSpacePane?
     /// Every session of a side by side split, `selection` included, left to right.
     var columns: [PCodeSpacePane]?
-    var columnWeights: [CGFloat]?
     var terminal: PCodeSpacePane?
     var paneReferences: [PCodeSpacePane] { [selection, terminal].compactMap { $0 } + (columns ?? []) }
     var sessionIDs: [String] { paneReferences.compactMap(\.sessionID) }
@@ -62,7 +61,7 @@ struct PCodeSpacePresentation: Codable {
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
-        case selection, columns, columnWeights, terminal, layout, fraction, boardProject, collapsed, unreadOnly
+        case selection, columns, terminal, layout, fraction, boardProject, collapsed, unreadOnly
         case groupMode, sortMode, sidebarWidth, expandedBacklogs, collapsedSchedules, collapsedForks, expandedForks
     }
 }
@@ -265,11 +264,7 @@ extension PCodeWorkspace {
         var state = PCodeSpacePresentation()
         state.selection = selectedPane.map(PCodeSpacePane.init)
         if sessionSplit.isSplit {
-            let columns = sessionSplit.columns.compactMap { column in
-                panes.first { $0.id == column.paneID }.map { (pane: PCodeSpacePane($0), weight: column.weight) }
-            }
-            state.columns = columns.map(\.pane)
-            state.columnWeights = columns.map(\.weight)
+            state.columns = splitPanes.map(PCodeSpacePane.init)
         }
         state.terminal = terminals.pinnedID.flatMap { pin in panes.first { $0.id == pin }.map(PCodeSpacePane.init) }
         state.layout = spaceLayout
@@ -416,12 +411,9 @@ extension PCodeWorkspace {
             return open(info, select: false)
         }
         let selection = resolve(state?.selection)
-        let weights = state?.columnWeights ?? []
-        let columns = (state?.columns ?? []).enumerated().compactMap { index, ref in
-            resolve(ref).map { (paneID: $0.id, weight: weights.indices.contains(index) ? weights[index] : 1) }
-        }
+        let columns = (state?.columns ?? []).compactMap { resolve($0)?.id }
         // Without the focused session, the rest of its split comes back before anything unrelated.
-        let survivor = panes.first { $0.id == columns.first?.paneID }
+        let survivor = panes.first { $0.id == columns.first }
         let preferred = selection ?? survivor ?? panes.first { pane in
             !reserved.contains(where: { $0.matches(pane) }) && available(pane)
         }

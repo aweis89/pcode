@@ -13,31 +13,31 @@ struct PCodeSessionColumns: View {
     let conductorVisible: Bool
     let conductorIsOverlay: Bool
     let peekOverlay: PCodePeekOverlay
+    /// The names are in the window title bar, so the columns don't need rows for them.
+    let titlesInTitleBar: Bool
 
-    @State private var hoveredDivider: UUID?
-    @State private var dragStart: CGFloat?
     @State private var dropTarget: UUID?
 
     private static let gap = PCodeChromeStyle.panelChannelWidth
 
     var body: some View {
         let shown = workspace.sessionColumns(in: width)
-        let widths = PCodeSessionSplit.widths(of: shown, in: width, gap: Self.gap)
-        HStack(spacing: 0) {
+        let columnWidth = PCodeSessionSplit.columnWidth(count: shown.count, in: width, gap: Self.gap)
+        HStack(spacing: Self.gap) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, column in
-                if index > 0 { divider(after: index - 1, shown: shown, widths: widths) }
                 if let pane = workspace.panes.first(where: { $0.id == column.paneID }) {
                     VStack(spacing: 0) {
-                        if workspace.sessionSplit.isSplit {
-                            PCodeSessionColumnHeader(
+                        if workspace.sessionSplit.isSplit, !titlesInTitleBar {
+                            PCodeSessionColumnTitle(
                                 workspace: workspace, pane: pane, columnID: column.id,
                                 hiddenCount: index == shown.count - 1
-                                    ? workspace.sessionSplit.columns.count - shown.count : 0)
+                                    ? workspace.sessionSplit.columns.count - shown.count : 0,
+                                fillsRow: true)
                         }
-                        session(pane, width: widths[index], alone: shown.count == 1, first: index == 0)
+                        session(pane, width: columnWidth, alone: shown.count == 1, first: index == 0)
                     }
                     // A lone column fills the space, so panel animations beside it stay smooth.
-                    .frame(width: shown.count > 1 ? widths[index] : nil)
+                    .frame(width: shown.count > 1 ? columnWidth : nil)
                     .frame(maxWidth: shown.count > 1 ? nil : .infinity, maxHeight: .infinity)
                     .overlay {
                         if dropTarget == column.id {
@@ -51,8 +51,18 @@ struct PCodeSessionColumns: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: shown.map(\.id))
         .onDrop(of: [PCodeSessionColumnDrop.dragType], delegate: PCodeSessionColumnDrop(
-            workspace: workspace, columns: shown, widths: widths, gap: Self.gap, target: $dropTarget))
+            workspace: workspace,
+            column: { x in
+                let stride = columnWidth + Self.gap
+                guard !shown.isEmpty, stride > 0 else { return nil }
+                return shown[min(shown.count - 1, max(0, Int(x / stride)))].id
+            },
+            target: $dropTarget))
         .onChange(of: shown.map(\.paneID)) { _ in workspace.syncOcclusion() }
+        // A session already in the split can come on screen later: one that was waiting for
+        // room, or all of them after a zoom or a maximized Browser.
+        .onChange(of: Set(shown.map(\.paneID))) { _ in workspace.closeInspectorsWithoutRoom() }
+        .onAppear { workspace.closeInspectorsWithoutRoom() }
     }
 
     private func session(_ pane: PCodeSessionPane, width: CGFloat, alone: Bool, first: Bool) -> some View {
@@ -108,129 +118,39 @@ struct PCodeSessionColumns: View {
         }
         workspace.focusSessionColumn(pane, clicked: true)
     }
-
-    private func divider(after index: Int, shown: [PCodeSessionSplit.Column], widths: [CGFloat]) -> some View {
-        let id = shown[index].id
-        func resize(_ proposed: CGFloat) {
-            workspace.sessionSplit.resize(shown, after: index, to: proposed, in: width, gap: Self.gap)
-        }
-        return PCodeResizeHandle(
-            orientation: .horizontal,
-            onHover: { hoveredDivider = $0 ? id : nil },
-            onDoubleClick: { workspace.equalizeSessionColumns() },
-            onDragStart: { dragStart = widths[index] },
-            onDragChanged: { delta in resize((dragStart ?? widths[index]) + delta) },
-            onDragEnded: {
-                dragStart = nil
-                workspace.saveSpacePresentation()
-            }
-        )
-        .frame(width: 12)
-        .frame(width: Self.gap)
-        .overlay { PCodeResizeGrip(hovered: hoveredDivider == id, dragging: dragStart != nil && hoveredDivider == id) }
-        .zIndex(1)
-        .modifier(PCodeDividerControls(
-            label: "Session divider, left session", size: widths[index], actionTitle: "Equal widths",
-            action: { workspace.equalizeSessionColumns() }, resize: resize
-        ))
-    }
-}
-
-/// A split column's name, which doubles as its drag handle. The buttons show on hover.
-private struct PCodeSessionColumnHeader: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var pane: PCodeSessionPane
-    let columnID: UUID
-    /// Columns of this split that are off screen: zoomed away, or waiting for room.
-    let hiddenCount: Int
-    @State private var hovered = false
-
-    var body: some View {
-        let focused = pane.id == workspace.selected
-        let title = workspace.displayTitle(for: pane)
-        let zoomed = workspace.sessionSplit.zoomed
-        HStack(spacing: 7) {
-            Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                .opacity(focused ? 1 : 0)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 12, weight: focused ? .semibold : .regular))
-                .foregroundStyle(focused ? .primary : .secondary)
-                .lineLimit(1)
-            if hiddenCount > 0 {
-                Text("+\(hiddenCount)")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .help(zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Button {
-                    workspace.focusSessionColumn(pane)
-                    workspace.arrangeSessionColumns(.zoomSplit)
-                } label: {
-                    Image(systemName: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                }
-                .help(PCodeShortcutStore.shared.help(zoomed ? "Restore split" : "Zoom", .zoomSplit))
-                .accessibilityLabel(zoomed ? "Restore split" : "Zoom session")
-                Button { workspace.closeSessionColumn(pane) } label: { Image(systemName: "xmark") }
-                    .help("Remove from split; the session stays open")
-                    .accessibilityLabel("Remove from split")
-            }
-            .buttonStyle(.borderless)
-            .font(.system(size: 11, weight: .medium))
-            .opacity(hovered || zoomed ? 1 : 0)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-        .onTapGesture { workspace.focusSessionColumn(pane) }
-        .help("Drag to move this session")
-        .onDrag {
-            PCodeSessionColumnDrop.dragging = columnID
-            let provider = NSItemProvider()
-            provider.registerDataRepresentation(
-                forTypeIdentifier: PCodeSessionColumnDrop.dragType, visibility: .ownProcess
-            ) { completion in
-                completion(Data(columnID.uuidString.utf8), nil)
-                return nil
-            }
-            return provider
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(focused ? "\(title), focused" : title)
-    }
 }
 
 /// Drops a dragged column into the place of the one under the pointer. Column ids are
 /// unique to a window, so a drag from another window finds no match and does nothing.
-private struct PCodeSessionColumnDrop: DropDelegate {
+struct PCodeSessionColumnDrop: DropDelegate {
     static let dragType = "app.pcode.session-column"
     @MainActor static var dragging: UUID?
 
     let workspace: PCodeWorkspace
-    let columns: [PCodeSessionSplit.Column]
-    let widths: [CGFloat]
-    let gap: CGFloat
+    /// The column at an x position in the view taking the drop.
+    let column: (CGFloat) -> UUID?
     @Binding var target: UUID?
 
-    private var dragged: UUID? {
-        MainActor.assumeIsolated { Self.dragging }.flatMap { id in columns.contains { $0.id == id } ? id : nil }
+    @MainActor static func provider(for column: UUID) -> NSItemProvider {
+        dragging = column
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: dragType, visibility: .ownProcess) { completion in
+            completion(Data(column.uuidString.utf8), nil)
+            return nil
+        }
+        return provider
     }
 
-    private func column(at x: CGFloat) -> UUID? {
-        var edge: CGFloat = 0
-        for (column, width) in zip(columns, widths) {
-            edge += width + gap
-            if x < edge { return column.id }
+    private var dragged: UUID? {
+        MainActor.assumeIsolated { Self.dragging }.flatMap { id in
+            workspace.sessionSplit.columns.contains { $0.id == id } ? id : nil
         }
-        return columns.last?.id
     }
 
     func validateDrop(info: DropInfo) -> Bool { dragged != nil }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        let over = column(at: info.location.x)
+        let over = column(info.location.x)
         target = over == dragged ? nil : over
         return DropProposal(operation: .move)
     }
@@ -239,7 +159,7 @@ private struct PCodeSessionColumnDrop: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         target = nil
-        guard let dragged, let over = column(at: info.location.x) else { return false }
+        guard let dragged, let over = column(info.location.x) else { return false }
         MainActor.assumeIsolated {
             Self.dragging = nil
             workspace.moveSessionColumn(dragged, onto: over)
@@ -277,6 +197,14 @@ extension PCodeWorkspace {
         visibleSessionColumns.contains { $0.paneID == paneID }
     }
 
+    /// The columns on screen in a Sessions space `total` wide, and how wide each is.
+    func sessionColumnLayout(in total: CGFloat) -> (shown: [PCodeSessionSplit.Column], width: CGFloat) {
+        let available = sessionColumnsWidth(in: total)
+        let shown = sessionColumns(in: available)
+        return (shown, PCodeSessionSplit.columnWidth(
+            count: shown.count, in: available, gap: PCodeChromeStyle.panelChannelWidth))
+    }
+
     /// `total` less the column a docked Conductor takes.
     private func sessionColumnsWidth(in total: CGFloat) -> CGFloat {
         guard conductor.isDockedVisible, !PCodeConductorLayout.shouldUseOverlay(totalWidth: total) else { return total }
@@ -286,10 +214,8 @@ extension PCodeWorkspace {
 
     /// How wide `paneID`'s column is in a Sessions space `total` wide.
     func sessionColumnWidth(of paneID: UUID, in total: CGFloat) -> CGFloat {
-        let available = sessionColumnsWidth(in: total)
-        let shown = sessionColumns(in: available)
-        guard let index = shown.firstIndex(where: { $0.paneID == paneID }) else { return available }
-        return PCodeSessionSplit.widths(of: shown, in: available, gap: PCodeChromeStyle.panelChannelWidth)[index]
+        let (shown, width) = sessionColumnLayout(in: total)
+        return shown.contains { $0.paneID == paneID } ? width : sessionColumnsWidth(in: total)
     }
 
     /// Show `pane` in a new column, leaving focus where it is.
@@ -370,11 +296,6 @@ extension PCodeWorkspace {
         sessionColumnsChanged()
     }
 
-    @MainActor func equalizeSessionColumns() {
-        sessionSplit.equalize()
-        sessionColumnsChanged()
-    }
-
     @MainActor func arrangeSessionColumns(_ action: PCodeShortcutAction) {
         switch action {
         case .rotateSplits: sessionSplit.rotate()
@@ -410,7 +331,7 @@ extension PCodeWorkspace {
     }
 
     /// A split column too narrow for an inspector would be covered by it instead.
-    @MainActor private func closeInspectorsWithoutRoom() {
+    @MainActor func closeInspectorsWithoutRoom() {
         // Before the window's first layout there is no width to judge by.
         guard sessionSplit.isSplit, detailSize.width > 0 else { return }
         for column in visibleSessionColumns {

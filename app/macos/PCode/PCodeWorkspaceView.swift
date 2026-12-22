@@ -254,13 +254,35 @@ struct PCodeWorkspaceView: View {
     @State private var spaceEditor: PCodeSpaceDraft?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+    @AppStorage(PCodeModelPlacement.key) private var modelPlacement = PCodeModelPlacement.aboveEditor
+    /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
+    @State private var titleSpan: PCodeSessionTitles.Span?
+
+    /// Room for the focused session's controls beside the names, with MCP and usage showing.
+    private var titleControlsAllowance: CGFloat {
+        PCodeWindowTitleBarMetrics.minControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
+            + PCodeWindowTitleBarMetrics.toggleWidth + 6
+    }
+
+    private func titleSpan(windowWidth: CGFloat, detailMinX: CGFloat) -> PCodeSessionTitles.Span? {
+        guard workspace.sessionSplit.isSplit || workspace.spaceLayout.isSplit else { return nil }
+        return .init(
+            detailMinX: detailMinX,
+            detailWidth: windowWidth - detailMinX - PCodeChromeStyle.panelOuterInset,
+            leading: PCodeWindowTitleBarMetrics.leadingClearance(
+                windowInset: PCodeWindowTitleBar.windowInset(for: workspace),
+                sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
+            trailing: windowWidth - PCodeWindowTitleBarMetrics.trailingClearance(
+                sessionVisible: true, showingBrowserToolbar: false, hasSplit: workspace.spaceLayout.right != nil))
+    }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
     // those lay glass (blur sampled every frame) over the terminal, which is
     // a scroll view, and make the window composite translucent layers.
     var body: some View {
+        let titles = titleSpan.flatMap { workspace.sessionTitles(in: $0, controls: titleControlsAllowance) }
         VStack(spacing: 0) {
-            PCodeWindowTitleBar(workspace: workspace, sidebar: sidebar)
+            PCodeWindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan)
                 .sheet(item: Binding(
                     get: { workspace.browserPalette.flatMap { $0.poppedOut ? nil : $0 } },
                     set: { if $0 == nil { workspace.browserPalette = nil } }
@@ -312,7 +334,9 @@ struct PCodeWorkspaceView: View {
                         // Snap detailPane straight to its target width/position so transcript
                         // reflow and terminal resize happen once instead of jumping through
                         // intermediate widths while the sidebar animates.
-                        detailPane
+                        detailPane(titlesInTitleBar: titles != nil)
+                            .onChange(of: titleSpan(windowWidth: totalWidth, detailMinX: detailLeadingInset),
+                                      initial: true) { _, span in titleSpan = span }
                             .environment(\.pcodeDetailCovered, searchFloats)
                             .modifier(PCodeNavigationTransition(workspace: workspace))
                             .padding(.trailing, PCodeChromeStyle.panelOuterInset)
@@ -547,10 +571,10 @@ struct PCodeWorkspaceView: View {
         }
     }
 
-    private var detailPane: some View {
+    private func detailPane(titlesInTitleBar: Bool) -> some View {
         PCodeSpacePanes(workspace: workspace) { space in
             switch space {
-            case .sessions: sessionsPane
+            case .sessions: sessionsPane(titlesInTitleBar: titlesInTitleBar)
             case .terminal:
                 if let pane = workspace.terminalPane {
                     PCodeTerminalSpace(workspace: workspace, pane: pane)
@@ -591,7 +615,7 @@ struct PCodeWorkspaceView: View {
         )
     }
 
-    private var sessionsPane: some View {
+    private func sessionsPane(titlesInTitleBar: Bool) -> some View {
         GeometryReader { proxy in
             let totalWidth = proxy.size.width
             let conductorVisible = workspace.conductor.isDockedVisible
@@ -618,7 +642,8 @@ struct PCodeWorkspaceView: View {
                                     ? PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth) : 0),
                                 conductorVisible: conductorVisible,
                                 conductorIsOverlay: conductorIsOverlay,
-                                peekOverlay: peekOverlay()
+                                peekOverlay: peekOverlay(),
+                                titlesInTitleBar: titlesInTitleBar
                             )
                         } else {
                             PCodeProjectLauncher(workspace: workspace, mode: .inline)
