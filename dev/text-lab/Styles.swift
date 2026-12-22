@@ -181,6 +181,13 @@ struct Preset: Identifiable {
             $0.travel = 5
             $0.font = .system
         },
+        Preset("Blue Edge", "Whole words appear at once; the newest few are tinted blue", .today) {
+            $0.reveal = .instant
+            $0.unit = .word
+            $0.heat = 0.45
+            $0.cooling = 0.5
+            $0.bloom = 0
+        },
         Preset("Neovide", "Springy smear cursor, railgun particles, hot-off-the-press text", .gpu) {
             $0.font = .mono
             $0.fontSize = 15
