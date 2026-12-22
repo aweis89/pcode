@@ -94,7 +94,7 @@ final class PCodeQuickJump: ObservableObject {
         let shown = shownTargets
         guard !shown.isEmpty else { return false }
         typed = ""
-        labels = Dictionary(uniqueKeysWithValues: zip(shown.map(\.id), Self.labels(shown.count)))
+        labels = Dictionary(zip(shown.map(\.id), Self.labels(shown.count)), uniquingKeysWith: { first, _ in first })
         announce(shown)
         return true
     }
@@ -125,7 +125,8 @@ final class PCodeQuickJump: ObservableObject {
         }
         let keys = typed + character.lowercased()
         if let id = labels.first(where: { $0.value == keys })?.key {
-            guard let target = targets.allObjects.first(where: { $0.id == id }), target.window != nil else { return .miss }
+            guard let target = targets.allObjects.first(where: { $0.id == id && $0.round == round }),
+                  target.window != nil else { return .miss }
             return .open(character.isUppercase ? target.alongside : target.open)
         }
         guard labels.values.contains(where: { $0.hasPrefix(keys) }) else { return .miss }
@@ -137,26 +138,44 @@ final class PCodeQuickJump: ObservableObject {
     func delete() -> Bool {
         guard !typed.isEmpty else { return false }
         typed = ""
+        // Letters a scroll left waiting.
+        reletter(after: 0)
         return true
     }
 
     /// Scroll the list most of a page and letter what that brings up. False at either end.
     func page(down: Bool) -> Bool {
-        guard let scroll = shownTargets.first?.outermostScrollView else { return false }
+        guard let scroll = list else { return false }
         let clip = scroll.contentView
         let step = clip.bounds.height * 0.8 * (down == clip.isFlipped ? 1 : -1)
         let wanted = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: step)).origin
         guard abs(wanted.y - clip.bounds.origin.y) > 1 else { return false }
         clip.scroll(to: wanted)
         scroll.reflectScrolledClipView(clip)
-        scrolled(settle: 0.02)
+        typed = ""
+        reletter(after: 0.02)
         return true
     }
 
-    /// The list moved, so different rows are on screen.
-    func scrolled(settle: TimeInterval = 0.15) {
+    /// The pointer scrolled something. Only the list itself brings up different rows.
+    func scrolled(by event: NSEvent) {
+        guard let list, event.window === list.window,
+              list.bounds.contains(list.convert(event.locationInWindow, from: nil)) else { return }
+        reletter(after: 0.15)
+    }
+
+    private var list: NSScrollView? {
+        targets.allObjects.lazy.filter { $0.round == self.round }.compactMap(\.outermostScrollView).first
+    }
+
+    /// Letter what is on screen now. Never halfway through a two-letter label: the second
+    /// letter would then open whichever row that letter had just been given to.
+    func reletter(after delay: TimeInterval) {
         guard !labels.isEmpty else { return }
-        schedule(after: settle) { [weak self] in self?.assign() }
+        schedule(after: delay) { [weak self] in
+            guard let self, self.typed.isEmpty else { return }
+            self.assign()
+        }
     }
 
     /// Focus never moves here, so VoiceOver has to be told the letters.

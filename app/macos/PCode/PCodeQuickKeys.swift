@@ -171,7 +171,7 @@ final class PCodeQuickKeys: ObservableObject {
         case .scrollWheel:
             // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
             if event.momentumPhase.isEmpty { tap.cancel() }
-            if state?.jumping == true { jump.scrolled() }
+            if state?.jumping == true { jump.scrolled(by: event) }
             return false
         default:
             tap.cancel()
@@ -203,7 +203,9 @@ final class PCodeQuickKeys: ObservableObject {
 
     private func keyDown(_ event: NSEvent, window: NSWindow?) -> Bool {
         if event.isARepeat {
-            if swallowed.contains(event.keyCode), state?.repeating != true { return true }
+            // Held arrows keep paging; a held letter must not pick a second row.
+            let paging = state?.jumping == true && [125, 126].contains(event.keyCode)
+            if swallowed.contains(event.keyCode), state?.repeating != true, !paging { return true }
         } else {
             swallowed.remove(event.keyCode)
         }
@@ -306,7 +308,7 @@ final class PCodeQuickKeys: ObservableObject {
         workspace = target
         state = PCodeQuickState(surface: target.quickSurface, jumping: true)
         target.endSessionSearch()
-        target.sidebar.reveal()
+        target.sidebar.reveal(keepingFocus: true)
         jump.start(in: target, settling: settling) { [weak self] early in
             guard let self, self.state?.jumping == true else { return }
             guard let early else {

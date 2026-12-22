@@ -305,14 +305,17 @@ extension PCodeWorkspace {
         case .board: boardKeyboard.takeFocus()
         case .terminal: terminalPane?.shell.map { Ghostty.moveFocus(to: $0) }
         case .browser:
-            DispatchQueue.main.async { [weak self] in
+            // A tab that was in the background isn't in the window until the next display.
+            PCodePendingSelection.afterDisplay { [weak self] in
                 guard let self, self.spaceLayout.focused == .browser, self.window?.attachedSheet == nil else { return }
                 let page = self.displayedBrowserStore.activeTab
-                if let view = page.loadedWebView, view.window === self.window, Self.copyableBrowserURL(of: page) != nil {
-                    self.window?.makeFirstResponder(view)
-                } else {
+                if Self.copyableBrowserURL(of: page) == nil {
                     // A blank tab: the next thing typed is an address.
                     page.requestAddressFocus()
+                } else {
+                    // Still loading its view, it takes no keys, but nor does the pane just left.
+                    let view = page.loadedWebView
+                    self.window?.makeFirstResponder(view?.window === self.window ? view : nil)
                 }
             }
         }

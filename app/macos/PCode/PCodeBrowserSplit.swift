@@ -315,6 +315,8 @@ extension PCodeWorkspace {
         }
         focusBrowserSplitTab(id)
         syncGlobalBrowserSplit()
+        // Browser may be on screen with the other pane focused.
+        openGlobalBrowser()
     }
 
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.

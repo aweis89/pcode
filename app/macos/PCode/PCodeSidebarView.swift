@@ -286,6 +286,9 @@ struct PCodeSidebarView: View {
                             )
                             if visible.count < rows.count || workspace.olderSidebarCount > 0 {
                                 PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
+                                    .quickJump(
+                                        in: workspace, more: "Show older sessions",
+                                        reveal: workspace.showOlderSidebarSessions)
                             }
                         } else {
                             let layout = sidebarFolderLayoutSnapshot()

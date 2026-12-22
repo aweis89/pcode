@@ -356,6 +356,22 @@ struct PCodeQuickKeysTests {
         }
     }
 
+    /// Halfway through "ma", a scroll must not hand plain "a" to another row.
+    @MainActor @Test func jumpKeepsAHalfTypedLabelThroughAScroll() async throws {
+        try await withRows(40) { keys, workspace, scroll, opened in
+            scroll.setFrameSize(NSSize(width: 300, height: 1600))
+            jump(keys, workspace)
+            try await waitForLabels(keys)
+            #expect(keys.jump.labels.count == 40)
+            _ = keys.press(.character("m"))
+            keys.jump.reletter(after: 0)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(keys.jump.typed == "m")
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["25"])
+        }
+    }
+
     @MainActor @Test func jumpSkipsRowsThatAreFadingOut() async throws {
         try await withRows(20) { keys, workspace, scroll, opened in
             jump(keys, workspace)
