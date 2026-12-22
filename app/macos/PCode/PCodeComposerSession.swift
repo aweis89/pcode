@@ -1323,7 +1323,7 @@ final class PCodeComposerSession: ObservableObject {
                 next.effort = previousEffort
             }
             if next.context.isEmpty { next.context = previousContext }
-            // `controller._mcp_state()` reports `available: false` while `runtime.mcp is None`.
+            // `controller.mcp_servers.state()` reports `available: false` while `runtime.mcp is None`.
             if let previousMCP, next.mcp == nil || next.mcp?.available == false {
                 next.mcp = previousMCP
             }
