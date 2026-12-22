@@ -28,7 +28,11 @@ struct PCodeBrowserLoginBanner: View {
                 if boundary.scoped {
                     // No Return shortcut: this banner stays beside the terminal and prompt.
                     if !reviewFirst {
-                        openPage
+                        // Opens a view that can't sign in, so it's only for someone who already is.
+                        Button("I’m already signed in") {
+                            browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin)
+                        }
+                        .disabled(!canOpen)
                         signIn.buttonStyle(.borderedProminent)
                     } else if let page = boundary.suggestedPage {
                         Menu("Options") {
@@ -40,8 +44,12 @@ struct PCodeBrowserLoginBanner: View {
                         Button("Allow") { browser.openReview(boundary, url: page, allowing: true) }
                             .buttonStyle(.borderedProminent).disabled(!canOpen)
                     } else {
-                        signIn.buttonStyle(.bordered)
-                        openPage.buttonStyle(.borderedProminent)
+                        Menu("Options") { signIn }.fixedSize()
+                        Button("Open \(boundary.origin.host ?? "site") home page") {
+                            browser.openReview(boundary, url: boundary.origin)
+                        }
+                        .buttonStyle(.borderedProminent).disabled(!canOpen)
+                        .lineLimit(1).truncationMode(.middle)
                     }
                 } else {
                     Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
@@ -59,23 +67,18 @@ struct PCodeBrowserLoginBanner: View {
         }
         let asked = boundary.suggestedPage?.absoluteString ?? boundary.requestedAddress ?? boundary.origin.absoluteString
         if !reviewFirst {
-            return "It asked for \(asked). Sign in, or open the page if you already have. Nothing is shared until you choose Allow."
+            return "It asked for \(asked). Sign in first if you need to. Nothing is shared until you choose Allow on a later step."
         }
         if boundary.suggestedPage != nil {
             return "It asked for \(asked). Allow opens the page and sends its visible text to the agent."
         }
         if !boundary.requestedCanBeShared {
-            return "It asked for \(asked), with extra details in the address that can’t be shared. This opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
+            return "It asked for \(asked), with extra details in the address that can’t be shared. Start from the home page and go to the page you want to share. Nothing is shared until you choose Allow on the next step."
         }
-        return "It asked for \(asked). Pcode can’t open that address directly, so this opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
+        return "It asked for \(asked). Pcode can’t open that address directly. Start from the home page and go to the page you want to share. Nothing is shared until you choose Allow on the next step."
     }
 
     private var canOpen: Bool { browser.allowed && !browser.busy && browser.reviewBrowser == nil }
-
-    private var openPage: some View {
-        Button("Open page") { browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin) }
-            .disabled(!canOpen)
-    }
 
     /// A precautionary pause in a shared profile: no login was seen, so the likely next
     /// step is approving a page the user is already signed in to.
