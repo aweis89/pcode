@@ -2108,6 +2108,40 @@ extension PCodeTranscriptTests {
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerYBefore - 0.5)
     }
 
+    /// With a neighbour to fold into, a failing command must wait rather than vanish into the
+    /// group above visible answer text.
+    @Test @MainActor func failingCommandWithANeighbourNeverPullsVisibleAnswerUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 5
+        let lines = (1...6).map { "step \($0)" }.joined(separator: "\n")
+        func command(running: Bool) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: "call-cmd", payload: .tool(PCodePeekToolCall(
+                id: 2, name: "shell", detail: "make build", failed: false,
+                elapsedSeconds: running ? nil : 4, command: "make build", output: lines,
+                isRunning: running, startedAt: Date(timeIntervalSinceNow: -60),
+                exitCode: running ? nil : 1), isExpanded: false), spacingAfter: 5)
+        }
+        var items = (0..<16).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text.") }
+        items.append(PCodeTranscriptItem(id: "call-read", payload: .tool(PCodePeekToolCall(
+            id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: ""),
+            isExpanded: false), spacingAfter: 5))
+        items.append(command(running: true))
+        items.append(Self.prose("answer", "The build is still going."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let before = try #require(Self.screenY("answer", doc, scrollView))
+
+        doc.minimumRunningLookSeconds = 0
+        doc.upsertItem(command(running: false), reveal: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= before - 0.5)
+        doc.flushHeldOpenToolFolds()
+        doc.layoutSubtreeIfNeeded()
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= before - 0.5)
+    }
+
     /// An edit that opened live with its diff must keep its height when its summary and turn
     /// end arrive while answer prose is visible below it.
     @Test @MainActor func openLiveEditRowSettlingNeverMovesVisibleAnswerUp() throws {
