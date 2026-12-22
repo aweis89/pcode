@@ -23,6 +23,9 @@ struct LaidGlyph {
     let char: Int
     /// Pen position on the baseline.
     let pos: Vec2
+    /// Pen position of the character's first glyph. Motion is per character, and some
+    /// scripts draw one character with several glyphs.
+    let home: Vec2
     let color: RGBA
 }
 
@@ -171,10 +174,11 @@ final class TextEngine {
 
     func deleteBackward() {
         guard typing, caret > 0 else { return }
-        let range = (String(decoding: text, as: UTF16.self) as NSString).rangeOfComposedCharacterSequence(at: caret - 1)
+        layoutIfNeeded()
+        let range = characterRange(at: caret - 1)
         for g in glyphs where NSLocationInRange(g.char, range) {
             let id = ids[g.char]
-            ghosts.append(Ghost(glyph: g, pos: motion[id]?.pos ?? g.pos, died: now, seed: seed(id)))
+            ghosts.append(Ghost(glyph: g, pos: position(of: g).0, died: now, seed: seed(id)))
         }
         for i in range.location ..< NSMaxRange(range) { born[ids[i]] = nil; motion[ids[i]] = nil }
         let span = range.location ..< NSMaxRange(range)
@@ -190,22 +194,37 @@ final class TextEngine {
         needsLayout = true
     }
 
-    func moveCaret(by delta: Int) {
+    /// The whole visible character (an emoji, a letter and its accent) around an index.
+    private func characterRange(at index: Int) -> NSRange {
+        (String(decoding: text, as: UTF16.self) as NSString).rangeOfComposedCharacterSequence(at: index)
+    }
+
+    func setCaret(_ index: Int) {
         guard typing else { return }
-        caret = min(max(0, caret + delta), text.count)
+        caret = min(max(0, index), text.count)
         follows = true
     }
 
+    func moveCaretLeft() {
+        if caret > 0 { setCaret(characterRange(at: caret - 1).location) }
+    }
+
+    func moveCaretRight() {
+        if caret < text.count { setCaret(NSMaxRange(characterRange(at: caret))) }
+    }
+
     func moveCaretLine(_ direction: Int) {
-        guard typing, carets.indices.contains(caret) else { return }
+        guard typing else { return }
+        layoutIfNeeded()
         let box = carets[caret]
         moveCaret(to: CGPoint(x: box.minX, y: box.midY + CGFloat(direction) * box.height * 1.15))
         follows = true
     }
 
     private func moveCaret(to page: CGPoint) {
+        layoutIfNeeded()
         guard let nearest = carets.indices.min(by: { cost(carets[$0], page) < cost(carets[$1], page) }) else { return }
-        caret = nearest
+        caret = nearest < text.count ? characterRange(at: nearest).location : nearest
     }
 
     private func cost(_ box: CGRect, _ p: CGPoint) -> CGFloat {
@@ -233,7 +252,7 @@ final class TextEngine {
     func step(_ dt: Double) {
         guard viewSize.width > 1 else { return }
         now += dt
-        if needsLayout { layout() }
+        layoutIfNeeded()
         if needsThresholds { computeThresholds() }
         if !typing { stream(dt) }
         let t = Float(dt)
@@ -262,7 +281,7 @@ final class TextEngine {
     /// Where a glyph is drawn right now (page points), and whether it has come to rest.
     func position(of g: LaidGlyph) -> (Vec2, resting: Bool) {
         guard let m = motion[ids[g.char]] else { return (g.pos, true) }
-        return (m.pos, simd_distance(m.pos, g.pos) < 0.05)
+        return (m.pos + g.pos - g.home, simd_distance(m.pos, g.home) < 0.05)
     }
 
     private func stream(_ dt: Double) {
@@ -294,14 +313,14 @@ final class TextEngine {
     }
 
     private func stepMotion(_ dt: Float) {
-        for g in glyphs {
+        for g in glyphs where g.pos == g.home {
             let id = ids[g.char]
             guard born[id] != nil else { continue }
             guard style.smoothReflow, var m = motion[id] else {
-                motion[id] = Motion(pos: g.pos, vel: .zero)
+                motion[id] = Motion(pos: g.home, vel: .zero)
                 continue
             }
-            if m.pos == g.pos { continue }
+            if m.pos == g.home { continue }
             // Each word has its own stiffness: a reflow ripples, but words stay readable.
             let omega: Float = 17 + seed(ids[wordStart[g.char]]) * 7
             springStep(&m.pos.x, &m.vel.x, to: g.pos.x, omega: omega, dt: dt)
@@ -353,20 +372,20 @@ final class TextEngine {
 
     // MARK: Cursor
 
+    /// Tracked even when no cursor is drawn, because particles fly off its path.
     private var cursorTarget: CGRect? {
-        guard style.cursor != .none, carets.indices.contains(caret) else { return nil }
+        guard carets.indices.contains(caret) else { return nil }
         let box = carets[caret]
         let em = style.fontSize
         switch style.cursor {
-        case .none: return nil
-        case .beam: return CGRect(x: box.minX - 1, y: box.minY + 1, width: 2.5, height: box.height - 2)
+        case .none, .beam: return CGRect(x: box.minX - 1, y: box.minY + 1, width: 2.5, height: box.height - 2)
         case .block: return CGRect(x: box.minX, y: box.minY + 1, width: em * 0.6, height: box.height - 2)
         case .underline: return CGRect(x: box.minX, y: box.maxY - 3, width: em * 0.6, height: 3)
         }
     }
 
     var showsCursor: Bool {
-        guard cursorTarget != nil else { return false }
+        guard style.cursor != .none, cursorTarget != nil else { return false }
         guard typing || visible >= text.count else { return true }
         return typing || fmod(now, 1.0) < 0.6 || !cursorAtRest
     }
@@ -499,6 +518,12 @@ final class TextEngine {
 
     // MARK: Layout
 
+    /// Edits can arrive several per frame, and in a hidden pane without any frames, so
+    /// anything that reads the layout outside `step` calls this first.
+    private func layoutIfNeeded() {
+        if needsLayout { layout() }
+    }
+
     private func layout() {
         needsLayout = false
         needsThresholds = true
@@ -577,9 +602,9 @@ final class TextEngine {
             for i in 0 ..< count {
                 let char = start + indices[i]
                 guard char < text.count, text[char] != 0x20, text[char] != 0x0A else { continue }
-                glyphs.append(LaidGlyph(font: font, glyph: ids[i], char: char,
-                                        pos: Vec2(Float(left + points[i].x), Float(baseline + points[i].y)),
-                                        color: color(roles[char])))
+                let pos = Vec2(Float(left + points[i].x), Float(baseline + points[i].y))
+                let home = glyphs.last.flatMap { $0.char == char ? $0.home : nil } ?? pos
+                glyphs.append(LaidGlyph(font: font, glyph: ids[i], char: char, pos: pos, home: home, color: color(roles[char])))
             }
             // Code that wraps ends its line with a space the pill shouldn't cover.
             let inked = count - indices.reversed().prefix { text[start + $0] == 0x20 }.count

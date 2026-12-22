@@ -32,7 +32,7 @@ final class GlyphAtlas {
     let texture: MTLTexture
     private var cells: [Key: Cell?] = [:]
     private var x = 1, y = 1, rowHeight = 0
-    /// Set when a glyph didn't fit; the renderer clears the atlas before its next frame.
+    /// Set when a glyph didn't fit; the renderer then clears the atlas and tries again.
     private(set) var isFull = false
 
     init(device: MTLDevice) {
@@ -158,13 +158,15 @@ final class LabRenderer {
     func render(_ engine: TextEngine, scale: CGFloat, dt: Double, to target: MTLTexture, in buffer: MTLCommandBuffer) {
         resize(target.width, target.height)
         guard let scene, let emissive, let small, let tight, let wide else { return }
-        if atlas.isFull {
-            // Frames in flight may still read the old cells; one garbled frame beats a stall.
-            atlas.reset()
-        }
         let style = engine.style
         var u = uniforms(engine, scale: Float(scale), target)
-        let glyphData = glyphInstances(engine, scale: scale)
+        var glyphData = glyphInstances(engine, scale: scale)
+        if atlas.isFull {
+            // Start over with just this frame's glyphs. A frame still in flight may read the
+            // old cells; that beats dropping letters or stalling.
+            atlas.reset()
+            glyphData = glyphInstances(engine, scale: scale)
+        }
         let fillData = fillInstances(engine, scale: Float(scale), dt: Float(dt))
         let particleData = particleInstances(engine, scale: Float(scale))
         drawnGlyphs = glyphData.count

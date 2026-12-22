@@ -9,7 +9,13 @@ final class LabModel: ObservableObject {
     /// One style per pane; only the first is used unless comparing.
     @Published var styles: [LabStyle] { didSet { push() } }
     @Published var selected = 0
-    @Published var compare = false { didSet { if !compare { selected = 0 }; replay() } }
+    @Published var compare = false {
+        didSet {
+            if !compare { selected = 0 }
+            // Both engines already hold the same typed text; replaying would erase it.
+            if !typing { replay() }
+        }
+    }
     @Published var paused = false
     /// Slow motion: 1 is real time.
     @Published var rate: Double = 1
@@ -71,7 +77,10 @@ final class LabModel: ObservableObject {
         tourTimer?.invalidate()
         guard tour else { return }
         typing = false
-        tourTimer = .scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in self?.stepPreset(1) }
+        tourTimer = .scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
+            guard let self, !paused else { return }
+            stepPreset(1)
+        }
     }
 
     func copyStyle() {
@@ -144,6 +153,20 @@ final class LabView: MTKView, MTKViewDelegate {
 
     // MARK: Input
 
+    /// Turning Compare off removes a pane; hand the keyboard to the one that stays.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil, let window, window.firstResponder === self else { return }
+        DispatchQueue.main.async {
+            if let other = window.contentView?.firstDescendant(of: LabView.self) { window.makeFirstResponder(other) }
+        }
+    }
+
+    /// Lines wrap differently per pane, so this pane decides where the caret goes.
+    private func shareCaret() {
+        for other in model.engines where other !== engine { other.setCaret(engine.caret) }
+    }
+
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
@@ -166,6 +189,7 @@ final class LabView: MTKView, MTKViewDelegate {
         window?.makeFirstResponder(self)
         model.selected = pane
         engine.click(at: point(event))
+        shareCaret()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -193,17 +217,16 @@ final class LabView: MTKView, MTKViewDelegate {
     }
 
     override func doCommand(by selector: Selector) {
-        for engine in model.engines {
-            switch selector {
-            case #selector(deleteBackward(_:)): engine.deleteBackward()
-            case #selector(insertNewline(_:)): engine.insert("\n")
-            case #selector(moveLeft(_:)): engine.moveCaret(by: -1)
-            case #selector(moveRight(_:)): engine.moveCaret(by: 1)
-            case #selector(moveUp(_:)): engine.moveCaretLine(-1)
-            case #selector(moveDown(_:)): engine.moveCaretLine(1)
-            default: break
-            }
+        switch selector {
+        case #selector(deleteBackward(_:)): model.engines.forEach { $0.deleteBackward() }
+        case #selector(insertNewline(_:)): model.engines.forEach { $0.insert("\n") }
+        case #selector(moveLeft(_:)): engine.moveCaretLeft()
+        case #selector(moveRight(_:)): engine.moveCaretRight()
+        case #selector(moveUp(_:)): engine.moveCaretLine(-1)
+        case #selector(moveDown(_:)): engine.moveCaretLine(1)
+        default: return
         }
+        shareCaret()
     }
 
     @objc func paste(_ sender: Any?) {
