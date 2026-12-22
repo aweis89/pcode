@@ -1227,6 +1227,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         var plans: [(items: [PCodePlanItem], turn: String?)] = []
         var branches = PCodeJournalBranches()
         var recording: String?
+        var clock = PCodeJournalTurnClock()
         var scan = 0
         while scan < data.count, let nl = data[scan...].firstIndex(of: 0x0A) {
             let line = data[scan..<nl]
@@ -1257,8 +1258,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 plans.append((PCodePlanItem.decode(obj["items"]), turn))
                 continue
             }
-            guard let event = PCodeHostEventDecoder.decodeJournalRecord(obj) else { continue }
-            drawn.append((event, (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording))
+            let turn = (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording
+            for event in [clock.consume(obj), PCodeHostEventDecoder.decodeJournalRecord(obj)] {
+                if let event { drawn.append((event, turn)) }
+            }
         }
         let activeNode = branches.activeNode
         guard let selected = branches.selectedTurns() else {

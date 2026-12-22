@@ -1603,6 +1603,7 @@ struct PCodeTranscriptTests {
         }
 
         // Switching to flat layout restores all 64 items cleanly.
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         #expect(doc.items.count == 64)
         #expect(doc.layoutEngine.entries.count == 64)
@@ -3707,6 +3708,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 1800, height: 900)
         let doc = scrollView.transcriptDocumentView
         doc.updateAppearance(typography: typography, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
         scrollView.layoutSubtreeIfNeeded()
@@ -3784,6 +3786,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = false
 
         let t1 = PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "", output: "line1\nline2")
@@ -3804,6 +3807,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func toolGrouperFoldsSettledToolsAboveActiveRunningTools() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
         doc.minimumLiveCardSeconds = 0
@@ -3873,6 +3877,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func fastSettlingToolKeepsItsCardUntilMinimumTimeOnScreen() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -3909,6 +3914,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func heldToolCardIgnoresAnEarlierHoldsTimerAndWaitsWhileExpanded() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0.4
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -3945,6 +3951,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func toolGrouperKeepsLoneSettledToolUngrouped() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
@@ -3959,6 +3966,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func toolGrouperFoldsCompletedEditsAndReportsFailures() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
@@ -3973,17 +3981,13 @@ struct PCodeTranscriptTests {
         // Active edit preview stays below the settled group until it completes.
         reducer.apply(.editPreview(callID: "e3", path: "c.swift", text: "+wip", kind: "edit"), reveal: false)
 
-        // Failed calls keep their own conspicuous row rather than being buried in a group.
-        #expect(doc.items.count == 4) // prompt + toolGroup([e1, e2]) + failed tool(s1) + e3(preview)
-        #expect(doc.items[1].kind == .toolGroup)
-        #expect(doc.items[2].kind == .tool)
-        #expect(doc.items[2].id == "call-s1")
-        #expect(doc.items[3].kind == .diff)
+        // The failed call folds in with the edits, and the summary counts it.
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .diff])
         if case .toolGroup(let payload) = doc.items[1].payload {
-            #expect(payload.totalCount == 2)
+            #expect(payload.totalCount == 3)
             #expect(payload.succeededCount == 2)
-            #expect(payload.failedCount == 0)
-            #expect(payload.plainSummaryText == "2 edits")
+            #expect(payload.failedCount == 1)
+            #expect(payload.plainSummaryText.hasSuffix(" · 1 failed"))
         } else {
             Issue.record("Expected toolGroup payload")
         }
@@ -4055,6 +4059,7 @@ struct PCodeTranscriptTests {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
 
         let settled = PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "")
@@ -4106,6 +4111,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 3.0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4146,6 +4152,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func slowSettlingToolAndSwitchedInSessionStillHoldBeforeFolding() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4179,6 +4186,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 3.0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4261,6 +4269,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func nonZeroExitIsNotCountedAsFailureAndSurvivesReplay() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
@@ -4287,6 +4296,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func toolGrouperExcludesDelegatesAndBackgroundJobs() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
@@ -4333,6 +4343,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func subAgentCallsShowOneLiveRowAndCollapseWhenParentSettles() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4396,6 +4407,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let liveDoc = scrollView.transcriptDocumentView
+        liveDoc.foldsFinishedWork = false
         liveDoc.groupTools = true
         liveDoc.minimumLiveCardSeconds = 0
         let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
@@ -4492,6 +4504,7 @@ struct PCodeTranscriptTests {
         // In the document, a collapsed sub-agent stacks flush with its neighbours like any
         // other collapsed row, so the run reads as one even list.
         let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "Run", isSide: false, runID: "r1"), reveal: false)
@@ -4505,6 +4518,7 @@ struct PCodeTranscriptTests {
 
         // Grouped mode: the finished sub-agent stays its own single line and never merges
         // into an anonymous tool pill with neighboring tools.
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "z.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .toolGroup])
@@ -4516,6 +4530,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func expandedWindowSummaryTracksNonGroupableChildren() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4544,6 +4559,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
@@ -4567,12 +4583,14 @@ struct PCodeTranscriptTests {
         #expect(doc.items.count == 2)
 
         // Toggle flat layout option -> shows all individual tools without group row.
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
         #expect(doc.items[1].depth == 0)
         #expect(doc.items[2].depth == 0)
 
         // Toggle back to grouped layout -> folds cleanly again.
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
     }
@@ -4583,6 +4601,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
         doc.minimumLiveCardSeconds = 0
@@ -4628,6 +4647,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func outOfOrderParallelCompletionAndCustomParentToolGrouping() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
         doc.minimumLiveCardSeconds = 0
@@ -4690,6 +4710,7 @@ struct PCodeTranscriptTests {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         func makeDoc() -> PCodeTranscriptDocumentView {
             let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+            doc.foldsFinishedWork = false
             doc.groupTools = true
             doc.showThinking = true
             return doc
@@ -4866,6 +4887,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4906,6 +4928,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -4948,6 +4971,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5003,6 +5027,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5055,6 +5080,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5089,12 +5115,14 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.showThinking = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.loadHistory(Self.sampleHistory(turns: 30))
 
         let ungroupedHeight = doc.layoutEngine.totalHeight
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         #expect(ungroupedHeight - doc.layoutEngine.totalHeight > 500)
         let clip = scrollView.contentView
@@ -5110,6 +5138,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 900, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5139,6 +5168,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5160,6 +5190,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 240)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -5208,6 +5239,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func btwItemSyncDiffsAgainstRawItemsWhenGrouped() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
 
         let t1 = PCodeTranscriptItem(id: "t1", kind: .tool, plainText: "read_file", secondaryText: "a.py")
@@ -6091,6 +6123,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
         doc.minimumRunningLookSeconds = 0
@@ -6670,7 +6703,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected single-category toolGroup for 5 reads")
         }
 
-        // A failed call stays on its own conspicuous row instead of folding into the group.
+        // A failed call folds into the group, which counts it.
         var withFailure = Array(fiveReads.prefix(2))
         withFailure.append(PCodeTranscriptItem(
             id: "call-fail",
@@ -6683,14 +6716,11 @@ struct PCodeTranscriptTests {
             groupTools: true,
             expandedGroupIDs: [],
             absorbPulses: [:])
-        #expect(failedProjection.items.map(\.kind) == [.toolGroup, .tool])
-        #expect(failedProjection.items[1].id == "call-fail")
+        #expect(failedProjection.items.map(\.kind) == [.toolGroup])
         if case .toolGroup(let payload) = failedProjection.items[0].payload {
-            #expect(payload.plainSummaryText == "2 reads")
-            let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
-            #expect(rendered.string == "2 reads")
+            #expect(payload.plainSummaryText == "3 reads · 1 failed")
         } else {
-            Issue.record("Expected single-category toolGroup before failed row")
+            Issue.record("Expected the failed read in the toolGroup")
         }
         // Group payload summary formatting still appends the quiet failure count when a group carries failures.
         let failedSummary = PCodeToolGroupPayload(
@@ -6711,6 +6741,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func flushHeldOpenToolFoldsWhenProseCommitsAndSkipsExpandedCard() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         // Long hold ensures only the synchronous flush (not the timer) can fold t1/t3.
         doc.minimumLiveCardSeconds = 10
@@ -6754,6 +6785,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 300)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
         doc.minimumRunningLookSeconds = 0
@@ -6806,6 +6838,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 300)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
         doc.minimumRunningLookSeconds = 0
@@ -8369,6 +8402,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.35
         doc.minimumLiveCardSeconds = 0.35
@@ -8410,6 +8444,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func batchFoldFoldsMultipleSettledToolsInOneMotion() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0
         doc.minimumLiveCardSeconds = 0.45
@@ -8443,6 +8478,7 @@ struct PCodeTranscriptTests {
     @Test @MainActor func cardSettlingLateInABatchGetsItsOwnTimeOnScreen() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0
         // Longer than `foldQuietSeconds`, so only the batch deadline can cut a card short.
@@ -8486,6 +8522,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.35
         doc.minimumLiveCardSeconds = 1.5
@@ -8532,6 +8569,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.25
         doc.minimumLiveCardSeconds = 0
@@ -8611,6 +8649,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumTickerSeconds = 0.25
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -8682,6 +8721,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 5.0
         doc.minimumLiveCardSeconds = 5.0
@@ -8720,6 +8760,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.25
         doc.minimumLiveCardSeconds = 0
@@ -8782,6 +8823,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 5.0
         doc.minimumLiveCardSeconds = 5.0
@@ -8824,6 +8866,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumTickerSeconds = 0.25
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -9136,6 +9179,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { withExtendedLifetime(scrollView) {} }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -9288,6 +9332,7 @@ extension PCodeTranscriptTests {
 
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
         let controller = PCodeLiveTranscriptController(

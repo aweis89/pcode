@@ -51,6 +51,8 @@ class Answer:
     text: str
     # The turn's text blocks before `text`, whose quotes and code it also offers.
     earlier: tuple[str, ...] = ()
+    # How many of `earlier` are progress notes (`TurnNode.notes`).
+    notes: int = 0
 
     def __post_init__(self) -> None:
         from pcode.tool_display import literal
@@ -60,7 +62,7 @@ class Answer:
         object.__setattr__(self, "earlier", tuple(literal(block) for block in self.earlier))
 
     def snippets(self) -> "list[Snippet]":
-        return turn_snippets(self.text, self.earlier)
+        return turn_snippets(self.text, self.earlier, self.notes)
 
 
 def answers(tree) -> list[Answer]:
@@ -69,7 +71,7 @@ def answers(tree) -> list[Answer]:
     for identity in reversed(tree.path(tree.active)):
         node = tree.nodes[identity]
         if node.kind != "compaction" and node.response.strip():
-            answer = Answer(node.prompt, node.response, tuple(node.earlier))
+            answer = Answer(node.prompt, node.response, tuple(node.earlier), node.notes)
             if answer.text.strip():
                 found.append(answer)
     return found
@@ -77,7 +79,7 @@ def answers(tree) -> list[Answer]:
 
 @dataclass(frozen=True)
 class Snippet:
-    kind: str  # "prompt", "response", "quote", or "code"
+    kind: str  # "prompt", "response", "answer" (see `fuller_block`), "quote", or "code"
     text: str
     language: str = ""
     # Source lines [start, end) of a quote or code block, for `SnippetMarkdown`.
@@ -89,6 +91,8 @@ class Snippet:
     def label(self) -> str:
         if self.kind == "response":
             return "Whole response"
+        if self.kind == "answer":
+            return "Full answer"
         if self.language:
             return f"{self.kind.title()} ({self.language})"
         return self.kind.title()
@@ -172,18 +176,49 @@ def snippets(markdown: str) -> list[Snippet]:
     return found
 
 
-def turn_snippets(response: str, earlier: Sequence[str] = ()) -> list[Snippet]:
+# Shorter than this, an earlier block is a progress note, not a write-up. The app
+# applies the same rule (`PCodeSessionResults.isFuller`).
+_FULLER_FLOOR = 600
+
+
+def fuller_block(response: str, earlier: Sequence[str], notes: int = 0) -> int | None:
+    """Index of the write-up in ``earlier`` that a short ``response`` only signs off.
+
+    A late report from a job or a reviewer often ends a turn in "nothing else to
+    change", under the answer it follows. The first ``notes`` blocks led into a
+    tool call, so they are not candidates.
+    """
+    sizes = [
+        len(block.encode(errors="replace")) if index >= notes else 0
+        for index, block in enumerate(earlier)
+    ]
+    longest = max(sizes, default=0)
+    if longest < _FULLER_FLOOR or longest <= 2 * len(response.encode(errors="replace")):
+        return None
+    return sizes.index(longest)
+
+
+def turn_snippets(response: str, earlier: Sequence[str] = (), notes: int = 0) -> list[Snippet]:
     """A turn's last text block, then the quotes and code in all its blocks, oldest first.
 
     A turn that runs tools writes text between calls, and what the user wants
     to paste can sit in any of it (a draft answered mid-turn, say). The whole
     response stays the last block: that is the turn's answer. Each snippet's
     `block` indexes ``[*earlier, response]``.
+
+    When that last block only signs off a longer answer above it, the answer is
+    offered whole too, right after it.
     """
     found = snippets(response)
     if not found:
         return []
-    parts = [
+    fuller = fuller_block(response, earlier, notes)
+    parts = (
+        [Snippet("answer", snippets(earlier[fuller])[0].text, block=fuller)]
+        if fuller is not None
+        else []
+    )
+    parts += [
         replace(snippet, block=index)
         for index, block in enumerate(earlier)
         for snippet in snippets(block)[1:]

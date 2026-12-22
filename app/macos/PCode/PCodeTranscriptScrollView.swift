@@ -341,6 +341,20 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var preferencesCancellable: AnyCancellable?
     private var autoExpandCancellable: AnyCancellable?
     private var demoteNotesCancellable: AnyCancellable?
+    private var foldFinishedWorkCancellable: AnyCancellable?
+
+    /// Find searches the rows on display, so finished work unfolds while its bar is up.
+    /// `nonisolated` only to match how callers outside the main actor's types read the
+    /// superclass's property; AppKit sets it on the main thread.
+    nonisolated override var isFindBarVisible: Bool {
+        get { MainActor.assumeIsolated { super.isFindBarVisible } }
+        set {
+            MainActor.assumeIsolated {
+                super.isFindBarVisible = newValue
+                transcriptDocumentView.isFinding = newValue
+            }
+        }
+    }
     private var promptStyleCancellable: AnyCancellable?
     private var revealEffectCancellable: AnyCancellable?
     /// Whether Settings' Text Reveal toggles drive this transcript (the playground pins its own).
@@ -548,6 +562,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             theme: theme)
         if !allowsNoteDemotion {
             self.transcriptDocumentView.demoteNotes = false
+            self.transcriptDocumentView.foldsFinishedWork = false
         }
         let revealPrefs = PCodeTranscriptPreferences.shared
         self.transcriptDocumentView.revealEffect = revealPrefs.revealEffect
@@ -654,6 +669,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] demote in
                     self?.transcriptDocumentView.demoteNotes = demote
+                }
+            foldFinishedWorkCancellable = PCodeTranscriptPreferences.shared.$foldFinishedWork
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] fold in
+                    self?.transcriptDocumentView.foldsFinishedWork = fold
                 }
         }
         promptStyleCancellable = PCodeTranscriptPreferences.shared.$promptStyle

@@ -374,9 +374,16 @@ struct PCodeSessionResults: Equatable {
     /// and every other one is listed, so a wrong guess here hides nothing.
     static func fuller(than markdown: String, in replies: [Reply]) -> Reply? {
         replies
-            .filter { $0.question == nil && $0.markdown.utf8.count >= fullerFloor }
+            .filter { $0.question == nil }
             .max { $0.markdown.utf8.count < $1.markdown.utf8.count }
-            .flatMap { $0.markdown.utf8.count > 2 * markdown.utf8.count ? $0 : nil }
+            .flatMap { isFuller($0.markdown.utf8.count, than: markdown.utf8.count) ? $0 : nil }
+    }
+
+    /// Whether a reply of `size` bytes is the write-up a last word of `last` bytes signs off.
+    /// The transcript (`PCodeNarration.fullerReply`) and the terminal's `/copy`
+    /// (`pcode.copy_ui.fuller_block`) judge by the same sizes.
+    static func isFuller(_ size: Int, than last: Int) -> Bool {
+        size >= fullerFloor && size > 2 * last
     }
 
     /// Shorter than this, a reply is "waiting for the review", not a write-up.

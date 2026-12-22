@@ -203,6 +203,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func noteTurnsIntermediaryLiveAndKeepsExpandStateAcrossUpdates() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -314,6 +315,7 @@ extension PCodeTranscriptTests {
 
         // Clicking/expanding the sub-agent mounts its nested calls directly underneath at depth 1.
         let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.setItems(raw, pinToBottom: false)
@@ -454,6 +456,7 @@ extension PCodeTranscriptTests {
         // Removing the trailing tool when `groupTools == false` and `demoteNotes == true`
         // must re-project and restore the preceding message as normal prose.
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = true
         doc.setItems([
@@ -472,6 +475,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -865,6 +869,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1070,6 +1075,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 520)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1162,6 +1168,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
@@ -1274,6 +1281,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1551,6 +1559,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
@@ -1599,6 +1608,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
@@ -1627,6 +1637,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func hiddenExpandedRawToolInsideCollapsedInnerGroupDoesNotAutoOpenNewWorkGroup() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1655,6 +1666,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 680, height: 320)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1690,6 +1702,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func workGroupDividerCopyAndFindContracts() throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumLiveCardSeconds = 0
@@ -1816,6 +1829,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = []
@@ -1884,6 +1898,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = []
@@ -1947,6 +1962,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = []

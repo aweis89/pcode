@@ -45,6 +45,9 @@ class TurnNode:
     # calls, and `earlier` keeps the ones before it, oldest first, for /copy.
     response: str = ""
     earlier: list[str] = field(default_factory=list)
+    # How many of those blocks (`response` included) came before the turn's last
+    # tool call: progress notes, not answers.
+    notes: int = 0
     plan: list[dict] = field(default_factory=list)
     # "turn", "compaction", or "aside": a /btw side question or a side
     # thread's summary, recorded like a turn that ran no tools.
@@ -69,6 +72,7 @@ class TurnNode:
     def track_tool(self, record: dict) -> None:
         call_id = record.get("call_id", "")
         if record["kind"] == "ToolStarted":
+            self.notes = len(self.earlier) + bool(self.response)
             label = record.get("command") or record.get("detail") or ""
             entry = {
                 "call_id": call_id,

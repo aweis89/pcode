@@ -38,7 +38,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/tools [failed|edits]`: open the [tool-call inspector](#tool-call-inspector).
 - `/diffs`: open the [diff browser](#diff-browser) to review session changes, mark review checkpoints (`Ctrl+A`), and attach inline notes (`Ctrl+N`) to send back to the agent. In Pcode.app, `/diffs` opens the inspector's [Files tab](app/files.md) in Diff mode.
 - `/links`: searchable picker of URLs from prompts, replies, and tool results (newest first). Enter opens in your browser; **Ctrl+T** toggles tool links.
-- `/copy`: copy a prompt, response, quote, or fenced code block from the active branch. Quotes copy without `>` markers and unwrap soft line breaks; code blocks copy without a trailing newline. When the only response is plain text, `/copy` copies it straight away without opening the chooser. **Ctrl+Y** with an empty editor runs `/copy`.
+- `/copy`: copy a prompt, response, quote, or fenced code block from the active branch. When a turn ends on a short last word after a longer answer, **Full answer** copies that answer whole. Quotes copy without `>` markers and unwrap soft line breaks; code blocks copy without a trailing newline. When the only response is plain text, `/copy` copies it straight away without opening the chooser. **Ctrl+Y** with an empty editor runs `/copy`.
 
   ![/copy with a code block selected: the Conversation pane highlights the block Enter copies](assets/screenshots/copy.svg)
 

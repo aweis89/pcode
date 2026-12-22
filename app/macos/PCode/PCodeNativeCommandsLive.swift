@@ -93,20 +93,37 @@ extension PCodeNativeCommands.Context {
 extension PCodeNativeCommands {
     /// The conversation's prompts and finished answers, from the native transcript's rows.
     static func messages(_ items: [PCodeTranscriptItem]) -> [Message] {
-        items.compactMap { item in
+        var messages: [Message] = []
+        /// An answer, after the write-up it only signs off (`PCodeNarration.fullerReply`).
+        func addAnswer(_ markdown: String, at index: Int) {
+            if let key = PCodeNarration.messageID(for: items[index]) {
+                let start = PCodeNarration.messageStart(key, endingAt: index, in: items)
+                if let fuller = PCodeNarration.fullerReply(before: start, in: items) {
+                    let rows = items[fuller.index...].prefix { PCodeNarration.messageID(for: $0) == fuller.messageID }
+                    let text = PCodeNarration.fullMarkdown(of: rows)
+                    // An earlier turn's own answer is listed already.
+                    if !messages.contains(where: { $0.role == .assistant && $0.text == text }) {
+                        messages.append(Message(role: .assistant, text: text))
+                    }
+                }
+            }
+            messages.append(Message(role: .assistant, text: markdown))
+        }
+        for (index, item) in items.enumerated() {
             switch item.payload {
             case .prompt(_, let text, let isSide) where !isSide:
-                return Message(role: .user, text: text)
+                messages.append(Message(role: .user, text: text))
             case .answerActions(let markdown):
-                return Message(role: .assistant, text: markdown)
+                addAnswer(markdown, at: index)
             // An answer ending in prose carries its copy text on that row instead
             // (`finishStreamingTurn`), which is how most answers end.
             case .prose(_, _, let copyMarkdown?, true, _, _):
-                return Message(role: .assistant, text: copyMarkdown)
+                addAnswer(copyMarkdown, at: index)
             default:
-                return nil
+                break
             }
         }
+        return messages
     }
 
     static func perform(

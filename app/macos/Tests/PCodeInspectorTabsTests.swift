@@ -2507,6 +2507,7 @@ struct PCodeInspectorTabsTests {
         // and does not infer `exitCode` from MCP tool output.
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)

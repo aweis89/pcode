@@ -12,6 +12,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
         doc.minimumLiveCardSeconds = 0
@@ -104,9 +105,9 @@ extension PCodeTranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
-    @Test func mixedJobWakeHighlightsFailureInsteadOfFolding() {
+    @Test func mixedJobWakeNamesTheFailureButStaysCompact() {
         let card = PCodeTranscriptEventCard(source: "job", text: "[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
-        #expect(card?.expanded == true)
+        #expect(card?.expanded == false)
         #expect(card?.quiet == false)
         #expect(card?.target == "j2")
         #expect(card?.title.contains("failed") == true)
@@ -253,6 +254,7 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
         let (view, doc) = Self.stabilityDoc()
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         view.frame.size.width = 330
         func agent(_ id: Int, running: Bool, failed: Bool = false) -> PCodeTranscriptItem {
@@ -907,6 +909,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0
         doc.minimumLiveCardSeconds = 0.2
@@ -1373,6 +1376,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
@@ -1426,6 +1430,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
@@ -1455,6 +1460,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func autoExpandedEditsGetTheirOwnRowsBelowTheFoldedRest() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.autoExpand = [.edits]
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -1485,6 +1491,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func settlingAfterALiftedEditNeverMovesTheAnswerUpward() async throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.autoExpand = [.edits]
         doc.minimumRunningLookSeconds = 0
@@ -1534,6 +1541,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func dimmedNotesWorkGroupShowsLiftedEditsInTheirPlace() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
@@ -1558,6 +1566,7 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func autoExpandedEditRowsKeepDiffsFoldedAndRespectManualCollapse() throws {
         let (scroll, doc) = Self.stabilityDoc()
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
@@ -1587,6 +1596,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func liveSettleIntoFlattenedSingleRunWorkGroupNeverMovesAnswerUpward() async throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
@@ -1671,6 +1681,7 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {
         let (scrollView, doc) = Self.stabilityDoc()
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -1703,6 +1714,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
@@ -1758,6 +1770,7 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func delegateModelBadgesNeverJumpHeightOrShiftAnswerBelow() throws {
         let (view, doc) = Self.stabilityDoc()
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         view.frame.size.width = 360
 
@@ -1870,6 +1883,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func finalizeInterruptedTurnLeavesPriorBackgroundJobAndAnswerUnmoved() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scrollView) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -2019,6 +2033,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func liveStreamingWithThinkingOnAndAutoExpandEditsNeverMovesAnswerUpward() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scrollView) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
         doc.showThinking = true
@@ -2095,7 +2110,7 @@ extension PCodeTranscriptTests {
         #expect(liveHeight > PCodeToolRowHeader.height * 3)
         let answerYBefore = try #require(Self.screenY("answer", doc, scrollView))
 
-        // Settling into a 3-line conspicuous failure (shorter than 5 live lines) must hold height.
+        // Settling into a one-line failed row (shorter than 5 live lines) must hold height.
         let failed = PCodePeekToolCall(
             id: 1, name: "shell", detail: "make build", failed: false,
             elapsedSeconds: 4, command: "make build", output: fiveLines + "\nFAILED target",
@@ -2113,6 +2128,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func openLiveEditRowSettlingNeverMovesVisibleAnswerUp() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scrollView) {} }
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.autoExpand = [.edits]

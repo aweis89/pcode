@@ -348,6 +348,7 @@ extension PCodeTranscriptTests {
         window.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         let group = PCodeToolGroupPayload(entries: (1...4).map { Self.entry($0, "shell") }, isExpanded: false)
         let running = PCodePeekToolCall(
@@ -524,6 +525,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func hoverOnlyControlsAreAccessibilityActions() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         var inspected: [String] = []
         doc.onInspectCommand = { id, _ in inspected.append("command:\(id)") }
@@ -1157,6 +1159,7 @@ extension PCodeTranscriptTests {
             content: .tool(PCodePeekToolCall(
                 id: 11, name: "read_file", detail: "y.swift", failed: false, elapsedSeconds: 0.1, command: "")),
             depth: 0)
+        doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.setItems([
             PCodeTranscriptItem(

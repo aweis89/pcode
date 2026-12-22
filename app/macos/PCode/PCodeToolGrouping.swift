@@ -144,6 +144,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
         /// The same switch from when it defaulted to on. Its stored value is dropped rather
         /// than migrated: `true` there cannot be told apart from never having chosen.
         static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
+        static let foldFinishedWork = "PCodeTranscriptFoldFinishedWork"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -177,6 +178,15 @@ final class PCodeTranscriptPreferences: ObservableObject {
         didSet {
             guard demoteNotes != oldValue else { return }
             defaults.set(demoteNotes, forKey: Keys.dimNotes)
+        }
+    }
+
+    /// When `true` (default), a finished turn's work folds into one "Worked for ..." row
+    /// between the prompt and the answer (`foldingFinishedTurns`).
+    @Published var foldFinishedWork: Bool {
+        didSet {
+            guard foldFinishedWork != oldValue else { return }
+            defaults.set(foldFinishedWork, forKey: Keys.foldFinishedWork)
         }
     }
 
@@ -270,6 +280,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
         } else {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
+        self.foldFinishedWork = defaults.object(forKey: Keys.foldFinishedWork) as? Bool ?? true
         defaults.removeObject(forKey: Keys.legacyDemoteNotes)
         self.demoteNotes = Self.storedDemoteNotes(defaults)
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
@@ -450,6 +461,9 @@ struct PCodeToolGroupPayload: Equatable {
     /// the `Commands` heading it replaces; expanded, it lists the commands again.
     let isCommandSection: Bool
     let isEditSection: Bool
+    /// Set on the row a finished turn's work folds into. Expanded, the rows it stands for
+    /// follow it just as they were, at their own depth.
+    let turnWork: PCodeTurnWork?
     var sectionTitle: String? {
         if isEditSection { return "Edits" }
         return isCommandSection ? PCodeToolGrouper.commandSectionTitle : nil
@@ -465,7 +479,8 @@ struct PCodeToolGroupPayload: Equatable {
         workSteps: [WorkStep] = [],
         isDigest: Bool = false,
         isCommandSection: Bool = false,
-        isEditSection: Bool = false
+        isEditSection: Bool = false,
+        turnWork: PCodeTurnWork? = nil
     ) {
         self.entries = entries
         self.isExpanded = isExpanded
@@ -477,6 +492,7 @@ struct PCodeToolGroupPayload: Equatable {
         self.isDigest = isDigest
         self.isCommandSection = isCommandSection
         self.isEditSection = isEditSection
+        self.turnWork = turnWork
     }
 
     func pinningWindowEntry(_ id: String?) -> PCodeToolGroupPayload {
@@ -489,11 +505,11 @@ struct PCodeToolGroupPayload: Equatable {
             noteCount: noteCount,
             workSteps: workSteps,
             isDigest: isDigest,
-            isCommandSection: isCommandSection, isEditSection: isEditSection)
+            isCommandSection: isCommandSection, isEditSection: isEditSection, turnWork: turnWork)
     }
 
     /// A row standing for a stretch of work with a timeline (`workSteps`), not one tool run.
-    var isWorkGroup: Bool { noteCount > 0 || isDigest }
+    var isWorkGroup: Bool { noteCount > 0 || isDigest || turnWork != nil }
 
     var isNestedGroup: Bool { windowRows != nil }
 
@@ -551,7 +567,7 @@ struct PCodeToolGroupPayload: Equatable {
     /// The duration a group's own row shows; the hover peek keeps every total.
     var rowElapsedText: String? {
         // Background commands overlap each other and the turn, so their sum times nothing.
-        guard sectionTitle == nil else { return nil }
+        guard sectionTitle == nil, turnWork == nil else { return nil }
         guard let total = totalElapsedSeconds, total >= Self.rowElapsedFloorSeconds else { return nil }
         return PCodePeekToolCall.formatDuration(total)
     }
@@ -622,6 +638,21 @@ struct PCodeToolGroupPayload: Equatable {
         let categories = prioritizedCategoryCounts
         var parts: [SummaryPart] = []
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
+        if let turnWork {
+            // Collapsed, one short line: how long, how much, what changed, what went wrong.
+            parts.append(SummaryPart(text: turnWork.title, role: .head))
+            parts.append(SummaryPart(text: totalCount == 1 ? "1 tool" : "\(totalCount) tools", role: .category))
+            for cat in categories where !capped || cat.key == "edit" || cat.key == "write" {
+                parts.append(SummaryPart(text: label(cat), role: .category))
+            }
+            if !capped, noteCount > 0 {
+                parts.append(SummaryPart(text: noteCount == 1 ? "1 note" : "\(noteCount) notes", role: .category))
+            }
+            if failedCount > 0 {
+                parts.append(SummaryPart(text: "\(failedCount) failed", role: .failed))
+            }
+            return parts
+        }
         if categories.isEmpty && noteCount > 0 {
             parts.append(SummaryPart(text: noteCount == 1 ? "1 note" : "\(noteCount) notes", role: .head))
             if failedCount > 0 {
@@ -701,14 +732,14 @@ enum PCodeToolGrouper {
     }
 
     /// Whether a row joins a run of tool calls that folds into one group. Sub-agents and
-    /// background jobs are followed on their own rows; a failure keeps its own row so it is
-    /// never buried in a collapsed group (`PCodePeekToolCall.isConspicuousFailure`).
+    /// background jobs are followed on their own rows. A failure folds like any other call:
+    /// most are retried straight away, and the group's summary counts them.
     static func isGroupable(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, _):
-            return !isDelegateTool(call.name) && !call.isBackgroundJob && !call.isConspicuousFailure
-        case .diff(let diff, _):
-            return !diff.failed
+            return !isDelegateTool(call.name) && !call.isBackgroundJob
+        case .diff:
+            return true
         default:
             return false
         }

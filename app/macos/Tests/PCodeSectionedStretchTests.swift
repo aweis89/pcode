@@ -275,6 +275,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.minimumLiveCardSeconds = 0
@@ -312,6 +313,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.minimumLiveCardSeconds = 0
@@ -516,6 +518,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         defer { window.contentView = nil }
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.minimumRunningLookSeconds = 0
@@ -577,6 +580,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
         doc.minimumLiveCardSeconds = 0
@@ -783,6 +787,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.autoExpand = [.edits]
         doc.setItems(raw, pinToBottom: false)

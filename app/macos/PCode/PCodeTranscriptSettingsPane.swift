@@ -35,6 +35,13 @@ struct PCodeTranscriptSettingsPane: View {
                             + "and folds it in with the calls around it.")
                 }
                 .settingsAnchor("transcript.demoteNotes")
+                Toggle(isOn: $transcriptPrefs.foldFinishedWork) {
+                    PCodeSettingLabel(
+                        "Fold finished work",
+                        detail: "Once a turn ends, shows everything between your prompt and the answer "
+                            + "as one line. Click it to see the work.")
+                }
+                .settingsAnchor("transcript.foldFinishedWork")
             }
 
             Section {

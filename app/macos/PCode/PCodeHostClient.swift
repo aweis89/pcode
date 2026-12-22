@@ -176,6 +176,9 @@ enum PCodeHostEvent: Equatable {
     case childText(callID: String, text: String, thinking: Bool, start: Bool)
     case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
+    /// How long the main turn about to end took, from its journal records' times. Precedes
+    /// that turn's `turnEnded` in replayed history; a live turn is timed as it runs.
+    case turnElapsed(Double)
     case user(text: String, source: String = "")
     case shellResult(command: String, output: String, failed: Bool, elapsedSeconds: Double?)
     case dropOutput(callID: String)
@@ -506,6 +509,10 @@ enum PCodeHostEvent: Equatable {
             return Self.fastStringEqual(lCallID, rCallID)
                 && Self.fastPlanItemsEqual(lItems, rItems)
 
+        case .turnElapsed(let l):
+            guard case .turnElapsed(let r) = other else { return false }
+            return l == r
+
         case .turnEnded(let lStatus, let lError):
             guard case .turnEnded(let rStatus, let rError) = other else { return false }
             return lStatus == rStatus
@@ -779,6 +786,14 @@ enum PCodeHostEventDecoder {
         return nil
     }
 
+    /// Decode `transcript.jsonl` records in order, timing each main turn on the way.
+    static func decodeJournal(_ records: [[String: Any]]) -> [PCodeHostEvent] {
+        var clock = PCodeJournalTurnClock()
+        return records.flatMap { record in
+            [clock.consume(record), decodeJournalRecord(record)].compactMap { $0 }
+        }
+    }
+
     /// Decode one line from `transcript.jsonl` (fields spread beside `"kind"`).
     static func decodeJournalRecord(_ record: [String: Any]) -> PCodeHostEvent? {
         guard let kind = record["kind"] as? String else { return nil }
@@ -924,7 +939,7 @@ enum PCodeHostEventDecoder {
             return .conversationReset
         case "history":
             guard let records = args.first as? [[String: Any]] else { return nil }
-            return .history(records.compactMap(decodeJournalRecord))
+            return .history(decodeJournal(records))
         case "state":
             guard let changes = args.first as? [String: Any] else { return nil }
             let delta = PCodeHostSessionDelta(
@@ -1135,6 +1150,7 @@ protocol PCodeTranscriptTarget: AnyObject {
     func beginStreamingMessage(id: String)
     func appendStreamingDelta(_ delta: String, reveal: Bool)
     func finishStreamingMessage(reveal: Bool)
+    func noteTurnElapsed(_ seconds: Double)
     func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool, suppressStatusBadge: Bool)
     func markErrorNotesResolved(_ ids: [String])
     @discardableResult
@@ -1190,6 +1206,7 @@ struct PCodePreparedHistory {
     let streamingTurnCounter: Int
     let streamingMessageCounter: Int
     let showThinkingOverride: Bool?
+    var turnElapsed: [String: Double] = [:]
     let reducerState: PCodeTranscriptEventReducer.State
     let precomputedProjection: PCodeToolGrouper.Projection?
     let projectedAutoExpand: Set<PCodeAutoExpand>
@@ -1221,6 +1238,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
     private(set) var streamingTurnCounter: Int = 0
     private(set) var streamingMessageCounter: Int = 0
     private(set) var showThinkingOverride: Bool?
+    private(set) var turnElapsed: [String: Double] = [:]
     private var _showThinking: Bool
     private var lastTurnAnswer: (messageID: String, lastItemID: String, fullMarkdown: String)?
     private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
@@ -1246,6 +1264,9 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
     func opensLiveEdit(depth: Int, lineCount: Int?) -> Bool { false }
     func flushDeferredSettles() {}
     func flushHeldOpenToolFolds() {}
+    func noteTurnElapsed(_ seconds: Double) {
+        if let id = PCodeTurnWork.latestTurnID(in: rawItems) { turnElapsed[id] = seconds }
+    }
 
     func setItems(_ newItems: [PCodeTranscriptItem], pinToBottom: Bool) {
         lastTurnAnswer = nil
@@ -1717,6 +1738,7 @@ final class PCodeTranscriptEventReducer {
             streamingTurnCounter: builder.streamingTurnCounter,
             streamingMessageCounter: builder.streamingMessageCounter,
             showThinkingOverride: builder.showThinkingOverride,
+            turnElapsed: builder.turnElapsed,
             reducerState: reducer.snapshotState(),
             precomputedProjection: projection,
             projectedAutoExpand: autoExpand,
@@ -2441,6 +2463,9 @@ final class PCodeTranscriptEventReducer {
             } else if let identity = call.workerIdentity, model != nil || status == "running" {
                 activeWorkers[callID] = PCodeWorkerActivity(identity: identity, purpose: call.purpose)
             }
+
+        case .turnElapsed(let seconds):
+            doc.noteTurnElapsed(seconds)
 
         case .turnEnded(let reportedStatus, let errorText):
             let status: PCodePeekTurn.Status =
@@ -3286,7 +3311,7 @@ final class PCodeHostSocketClient {
         let historyUnchanged = (obj["history_unchanged"] as? Bool) == true
         let historyStamp = KnownHistory.decode(obj["history_stamp"])
         let rawHistory = historyUnchanged ? [] : ((obj["history"] as? [[String: Any]]) ?? [])
-        let history = rawHistory.compactMap { PCodeHostEventDecoder.decodeJournalRecord($0) }
+        let history = PCodeHostEventDecoder.decodeJournal(rawHistory)
 
         let rawCalls = (obj["calls"] as? [[Any]]) ?? []
         let catchUp = rawCalls.compactMap { call -> PCodeHostEvent? in
