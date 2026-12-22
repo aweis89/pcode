@@ -321,7 +321,7 @@ struct PCodeBtwDrawerTests {
         defer { session.stop() }
         session.openBtw(thread: "t1")
         let text = session.btwInput.editor.textView
-        session.btwInput.editor.applyColors(foreground: .textColor, accent: .systemOrange)
+        session.btwInput.editor.applyColors(foreground: .textColor, accent: .pcodeSideThread)
         text.insertText("/su", replacementRange: text.selectedRange())
         #expect(session.btwCompletion.isOpen)
         #expect(!session.completion.isOpen)

@@ -165,7 +165,7 @@ its own composer, `@` file picker, model/effort pills, and **Summarize** /
 
 The drawer's composer edits like [the main one](app/composer.md): vi mode,
 dictation, pasted images, and Up for earlier side questions all work there. Its
-orange accent tells you which conversation you're typing into, and an unsent
+violet accent tells you which conversation you're typing into, and an unsent
 draft is still there when you reopen the drawer.
 
 When pcode runs in one of Pcode.app's terminal splits, opening a drawer routes

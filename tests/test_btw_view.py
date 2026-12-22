@@ -785,3 +785,11 @@ def test_native_app_helper_follows_drawer_and_popup_probes(monkeypatch):
     monkeypatch.setattr(theme, "_drawer_protocol", None)
     monkeypatch.setattr(theme, "_popup_protocol", 1)
     assert theme.native_app()
+
+
+def test_btw_hue_is_violet_not_the_orange_that_tints_a_box_brown():
+    from pcode.ui import PALETTES
+
+    for palette in PALETTES.values():
+        red, green, blue = (int(palette.btw[i : i + 2], 16) for i in (1, 3, 5))
+        assert blue > red > green

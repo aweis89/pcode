@@ -607,11 +607,11 @@ struct PCodeConversationTreeView: View {
                     } else if row.node.kind == .aside {
                         Text("/btw")
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Color.purple.opacity(0.9))
+                            .foregroundStyle(Color.pcodeSideThread.opacity(0.9))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 0.5)
                             .background(
-                                Capsule().fill(Color.purple.opacity(0.14))
+                                Capsule().fill(Color.pcodeSideThread.opacity(0.14))
                             )
                             .lineLimit(1)
                             .fixedSize()
@@ -1012,7 +1012,7 @@ struct PCodeConversationTreeView: View {
         case .inactive:
             return Color.secondary.opacity(colorScheme == .dark ? 0.44 : 0.48)
         case .aside:
-            return Color.purple.opacity(colorScheme == .dark ? 0.72 : 0.65)
+            return Color.pcodeSideThread.opacity(colorScheme == .dark ? 0.72 : 0.65)
         }
     }
 
@@ -1165,14 +1165,14 @@ struct PCodeConversationTreeView: View {
                 }
             case .aside:
                 let haloRect = CGRect(x: ownX - 5.2, y: dotY - 5.2, width: 10.4, height: 10.4)
-                ctx.fill(Path(ellipseIn: haloRect), with: .color(Color.purple.opacity(0.16)))
+                ctx.fill(Path(ellipseIn: haloRect), with: .color(Color.pcodeSideThread.opacity(0.16)))
                 let dotRect = CGRect(
                     x: ownX - dotRadius,
                     y: dotY - dotRadius,
                     width: dotRadius * 2,
                     height: dotRadius * 2
                 )
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(Color.purple.opacity(0.88)))
+                ctx.fill(Path(ellipseIn: dotRect), with: .color(Color.pcodeSideThread.opacity(0.88)))
             case .turn:
                 if row.isActiveHead {
                     let haloRect = CGRect(x: ownX - 6.5, y: dotY - 6.5, width: 13, height: 13)

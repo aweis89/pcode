@@ -24,6 +24,15 @@ extension PCodeBrowserTab {
         return stable()
     }
 
+    /// Why the page can't be shared, for the person deciding. It explains a refusal and never
+    /// authorizes anything: `isSafeForSignedInRead` stays the only gate.
+    func signedInReadObstacle() async -> String? {
+        let result = await evalBridge(
+            Self.authPageJS, arguments: ["requireSafe": "explain"], in: nil, timeoutSeconds: 2
+        )
+        return result["value"] as? String
+    }
+
     /// Look for positive evidence of authentication, not just an obstacle to a safe read.
     /// For example a video iframe prevents resuming but shouldn't itself prompt for login.
     func needsAuthenticationHandoff() async -> Bool {
@@ -96,6 +105,10 @@ extension PCodeBrowserTab {
     // forms, or rely on visibility: a hidden step of a multi-stage login is still sensitive.
     static let authPageJS = #"""
     (() => {
+      // `requireSafe` is true, false or 'explain'. Only 'explain' names the obstacle, from this
+      // fixed list, so callers testing the result for truth never see a string.
+      const no = why => requireSafe === 'explain' ? why : false;
+      const login = () => requireSafe ? no('login') : true;
       const loginRoute = /(?:^|[^a-z0-9])(?:log[-_]?in|sign[-_]?(?:in|up|on)|sso|oauth2?|oidc|saml2?|auth(?:n|z|entication|enticate|orize|orization)?|challenge|verify|verification|mfa|2fa|otp|totp|passkey|password|two[-_]?(?:step|factor))(?:$|[^a-z0-9])/i;
       const unsafeRoute = /redirect|callback|return[-_]?url|log[-_]?out|sign[-_]?out|consent|approv|confirm|recover|reset|token|secret|session[-_]?id|magic[-_]?link|login|sign[-_]?in|challenge|password|oauth|authenticate|authorize/i;
       const credential = /user[-_ ]?(?:name|id)|(?:^|\W)user(?:$|\W)|password|passwd|passcode|passkey|one[-_ ]?time|(?:^|[^a-z])(?:[th]?otp|mfa|2fa|pin|pwd)(?:code|input|field|digit|$|[^a-z])|two[-_ ]?(?:step|factor)|(?:security|auth(?:entication|enticator)?|verification|verify|sms|backup|recovery)[-_ ]?code|log[-_ ]?in|sign[-_ ]?in|webauthn/i;
@@ -116,9 +129,10 @@ extension PCodeBrowserTab {
         if (requireSafe && (window !== top || window.opener ||
             !window.origin || window.origin === 'null' || window.origin !== url.origin ||
             url.protocol !== 'https:' || url.username || url.password || (url.search && !/^\?page=[1-9][0-9]{0,4}$/.test(url.search)) || url.hash ||
-            doc.readyState !== 'complete' || doc.contentType !== 'text/html' || !doc.body ||
-            route.includes('%') || unsafeRoute.test(route))) return false;
-        if (loginRoute.test(route) || loginRoute.test(decodeURIComponent(url.hash))) return !requireSafe;
+            route.includes('%') || unsafeRoute.test(route))) return no('address');
+        if (requireSafe && doc.readyState !== 'complete') return no('loading');
+        if (requireSafe && (doc.contentType !== 'text/html' || !doc.body)) return no('kind');
+        if (loginRoute.test(route) || loginRoute.test(decodeURIComponent(url.hash))) return login();
         const roots = [doc];
         while (roots.length) {
           for (const el of roots.pop().querySelectorAll('*')) {
@@ -126,7 +140,7 @@ extension PCodeBrowserTab {
             if (el.matches('iframe,frame,object,embed')) {
               if (requireSafe) {
                 const inner = el.contentDocument;
-                if (!el.matches('iframe,frame') || !unrendered(el) || (inner && inner.querySelector(inputs))) return false;
+                if (!el.matches('iframe,frame') || !unrendered(el) || (inner && inner.querySelector(inputs))) return no('frame');
                 if (el.contentWindow) hiddenFrames.push(el.contentWindow);
                 continue;
               }
@@ -134,31 +148,31 @@ extension PCodeBrowserTab {
               else if (loginRoute.test(attr(el, ['src', 'name', 'title']))) return true;
               continue;
             }
-            if (requireSafe && el.matches('dialog[open],[aria-modal="true" i],[role="dialog" i],[role="alertdialog" i],meta[http-equiv="refresh" i]')) return false;
-            if (el.matches('form') && loginRoute.test(attr(el, ['action', 'id', 'name']))) return !requireSafe;
+            if (requireSafe && el.matches('dialog[open],[aria-modal="true" i],[role="dialog" i],[role="alertdialog" i],meta[http-equiv="refresh" i]')) return no('dialog');
+            if (el.matches('form') && loginRoute.test(attr(el, ['action', 'id', 'name']))) return login();
             if (!el.matches('input,textarea,[contenteditable],[role="textbox" i]')) continue;
             const hints = attr(el, ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder', 'title']) +
               ' ' + Array.from(el.labels || [], label => label.textContent).join(' ');
-            if (credential.test(hints)) return !requireSafe;
+            if (credential.test(hints)) return login();
             const form = el.form || el.closest('form,[role="form"]') || el.parentElement;
             const email = /e[-_ ]?mail|identifier|account[-_ ]?id/i.test(hints);
             const code = /(?:^|\W)code(?:$|\W)/i.test(hints) ||
               (el.inputMode === 'numeric' && [1, 4, 5, 6, 8].includes(el.maxLength));
-            if (requireSafe && (email || code || /(?:^|\W)(?:phone|tel)(?:$|\W)/i.test(hints))) return false;
+            if (requireSafe && (email || code || /(?:^|\W)(?:phone|tel)(?:$|\W)/i.test(hints))) return no('field');
             if (el.inputMode === 'numeric' && el.maxLength === 1 &&
-                form?.querySelectorAll('input[maxlength="1"]').length >= 4) return !requireSafe;
+                form?.querySelectorAll('input[maxlength="1"]').length >= 4) return login();
             if ((email || code || el.type === 'text' || el.type === 'tel') && form) {
               const context = Array.from(form.querySelectorAll('button,[role="button"],input[type=submit],legend,h1,h2,h3'),
                 item => item.localName === 'input' ? item.getAttribute('value') : item.textContent).join(' ');
               if (/sign in|log in|verify|authenticate|one.time|enter (?:the |your )?code/i.test(context) ||
-                  ((email || code || el.type === 'tel') && /continue|next/i.test(context))) return !requireSafe;
+                  ((email || code || el.type === 'tel') && /continue|next/i.test(context))) return login();
             }
           }
         }
       }
       // Every child frame must be one of the hidden ones found above (not, say, in a closed shadow root).
       if (!requireSafe) return false;
-      for (let i = 0; i < window.length; i++) if (!hiddenFrames.includes(window[i])) return false;
+      for (let i = 0; i < window.length; i++) if (!hiddenFrames.includes(window[i])) return no('frame');
       return true;
     })()
     """#

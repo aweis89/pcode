@@ -62,6 +62,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 guard isMainFrame,
                       navigationAction.navigationType != .formSubmitted, navigationAction.navigationType != .formResubmitted,
                       self.settings.reviewBoundary?.allowsReviewLoad(navigationAction.request) == true else {
+                    if isMainFrame { self.settings.reviewBoundary?.reviewNavigationBlocked() }
                     decisionHandler(.cancel)
                     return
                 }
@@ -272,7 +273,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         MainActor.assumeIsolated {
             if webView === self._webView {
                 self.clearNavigationError()
-                self.settings.reviewBoundary?.pauseReview()
+                self.settings.reviewBoundary?.reviewLoadStarted()
                 self.pendingMainFrameResponse = nil
             }
             self.markUsed()

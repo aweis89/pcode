@@ -504,9 +504,10 @@ struct PCodeBtwDrawerContent: View {
             if let first {
                 Text("side")
                     .font(PCodePickFonts.small(fonts, fallbackSize: 11, weight: .semibold))
-                    .foregroundStyle(Color.black.opacity(0.85))
+                    .foregroundStyle(Color.pcodeSideThread)
                     .padding(.horizontal, 5)
-                    .background(RoundedRectangle(cornerRadius: 3).fill(Color.orange))
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.pcodeSideThread.opacity(0.16)))
                 Text(Self.excerpt(first.question))
                     .font(PCodePickFonts.small(fonts, fallbackSize: 12, weight: .semibold))
                     .lineLimit(1)

@@ -343,7 +343,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
 
     /// Detach this tab from the extension controller before creating a fresh, unrelated
     /// WebView. Only website data crosses this transition, never DOM or tab history.
-    func openReview(_ boundary: PCodeBrowserAuthHandoff, url: URL) {
+    func openReview(_ boundary: PCodeBrowserAuthHandoff, url: URL, allowing: Bool = false) {
         pruneClosedSlots()
         guard allowed, !busy, boundary.current, login == nil || login === boundary, reviewBrowser == nil,
               let source = boundary.source, source.settings.requiresPageApproval(source.historyProfileID),
@@ -353,7 +353,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
         loginSession?.close()
         slots[source.id]?.session = nil
         bind(boundary)
-        boundary.destination = clean
+        boundary.show(clean, allowing: allowing ? url : nil)
         reviewBrowser = clean
         clean.activeTab.open(url)
     }
@@ -361,10 +361,9 @@ final class PCodeBitwardenBrowser: ObservableObject {
     /// Expired login in the extension-free review. Discard the whole document
     /// and its references; return to explicit sign-in without releasing the pause.
     func retryLogin(_ boundary: PCodeBrowserAuthHandoff) {
-        guard login === boundary, boundary.current, !busy, !boundary.checking,
+        guard login === boundary, boundary.current, !busy,
               let reviewBrowser, boundary.destination === reviewBrowser else { return }
-        boundary.pauseReview()
-        boundary.destination = nil
+        boundary.discardReview()
         self.reviewBrowser = nil
         reviewBrowser.teardown()
     }
@@ -646,6 +645,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
         let ended = slot.manual ? Self.returnPage(store.tabs.first?.committedURL, start: sites?.start) : nil
         let root = ended ?? (slot.manual ? nil : login?.origin) ?? sites?.start
         let shared = sites?.valid == true || reviewBrowser === store
+        if !slot.manual { login?.stop(declined: true) }
         end(sourceID: id)
         guard shared, let tab, !tab.isClosed, tab.documentSerial == slot.serial, let root else { return }
         tab.open(root)

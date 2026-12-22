@@ -230,7 +230,8 @@ struct PCodeBtwSideChatCard: View {
                     VStack(spacing: 6) {
                         Image(systemName: "bubble.left.and.text.bubble.right")
                             .font(.system(size: 20, weight: .regular))
-                            .foregroundStyle(muted)
+                            .foregroundStyle(Color.pcodeSideThread)
+                            .padding(.bottom, 2)
                         Text("Ask a side question")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(foreground.opacity(0.85))
@@ -319,16 +320,16 @@ struct PCodeBtwSideChatCard: View {
 
     private func header(fonts: PCodePickFonts) -> some View {
         HStack(spacing: 6) {
-            // Subtle warm side badge
-            Text("side")
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.orange)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+            // The status strip pill's symbol, so the card reads as what that pill opened.
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.pcodeSideThread)
+                .frame(width: 20, height: 20)
                 .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.orange.opacity(isDark ? 0.18 : 0.13))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.pcodeSideThread.opacity(isDark ? 0.18 : 0.11))
                 )
+                .accessibilityLabel("Side thread")
 
             threadSwitcherButton
 
@@ -372,7 +373,7 @@ struct PCodeBtwSideChatCard: View {
                     HStack(spacing: 3) {
                         if unreadElsewhere {
                             Circle()
-                                .fill(Color.orange)
+                                .fill(Color.pcodeSideThread)
                                 .frame(width: 5, height: 5)
                         }
                         Text("\(idx + 1)/\(summaries.count)")
@@ -469,7 +470,7 @@ struct PCodeBtwSideChatCard: View {
 
     /// The side chat's own accent, where the main composer uses the theme's: the same
     /// editor, with the color saying which conversation it sends to.
-    private static let accent = NSColor.systemOrange
+    private static let accent = NSColor.pcodeSideThread
     private static let maxInputHeight: CGFloat = 160
 
     /// Composer controls follow a large reading font up a little, as the main composer's.
@@ -906,7 +907,7 @@ private struct PCodeBtwThreadPickerPopover: View {
                 .scaleEffect(0.75)
         } else if summary.hasUnread {
             Circle()
-                .fill(Color.orange)
+                .fill(Color.pcodeSideThread)
                 .frame(width: 7, height: 7)
         } else if summary.latest.status == "failed" || summary.latest.status == "timed out" {
             Image(systemName: "exclamationmark.circle.fill")
@@ -941,7 +942,7 @@ private struct PCodeBtwThreadPickerPopover: View {
 
 /// Clickable `/btw` toggle pill in the composer's status strip, always beside the
 /// Thinking toggle in interactive panes so the side chat is discoverable: quiet like
-/// Thinking when idle, orange while open or a thread is running or ready.
+/// Thinking when idle, violet while open or a thread is running or ready.
 struct PCodeBtwStripPill: View {
     let running: Int
     let ready: Int
@@ -972,13 +973,13 @@ struct PCodeBtwStripPill: View {
     private var active: Bool { running > 0 || ready > 0 }
 
     private var foreground: Color {
-        if isOpen { return .orange }
+        if isOpen { return .pcodeSideThread }
         if active { return Color.primary.opacity(0.85) }
         return Color.secondary.opacity(threadCount > 0 ? 1 : 0.7)
     }
 
     private var fill: Color {
-        if isOpen { return Color.orange.opacity(hovered ? 0.22 : 0.16) }
+        if isOpen { return Color.pcodeSideThread.opacity(hovered ? 0.22 : 0.16) }
         if hovered { return Color.primary.opacity(0.08) }
         return active ? Color.primary.opacity(0.06) : .clear
     }
@@ -988,7 +989,7 @@ struct PCodeBtwStripPill: View {
             HStack(spacing: 3.5) {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(active ? Color.orange : foreground)
+                    .foregroundStyle(active ? Color.pcodeSideThread : foreground)
                 let text = density.showsLabels
                     ? label : Self.compactLabel(running: running, ready: ready, threadCount: threadCount)
                 if !text.isEmpty {

@@ -22,14 +22,14 @@ extension PCodeInspectorBrowserStore {
             await dispatchBrowserAction(action, params: params)
         }
         if let boundary = settings.loginBoundary, boundary.request == request {
-            // Ended unshared (the user chose Done or Cancel, or the page never passed review).
+            // Ended unshared: the user said no, or something closed the request.
             // Say so: "Tab unavailable" reads as agent control being off, which it isn't.
             guard await boundary.wait(), !Task.isCancelled else {
                 // Many stops do revoke access (profile switched off, tab closed, /browser off):
                 // only claim control is still on when it actually is.
                 guard !Task.isCancelled, !retired, let tab = tab(withID: boundary.sourceID),
                       isAgentAllowed(tab) else { return Self.accessDenied }
-                return PCodeBrowserAuthHandoff.ended
+                return PCodeBrowserAuthHandoff.ended(declined: boundary.declined, perPage: boundary.perPage)
             }
             return await boundary.result(for: self, action: "snapshot", params: [:])
         }
