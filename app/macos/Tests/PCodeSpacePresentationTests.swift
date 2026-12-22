@@ -240,6 +240,75 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.selectedPane === panes[2])
     }
 
+    /// A split closes inspectors its columns have no room for; leaving it puts them back.
+    @Test @MainActor func leavingASplitReopensTheInspectorsItClosed() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let root = PCodePaths.normalize("/tmp/columns-\(UUID())")
+        let panes = (0..<3).map { index in
+            let hostID = "c01b000\(index)"
+            let session = PCodeComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "inspected-\(index)")
+        }
+        defer {
+            workspace.browserRegistry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+        }
+        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.resources.panes = panes
+        workspace.selected = panes[0].id
+        workspace.detailSize = CGSize(width: 1200, height: 800)
+        let first = panes[0].inspectorState, second = panes[1].inspectorState
+
+        first.reveal()
+        second.close()
+        workspace.addSessionColumn(panes[1])
+        #expect(!first.isOpen)
+        workspace.closeSessionColumn(panes[1])
+        #expect(first.isOpen && !second.isOpen)
+
+        // Opened and closed by hand meanwhile: that choice stands.
+        workspace.addSessionColumn(panes[1])
+        first.reveal()
+        first.close()
+        workspace.closeSessionColumn(panes[1])
+        #expect(!first.isOpen)
+
+        // No room left once the window has narrowed: it would cover the session.
+        first.reveal()
+        workspace.addSessionColumn(panes[1])
+        workspace.detailSize = CGSize(width: 700, height: 800)
+        workspace.closeSessionColumn(panes[1])
+        #expect(!first.isOpen && !first.closedForSplit)
+
+        // Choosing another session replaces the focused column. The one that left gets its
+        // inspector back, and gives it up again on returning to a narrow column.
+        workspace.detailSize = CGSize(width: 1200, height: 800)
+        first.reveal()
+        workspace.addSessionColumn(panes[1])
+        workspace.selected = panes[2].id
+        #expect(first.isOpen)
+        workspace.selected = panes[0].id
+        #expect(!first.isOpen && first.closedForSplit)
+
+        // So does a split put back whole, as switching Spaces does.
+        let split = workspace.sessionSplit
+        workspace.selected = nil
+        #expect(first.isOpen)
+        workspace.selected = panes[0].id
+        workspace.sessionSplit = split
+        #expect(!first.isOpen && first.closedForSplit)
+
+        // Another window's split shares the panes, and changing it leaves this one alone.
+        let other = PCodeWorkspace(ghostty: ghostty, sharing: workspace)
+        other.detailSize = workspace.detailSize
+        other.selected = panes[2].id
+        other.sessionSplit.open(UUID())
+        other.selected = nil
+        #expect(!first.isOpen && first.closedForSplit)
+    }
+
     /// Peek only draws over Sessions, so a notification's Peek from the browser has
     /// to bring Sessions on screen or the card opens with nowhere to render.
     @Test @MainActor func notificationPeekBringsSessionsOnScreen() throws {

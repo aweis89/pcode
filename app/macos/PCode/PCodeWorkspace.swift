@@ -74,7 +74,12 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     /// The sessions shown side by side. `selected` is the focused one.
-    @Published var sessionSplit = PCodeSessionSplit()
+    @Published var sessionSplit = PCodeSessionSplit() {
+        didSet {
+            guard oldValue.isSplit || sessionSplit.isSplit else { return }
+            MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
+        }
+    }
     /// The saved session a split is waiting on while its old host exits.
     var pendingSplit: String?
 

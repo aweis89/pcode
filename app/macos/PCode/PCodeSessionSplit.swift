@@ -16,6 +16,9 @@ struct PCodeSessionSplit: Equatable {
 
     static let maxColumns = 3
     static let minWidth: CGFloat = 340
+    /// Characters of prose a column needs room for before another one may show beside it.
+    /// Only decides how many columns fit; it never narrows the text in one.
+    static let comfortableCharacters: Double = 72
 
     private(set) var columns: [Column] = []
     private(set) var focusedID: UUID?

@@ -257,12 +257,12 @@ extension PCodeWorkspace {
     /// The columns the Sessions space shows when it is `width` wide.
     func sessionColumns(in width: CGFloat) -> [PCodeSessionSplit.Column] {
         guard sessionSplit.isSplit else { return sessionSplit.columns }
-        // Room for a full line of text at the current size, so bigger type shows fewer
-        // columns. A wider Prose Width setting doesn't count against it.
+        // Room for a comfortable line of text at the current size, so bigger type shows
+        // fewer columns. A wider Line width setting doesn't count against it.
         let comfortable = MainActor.assumeIsolated {
             let typography = PCodeTypography.shared.snapshot
             let prose = PCodeTranscriptDocumentView.readingMeasures(for: typography).prose
-            return prose * min(1, PCodeTypography.defaultProseWidth / typography.proseWidth)
+            return prose * min(1, PCodeSessionSplit.comfortableCharacters / typography.proseWidth)
                 + 2 * PCodeTranscriptDocumentView.horizontalPadding
         }
         return sessionSplit.visible(in: width, comfortable: comfortable, minimum: spaceLayout.isSplit ? 1 : 2)
@@ -308,13 +308,8 @@ extension PCodeWorkspace {
            let older = visibleSessionColumns.first(where: { $0.paneID != selected }) {
             sessionSplit.move(added.id, onto: older.id)
         }
-        // A column too narrow for an inspector would be covered by it instead.
-        for column in visibleSessionColumns {
-            guard let shown = panes.first(where: { $0.id == column.paneID }), shown.inspectorState.isOpen,
-                  PCodeInspectorState.shouldUseOverlay(
-                      containerWidth: sessionColumnWidth(of: column.paneID, in: detailSize.width)) else { continue }
-            shown.inspectorState.close()
-        }
+        // The move above can put a column on screen that was waiting when the split changed.
+        closeInspectorsWithoutRoom()
         sessionColumnsChanged()
     }
 
@@ -398,6 +393,31 @@ extension PCodeWorkspace {
             focusSessionColumn(pane)
         } else if spaceLayout.isSplit, let right = spaceLayout.right {
             activateSurface(offset < 0 ? spaceLayout.left : right)
+        }
+    }
+
+    /// Every way into or out of the split comes through here: a session that left gets back
+    /// the inspector the split closed, and one that joined makes the columns narrower. Only
+    /// this window's sessions are touched; `panes` holds every window's.
+    @MainActor func fitInspectorsToSplit(from old: PCodeSessionSplit) {
+        let before = Set(old.paneIDs), now = Set(sessionSplit.paneIDs)
+        let left = sessionSplit.isSplit ? before.subtracting(now) : before
+        for pane in panes where left.contains(pane.id) {
+            pane.inspectorState.reopenAfterSplit(
+                hasRoom: !PCodeInspectorState.shouldUseOverlay(containerWidth: detailSize.width))
+        }
+        if !now.isSubset(of: before) { closeInspectorsWithoutRoom() }
+    }
+
+    /// A split column too narrow for an inspector would be covered by it instead.
+    @MainActor private func closeInspectorsWithoutRoom() {
+        // Before the window's first layout there is no width to judge by.
+        guard sessionSplit.isSplit, detailSize.width > 0 else { return }
+        for column in visibleSessionColumns {
+            guard let shown = panes.first(where: { $0.id == column.paneID }), shown.inspectorState.isOpen,
+                  PCodeInspectorState.shouldUseOverlay(
+                      containerWidth: sessionColumnWidth(of: column.paneID, in: detailSize.width)) else { continue }
+            shown.inspectorState.closeForSplit()
         }
     }
 

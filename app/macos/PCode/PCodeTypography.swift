@@ -323,9 +323,10 @@ final class PCodeTypography: ObservableObject {
     static let defaultSize: Double = 15
     static let minSize: Double = 11
     static let maxSize: Double = 22
-    /// Transcript prose measure in average characters per line. 50-75 reads best; the
-    /// default sits near the top of that because answers mix in code and paths.
-    static let defaultProseWidth: Double = 72
+    /// Transcript prose measure in average characters per line, for every session in every
+    /// window. The default fills ~780-820pt at 15pt Avenir in a single pane; a split's
+    /// columns are narrower by their own width (`PCodeSessionSplit.comfortableCharacters`).
+    static let defaultProseWidth: Double = 114
     static let minProseWidth: Double = 60
     static let maxProseWidth: Double = 200
 

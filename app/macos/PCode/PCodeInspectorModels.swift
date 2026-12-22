@@ -922,10 +922,14 @@ final class PCodeInspectorState: ObservableObject {
 
     @Published var isOpen: Bool {
         didSet {
+            if isOpen != oldValue { closedForSplit = false }
             if !isOpen { dismissTransientOverlays() }
             refreshVisibleInlinePlan()
         }
     }
+    /// Closed because the session's split column was too narrow, not by choice. Any later
+    /// open or close clears it.
+    private(set) var closedForSplit = false
     @Published var activeTab: PCodeInspectorTab = .files {
         didSet {
             if activeTab != .files { dismissTransientOverlays() }
@@ -1159,11 +1163,25 @@ final class PCodeInspectorState: ObservableObject {
         isExpanded = false
     }
 
+    func closeForSplit() {
+        close()
+        closedForSplit = true
+    }
+
+    /// The session left its split: show the inspector again if it fits beside it. Sets
+    /// `isOpen` directly, as `windowSizeClassChanged` does.
+    func reopenAfterSplit(hasRoom: Bool) {
+        guard closedForSplit else { return }
+        closedForSplit = false
+        if hasRoom { isOpen = true }
+    }
+
     /// The window was resized across `openByDefaultMinWindowWidth`: open or close as a
     /// new session would at the new width. Sets `isOpen` directly rather than `reveal()`,
     /// so a resize doesn't push the `/btw` card aside.
     func windowSizeClassChanged(windowWidth width: CGFloat?) {
         let open = Self.opensByDefault(windowWidth: width, defaults: openDefaults)
+        closedForSplit = false
         guard open != isOpen else { return }
         if open { isOpen = true } else { close() }
     }
