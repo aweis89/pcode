@@ -232,7 +232,7 @@ struct PCodeBoardView: View {
             let name = norm == PCodePaths.normalize(NSHomeDirectory())
                 ? "~"
                 : ((norm as NSString).lastPathComponent.isEmpty ? norm : (norm as NSString).lastPathComponent)
-            let pending = workspace.tasks(for: norm).filter { !$0.done && $0.sessionID.isEmpty }.count
+            let pending = workspace.resources.taskBoard.tasks(for: norm).filter { !$0.done && $0.sessionID.isEmpty }.count
             result.append((name, norm, pending))
         }
         for group in workspace.projectGroups {
@@ -291,7 +291,7 @@ struct PCodeBoardView: View {
         .sheet(isPresented: $showingJiraPicker) {
             PCodeJiraPicker(
                 projectPath: activeProjectPath,
-                onImported: { workspace.taskWatcher.reload(projectPath: activeProjectPath) },
+                onImported: { workspace.resources.taskBoard.reloadTasks(projectPath: activeProjectPath) },
                 onDismiss: { showingJiraPicker = false }
             )
             .id(activeProjectPath)
@@ -1348,7 +1348,7 @@ struct PCodeSidebarBacklogSection: View {
     }
 
     private var allTasks: [PCodeTask] {
-        workspace.tasks(for: projectPath)
+        workspace.resources.taskBoard.tasks(for: projectPath)
     }
 
     private var pendingTasks: [PCodeTask] {
@@ -1361,7 +1361,7 @@ struct PCodeSidebarBacklogSection: View {
     var body: some View {
         if taskBoard.enabled, !pendingTasks.isEmpty {
             let collapsed = workspace.isBacklogCollapsed(projectPath)
-            let tasksByID = workspace.taskPrerequisites(for: projectPath)
+            let tasksByID = workspace.resources.taskBoard.taskPrerequisites(for: projectPath)
 
             VStack(alignment: .leading, spacing: 2) {
                 // A quiet footer line at the row title inset, not a section header:

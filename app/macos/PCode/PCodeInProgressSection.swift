@@ -26,7 +26,7 @@ extension PCodeWorkspace {
             sessionID: sessionID, composerID: pane.composer.state.sessionID,
             hostSessionID: pane.hostStatus?.sessionID, activity: activity(for: .pane(pane)),
             hidden: hiddenFolders.contains(project),
-            archived: tasksByProject[project]?.contains { $0.archived && $0.sessionID == sessionID } == true
+            archived: resources.taskBoard.tasksByProject[project]?.contains { $0.archived && $0.sessionID == sessionID } == true
         ) else { return false }
         return !archivedHistory.contains { $0.id == sessionID }
     }

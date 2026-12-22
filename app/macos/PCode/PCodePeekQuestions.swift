@@ -184,7 +184,7 @@ struct PCodeClosedPeekResultView: View {
             plan: digest.plan,
             review: item?.snapshot,
             reviewCheckedAt: item?.checkedAt,
-            trackedWork: workspace.trackedWork(for: sessionID))
+            trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
         var actions = PCodeResultCardActions()
         if let item {
             actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }

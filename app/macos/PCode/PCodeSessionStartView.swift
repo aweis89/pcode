@@ -333,7 +333,7 @@ private struct PCodeSessionStartBacklog: View {
     var body: some View {
         let project = workspace.projectPath(for: pane)
         let backlog = PCodeSessionStart.backlog(
-            tasks: workspace.tasks(for: project),
+            tasks: workspace.resources.taskBoard.tasks(for: project),
             startingIDs: workspace.startingTaskIDs(in: project))
         if !backlog.shown.isEmpty {
             PCodeSessionStartSection(icon: "tray", title: "Start on a backlog task") {

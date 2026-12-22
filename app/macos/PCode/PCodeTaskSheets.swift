@@ -159,7 +159,7 @@ struct PCodeQuickAddTaskOverlay: View {
     private func submit() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, projectChoices.contains(where: { $0.path == selectedProject }) else { return }
-        _ = workspace.addTask(
+        _ = workspace.resources.taskBoard.addTask(
             title: trimmed,
             body: bodyText,
             model: model,
@@ -319,7 +319,7 @@ struct PCodeTaskDetailSheet: View {
         _blockedBy = State(initialValue: Set(task.blockedBy))
         _isEditing = State(initialValue: startInEditMode)
         let candidateIDs = Set(
-            workspace.tasks(for: projectPath)
+            workspace.resources.taskBoard.tasks(for: projectPath)
                 .filter { $0.id != task.id && !$0.done }
                 .map(\.id)
         )
@@ -353,7 +353,7 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var candidateBlockers: [PCodeTask] {
-        workspace.tasks(for: projectPath).filter { $0.id != original.id && !$0.done }
+        workspace.resources.taskBoard.tasks(for: projectPath).filter { $0.id != original.id && !$0.done }
     }
 
     private var activeBlockedByIDs: Set<String> {
@@ -362,11 +362,11 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var liveTask: PCodeTask? {
-        workspace.tasks(for: projectPath).first(where: { $0.id == savedTask.id })
+        workspace.resources.taskBoard.tasks(for: projectPath).first(where: { $0.id == savedTask.id })
     }
 
     private var activeBlockerTitles: [String] {
-        let all = Dictionary(workspace.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let all = Dictionary(workspace.resources.taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return blockedBy.compactMap { id in
             guard let t = all[id], !t.done else { return nil }
             return t.title
@@ -850,7 +850,7 @@ struct PCodeTaskDetailSheet: View {
             defer { isRefreshingJira = false }
             do {
                 let fresh = try await PCodeJira.refresh(project: project, taskID: taskID)
-                workspace.taskWatcher.reload(projectPath: project)
+                workspace.resources.taskBoard.reloadTasks(projectPath: project)
                 if let latest = PCodeTaskStore.get(id: taskID, projectPath: project) {
                     // Edits may have started while the network request was in flight.
                     if title == savedTask.title { title = latest.title }
@@ -873,7 +873,7 @@ struct PCodeTaskDetailSheet: View {
         updated.effort = effort
         updated.done = done
         updated.blockedBy = Array(activeBlockedByIDs).sorted()
-        guard let saved = workspace.saveTask(updated, projectPath: projectPath) else {
+        guard let saved = workspace.resources.taskBoard.saveTask(updated, projectPath: projectPath) else {
             return nil
         }
         let latest = PCodeTaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
@@ -1330,7 +1330,7 @@ struct PCodeTaskStartBox: View {
         self.onStarting = onStarting
         _model = State(initialValue: task.model)
         _effort = State(initialValue: task.effort)
-        _addition = State(initialValue: workspace.taskStartDrafts[task.id] ?? "")
+        _addition = State(initialValue: workspace.resources.taskBoard.taskStartDrafts[task.id] ?? "")
     }
 
     var body: some View {
@@ -1354,12 +1354,12 @@ struct PCodeTaskStartBox: View {
         .onChange(of: task.effort) { _, value in if value != effort { effort = value } }
         // Kept per task, so Esc or closing the Peek doesn't lose what was typed.
         .onChange(of: addition) { _, value in
-            workspace.taskStartDrafts[task.id] = value.isEmpty ? nil : value
+            workspace.resources.taskBoard.taskStartDrafts[task.id] = value.isEmpty ? nil : value
         }
     }
 
     private func saveLaunchOptions() {
-        workspace.setTaskLaunchOptions(model: model, effort: effort, id: task.id, projectPath: projectPath)
+        workspace.resources.taskBoard.setTaskLaunchOptions(model: model, effort: effort, id: task.id, projectPath: projectPath)
     }
 
     private func start() {
@@ -1367,7 +1367,7 @@ struct PCodeTaskStartBox: View {
         saveLaunchOptions()
         // A refused start (startTask shows why) leaves the box open with its text.
         guard workspace.startTask(task, projectPath: projectPath, addingPrompt: addition) != nil else { return }
-        workspace.taskStartDrafts[task.id] = nil
+        workspace.resources.taskBoard.taskStartDrafts[task.id] = nil
         onStarting()
     }
 
@@ -1375,9 +1375,9 @@ struct PCodeTaskStartBox: View {
     /// for start buttons outside the box. False when `startTask` refused.
     @discardableResult
     static func startWithDraft(_ task: PCodeTask, projectPath: String, workspace: PCodeWorkspace) -> Bool {
-        let addition = workspace.taskStartDrafts[task.id] ?? ""
+        let addition = workspace.resources.taskBoard.taskStartDrafts[task.id] ?? ""
         guard workspace.startTask(task, projectPath: projectPath, addingPrompt: addition) != nil else { return false }
-        workspace.taskStartDrafts[task.id] = nil
+        workspace.resources.taskBoard.taskStartDrafts[task.id] = nil
         return true
     }
 }
@@ -1804,7 +1804,7 @@ struct PCodeTaskPeekCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var task: PCodeTask {
-        workspace.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
+        workspace.resources.taskBoard.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
     }
 
     private var surfaceBackground: Color {
@@ -1834,7 +1834,7 @@ struct PCodeTaskPeekCard: View {
     }
 
     private var activeBlockerTitles: [String] {
-        let all = Dictionary(workspace.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let all = Dictionary(workspace.resources.taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return PCodeTaskBoard.activeBlockers(for: task, in: all).map(\.title).sorted()
     }
 
@@ -2094,7 +2094,7 @@ struct PCodeTodoPickerSheet: View {
     @State private var quickTitle: String = ""
 
     private var allTasks: [PCodeTask] {
-        workspace.tasks(for: projectPath)
+        workspace.resources.taskBoard.tasks(for: projectPath)
     }
 
     private var pendingTasks: [PCodeTask] {
@@ -2232,7 +2232,7 @@ struct PCodeTodoPickerSheet: View {
     private func addQuick() {
         let trimmed = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        _ = workspace.addTask(title: trimmed, projectPath: projectPath)
+        _ = workspace.resources.taskBoard.addTask(title: trimmed, projectPath: projectPath)
         quickTitle = ""
     }
 }

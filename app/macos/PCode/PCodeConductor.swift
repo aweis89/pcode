@@ -712,7 +712,9 @@ protocol PCodeConductorSessionStore: AnyObject {
     func attention(for sessionID: String?) -> PCodeSessionAttention?
 }
 
-extension PCodeWorkspace: PCodeConductorSessionStore {}
+extension PCodeWorkspace: PCodeConductorSessionStore {
+    func tasks(for projectPath: String) -> [PCodeTask] { resources.taskBoard.tasks(for: projectPath) }
+}
 
 /// Handles `workspace_action` requests sent by the Conductor host over `PCodeHostRPCClient`.
 ///

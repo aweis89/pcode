@@ -2167,7 +2167,7 @@ struct PCodePeekOverlay: View {
                 fallbackTask: taskTarget.task,
                 onOpenDetail: { startInEditMode in
                     peek.dismiss(restoreFocus: false)
-                    let latest = workspace.tasks(for: taskTarget.projectPath)
+                    let latest = workspace.resources.taskBoard.tasks(for: taskTarget.projectPath)
                         .first(where: { $0.id == taskTarget.task.id }) ?? taskTarget.task
                     workspace.editingTask = PCodeTaskEditTarget(
                         projectPath: taskTarget.projectPath,

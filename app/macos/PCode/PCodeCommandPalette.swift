@@ -524,7 +524,7 @@ extension PCodeWorkspace {
         }
         var tasks: [PCodeCommandPalette.TaskRow] = []
         if PCodeTaskBoardVisibility.shared.enabled {
-            for (path, list) in tasksByProject.sorted(by: { $0.key < $1.key }) where includesProject(path) {
+            for (path, list) in resources.taskBoard.tasksByProject.sorted(by: { $0.key < $1.key }) where includesProject(path) {
                 let project = PCodeProjectGroup.displayName(forPath: path, profileName: profileName)
                 tasks += list.filter { !$0.archived }.map {
                     PCodeCommandPalette.TaskRow(id: $0.id, projectPath: path, title: $0.title, project: project,
@@ -576,7 +576,7 @@ extension PCodeWorkspace {
         case .newSession(let path):
             newSession(directory: path)
         case .openTask(let projectPath, let id):
-            guard let task = tasksByProject[projectPath]?.first(where: { $0.id == id }) else { return }
+            guard let task = resources.taskBoard.tasksByProject[projectPath]?.first(where: { $0.id == id }) else { return }
             editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
         case .switchToTab(let id, let beside):
             showBrowserTab(id, beside: beside ? selectedPane : nil)

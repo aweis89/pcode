@@ -1288,6 +1288,13 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
             try? JSONDecoder().decode([String: Self].self, from: data)
         } ?? [:]
     }
+
+    /// False when the decisions could not be encoded; nothing is written then.
+    static func save(_ decisions: [String: Self], project: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(decisions) else { return false }
+        UserDefaults.standard.set(data, forKey: key(project))
+        return true
+    }
 }
 
 /// Pure rules turning a project's task files + live session snapshots into the four columns.
@@ -1362,6 +1369,15 @@ enum PCodeTaskBoard {
                 return .idle
             }
         }
+    }
+
+    static func canRetry(
+        _ card: PCodeBoardCard,
+        connection: PCodeComposerSession.Connection?
+    ) -> Bool {
+        guard card.column != .done, card.task?.done != true,
+              case .failed = connection else { return false }
+        return true
     }
 
     static func buildColumns(

@@ -320,7 +320,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             return MainActor.assumeIsolated {
                 guard let workspace = pane.commandWorkspace else { return nil }
                 let projectPath = workspace.projectPath(for: pane)
-                return workspace.tasks(for: projectPath).first(where: { $0.id == id }).map { (projectPath, $0) }
+                return workspace.resources.taskBoard.tasks(for: projectPath).first(where: { $0.id == id }).map { (projectPath, $0) }
             }
         }
         scrollView.transcriptDocumentView.taskLinkExists = { id in boardTask(id) != nil }
@@ -361,7 +361,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     guard let workspace = pane.commandWorkspace else { return }
                     let path = workspace.projectPath(for: pane)
                     guard let schedule = PCodeTranscriptEventTarget.schedule(
-                        id, sessionID: pane.sessionID, in: workspace.schedules(for: path)
+                        id, sessionID: pane.sessionID, in: workspace.resources.taskBoard.schedules(for: path)
                     ) else {
                         pane.composer.showToast("Couldn't identify this schedule. Check Scheduled in the sidebar.")
                         return

@@ -21,7 +21,7 @@ struct PCodePastPRSection: View {
 
     private var inputs: Inputs {
         // A running turn does not invalidate evidence from previous turns.
-        let excluded = Set(workspace.tasksByProject.values.joined().filter(\.archived).map(\.sessionID))
+        let excluded = Set(workspace.resources.taskBoard.tasksByProject.values.joined().filter(\.archived).map(\.sessionID))
         return Inputs(revision: revision, hidden: workspace.hiddenFolders, excluded: excluded,
                       live: Set(workspace.deliveryItems.compactMap { PCodePastPR.liveID($0.snapshot) }))
     }

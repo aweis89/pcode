@@ -727,7 +727,7 @@ struct PCodePaneResultView: View {
             changes: changesStore.sessionFiles,
             mergeState: mergeState,
             commands: commandsStore.commands,
-            trackedWork: sessionID.map { workspace.trackedWork(for: $0) } ?? [])
+            trackedWork: sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
     }
 
     /// What the merge state depends on. Rechecked when the files or the turn change, and

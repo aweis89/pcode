@@ -1683,7 +1683,7 @@ extension PCodeTaskStoreTests {
         #expect(boundColumns[.done]?.first?.sessionID == "sess-done-bound")
     }
 
-    @Test func canRetryBoardCardRejectsDoneCardsAndRequiresFailedConnection() {
+    @Test func canRetryRejectsDoneCardsAndRequiresFailedConnection() {
         let paneID = UUID()
         let activeTask = PCodeTask(id: "actv0001", title: "Active failed task", done: false)
         let doneTask = PCodeTask(id: "done0002", title: "Done task", done: true)
@@ -1699,12 +1699,12 @@ extension PCodeTaskStoreTests {
             needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
-        #expect(PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .failed("boom")))
-        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .starting))
-        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .attached))
-        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .reconnecting("Reconnecting…")))
-        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .needsTrust(key: "k", code: [])))
-        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: nil))
+        #expect(PCodeTaskBoard.canRetry(inboxCard, connection: .failed("boom")))
+        #expect(!PCodeTaskBoard.canRetry(inboxCard, connection: .starting))
+        #expect(!PCodeTaskBoard.canRetry(inboxCard, connection: .attached))
+        #expect(!PCodeTaskBoard.canRetry(inboxCard, connection: .reconnecting("Reconnecting…")))
+        #expect(!PCodeTaskBoard.canRetry(inboxCard, connection: .needsTrust(key: "k", code: [])))
+        #expect(!PCodeTaskBoard.canRetry(inboxCard, connection: nil))
 
         let doneColumnCard = PCodeBoardCard(
             id: "task:\(doneTask.id)", task: doneTask, session: failedSnap, column: .done,
@@ -1712,7 +1712,7 @@ extension PCodeTaskStoreTests {
             needsYouReason: nil, worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
-        #expect(!PCodeWorkspace.canRetryBoardCard(doneColumnCard, connection: .failed("boom")))
+        #expect(!PCodeTaskBoard.canRetry(doneColumnCard, connection: .failed("boom")))
 
         // Ad-hoc Done session card also disallows Retry even if its pane connection failed.
         let doneSessionCard = PCodeBoardCard(
@@ -1721,7 +1721,7 @@ extension PCodeTaskStoreTests {
             needsYouReason: nil, worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
-        #expect(!PCodeWorkspace.canRetryBoardCard(doneSessionCard, connection: .failed("boom")))
+        #expect(!PCodeTaskBoard.canRetry(doneSessionCard, connection: .failed("boom")))
 
         // Defensive: a card whose task is marked done disallows Retry regardless of column.
         let mismatchedDoneTaskCard = PCodeBoardCard(
@@ -1730,7 +1730,7 @@ extension PCodeTaskStoreTests {
             needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
-        #expect(!PCodeWorkspace.canRetryBoardCard(mismatchedDoneTaskCard, connection: .failed("boom")))
+        #expect(!PCodeTaskBoard.canRetry(mismatchedDoneTaskCard, connection: .failed("boom")))
     }
 
     @Test @MainActor

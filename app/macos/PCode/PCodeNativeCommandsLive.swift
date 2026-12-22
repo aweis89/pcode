@@ -225,7 +225,7 @@ extension PCodeNativeCommands {
             }
             let project = pane.map { workspace.projectPath(for: $0) } ?? session.directory
             if let text, !text.isEmpty {
-                if let created = workspace.addTask(title: text, projectPath: project) {
+                if let created = workspace.resources.taskBoard.addTask(title: text, projectPath: project) {
                     toast("Added to backlog (\(created.id)): \(created.title)")
                 } else {
                     toast("Could not add task to backlog.")

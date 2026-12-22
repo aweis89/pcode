@@ -75,7 +75,7 @@ final class PCodeWorkMonitor {
     func start(_ workspace: PCodeWorkspace) {
         // Keep the background Inbox live. Only a due project (including a skipped
         // batch or failed probe) needs a board rebuild on the retry tick.
-        workspace.resources.$tasksByProject.map(\.isEmpty).removeDuplicates()
+        workspace.resources.taskBoard.$tasksByProject.map(\.isEmpty).removeDuplicates()
             .map { empty -> AnyPublisher<Date, Never> in
                 if empty { return Empty().eraseToAnyPublisher() }
                 return Timer.publish(every: 15, tolerance: 2, on: .main, in: .common)
@@ -83,8 +83,8 @@ final class PCodeWorkMonitor {
             }.switchToLatest()
             .sink { [weak workspace] now in workspace?.refreshSessionWork(dueBy: now) }
             .store(in: &subscriptions)
-        workspace.resources.$tasksByProject
-            .combineLatest(workspace.resources.$trackedWorkIndex,
+        workspace.resources.taskBoard.$tasksByProject
+            .combineLatest(workspace.resources.taskBoard.$trackedWorkIndex,
                            PCodeHostWatcher.shared.$statuses.map { $0.mapValues(\.state) }.removeDuplicates())
             .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
@@ -174,7 +174,7 @@ extension PCodeWorkspace {
     }
 
     func refreshSessionWork(dueBy now: Date? = nil) {
-        let projects = Set(tasksByProject.keys)
+        let projects = Set(resources.taskBoard.tasksByProject.keys)
         workMonitor.nextProjectCheck = workMonitor.nextProjectCheck.filter { projects.contains($0.key) }
         for item in reviewItems.values where !projects.contains(item.project) { forgetWork(item.id) }
         let oldest = projects.filter { project in
@@ -193,7 +193,7 @@ extension PCodeWorkspace {
     func refreshBoardCompletion(project: String) {
         let monitor = workMonitor
         monitor.nextProjectCheck.removeValue(forKey: project)
-        guard !project.isEmpty, tasksByProject[project] != nil, !monitor.projects.contains(project),
+        guard !project.isEmpty, resources.taskBoard.tasksByProject[project] != nil, !monitor.projects.contains(project),
               monitor.projects.count < 2 else { return }
         let now = Date()
         monitor.lastProjectCheck[project] = now
@@ -236,8 +236,8 @@ extension PCodeWorkspace {
             }
             // Delivery can precede the last tracked outcome, with no new turn to probe.
             // Reconcile the saved receipt before skipping an already-Done card.
-            if !manual, let decision, let task = card.taskToComplete(after: decision, index: trackedWorkIndex, project: project) {
-                _ = updateBoardTask(task, done: true, project: project)
+            if !manual, let decision, let task = card.taskToComplete(after: decision, index: resources.taskBoard.trackedWorkIndex, project: project) {
+                _ = resources.taskBoard.updateBoardTask(task, done: true, project: project)
             }
             guard card.allowsProbe else { continue }
             if let decision {
@@ -245,7 +245,7 @@ extension PCodeWorkspace {
                     if decision.work == nil || !decision.reason.isEmpty { continue }
                 } else {
                     if let task = card.task, task.done, decision.sessionID == sid {
-                        guard updateBoardTask(task, done: false, project: project) else { continue }
+                        guard resources.taskBoard.updateBoardTask(task, done: false, project: project) else { continue }
                     }
                     decisions.removeValue(forKey: card.id)
                 }
@@ -273,7 +273,7 @@ extension PCodeWorkspace {
             defer { monitor.projects.remove(project) }
             let client = PCodeWorkClient(project: project, policy: policy)
             guard let rows = try? await client.probe(batch.compactMap(\.sessionID)), let self,
-                  PCodeCompletionPolicy.load(project: project) == policy, self.tasksByProject[project] != nil else { return }
+                  PCodeCompletionPolicy.load(project: project) == policy, self.resources.taskBoard.tasksByProject[project] != nil else { return }
             let current = self.boardColumns(for: project)
             let eligible = current.values.flatMap { $0.filter(\.allowsProbe) }
             var latest = PCodeBoardDecision.load(project)
@@ -305,8 +305,8 @@ extension PCodeWorkspace {
             // Don't forget an existing request because one probe was inconclusive.
             return false
         }
-        if let task = card.taskToComplete(after: decision, index: trackedWorkIndex, project: project),
-           !updateBoardTask(task, done: true, project: project) { return false }
+        if let task = card.taskToComplete(after: decision, index: resources.taskBoard.trackedWorkIndex, project: project),
+           !resources.taskBoard.updateBoardTask(task, done: true, project: project) { return false }
         let sid = row.sessionID
         if previous?.work != row || previous?.reviewedDelivery != decision.reviewedDelivery {
             decisions[card.id] = decision

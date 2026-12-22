@@ -311,7 +311,7 @@ struct PCodeInboxProjection {
         }
         self.init(history: watcher.history, resolved: watcher.resolvedIDs,
                   persisted: workspace.sessionAttention, queue: workspace.reviewQueue, live: live,
-                  trackedRequests: workspace.trackedWorkIndex.requests)
+                  trackedRequests: workspace.resources.taskBoard.trackedWorkIndex.requests)
     }
 
     init(history: [PCodeSessionAttention], resolved: Set<String>,
@@ -459,7 +459,7 @@ private struct NotificationHistory: View {
         case .needs: return inbox.trackedRequests
         case .activity: return []
         case .work:
-            return workspace.trackedWorkIndex.inbox.filter { item in
+            return workspace.resources.taskBoard.trackedWorkIndex.inbox.filter { item in
                 item.matches(query) || item.sessionID.localizedCaseInsensitiveContains(query)
                     || workspace.savedSessionInfo(item.sessionID)?.projectPath.localizedCaseInsensitiveContains(query) == true
             }

@@ -122,7 +122,7 @@ struct PCodeWorkTypesSheet: View {
 
     private var outcomes: [PCodeTrackedWorkItem] {
         guard let id = target.sessionID else { return [] }
-        return workspace.trackedWork(for: id)
+        return workspace.resources.taskBoard.trackedWork(for: id)
     }
 
     private var current: PCodeWorkCatalog.Definition? {

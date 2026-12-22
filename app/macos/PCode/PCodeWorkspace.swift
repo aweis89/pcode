@@ -266,16 +266,6 @@ final class PCodeWorkspace: ObservableObject {
     /// The saved session with this exact ID, if the history list has it.
     func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
     private var hostWatcherSubscription: AnyCancellable?
-    var taskWatcher: PCodeTaskWatcher { resources.taskWatcher }
-    private var taskWatcherSubscription: AnyCancellable?
-    private var trackedWorkWatcher: PCodeTrackedWorkWatcher { resources.trackedWorkWatcher }
-    private var trackedWorkSubscription: AnyCancellable?
-    var trackedWorkIndex: PCodeTrackedWorkIndex { resources.trackedWorkIndex }
-
-    func trackedWork(for sessionID: String) -> [PCodeTrackedWorkItem] {
-        trackedWorkIndex.bySession[sessionID] ?? []
-    }
-
     var notificationWatcher: PCodeNotificationWatcher { resources.notificationWatcher }
     private(set) var trafficCues: [String: PCodeSessionTraffic.Cue] {
         get { resources.trafficCues }
@@ -293,28 +283,8 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    private(set) var tasksByProject: [String: [PCodeTask]] {
-        get { resources.tasksByProject }
-        set { resources.tasksByProject = newValue }
-    }
-    var scheduleWatcher: PCodeScheduleWatcher { resources.scheduleWatcher }
-    private var scheduleWatcherSubscription: AnyCancellable?
-    /// Scheduled prompts per project folder, as `pcode schedules` last wrote them.
-    private(set) var schedulesByProject: [String: [PCodeSchedule]] {
-        get { resources.schedulesByProject }
-        set { resources.schedulesByProject = newValue }
-    }
     @Published var editingSchedule: PCodeScheduleEditTarget?
     @Published var collapsedScheduleFolders: Set<String> = []
-    /// Tests build workspaces over the real state directories: they must never fire a schedule.
-    private static let firesSchedules = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-    private lazy var scheduleTicker = PCodeScheduleTicker { project, done in
-        DispatchQueue.global(qos: .utility).async {
-            let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
-            _ = PCodeNativeCommands.runPcode(["schedules", "run-due", "-C", project], directory: dir, timeout: 60)
-            DispatchQueue.main.async(execute: done)
-        }
-    }
     @Published var boardProjectPath: String?
     let boardFilter = PCodeBoardFilter()
     var boardSearch: String {
@@ -344,12 +314,6 @@ final class PCodeWorkspace: ObservableObject {
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
     @Published var editingTask: PCodeTaskEditTarget?
-    /// Unsent text in a backlog task's start box (Peek or popup), by task ID. Not published:
-    /// each box reads it once when it appears.
-    var taskStartDrafts: [String: String] {
-        get { resources.taskStartDrafts }
-        set { resources.taskStartDrafts = newValue }
-    }
     @Published var expandedBacklogFolders: Set<String> = []
 
     let ghostty: Ghostty.App
@@ -715,25 +679,10 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] statuses in
                 self?.handleHostStatusesUpdate(statuses)
             }
-        taskWatcherSubscription = taskWatcher.$itemsByProject
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] map in
-                guard let self, self.tasksByProject != map else { return }
-                self.tasksByProject = map
-            }
-        trackedWorkSubscription = trackedWorkWatcher.$itemsByProject
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] snapshots in
-                guard let self else { return }
-                self.resources.trackedWorkIndex = PCodeTrackedWorkIndex(snapshots: snapshots, previous: self.trackedWorkIndex)
-            }
-        scheduleWatcherSubscription = scheduleWatcher.$itemsByProject
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] map in
-                self?.schedulesChanged(map)
-            }
-        if Self.firesSchedules {
-            scheduleTicker.start()
+        resources.taskBoard.start(
+            isSettledRun: { [weak self] in self?.isSettledScheduleRun($0) ?? false },
+            archiveRun: { [weak self] in self?.runSessionCommand(.archive, id: $0, quiet: true) })
+        if PCodeTaskBoardStore.firesSchedules {
             workMonitor.start(self)
         }
         notificationWatcher.onTraffic = { [weak self] event in
@@ -793,14 +742,8 @@ final class PCodeWorkspace: ObservableObject {
     /// pcode reported the session and host a pane holds: from its terminal
     /// (`pcode;session;...`), or from a native composer's host.
     func sessionReported(_ pane: PCodeSessionPane, sessionID: String?, hostID: String?) {
-        if let sessionID, !sessionID.isEmpty, let pendingList = resources.pendingTakenTasks.removeValue(forKey: pane.id) {
-            var reloaded = Set<String>()
-            for pending in pendingList {
-                _ = try? PCodeTaskStore.bindSession(sessionID, id: pending.taskID, projectPath: pending.project)
-                if reloaded.insert(pending.project).inserted {
-                    taskWatcher.reload(projectPath: pending.project)
-                }
-            }
+        if let sessionID, !sessionID.isEmpty {
+            resources.taskBoard.bindTakenTasks(paneID: pane.id, sessionID: sessionID)
         }
         let old = pane.sessionID
         pane.sessionID = sessionID
@@ -1735,9 +1678,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 self.publishHistory()
                 self.syncWatchedTaskProjects()
-                if Self.firesSchedules, !self.schedulesByProject.isEmpty {
-                    self.archiveSettledScheduleRuns()
-                }
+                self.resources.taskBoard.archiveSettledScheduleRuns()
                 PCodeStartupTrace.mark("sidebar history set", once: true)
                 let callbacks = self.resources.pendingHistoryCallbacks
                 self.resources.pendingHistoryCallbacks.removeAll()
@@ -2984,7 +2925,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             syncWatchedTaskProjects()
             if cleanTaskID != nil {
-                taskWatcher.reload(projectPath: normalizedProject)
+                resources.taskBoard.reloadTasks(projectPath: normalizedProject)
             }
         }
         return createdPane
@@ -3384,9 +3325,7 @@ final class PCodeWorkspace: ObservableObject {
     func syncWatchedTaskProjects() {
         let projects = allProjectGroups.map(\.path)
         let explicit = presentations.compactMap(\.boardProjectPath).filter { !$0.isEmpty }
-        trackedWorkWatcher.setProjects(projects + explicit)
-        taskWatcher.setProjects(projects + explicit)
-        scheduleWatcher.setProjects(projects)
+        resources.taskBoard.watch(projects: projects, boards: explicit)
     }
 
     /// Tasks with a session pane open in `projectPath`, even before the host binds the session.
@@ -3401,54 +3340,7 @@ final class PCodeWorkspace: ObservableObject {
         return ids
     }
 
-    func tasks(for projectPath: String) -> [PCodeTask] {
-        let normalized = PCodePaths.normalize(projectPath)
-        guard !normalized.isEmpty else { return [] }
-        if let cached = tasksByProject[normalized] {
-            return cached
-        }
-        // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
-        trackedWorkWatcher.ensureWatched(normalized)
-        taskWatcher.ensureWatched(normalized)
-        return []
-    }
-
-    func taskPrerequisites(for projectPath: String) -> [String: PCodeTask] {
-        let project = PCodePaths.normalize(projectPath)
-        return PCodeTaskBoard.prerequisites(tasks(for: project), trackedWork: trackedWorkIndex.board[project] ?? [:])
-    }
-
     // MARK: Scheduled prompts
-
-    func schedules(for projectPath: String) -> [PCodeSchedule] {
-        let normalized = PCodePaths.normalize(projectPath)
-        guard !normalized.isEmpty else { return [] }
-        if let cached = schedulesByProject[normalized] {
-            return cached
-        }
-        scheduleWatcher.ensureWatched(normalized)
-        return []
-    }
-
-    private func schedulesChanged(_ map: [String: [PCodeSchedule]]) {
-        guard schedulesByProject != map else { return }
-        var titles: [String: String] = [:]
-        for schedule in map.values.joined() {
-            for id in schedule.badgeSessionIDs where !id.isEmpty && titles[id] == nil {
-                titles[id] = schedule.title
-            }
-        }
-        resources.scheduleTitlesBySession = titles
-        schedulesByProject = map
-        guard Self.firesSchedules else { return }
-        scheduleTicker.update(map)
-        archiveSettledScheduleRuns()
-    }
-
-    /// The schedule `sessionID` is a run of (or the session a schedule sends to), if any.
-    func scheduleTitle(forSession sessionID: String?) -> String? {
-        sessionID.flatMap { resources.scheduleTitlesBySession[$0] }
-    }
 
     func isScheduleGroupCollapsed(_ projectPath: String) -> Bool {
         collapsedScheduleFolders.contains(PCodePaths.normalize(projectPath))
@@ -3509,28 +3401,12 @@ final class PCodeWorkspace: ObservableObject {
         sessionID.isEmpty ? nil : historyByID[sessionID]
     }
 
-    /// Run `pcode ARGUMENTS` (a `schedules` command) for `projectPath` off the main thread.
-    /// The app never writes a schedule file itself; `completion` gets the exit status and output.
-    func runScheduleCommand(
-        _ arguments: [String], projectPath: String, completion: @escaping (Int32, String) -> Void
-    ) {
-        let project = PCodePaths.normalize(projectPath)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
-            let result = PCodeNativeCommands.runPcode(arguments, directory: dir)
-            DispatchQueue.main.async {
-                self?.scheduleWatcher.reload(projectPath: project)
-                completion(result.status, result.output)
-            }
-        }
-    }
-
     /// A one-word schedule command from a row's menu: `pause`, `resume`, `delete`, or `run` (now).
     func scheduleAction(_ verb: String, schedule: PCodeSchedule, projectPath: String) {
         let project = PCodePaths.normalize(projectPath)
         var arguments = ["schedules", verb, schedule.id]
         if verb == "run" { arguments.append("--detach") }
-        runScheduleCommand(arguments + ["-C", project], projectPath: project) { [weak self] status, output in
+        resources.taskBoard.runScheduleCommand(arguments + ["-C", project], projectPath: project) { [weak self] status, output in
             guard status != 0, let self else { return }
             let alert = NSAlert()
             alert.messageText = "Could not \(verb) “\(schedule.title)”"
@@ -3560,22 +3436,15 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Keep each schedule's newest runs in the sidebar and archive the older ones, the way
-    /// "Archive Session" does. Only a run that is closed and settled goes: never one that is
-    /// open, hosted, working, unread, failed, flagged for attention, or pinned.
-    private func archiveSettledScheduleRuns() {
-        let old = PCodeScheduleStore.runsToArchive(Array(schedulesByProject.values.joined())) { id in
-            guard !resources.archivedScheduleRuns.contains(id), let info = historyByID[id], !info.isArchived else { return false }
-            if panes.contains(where: { $0.sessionID == id }) || dormant.contains(where: { $0.id == id }) { return false }
-            if allHostStatuses[id] != nil || resources.hostedAtLastLoad.contains(id) || lockedRunningIDs.contains(id) { return false }
-            if unseenIDs.contains(id) || sessionAttention[id] != nil || starredSessionIDs.contains(id) { return false }
-            let status = statusResolution(for: .recent(info))
-            return status.activity == .idle && !status.hasUnderlyingFailure
-        }
-        for id in old {
-            resources.archivedScheduleRuns.insert(id)
-            runSessionCommand(.archive, id: id, quiet: true)
-        }
+    /// Whether a schedule's older run may be archived: only one that is closed and settled, never
+    /// one that is open, hosted, working, unread, failed, flagged for attention, or pinned.
+    private func isSettledScheduleRun(_ id: String) -> Bool {
+        guard let info = historyByID[id], !info.isArchived else { return false }
+        if panes.contains(where: { $0.sessionID == id }) || dormant.contains(where: { $0.id == id }) { return false }
+        if allHostStatuses[id] != nil || resources.hostedAtLastLoad.contains(id) || lockedRunningIDs.contains(id) { return false }
+        if unseenIDs.contains(id) || sessionAttention[id] != nil || starredSessionIDs.contains(id) { return false }
+        let status = statusResolution(for: .recent(info))
+        return status.activity == .idle && !status.hasUnderlyingFailure
     }
 
     /// Sidebar Backlog sections start collapsed; only folders the user opened are tracked.
@@ -3617,7 +3486,7 @@ final class PCodeWorkspace: ObservableObject {
         showingDirectoryPicker = false
         if !normalized.isEmpty {
             boardProjectPath = normalized
-            taskWatcher.reload(projectPath: normalized)
+            resources.taskBoard.reloadTasks(projectPath: normalized)
         }
         syncWatchedTaskProjects()
         spaceLayout.activate(.board)
@@ -3637,47 +3506,6 @@ final class PCodeWorkspace: ObservableObject {
         showingQuickAddTask = true
     }
 
-    @discardableResult
-    func addTask(
-        title: String,
-        body: String = "",
-        blockedBy: [String] = [],
-        model: String = "",
-        projectPath: String
-    ) -> PCodeTask? {
-        let normalized = PCodePaths.normalize(projectPath)
-        guard let created = try? PCodeTaskStore.create(
-            projectPath: normalized,
-            title: title,
-            body: body,
-            blockedBy: blockedBy,
-            model: model
-        ) else {
-            return nil
-        }
-        taskWatcher.reload(projectPath: normalized)
-        return created
-    }
-
-    @discardableResult
-    func saveTask(_ task: PCodeTask, projectPath: String) -> PCodeTask? {
-        let normalized = PCodePaths.normalize(projectPath)
-        let saved = try? PCodeTaskStore.save(task, projectPath: normalized)
-        taskWatcher.reload(projectPath: normalized)
-        return saved
-    }
-
-    /// Saves a task's launch options as soon as they're picked, so the Peek, the task
-    /// popup and the board all show the same model and effort.
-    func setTaskLaunchOptions(model: String, effort: String, id: String, projectPath: String) {
-        let normalized = PCodePaths.normalize(projectPath)
-        guard var latest = PCodeTaskStore.get(id: id, projectPath: normalized),
-              latest.model != model || latest.effort != effort else { return }
-        latest.model = model
-        latest.effort = effort
-        _ = saveTask(latest, projectPath: normalized)
-    }
-
     func setTaskDone(_ done: Bool, id: String, projectPath: String) {
         let normalized = PCodePaths.normalize(projectPath)
         guard let saved = try? PCodeTaskStore.setDone(done, id: id, projectPath: normalized) else { return }
@@ -3688,14 +3516,14 @@ final class PCodeWorkspace: ObservableObject {
         if done {
             closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
         }
-        taskWatcher.reload(projectPath: normalized)
+        resources.taskBoard.reloadTasks(projectPath: normalized)
     }
 
     func deleteTask(id: String, projectPath: String) {
         let normalized = PCodePaths.normalize(projectPath)
         PCodeTaskStore.delete(id: id, projectPath: normalized)
         closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
-        taskWatcher.reload(projectPath: normalized)
+        resources.taskBoard.reloadTasks(projectPath: normalized)
     }
 
     private func closeUnboundLaunchPanes(forTaskID id: String, projectPath normalized: String) {
@@ -3711,7 +3539,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func moveTask(id: String, projectPath: String, to column: PCodeTaskColumn) {
         let normalized = PCodePaths.normalize(projectPath)
-        let all = tasks(for: normalized)
+        let all = resources.taskBoard.tasks(for: normalized)
         guard let task = all.first(where: { $0.id == id }) else { return }
         switch column {
         case .backlog:
@@ -3740,7 +3568,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = PCodePaths.normalize(projectPath)
         // Re-read from disk so we never double-start a card that was already claimed or started.
         var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: normalized))
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: resources.taskBoard.taskPrerequisites(for: normalized))
         guard blockers.isEmpty else {
             selectedPane?.composer.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
@@ -3763,7 +3591,7 @@ final class PCodeWorkspace: ObservableObject {
         if !addition.isEmpty {
             let body = latest.body.trimmingCharacters(in: .whitespacesAndNewlines)
             latest.body = body.isEmpty ? addition : "\(body)\n\n\(addition)"
-            guard let saved = saveTask(latest, projectPath: normalized) else {
+            guard let saved = resources.taskBoard.saveTask(latest, projectPath: normalized) else {
                 selectedPane?.composer.showToast("Could not save task \(latest.id).")
                 return nil
             }
@@ -3810,7 +3638,7 @@ final class PCodeWorkspace: ObservableObject {
     func takeTask(_ task: PCodeTask, in pane: PCodeSessionPane) {
         let project = projectPath(for: pane)
         let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: project))
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: resources.taskBoard.taskPrerequisites(for: project))
         guard blockers.isEmpty else {
             pane.composer.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return
@@ -3824,12 +3652,7 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         let composer = pane.composer
-        if let sid = pane.sessionID, !sid.isEmpty {
-            _ = try? PCodeTaskStore.bindSession(sid, id: latest.id, projectPath: project)
-            taskWatcher.reload(projectPath: project)
-        } else {
-            resources.pendingTakenTasks[pane.id, default: []].append((project: project, taskID: latest.id))
-        }
+        resources.taskBoard.takeTask(id: latest.id, project: project, paneID: pane.id, sessionID: pane.sessionID)
         select(pane)
         if !latest.promptText.isEmpty {
             _ = composer.submitPrompt(latest.promptText)
@@ -3874,18 +3697,9 @@ final class PCodeWorkspace: ObservableObject {
         return nil
     }
 
-    static func canRetryBoardCard(
-        _ card: PCodeBoardCard,
-        connection: PCodeComposerSession.Connection?
-    ) -> Bool {
-        guard card.column != .done, card.task?.done != true,
-              case .failed = connection else { return false }
-        return true
-    }
-
     func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
         guard let pane = pane(forBoardCard: card) else { return false }
-        return Self.canRetryBoardCard(card, connection: pane.composer.connection)
+        return PCodeTaskBoard.canRetry(card, connection: pane.composer.connection)
     }
 
     func retryBoardCard(_ card: PCodeBoardCard) {
@@ -3905,14 +3719,14 @@ final class PCodeWorkspace: ObservableObject {
     /// Re-lock dependent tasks when a session starts another turn, even off the board.
     private func reopenBoardTasks(sessionID: String) {
         forgetWork(sessionID)
-        for (project, tasks) in tasksByProject {
+        for (project, tasks) in resources.taskBoard.tasksByProject {
             let linked = tasks.filter { $0.sessionID == sessionID && !$0.archived && $0.done }
             guard !linked.isEmpty else { continue }
             var decisions = PCodeBoardDecision.load(project)
             for task in linked {
                 let key = "task:\(task.id)"
                 guard let decision = decisions[key], decision.sessionID == sessionID, !decision.reason.isEmpty,
-                      updateBoardTask(task, done: false, project: project) else { continue }
+                      resources.taskBoard.updateBoardTask(task, done: false, project: project) else { continue }
                 decisions.removeValue(forKey: key)
                 saveBoardDecisions(decisions, project: project)
             }
@@ -3920,8 +3734,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func saveBoardDecisions(_ decisions: [String: PCodeBoardDecision], project: String) {
-        guard let data = try? JSONEncoder().encode(decisions) else { return }
-        UserDefaults.standard.set(data, forKey: PCodeBoardDecision.key(project))
+        guard PCodeBoardDecision.save(decisions, project: project) else { return }
         objectWillChange.send()
     }
 
@@ -3931,13 +3744,6 @@ final class PCodeWorkspace: ObservableObject {
         forgetWork(sid)
         decisions[card.id] = PCodeBoardDecision(sessionID: sid, date: Date(), reason: done ? "Marked done" : "")
         saveBoardDecisions(decisions, project: project)
-    }
-
-    func updateBoardTask(_ task: PCodeTask, done: Bool, project: String) -> Bool {
-        guard PCodeTaskStore.get(id: task.id, projectPath: project) == task,
-              (try? PCodeTaskStore.setDone(done, id: task.id, projectPath: project)) != nil else { return false }
-        taskWatcher.reload(projectPath: project)
-        return true
     }
 
     private func boardSessionSnapshot(
@@ -3976,7 +3782,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !normalized.isEmpty else {
             return Dictionary(uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) })
         }
-        let projectTasks = tasks(for: normalized)
+        let projectTasks = resources.taskBoard.tasks(for: normalized)
         var snapshots: [PCodeBoardSessionSnapshot] = []
         var launchingSessions: [String: PCodeBoardSessionSnapshot] = [:]
         var seenSessionIDs = Set<String>()
@@ -4055,7 +3861,7 @@ final class PCodeWorkspace: ObservableObject {
         }
 
         let decisions = PCodeBoardDecision.load(normalized)
-        let tracked = trackedWorkIndex.board[normalized] ?? [:]
+        let tracked = resources.taskBoard.trackedWorkIndex.board[normalized] ?? [:]
         let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty })
             .union(decisions.values.map(\.sessionID)).union(tracked.keys)
         for sid in referencedIDs where seenSessionIDs.insert(sid).inserted {
@@ -4145,7 +3951,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Put an archived session back in the sidebar.
     func restore(info: PCodeSessionInfo) {
-        resources.archivedScheduleRuns.insert(info.id)
+        resources.taskBoard.archivedScheduleRuns.insert(info.id)
         runSessionCommand(.unarchive, id: info.id)
     }
 
@@ -5690,7 +5496,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         if alongsideID == pane.id { alongsideID = nil }
         peek.clearHover(paneID: pane.id)
-        resources.pendingTakenTasks.removeValue(forKey: pane.id)
+        resources.taskBoard.forgetTakenTasks(paneID: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
             statusGroupSticky = nil
         }
@@ -6371,9 +6177,6 @@ extension PCodeWorkspace {
         let groupInputsChanged = PassthroughSubject<Void, Never>()
         var allHostStatuses: [String: PCodeHostStatus] = [:]
         var historyByID: [String: PCodeSessionInfo] = [:]
-        let taskWatcher = PCodeTaskWatcher()
-        let trackedWorkWatcher = PCodeTrackedWorkWatcher()
-        @Published var trackedWorkIndex = PCodeTrackedWorkIndex()
         let notificationWatcher = PCodeNotificationWatcher()
         @Published var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
         @Published var sessionAttention: [String: PCodeSessionAttention] = [:]
@@ -6384,18 +6187,8 @@ extension PCodeWorkspace {
         var dismissedAttentionIDs: [String: String] = [:]
         /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
         var liveAttentionReceivedAt: [String: Date] = [:]
-        @Published var tasksByProject: [String: [PCodeTask]] = [:]
-        let scheduleWatcher = PCodeScheduleWatcher()
-        @Published var schedulesByProject: [String: [PCodeSchedule]] = [:]
-        /// The schedule each run session (or a schedule's target session) belongs to, by session ID.
-        var scheduleTitlesBySession: [String: String] = [:]
-        /// Run sessions already handed to `--archive-session`, so a refusal is not retried all day.
-        var archivedScheduleRuns = Set<String>()
         let workMonitor = PCodeWorkMonitor()
         @Published var reviewItems: [String: PCodeReviewItem] = [:]
-        var taskStartDrafts: [String: String] = [:]
-        /// Tasks taken in a blank pane before its session ID was created; bound on first report.
-        var pendingTakenTasks: [UUID: [(project: String, taskID: String)]] = [:]
         let paneTitles = PCodePaneTitleSignal()
         let usageStore = PCodeUsageStore(routing: { .shared })
         @Published var unseenIDs: Set<String> = Set(

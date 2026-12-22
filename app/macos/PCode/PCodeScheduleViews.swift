@@ -22,7 +22,7 @@ struct PCodeSidebarScheduleSection: View {
     @State private var hoveredID: String?
 
     var body: some View {
-        let schedules = workspace.schedules(for: projectPath)
+        let schedules = workspace.resources.taskBoard.schedules(for: projectPath)
         if !schedules.isEmpty {
             let collapsed = workspace.isScheduleGroupCollapsed(projectPath)
             VStack(alignment: .leading, spacing: 2) {
@@ -531,7 +531,7 @@ struct PCodeScheduleSheet: View {
             sending, editing: target.schedule.map { ($0, initial) }, projectPath: target.projectPath)
         saving = true
         failure = nil
-        workspace.runScheduleCommand(arguments, projectPath: target.projectPath) { status, output in
+        workspace.resources.taskBoard.runScheduleCommand(arguments, projectPath: target.projectPath) { status, output in
             saving = false
             if status == 0 {
                 onDismiss()
