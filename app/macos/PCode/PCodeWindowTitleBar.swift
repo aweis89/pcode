@@ -1060,7 +1060,7 @@ private struct PCodeSessionTitleControls: View {
                 PCodeTitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side")
             }
                 .buttonStyle(PCodeTitleBarButtonStyle(
-                    active: drawer.isOpen, accented: status.btwRunning > 0 || status.btwReady > 0, tint: .orange))
+                    active: drawer.isOpen, accented: status.btwRunning > 0 || status.btwReady > 0, tint: .pcodeSideThread))
                 .help("\(side) (⌃Q) · \(sideStatus)")
                 .accessibilityLabel(side)
                 .accessibilityValue(sideStatus)

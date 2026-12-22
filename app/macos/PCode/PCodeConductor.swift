@@ -1534,7 +1534,7 @@ struct PCodeConductorHeader: View {
         let scopedProjectForInbox = scope.scopedProjectName
         let scopeLabel = scope.scopedProjectName ?? "All projects"
         HStack(spacing: 6) {
-            // Subtle accent Conductor badge (sibling to /btw's warm badge)
+            // Subtle accent Conductor badge (sibling to /btw's violet badge)
             HStack(spacing: 4) {
                 Image(systemName: PCodeConductor.systemImage)
                     .font(.system(size: 10, weight: .semibold))

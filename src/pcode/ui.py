@@ -390,7 +390,7 @@ class Palette:
                 "block.heading": self.accent,
                 "frame.border": self.muted,
                 # The editor while it replies to a /btw thread
-                # (`pcode.btw_view`): a hue of its own, so it is plain at a
+                # (`pcode.btw_view`): not the accent, so it is plain at a
                 # glance where Enter goes.
                 "btw.reply frame.border": f"nodim {self.btw}",
                 "btw.badge": f"nodim bold reverse {self.btw}",
