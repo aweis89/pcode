@@ -11,7 +11,7 @@ struct PCodeComposerStyleTests {
     @Test func classicKeepsTheStockGeometry() {
         #expect(Style.classic.cornerRadius == PCodeNativeSessionPaneContent.cornerRadius)
         #expect(Style.classic.verticalInset == PCodeComposerEditorView.verticalInset)
-        #expect(Style.classic.trayBottomPadding(showsControls: true) == PCodeNativeSessionPaneContent.trayBottomPadding)
+        #expect(Style.classic.trayBottomPadding == PCodeNativeSessionPaneContent.trayBottomPadding)
         #expect(Style.classic.minEditorHeight == 44)
     }
 
@@ -43,9 +43,27 @@ struct PCodeComposerStyleTests {
         #expect(!PCodeComposerPlacement(style: .pill, scale: 1, buttonsFit: true, hasEditor: false).toolbarBelow)
     }
 
-    @Test func pillSitsLowerOnlyWhileControlsAreUnderIt() {
-        #expect(Style.pill.trayBottomPadding(showsControls: true) < Style.slim.trayBottomPadding(showsControls: true))
-        #expect(Style.pill.trayBottomPadding(showsControls: false) == Style.slim.trayBottomPadding(showsControls: false))
+    /// The row under Pill comes and goes with the draft, which must not move the text.
+    @Test func pillKeepsItsControlsRowWhileEmpty() {
+        func height(_ style: Style, showsControls: Bool, hasEditor: Bool = true) -> CGFloat {
+            let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+            return NSHostingView(rootView: PCodeComposerFrame(
+                placement: PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true, hasEditor: hasEditor),
+                surface: PCodeComposerSurface(style: style, theme: theme, background: .black, focused: false),
+                showsControls: showsControls, showsEditor: hasEditor
+            ) {
+                Color.clear.frame(height: 10)
+            } leading: {
+            } trailing: {
+            } editor: {
+                Color.clear.frame(height: 40)
+            }.frame(width: 600)).fittingSize.height
+        }
+        #expect(height(.pill, showsControls: false) == height(.pill, showsControls: true))
+        #expect(height(.slim, showsControls: false) == 40)
+        // With no editor the row is laid out as Slim's is.
+        #expect(height(.pill, showsControls: true, hasEditor: false) == height(.slim, showsControls: true, hasEditor: false))
+        #expect(height(.pill, showsControls: false, hasEditor: false) == 0)
     }
 
     /// The editor view outlives a style change, so its height must follow the new inset.

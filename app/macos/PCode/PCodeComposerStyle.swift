@@ -99,13 +99,12 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     }
 
     /// Space under the composer, down to the pane's edge.
-    func trayBottomPadding(showsControls: Bool) -> CGFloat {
+    var trayBottomPadding: CGFloat {
         switch self {
-        // Bare controls can sit closer to the edge than the pill's outline.
-        case .pill where showsControls: 8
-        case .classic, .slim, .pill: PCodeNativeSessionPaneContent.trayBottomPadding
+        case .classic, .slim: PCodeNativeSessionPaneContent.trayBottomPadding
         case .studio: 16
-        case .line: 8
+        // Bare controls can sit closer to the edge than an outline.
+        case .pill, .line: 8
         }
     }
 
@@ -121,14 +120,14 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Padding of the controls row, by whether it shares the text's surface.
-    func controlsPadding(unified: Bool) -> EdgeInsets {
+    /// Padding of the controls row, by whether it shares the text's surface and sits under it.
+    func controlsPadding(unified: Bool, below: Bool) -> EdgeInsets {
         switch self {
         case .studio where unified: EdgeInsets(top: 0, leading: 0, bottom: 9, trailing: 0)
         case .line where unified: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         case .classic where unified: EdgeInsets(top: 5, leading: 8, bottom: 4, trailing: 8)
         // The button insets already line the row up with the pill's own buttons.
-        case .pill: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        case .pill where below: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         default: EdgeInsets(top: 2, leading: 4, bottom: 0, trailing: 4)
         }
     }

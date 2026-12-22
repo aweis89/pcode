@@ -50,6 +50,10 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     @ViewBuilder let trailing: Trailing
     @ViewBuilder let editor: Editor
 
+    /// Loose controls under the text keep their row while empty: it comes and goes as the
+    /// user types a command, and would push the text up under the caret.
+    private var reservesRow: Bool { placement.toolbarBelow && !placement.unified }
+
     var body: some View {
         let style = placement.style
         let unified = placement.unified
@@ -58,7 +62,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
         PCodeComposerStack(
             toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
         ) {
-            if showsControls || toolbarButtons {
+            if showsControls || toolbarButtons || reservesRow {
                 HStack(spacing: 4) {
                     // Dictation hides the buttons but keeps their places, so the row's
                     // other controls don't shift.
@@ -69,7 +73,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
                 // As tall as the buttons even when a snapshot leaves them out.
                 .frame(minHeight: toolbarButtons
                     ? PCodeComposerToolbarLayout.buttonSide * placement.scale : PCodeComposerStatus.stripHeight)
-                .padding(style.controlsPadding(unified: unified))
+                .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
                 .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
                 .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
                 .overlay(alignment: .bottom) {

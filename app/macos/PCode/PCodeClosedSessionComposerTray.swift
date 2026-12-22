@@ -109,7 +109,7 @@ struct PCodeClosedSessionComposerTray: View {
         .frame(maxWidth: PCodeNativeSessionPaneContent.cardWidth(for: typography.snapshot)
             + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
         .padding(.top, 6)
-        .padding(.bottom, style.trayBottomPadding(showsControls: true))
+        .padding(.bottom, style.trayBottomPadding)
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trayWidth = $0 }
         .background(surfaceColors.background)
