@@ -468,7 +468,7 @@ def test_a_session_is_titled_beside_its_first_turn(tmp_path, host_dir, monkeypat
             await until(lambda: view.count("after_turn") == 2)
             assert len(asked) == 1
             # A /rename name wins over the title everywhere it shows.
-            host.controller.rename("Custom name")
+            host.controller.names.rename("Custom name")
             await until(lambda: terminal.session_title() == "Custom name")
             assert list_hosts()[0].title == "Custom name"
             terminal.close()
@@ -1306,7 +1306,7 @@ def test_a_host_says_what_it_is_busy_with(tmp_path, host_dir):
             # A title asked for beside the first turn, or a name a bare /rename asked for.
             for attribute in ("naming_task", "rename_task"):
                 task = asyncio.get_running_loop().create_future()
-                setattr(controller, attribute, task)
+                setattr(controller.names, attribute, task)
                 assert host.busy_with() == "it is naming the session"
                 task.cancel()
                 assert host.busy_with() == ""

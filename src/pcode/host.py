@@ -2348,7 +2348,7 @@ class SessionHost:
             # A thread brought into the conversation from it would be lost.
             (self.view.viewers, "a side-answer viewer is open"),
             # A title asked for beside the first turn, or a name /rename asked for, would be lost.
-            (controller.naming(), "it is naming the session"),
+            (controller.names.naming(), "it is naming the session"),
         )
         return next((reason for busy, reason in work if busy), "")
 
@@ -2563,7 +2563,7 @@ class SessionHost:
         await controller.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.
         await controller.side_records_settled()
-        await controller.stop_naming()
+        await controller.names.stop_naming()
         if self.server is not None:
             self.server.close()
         if controller.extensions is not None:

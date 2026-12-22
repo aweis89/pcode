@@ -2630,7 +2630,7 @@ def test_session_info_update_titles_antigravity_session_end_to_end(fake_agy, tmp
     try:
         run(app.controller.run_turn("TITLE fix the parser"))
         assert asked == []
-        assert app.controller.naming_task is None
+        assert app.controller.names.naming_task is None
         assert app.controller.session_title() == "Fix parser bug"
         (info,) = list_sessions(root)
         assert info.title == "Fix parser bug"
@@ -2657,7 +2657,7 @@ def test_session_info_update_after_turn_and_guards(tmp_path):
     saved = SavedSession.create("antigravity:fake-flash", tmp_path, root)
     saved.save_info()
     app.runtime.session = saved
-    app.runtime.title_notice = app.controller.apply_provider_title
+    app.runtime.title_notice = app.controller.names.apply_provider_title
 
     try:
         # Preference off ignores provider titles.
@@ -2682,14 +2682,14 @@ def test_session_info_update_after_turn_and_guards(tmp_path):
 
         # Existing /rename name blocks provider titles.
         saved.info.title = None
-        app.controller.rename("User name")
+        app.controller.names.rename("User name")
         model._idle_update({"sessionUpdate": "session_info_update", "title": "After rename"})
         assert saved.info.title is None
         assert saved.info.name == "User name"
 
         # cancel_naming detaches title_notice so late updates don't hit a new session.
         saved.info.name = None
-        app.controller.cancel_naming()
+        app.controller.names.cancel_naming()
         model._idle_update({"sessionUpdate": "session_info_update", "title": "After cancel"})
         assert saved.info.title is None
 
@@ -2775,9 +2775,9 @@ def test_bare_rename_works_on_antigravity_and_retires_side_model(fake_agy, tmp_p
     async def exercise():
         await app.controller.run_turn("fix the parser")
         main_session_id = model._session.session_id
-        app.controller.rename("")
-        assert app.controller.rename_task is not None
-        await app.controller.rename_task
+        app.controller.names.rename("")
+        assert app.controller.names.rename_task is not None
+        await app.controller.names.rename_task
         assert app.controller.session_title()
         assert list_sessions(root)[0].name == app.controller.session_title()
         # Main conversation's ACP session is untouched; rename ran in its own side session.

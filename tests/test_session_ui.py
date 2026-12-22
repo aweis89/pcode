@@ -752,22 +752,22 @@ def test_rename_names_the_session_for_resume(tmp_path):
     app.model = "test:local"
     app.runtime = AgentRuntime(Agent("test"), None)
     with pytest.raises(ValueError, match="first prompt"):
-        app.controller.rename("Cache work")
+        app.controller.names.rename("Cache work")
     saved = SavedSession.create("test:local", tmp_path, root)
     app.runtime.session = saved
     try:
         updated = saved.info.updated
-        app.controller.rename("  Cache \x1b[31m  work ")
+        app.controller.names.rename("  Cache \x1b[31m  work ")
         # One clean line, and naming is not activity: the date and order stay.
         assert [info.name for info in list_sessions(root)] == ["Cache [31m work"]
         assert saved.info.updated == updated
-        app.controller.rename("Cache work")
+        app.controller.names.rename("Cache work")
         assert dict(app.controller.session_overview())["Name"] == "Cache work"
         # Bare asks the model, and a session with no conversation yet has nothing to show it.
         with pytest.raises(ValueError, match="Nothing to name"):
-            app.controller.rename("")
+            app.controller.names.rename("")
         assert saved.info.name == "Cache work"
-        app.controller.rename("-")
+        app.controller.names.rename("-")
         assert [info.name for info in list_sessions(root)] == [None]
     finally:
         saved.close()

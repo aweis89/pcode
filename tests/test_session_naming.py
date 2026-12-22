@@ -151,11 +151,11 @@ def test_a_title_is_saved_without_moving_the_session_in_resume(tmp_path, monkeyp
     updated = saved.info.updated
 
     async def run():
-        app.controller.start_naming()
-        await app.controller.naming_task
+        app.controller.names.start_naming()
+        await app.controller.names.naming_task
         # Once per session, whatever the outcome.
-        app.controller.start_naming()
-        assert app.controller.naming_task.done()
+        app.controller.names.start_naming()
+        assert app.controller.names.naming_task.done()
 
     try:
         asyncio.run(run())
@@ -166,9 +166,9 @@ def test_a_title_is_saved_without_moving_the_session_in_resume(tmp_path, monkeyp
         assert app.controller.session_title() == "Parser fix"
         assert dict(app.controller.session_overview())["Title"] == "Parser fix"
         # /rename wins, and clearing it falls back to the title.
-        app.controller.rename("Mine")
+        app.controller.names.rename("Mine")
         assert app.controller.session_title() == "Mine"
-        app.controller.rename("-")
+        app.controller.names.rename("-")
         assert app.controller.session_title() == "Parser fix"
     finally:
         saved.close()
@@ -186,12 +186,12 @@ def test_no_title_when_off_named_or_failing(tmp_path, monkeypatch, case):
     monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
     app, saved, root = saved_app(tmp_path)
     if case == "named":
-        app.controller.rename("Already named")
+        app.controller.names.rename("Already named")
 
     async def run():
-        app.controller.start_naming()
-        if app.controller.naming_task is not None:
-            await app.controller.naming_task
+        app.controller.names.start_naming()
+        if app.controller.names.naming_task is not None:
+            await app.controller.names.naming_task
 
     try:
         asyncio.run(run())
@@ -206,14 +206,14 @@ def test_a_title_arriving_after_rename_is_dropped(tmp_path, monkeypatch):
     app, saved, root = saved_app(tmp_path)
 
     async def suggest(model, prompt, *, workspace=None):
-        app.controller.rename("Typed meanwhile")
+        app.controller.names.rename("Typed meanwhile")
         return "Late title"
 
     monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
 
     async def run():
-        app.controller.start_naming()
-        await app.controller.naming_task
+        app.controller.names.start_naming()
+        await app.controller.names.naming_task
 
     try:
         asyncio.run(run())
@@ -241,18 +241,18 @@ def test_new_cancels_a_title_request_and_reopening_asks_again(tmp_path, monkeypa
     monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
 
     async def run():
-        app.controller.start_naming()
-        task = app.controller.naming_task
+        app.controller.names.start_naming()
+        task = app.controller.names.naming_task
         await until(lambda: started)
         app.controller.new("")
         await asyncio.gather(task, return_exceptions=True)
         assert task.cancelled()
         # Opened again in this process, the session is asked again.
         app.runtime.session = saved
-        app.controller.start_naming()
+        app.controller.names.start_naming()
         await until(lambda: len(started) == 2)
-        await app.controller.stop_naming()
-        assert app.controller.naming_task.cancelled()
+        await app.controller.names.stop_naming()
+        assert app.controller.names.naming_task.cancelled()
 
     try:
         asyncio.run(run())
@@ -292,10 +292,10 @@ def test_bare_rename_asks_the_conversation_for_a_name_beside_it(tmp_path, monkey
     monkeypatch.setattr(app, "flash", flashed.append)
 
     async def run():
-        app.controller.rename("")
+        app.controller.names.rename("")
         # The command is done before the answer: it holds nothing back meanwhile.
-        assert not app.controller.rename_task.done()
-        await app.controller.rename_task
+        assert not app.controller.names.rename_task.done()
+        await app.controller.names.rename_task
 
     try:
         asyncio.run(run())
@@ -346,8 +346,8 @@ def test_bare_rename_answers_while_a_turn_is_still_running(tmp_path):
 
         running = asyncio.create_task(turn())
         await until(lambda: main_started)
-        app.controller.rename("")
-        await app.controller.rename_task
+        app.controller.names.rename("")
+        await app.controller.names.rename_task
         # Named while the turn waits, and the turn then finishes as it would have.
         assert saved.info.name == "Parser fix" and not running.done()
         release.set()
@@ -376,15 +376,15 @@ def test_a_typed_name_new_conversation_ctrl_c_or_exit_stops_the_request(tmp_path
     monkeypatch.setattr(app, "note", notes.append)
 
     async def run():
-        app.controller.rename("")
-        task = app.controller.rename_task
+        app.controller.names.rename("")
+        task = app.controller.names.rename_task
         await until(lambda: started)
         # One request at a time.
-        app.controller.rename("")
-        assert app.controller.rename_task is task
+        app.controller.names.rename("")
+        assert app.controller.names.rename_task is task
         assert flashed[-1] == "Already asking the model for a name."
         if how == "typed":
-            app.controller.rename("Typed meanwhile")
+            app.controller.names.rename("Typed meanwhile")
         elif how == "new":
             app.controller.new("")
         elif how == "ctrl-c":
@@ -392,10 +392,10 @@ def test_a_typed_name_new_conversation_ctrl_c_or_exit_stops_the_request(tmp_path
             app.controller.cancel()
             assert notes == ["Stopped asking the model for a name."]
         else:
-            await app.controller.stop_naming()
+            await app.controller.names.stop_naming()
             assert task.done()
         await asyncio.gather(task, return_exceptions=True)
-        assert task.cancelled() and not app.controller.naming()
+        assert task.cancelled() and not app.controller.names.naming()
 
     try:
         asyncio.run(run())
@@ -420,13 +420,13 @@ def test_a_failed_name_request_warns_and_keeps_the_name(tmp_path, monkeypatch, f
         yield "**"  # Nothing left once cleaned.
 
     app, saved, root = conversation_app(tmp_path, stream)
-    app.controller.rename("Before")
+    app.controller.names.rename("Before")
     warnings = []
     monkeypatch.setattr(app, "warning", warnings.append)
 
     async def run():
-        app.controller.rename("")
-        await app.controller.rename_task
+        app.controller.names.rename("")
+        await app.controller.names.rename_task
 
     try:
         asyncio.run(run())
@@ -442,7 +442,7 @@ def test_a_failed_name_request_warns_and_keeps_the_name(tmp_path, monkeypatch, f
         else:
             assert "Session name request" in errors.read_text()
         assert list_sessions(root)[0].name == "Before"
-        assert not app.controller.naming()
+        assert not app.controller.names.naming()
     finally:
         saved.close()
 

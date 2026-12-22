@@ -2322,7 +2322,7 @@ class PreviewApp:
         # Both before the host starts: it takes the session's lock, and adopts
         # jobs while it boots.
         # A title still being asked for would be written beside the host's own.
-        await self.controller.stop_naming()
+        await self.controller.names.stop_naming()
         released = jobs.release(saved.info.id) if jobs is not None else None
         saved.close()
         wait = self.activity.begin_wait("Moving this session to a background host")
@@ -4208,7 +4208,7 @@ class PreviewApp:
         await controller.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.
         await controller.side_records_settled()
-        await controller.stop_naming()
+        await controller.names.stop_naming()
         for task in controller.tasks():
             if not task.done() and not task.cancelling():
                 task.cancel()

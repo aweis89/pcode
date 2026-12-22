@@ -2644,7 +2644,7 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
 
             # 5. Bare `/rename` mid-turn uses the failover model and retires its reply.
             retired_before_rename = len(retired_models)
-            await controller._suggest_name(saved)
+            await controller.names._suggest_name(saved)
             assert saved.info.name == "answered on failover"
             assert len(retired_models) == retired_before_rename + 1
 
@@ -2675,9 +2675,9 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             await asyncio.wait_for(turn_task, timeout=5)
             await controller.side_records_settled()
             await controller.asides.close()
-            if controller.naming_task is not None and not controller.naming_task.done():
-                controller.naming_task.cancel()
-                await asyncio.gather(controller.naming_task, return_exceptions=True)
+            if controller.names.naming_task is not None and not controller.names.naming_task.done():
+                controller.names.naming_task.cancel()
+                await asyncio.gather(controller.names.naming_task, return_exceptions=True)
 
         assert controller._pending_failover_model is None
         assert controller.runtime.agent.model is agy_adopted_m

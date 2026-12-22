@@ -62,6 +62,7 @@ from pcode.preferences import (
 )
 from pcode.rpc import transportable
 from pcode.runtime import CommandOutput, JobFinished, Message, RunStatus, TextDelta, ToolSummary
+from pcode.session_names import SessionNames
 from pcode.shell_mode import execute, shell_command
 from pcode.tool_display import command_text, job_verdict
 
@@ -814,7 +815,10 @@ class SessionController:
       switching models, effort, worktrees, startup, and resuming.
     - Side questions (`/btw`) and conversation branches (`/tree`).
 
-    Provider sign-in and sign-out live in `pcode.logins.Logins`, held as `logins`.
+    Collaborators own the rest, each with its own state:
+
+    - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
+    - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     """
 
     def __init__(self, view: SessionView, activity, runtime=None) -> None:
@@ -932,13 +936,8 @@ class SessionController:
         self._summaries: set[asyncio.Task] = set()
         # Fan-outs (`Aside.fanout`) whose summary was already sent by the tool.
         self._fanouts_summarized: set[str] = set()
-        # Titling a session beside its first turn (`session_naming`): the running
-        # request, and the sessions asked already while open, so a failure is
-        # not retried on every turn. Opening a session (/new, /resume) clears it.
-        self.naming_task: asyncio.Task | None = None
-        self._naming_tried: set[str] = set()
-        # A bare /rename asking the conversation's model for a name.
-        self.rename_task: asyncio.Task | None = None
+        # The session's title and /rename name, and the requests asking for them.
+        self.names = SessionNames(self)
         self._model_suggestions: tuple[str | None, float, list[str]] | None = None
         # Whether the owner is shutting down, so a cancelled turn is not a Ctrl+C.
         self.closing: Callable[[], bool] = lambda: False
@@ -1239,7 +1238,7 @@ class SessionController:
             Command(
                 "/rename",
                 "Name this conversation for /resume: NAME | ask model",
-                self.rename,
+                self.names.rename,
                 free_arguments=True,
                 group="Session",
             ),
@@ -2343,7 +2342,7 @@ class SessionController:
             # way to the model, which would start a turn right after this stop.
             self.cancel_summaries()
         # Nothing in the foreground: stop what runs beside it, each one saying so.
-        elif not (self.cancel_asides() + self.cancel_background_rename()):
+        elif not (self.cancel_asides() + self.names.cancel_background_rename()):
             self.activity.busy = False
             # A command that ended the session cancels nothing the user ran.
             if self.running:
@@ -2483,12 +2482,6 @@ class SessionController:
     @property
     def summarizing(self) -> bool:
         return bool(self._summaries)
-
-    def cancel_background_rename(self) -> bool:
-        """Ctrl+C with no turn running: a bare /rename's request is what is left to stop."""
-        if stopped := self.cancel_rename():
-            self.view.note("Stopped asking the model for a name.")
-        return stopped
 
     # --- Moving to another process: /detach mid-turn, a restart ---
 
@@ -3157,7 +3150,7 @@ class SessionController:
         if hasattr(runtime, "retained_notice"):
             runtime.retained_notice = self.view.retained_note
         if hasattr(runtime, "title_notice"):
-            runtime.title_notice = self.apply_provider_title
+            runtime.title_notice = self.names.apply_provider_title
         if hasattr(runtime, "provider_wake_notice"):
             runtime.provider_wake_notice = self.on_provider_wake
         failure = None
@@ -3188,7 +3181,7 @@ class SessionController:
             prompt if session is None and not (continuing or wake or provider_wake) else None
         )
         if journaled:
-            self.start_naming(first_prompt)
+            self.names.start_naming(first_prompt)
         try:
             # Inside the try: an Esc during a slow setup script still ends the turn.
             await self.restore_workspace()
@@ -3197,7 +3190,7 @@ class SessionController:
                     if not journaled and getattr(runtime, "session", None) is not None:
                         journaled = True
                         self.view.session_changed()
-                        self.start_naming(first_prompt)
+                        self.names.start_naming(first_prompt)
                     if isinstance(event, RunStatus):
                         self.activity.status = event.text
                     elif isinstance(event, TextDelta):
@@ -3212,7 +3205,7 @@ class SessionController:
         finally:
             # A turn that ended before its first event opened the session all the same.
             if getattr(runtime, "session", None) is not None:
-                self.start_naming(first_prompt)
+                self.names.start_naming(first_prompt)
             self.borrowed_turn = None
             self.turn_compaction_idle.set()
             self.view.turn_ended()
@@ -6171,119 +6164,6 @@ class SessionController:
             "ANTHROPIC_API_KEY is not set, so prompts will fail. " + anthropic_credential_hint()
         )
 
-    def rename(self, argument: str) -> None:
-        """Name the saved session, so /resume can list and find it by that name.
-
-        Bare, the conversation's own model is asked for a name in the background.
-        """
-        session = getattr(self.runtime, "session", None)
-        if session is None:
-            raise ValueError("Nothing is saved yet; /rename works after the first prompt.")
-        from pcode.tool_display import plain
-
-        # One line, no control characters, and short enough for a list row.
-        name = plain(" ".join(plain(argument, None).split()), 80)
-        if not name:
-            self.start_rename(session)
-            return
-        # A name typed now wins over one still being asked for.
-        self.cancel_rename()
-        self._save_name(session, None if name == "-" else name)
-        self.view.flash(f"Session named: {name}" if name != "-" else "Session name cleared.")
-
-    def _save_name(self, session, name: str | None) -> None:
-        session.info.name = name
-        try:
-            # A name is not activity: the session keeps its place and date in /resume.
-            session.save_info(touch=False)
-        except OSError as error:
-            raise ValueError(f"Could not save the name: {error}") from error
-        self.view.session_changed()
-
-    def start_rename(self, session) -> None:
-        """Ask the conversation's model to name `session`, beside whatever is running.
-
-        In a task, not awaited: a command holds queued prompts back until it
-        returns, and the answer can take as long as a model request does.
-        """
-        if not self.model:
-            raise ValueError("No model to ask for a name. Usage: /rename NAME")
-        if self.startup_pending or self.startup_error is not None:
-            raise ValueError("The model can name this once the agent has started; /rename NAME")
-        runtime = self.runtime
-        # Mid-turn, the request in flight counts: it is what a side question sees.
-        if not (getattr(runtime, "history", None) or getattr(runtime, "context_history", None)):
-            raise ValueError("Nothing to name yet. Usage: /rename NAME")
-        if self.rename_task is not None and not self.rename_task.done():
-            self.view.flash("Already asking the model for a name.")
-            return
-        self.rename_task = asyncio.create_task(self._suggest_name(session))
-        self.view.flash("Asking the model for a name…")
-
-    async def _suggest_name(self, session) -> None:
-        from pcode.aside import ASIDE_TIMEOUT_SECONDS, retire_reply
-        from pcode.diagnostics import provider_context
-        from pcode.error_report import error_message
-        from pcode.session_naming import RENAME_REQUEST, clean_title
-
-        try:
-            # A side question's deadline: a stalled provider must not hold off
-            # every later /rename, and a host's idle stop, for good.
-            async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
-                options = (
-                    await self.target_options(SideTarget())
-                    if self._pending_failover_model is not None
-                    else {}
-                )
-                # Sent as it is: the side question framing would ask for an answer.
-                reply = await self.runtime.aside(
-                    RENAME_REQUEST, framing=str, headless=True, **options
-                )
-        except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
-            # The warning is redacted as a turn's is, so the frames go where a turn's do.
-            agent = getattr(self.runtime, "agent", None)
-            ctx_model = (
-                self.model
-                if self._pending_failover_model is not None and self.model
-                else (agent.model if agent is not None else None)
-            )
-            session.record_error(
-                error,
-                run_id="rename",
-                provider_context=provider_context(ctx_model) if ctx_model is not None else None,
-                detail="Session name request (/rename)",
-            )
-            reason = (
-                f"no answer within {ASIDE_TIMEOUT_SECONDS}s"
-                if isinstance(error, TimeoutError)
-                else error_message(error)
-            )
-            self.view.warning(f"Could not name the session: {reason}")
-            return
-        retire_reply(reply)
-        name = clean_title(reply.answer)
-        if not name:
-            self.view.warning("Could not name the session: the model gave no name.")
-            return
-        # /new and /resume cancel this; anything else that swapped it is not ours.
-        if getattr(self.runtime, "session", None) is not session:
-            return
-        try:
-            self._save_name(session, name)
-        except ValueError as error:
-            self.view.warning(str(error))
-            return
-        self.view.flash(f"Session named: {name}")
-        self.view.redraw()
-
-    def cancel_rename(self) -> bool:
-        """Stop a bare /rename's request; whether one was running."""
-        task = self.rename_task
-        if task is None or task.done():
-            return False
-        task.cancel()
-        return True
-
     def session_title(self) -> str:
         """What the session is called: its /rename name, else its asked-for title."""
         session = getattr(self.runtime, "session", None)
@@ -6307,111 +6187,11 @@ class SessionController:
             show = self.view.warning if self.turn_running() else self.view.note
             show(text)
 
-    def start_naming(self, prompt: str | None = None) -> None:
-        """Ask for a title in the background, once, for a saved session that has none.
-
-        `prompt` is the session's first prompt when the caller has it; without
-        one it is read from the journal.
-        """
-        from pcode.models import runs_own_loop
-
-        session = getattr(self.runtime, "session", None)
-        # Antigravity titles its own session (`AgentRuntime.title_notice`).
-        if session is None or not self.model or runs_own_loop(self.model):
-            return
-        info = session.info
-        if info.name or info.title or info.id in self._naming_tried:
-            return
-        if self.naming_task is not None and not self.naming_task.done():
-            return
-        setting = SETTINGS["session_naming"]
-        if load_preferences().get("session_naming", setting.default) != "on":
-            return
-        self._naming_tried.add(info.id)
-        self.naming_task = asyncio.create_task(self._name_session(session, self.model, prompt))
-
-    def apply_provider_title(self, title: str) -> None:
-        """Save a session title pushed by the model itself (`session_info_update`)."""
-        from pcode.session_naming import clean_title
-
-        session = getattr(self.runtime, "session", None)
-        if session is None or session.info.name or session.info.title:
-            return
-        setting = SETTINGS["session_naming"]
-        if load_preferences().get("session_naming", setting.default) != "on":
-            return
-        cleaned = clean_title(title)
-        if not cleaned:
-            return
-        session.info.title = cleaned
-        try:
-            session.save_info(touch=False)
-        except OSError:
-            return
-        self.view.session_changed()
-        self.view.redraw()
-
-    async def _name_session(self, session, model: str, prompt: str | None) -> None:
-        import logging
-
-        from pcode.session_naming import suggest_title
-        from pcode.sessions import session_turns
-
-        try:
-            if not (prompt and prompt.strip()):
-                turns = await asyncio.to_thread(
-                    session_turns, session.info, session.directory.parent
-                )
-                prompt = next(
-                    (turn.prompt for turn in turns or () if turn.prompt.strip() and not turn.side),
-                    "",
-                )
-            if not prompt:
-                return
-            title = await suggest_title(model, prompt, workspace=self.workspace)
-        except Exception as error:  # noqa: BLE001 - a title is never worth an error.
-            logging.getLogger(__name__).debug("session title failed: %s", error)
-            return
-        # Renamed meanwhile. /new and /resume cancel this, so the session is still open.
-        if not title or session.info.name or getattr(self.runtime, "session", None) is not session:
-            return
-        session.info.title = title
-        try:
-            session.save_info(touch=False)
-        except OSError:
-            return
-        self.view.session_changed()
-        self.view.redraw()
-
-    def cancel_naming(self) -> None:
-        """Another conversation is opening: its title and name requests go.
-
-        Its title may be asked again; a name only when /rename asks.
-        """
-        if self.naming_task is not None and not self.naming_task.done():
-            self.naming_task.cancel()
-        self.cancel_rename()
-        self._naming_tried.clear()
-        if hasattr(self.runtime, "title_notice"):
-            self.runtime.title_notice = lambda title: None
-
-    def naming(self) -> bool:
-        """Whether a title or name is being asked for."""
-        return any(
-            task is not None and not task.done() for task in (self.naming_task, self.rename_task)
-        )
-
-    async def stop_naming(self) -> None:
-        """Cancel title and name requests and wait them out, before provider processes stop."""
-        tasks = [task for task in (self.naming_task, self.rename_task) if task is not None]
-        self.cancel_naming()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
     def new(self, argument: str) -> None:
         if argument:
             # The terminal takes `/new PROMPT` (runs_in_terminal); a script cannot.
             raise ValueError("/new PROMPT starts a background session from the terminal.")
-        self.cancel_naming()
+        self.names.cancel_naming()
         self._clear_mcp_ui_state()
         self.runtime.reset()
         # A started task's effort was for its conversation, not the next one.
@@ -6446,7 +6226,7 @@ class SessionController:
             raise ValueError("Nothing is saved yet; /delete removes a saved session.")
         identity = session.info.id
         root = session.directory.parent
-        await self.stop_naming()
+        await self.names.stop_naming()
         self._clear_mcp_ui_state()
         self.runtime.reset()
         # Drain after reset so no newly-settled /btw starts recording to the old
@@ -7153,7 +6933,7 @@ class SessionController:
             raise
         # Keep the current conversation intact until recovery has succeeded.
         # Its title request ends first: the session it would save to is closing.
-        await self.stop_naming()
+        await self.names.stop_naming()
         if target != self.workspace:
             # The worktree being left is tidied like at exit, but nobody is
             # asked: unmerged work stays put with a note on how to get back.
