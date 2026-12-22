@@ -2,7 +2,7 @@
 
 This note documents the transcript's compaction and stability machinery: optional mid-turn note dimming, quiet settled tool pills, one-line sub-agents, and in-place background shell jobs.
 
-Since Activity became the view for watching live work ([session-display.md](session-display.md)), mid-turn note dimming (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Dim progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running foreground commands stream up to 5 lines, short live edits open inline, and failed calls keep their own row instead of folding into a group. The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
+Since Activity became the view for watching live work ([session-display.md](session-display.md)), mid-turn note dimming (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Dim progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running foreground commands stream up to 5 lines, and short live edits open inline. The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
 
 ## Why the app does not read `ResponseEnd`
 

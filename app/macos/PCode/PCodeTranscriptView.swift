@@ -2091,12 +2091,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     for heldID in Array(heldOpenIDs) {
                         guard let heldIdx = rawItemIndexByID[heldID],
                               areInSameToolRun(rawIdx, heldIdx),
-                              !isInUse(rawItem: rawItems[heldIdx])
+                              !isInUse(rawItem: rawItems[heldIdx]),
+                              !foldWouldMoveVisibleAnswer(heldID)
                         else { continue }
                         removeHeldOpen(heldID)
                         foldingBatchIDs.append(heldID)
                     }
-                    if inUse {
+                    // Folding above answer text on screen would pull it up: wait, as
+                    // `foldHeldOpenCards` does, until it has scrolled out of view.
+                    if inUse || foldWouldMoveVisibleAnswer(item.id) {
                         holdOpen(item.id, now: now)
                         settlesLive = false
                     } else if !foldingBatchIDs.isEmpty {
