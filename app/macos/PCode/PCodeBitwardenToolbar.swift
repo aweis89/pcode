@@ -104,12 +104,15 @@ struct PCodeBitwardenSessionControls: View {
                 } label: { Label("\(store.tabs.count)", systemImage: "square.on.square") }
                 .fixedSize()
             }
-            Button { PCodeBitwardenBrowser.shared.finish(in: store) } label: {
-                Label("Done", systemImage: "checkmark")
+            // An agent's request is answered in its own banner. Done here read as "continue" but refused it.
+            if PCodeBitwardenBrowser.shared.login?.destination !== store {
+                Button { PCodeBitwardenBrowser.shared.finish(in: store) } label: {
+                    Label("Done", systemImage: "checkmark")
+                }
+                .controlSize(.small)
+                .help("Finish sign-in without granting agent access")
+                .accessibilityLabel("Finish sign-in")
             }
-            .controlSize(.small)
-            .help("Finish sign-in without granting agent access")
-            .accessibilityLabel("Finish sign-in")
         }
         .font(.callout)
         .padding(.leading, 5)

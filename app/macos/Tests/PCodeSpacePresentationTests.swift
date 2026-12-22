@@ -219,9 +219,32 @@ struct PCodeSpacePresentationTests {
         workspace.selected = panes[0].id
         // Room for two: the session just asked for shows, and an older one waits.
         workspace.detailSize = CGSize(width: 1200, height: 800)
+        // Each preview says what the click after it then does.
+        #expect(workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[1])).effect == .add)
         workspace.addSessionColumn(panes[1])
+        let hiding = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[2]))
+        #expect(hiding.effect == .replace && hiding.hidden == panes[1].id && hiding.removed == nil)
+        #expect(workspace.previewOpening(workspace.peekTarget(for: panes[2])).removed == panes[0].id)
         workspace.addSessionColumn(panes[2])
+        let full = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[3]))
+        #expect(full.removed == panes[1].id && full.hidden == panes[2].id && full.landing == 1)
         #expect(workspace.selectedPane === panes[0] && workspace.splitPanes.count == 3)
+
+        // Beside a Browser with room for one, the click closes the Browser. The preview goes by
+        // the width Sessions has then, not the one it has now.
+        let shown = workspace.sessionSplit
+        workspace.closeSessionColumn(panes[1])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 4000, height: 800),
+                              styleMask: .borderless, backing: .buffered, defer: true)
+        workspace.window = window
+        workspace.spaceLayout.place(.browser, beside: .sessions)
+        workspace.detailSize.width = 600
+        let widened = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[3]))
+        #expect(widened.effect == .add && widened.columns == 3 && widened.landing == 2)
+        workspace.window = nil
+        workspace.spaceLayout.keep(.sessions)
+        workspace.detailSize.width = 1200
+        workspace.sessionSplit = shown
         #expect(workspace.isShowingColumn(panes[2].id) && !workspace.isShowingColumn(panes[1].id))
 
         // Leaving the split keeps the session open, and focus moves to a column still in it.

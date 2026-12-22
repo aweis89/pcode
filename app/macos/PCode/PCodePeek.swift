@@ -2057,9 +2057,6 @@ struct PCodePeekOverlay: View {
     /// Gap above and below the floating card. The docked Conductor card shares it so the two
     /// line up when shown side by side.
     static let cardVerticalInset: CGFloat = 14
-    /// Space kept clear on each side of a centered Peek title: the open and close buttons
-    /// (two 26pt buttons 6pt apart) plus a gap.
-    static let peekButtonsClearance: CGFloat = 102
 
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -2254,18 +2251,14 @@ struct PCodePeekOverlay: View {
     /// Header row of a session Peek card: the session's name, then the open and close buttons.
     private func peekHeader<Title: View>(
         target: PCodePeekTarget,
-        @ViewBuilder title: () -> Title
+        @ViewBuilder title: @escaping () -> Title
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
         return VStack(spacing: 0) {
-            // Centered like the window's title. Both sides keep the buttons' width clear, so the
-            // name stays centered on the card and is cut off before it reaches them.
-            ZStack(alignment: .trailing) {
-                title()
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, Self.peekButtonsClearance)
-                peekActionButtons(target: target)
-            }
+            PCodePeekHeader(
+                workspace: workspace, target: target, pinned: peek.pinned, cardBackground: cardBackground,
+                onOpen: { onOpen(target) }, onOpenAlongside: { onOpenAlongside(target) },
+                onClose: { peek.dismiss() }, title: title)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
@@ -2273,42 +2266,6 @@ struct PCodePeekOverlay: View {
             Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
         .background(surfaceColors.background)
-        .environment(\.colorScheme, transcriptColorScheme)
-    }
-
-    private func peekActionButtons(target: PCodePeekTarget) -> some View {
-        HStack(spacing: 6) {
-            PCodePeekIconButton(
-                systemImage: "arrow.up.right.square",
-                help: target.isOpen ? "Switch to session" : "Open session",
-                accessibilityLabel: target.isOpen ? "Switch to session" : "Open session",
-                cardBackground: cardBackground
-            ) {
-                onOpen(target)
-            }
-
-            PCodePeekIconButton(
-                systemImage: "rectangle.split.2x1",
-                help: "Open alongside the current session",
-                accessibilityLabel: "Open alongside",
-                cardBackground: cardBackground
-            ) {
-                onOpenAlongside(target)
-            }
-
-            if peek.pinned {
-                PCodePeekIconButton(
-                    systemImage: "xmark",
-                    iconSize: 10.5,
-                    iconWeight: .semibold,
-                    help: "Close Peek (Esc)",
-                    accessibilityLabel: "Close Peek",
-                    cardBackground: cardBackground
-                ) {
-                    peek.dismiss()
-                }
-            }
-        }
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
@@ -2597,14 +2554,13 @@ private struct PCodeLivePeekTitle: View {
 }
 
 /// Compact icon button shared by live and saved session peeks.
-private struct PCodePeekIconButton: View {
-    let systemImage: String
-    var iconSize: CGFloat = 12
-    var iconWeight: Font.Weight = .medium
+struct PCodePeekIconButton<Icon: View>: View {
     let help: String
     let accessibilityLabel: String
     let cardBackground: Color
+    var onHover: (Bool) -> Void = { _ in }
     let action: () -> Void
+    @ViewBuilder let icon: () -> Icon
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovered = false
@@ -2616,8 +2572,7 @@ private struct PCodePeekIconButton: View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: iconSize, weight: iconWeight))
+            icon()
                 .foregroundStyle(hovered ? Color.primary : Color.secondary)
                 .frame(width: 26, height: 26)
                 .background(
@@ -2631,8 +2586,12 @@ private struct PCodePeekIconButton: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onHover {
+            hovered = $0
+            onHover($0)
+        }
         .help(help)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(help)
     }
 }

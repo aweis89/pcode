@@ -153,10 +153,19 @@ On macOS 15.4 or later, choose **Extensions → Set up Bitwarden** (under **⋯*
 
 On a shared profile Pcode pauses before opening or reading a site for the agent, even on a fresh tab that might inherit a login. On other profiles with Bitwarden set up, it checks for login pages, password and verification fields, and popups. Browser tools pause across sessions during the handoff.
 
-1. Check the requested site. Choose **Sign in with Bitwarden** and complete login, Touch ID and any second factor yourself. Pcode starts at the HTTPS site root. If you’re already signed in, choose **Review site** or the specific review path shown. Check the destination first. Pcode offers shortcuts only for recognized paths and numeric pagination, never a login callback.
-2. Return to the original site, close popups and extra tabs, and choose **Close Bitwarden & Review…**. Pcode closes the vault view and reloads the page in a fresh browser view without extensions, using the same website storage. Unsaved page state does not transfer.
-3. Choose **Review & Resume…**. Under **Options** you can include rendered text below the viewport. Check the preview for private information before choosing **Resume agent**. Only the requesting agent receives that exact preview. Scrolling doesn’t reveal new text. Use **Review changes** to share an updated preview.
-4. Check each proposed click or text entry before choosing **Allow once**. Only empty, labeled standalone searches and draft fields marked `[text]` accept text. A site can save it immediately. Clicks and edits require another review, as do navigation and switching away from the tab. The agent cannot fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
+The banner shows the address the agent asked for. If you’re already signed in, choose **Allow**. Pcode opens that page in a fresh browser view without extensions, using your website session, and sends its visible text to the requesting agent. You don’t see the text first, so check that you’re happy to share the page. **What the agent got** shows it afterwards. **Cancel** stops it while the page is still loading.
+
+- To check the text before it’s sent, choose **Options → See the text first**, then **Allow**. If the page was still loading, choose the refresh button. **Options** can also include rendered text below the viewport.
+- **Allow** covers only the page named in the banner, once. If the site takes you somewhere else, asks you to sign in or can’t be shared, nothing is sent. The banner says why, and shows the text next to **Allow** when there’s a page to share.
+- Pcode doesn’t directly open addresses that look like sign-in, private links or actions such as delete and approve. It can’t recognize every one, so read the address before you allow it. For these it offers to open the site’s home page instead. Go to the page you want, check the text and choose **Allow**.
+
+**Don’t Allow** ends the request at any point.
+
+If you need to sign in, choose **Sign in with Bitwarden**, under **Options** if the banner doesn’t show it. If Pcode saw a sign-in page but you’re signed in, choose **I’m already signed in** instead, check the text and choose **Allow**. Pcode starts at the HTTPS site root. Complete login, Touch ID and any second factor yourself, return to the original site, close popups and extra tabs, and choose **I’m signed in**. Pcode closes the vault view and reloads the page without extensions, so unsaved page state does not transfer. Then choose **Allow**.
+
+After you allow a page, scrolling doesn’t reveal new text to the agent. Use **Share updated page…** to check and allow a new preview. Check each proposed click or text entry before choosing **Allow once**. Only empty, labeled standalone searches and draft fields marked `[text]` accept text. A site can save it immediately. Clicks and edits require another Allow, as do navigation and switching away from the tab. The agent cannot fill forms, submit via keyboard, inspect network activity or take screenshots. **Stop sharing** ends access but cannot retract text already shared.
+
+Sharing a tab from `/browser` lets the agent ask about pages in it. On a shared profile it doesn’t allow the pages themselves.
 
 **Keep Separate** still offers a text-only preview, with no interactive access or shared website session.
 

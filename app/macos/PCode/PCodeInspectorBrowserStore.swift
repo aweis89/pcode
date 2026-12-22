@@ -947,7 +947,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func cancelHumanHandoff(tabID: UUID? = nil) {
         let target = tabID.flatMap(tab(withID:)) ?? activeTab
         if let boundary = settings.loginBoundary, boundary.source === target {
-            boundary.stop()
+            boundary.stop(declined: true)
         } else {
             target.cancelHumanHandoff()
         }

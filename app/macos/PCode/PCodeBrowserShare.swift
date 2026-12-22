@@ -191,8 +191,14 @@ enum PCodeBrowserSharePicker {
     /// The toast after a share settles.
     static let disconnectExternalMessage = "Disconnecting the external browser. Run /browser again to share a tab."
 
-    static func outcomeMessage(_ failure: String?, title: String, enabling: Bool, alreadyShared: Bool = false) -> String {
+    static let pageRequestMessage = "The agent is asking to see a page in this tab. Answer it in the browser pane."
+
+    static func outcomeMessage(_ failure: String?, title: String, enabling: Bool, alreadyShared: Bool = false,
+                               asksPerPage: Bool = false) -> String {
         if let failure { return enabling ? "Couldn't share \(title): \(failure)" : "Couldn't stop sharing: \(failure)" }
+        if enabling && asksPerPage {
+            return "Shared \(title). This profile asks before each page: when the agent opens one, choose Allow in the browser pane."
+        }
         if enabling && alreadyShared { return "\(title) is already shared with this session." }
         return enabling ? "Shared \(title) with this session." : "Stopped sharing the browser."
     }
