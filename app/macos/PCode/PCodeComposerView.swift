@@ -88,16 +88,12 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject private var dictation = PCodeDictation.shared
     @ObservedObject private var speechPrefs = PCodeSpeechPreferences.shared
 
-    /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
-    /// prose column, which sits inside it at its narrower reading measure.
-    static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
+    static let minFullCardWidth: CGFloat = 640
 
-    /// `maxCardWidth`, widened to keep the card as wide as a prose column the user widened
-    /// past it (Settings > Prose Width), so replies still sit square under the composer.
-    /// Only that setting widens it: a column grown by font size or Mono style keeps the stock card.
+    /// The card's width given room: the prose column's, so replies sit square under the
+    /// composer, but never too narrow for the toolbar's labels.
     static func cardWidth(for typography: PCodeTypographySnapshot) -> CGFloat {
-        guard typography.proseWidth > PCodeTypography.defaultProseWidth else { return maxCardWidth }
-        return max(maxCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
+        max(minFullCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
     }
     static let horizontalPadding: CGFloat = 16
     static let cornerRadius: CGFloat = 15

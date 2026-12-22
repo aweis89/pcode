@@ -101,7 +101,8 @@ struct PCodeCommandPalette: Equatable {
                 case .inspectorBrowser, .toggleGlobalBrowser: return "globe"
                 case .showSessions, .showBrowser, .showBoard, .splitSessions,
                      .splitBrowser, .splitBoard, .splitTerminal, .toggleSpaceSplit,
-                     .focusLeftSpace, .focusRightSpace: return "rectangle.split.2x1"
+                     .focusLeftSpace, .focusRightSpace, .rotateSplits, .moveSplitLeft, .moveSplitRight,
+                     .zoomSplit: return "rectangle.split.2x1"
                 case .toggleBoard: return "rectangle.split.3x1"
                 case .findBrowserTab: return "square.on.square"
                 case .browserHistory: return "clock"
@@ -411,6 +412,12 @@ extension PCodeWorkspace {
         case .toggleBoard, .showBoard, .splitBoard, .quickAddTask: return PCodeTaskBoardVisibility.shared.enabled
         case .navigateBack: return canNavigateBack
         case .navigateForward: return canNavigateForward
+        case .rotateSplits, .zoomSplit:
+            return sessionSplit.isSplit && spaceLayout.visible.contains(.sessions)
+        case .moveSplitLeft:
+            return sessionSplit.neighbour(-1) != nil && spaceLayout.visible.contains(.sessions)
+        case .moveSplitRight:
+            return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker && !isGlobalBrowserFullWidth
         case .insertFile, .dictate:
@@ -474,8 +481,10 @@ extension PCodeWorkspace {
         case .splitBoard: splitWith(.board)
         case .splitTerminal: toggleTerminalSplit()
         case .toggleSpaceSplit: toggleSpaceSplit()
-        case .focusLeftSpace: if spaceLayout.isSplit { activateSurface(spaceLayout.left) }
-        case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSurface(right) }
+        case .focusLeftSpace: focusPane(-1)
+        case .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit:
+            if canPerform(action) { arrangeSessionColumns(action) }
+        case .focusRightSpace: focusPane(1)
         case .toggleBoard: toggleBoard()
         case .toggleGlobalBrowser: toggleGlobalBrowser()
         case .findBrowserTab: showBrowserPalette(.tabs)

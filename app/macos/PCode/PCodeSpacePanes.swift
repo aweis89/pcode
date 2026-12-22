@@ -20,7 +20,7 @@ struct PCodeSpacePanes<Content: View>: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
                         .clipped()
-                        .background(PCodeSpaceClick {
+                        .background(PCodeSpaceClick { _ in
                             // This monitor sees clicks *through* the search scrim and its
                             // preview. Don't activate a space that didn't receive the click.
                             guard !searchFloats, !(workspace.sessionSearch.isActive && workspace.peek.isShowing),
@@ -68,12 +68,12 @@ struct PCodeSpacePanes<Content: View>: View {
 }
 
 /// SwiftUI tap gestures miss clicks consumed by the web view and terminal.
-private struct PCodeSpaceClick: NSViewRepresentable {
-    let focus: () -> Void
+struct PCodeSpaceClick: NSViewRepresentable {
+    let focus: (NSEvent) -> Void
     func makeNSView(context: Context) -> Observer { Observer() }
     func updateNSView(_ view: Observer, context: Context) { view.focus = focus }
     final class Observer: NSView {
-        var focus: (() -> Void)?
+        var focus: ((NSEvent) -> Void)?
         private var monitor: Any?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -81,7 +81,7 @@ private struct PCodeSpaceClick: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 if let self, event.window === self.window, self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
-                    self.focus?()
+                    self.focus?(event)
                 }
                 return event
             }

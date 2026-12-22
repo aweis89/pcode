@@ -138,6 +138,10 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case toggleSpaceSplit
     case focusLeftSpace
     case focusRightSpace
+    case rotateSplits
+    case moveSplitLeft
+    case moveSplitRight
+    case zoomSplit
     case toggleBoard
     case toggleGlobalBrowser
     case findBrowserTab
@@ -171,6 +175,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
              .showSessions, .showBrowser, .showBoard, .showTerminal,
              .splitSessions, .splitBrowser, .splitBoard, .splitTerminal,
              .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
+             .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
              .findBrowserTab, .browserHistory, .toggleConductor, .usage:
             .panels
         case .nextUnread, .previousUnread, .toggleUnread:
@@ -213,8 +218,12 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .splitBoard: "Split with Board"
         case .splitTerminal: "Split with Terminal"
         case .toggleSpaceSplit: "Toggle workspace split"
-        case .focusLeftSpace: "Focus left workspace"
-        case .focusRightSpace: "Focus right workspace"
+        case .focusLeftSpace: "Focus left pane"
+        case .focusRightSpace: "Focus right pane"
+        case .rotateSplits: "Rotate session split"
+        case .moveSplitLeft: "Move session left"
+        case .moveSplitRight: "Move session right"
+        case .zoomSplit: "Zoom focused session"
         case .toggleBoard: "Task board"
         case .toggleGlobalBrowser: "Browser"
         case .findBrowserTab: "Find browser tab"
@@ -264,6 +273,10 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .toggleSpaceSplit: PCodeShortcut("\\", [.command, .control])
         case .focusLeftSpace: PCodeShortcut("[", [.command, .control])
         case .focusRightSpace: PCodeShortcut("]", [.command, .control])
+        case .rotateSplits: PCodeShortcut("r", [.command, .control, .option])
+        case .moveSplitLeft: PCodeShortcut("[", [.command, .control, .option])
+        case .moveSplitRight: PCodeShortcut("]", [.command, .control, .option])
+        case .zoomSplit: PCodeShortcut("\\", [.command, .control, .option])
         case .toggleBoard: PCodeShortcut("b", [.command, .option])
         case .toggleGlobalBrowser: PCodeShortcut("g", [.command, .option])
         case .findBrowserTab: PCodeShortcut("g", [.command, .control])

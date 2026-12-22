@@ -114,7 +114,7 @@ struct PCodeCompletionTests {
     }
 
     @Test func wideAndDefaultCommandMenusStayInline() {
-        let wideCard = PCodeNativeSessionPaneContent.maxCardWidth
+        let wideCard = PCodeNativeSessionPaneContent.minFullCardWidth
 
         for size in [15.0, 22.0] {
             let fonts = Self.fonts(size: size)

@@ -28,7 +28,8 @@ first use of the gesture.
 
 | Gesture | Action |
 | --- | --- |
-| `⌘`-click a sidebar session | Open it alongside the current session |
+| `⌘`-click a sidebar session | Open it [alongside the current session](sessions.md#put-sessions-side-by-side) |
+| Drag a session's name in a split | Move it to another column |
 | Swipe left or right over the sidebar above the footer or over the top tabs | Step to the next or previous surface (Sessions, Browser, Board and Terminal) in the order the tabs are shown. Reverse before lifting to cancel. |
 | Swipe sideways over the sidebar footer | Switch [Spaces](sessions.md#spaces-and-windows) |
 | Swipe left on an Inbox card | Reveal task actions |
@@ -48,6 +49,10 @@ first use of the gesture.
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
 | `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
 | `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |
+| `⌃⌘[` / `⌃⌘]` | Focus the pane to the left / right |
+| `⌃⌥⌘[` / `⌃⌥⌘]` | Move the focused session left / right in a session split |
+| `⌃⌥⌘R` | Rotate a session split: every session moves one place right |
+| `⌃⌥⌘\` | Zoom the focused session, or restore the split |
 | `⌘J` | Toggle the shell drawer or move the focused Terminal back below its session |
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
@@ -58,7 +63,7 @@ first use of the gesture.
 | `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
 | `⌥⌘G` | Show or hide **Browser** for this Space |
 | `⌃⌘G` | Find an open browser tab |
-| `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or session |
+| `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or session. In a session split, take the focused session out of the split and leave it running. |
 | `⇧⌘,` | Reload Ghostty configuration |
 
 ## Projects, sessions, Peek, and Unread

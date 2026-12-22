@@ -905,7 +905,7 @@ final class PCodeInspectorState: ObservableObject {
     static let commandWrapLinesKey = "PCodeInspectorCommandWrapLines"
     static let showFileListKey = "PCodeInspectorShowFileList"
     /// Whether a new session's inspector starts open in a wide window: the last open/close
-    /// the user chose there with the close button or ⌘I (`setOpenByUser`). Open if never chosen.
+    /// the user chose there with the close button or ⌘I (`setOpenByUser`). Closed if never chosen.
     static let openByDefaultKey = "PCodeInspectorOpenByDefault"
     /// The same choice for a window narrower than `openByDefaultMinWindowWidth`, where the
     /// inspector starts closed if never chosen.
@@ -1067,15 +1067,11 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     /// Whether a new session's inspector starts open in a window `windowWidth` wide: what
-    /// the user last chose in a window of that size class, else open when wide and closed
-    /// when compact.
+    /// the user last chose in a window of that size class, else closed.
     static func opensByDefault(windowWidth: CGFloat?, defaults: UserDefaults = .standard) -> Bool {
         let compact = isCompactWindow(width: windowWidth)
         let key = compact ? openByDefaultCompactKey : openByDefaultKey
-        if defaults.object(forKey: key) != nil { return defaults.bool(forKey: key) }
-        // Opening it by hand before sizes mattered was a choice made in this window too.
-        // A stored `true` can only be that; a `false` never chosen here still means closed.
-        return !compact || defaults.bool(forKey: openByDefaultKey)
+        return defaults.bool(forKey: key)
     }
 
     /// The workspace window, set by its controller once it has its frame. Asked before

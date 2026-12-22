@@ -3591,8 +3591,8 @@ struct PCodeTranscriptTests {
         let sans12 = measures(.sansAndMono, 12), sans14 = measures(.sansAndMono, 14), sans18 = measures(.sansAndMono, 18)
         #expect(sans12.prose < sans14.prose && sans14.prose < sans18.prose)
         #expect(sans12.wide < sans14.wide && sans14.wide < sans18.wide)
-        // ~114 average characters of Avenir at 14pt is roughly 680–820pt, under wide.
-        #expect(sans14.prose > 680 && sans14.prose < 820)
+        // ~72 average characters of Avenir at 14pt is roughly 430–520pt, under wide.
+        #expect(sans14.prose > 430 && sans14.prose < 520)
         #expect(sans14.wide > sans14.prose)
         // Mono glyphs are wider, so the same character count needs a wider column.
         let mono14 = measures(.mono, 14)
@@ -3601,7 +3601,7 @@ struct PCodeTranscriptTests {
 
         // The prose-width setting scales the measure linearly; wide never drops below it.
         let wider = PCodeTranscriptDocumentView.readingMeasures(for: PCodeTypographySnapshot(
-            style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, proseWidth: 171))
+            style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, proseWidth: 108))
         #expect(abs(wider.prose - sans14.prose * 1.5) <= 2)
         #expect(wider.wide >= wider.prose)
     }
@@ -3633,11 +3633,11 @@ struct PCodeTranscriptTests {
         let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false)
         #expect(snap.inlineCodeScale <= 0.88)
 
-        // Wide reading column fills ~780-820pt in single pane and clamps cleanly to 24pt padding when narrow.
-        #expect(PCodeTranscriptDocumentView.maxContentWidth == 820)
-        #expect(snap.proseWidth == 114)
+        // The reading column stays within the 50-80 characters that read well, and clamps
+        // cleanly to 24pt padding when narrow.
+        #expect(snap.proseWidth == 72)
         let wideCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 1400, typography: snap)
-        #expect(wideCol.proseWidth >= 760 && wideCol.proseWidth <= 840)
+        #expect(wideCol.proseWidth >= 450 && wideCol.proseWidth <= 560)
         let narrowCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 500, typography: snap)
         #expect(narrowCol.originX == PCodeTranscriptDocumentView.horizontalPadding)
         #expect(narrowCol.proseWidth == 500 - PCodeTranscriptDocumentView.horizontalPadding * 2)

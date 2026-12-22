@@ -10,7 +10,7 @@ struct PCodeComposerToolbarLayoutTests {
 
     /// The toolbar's width in a pane `paneWidth` wide, as the composer card sizes it.
     private static func toolbarWidth(paneWidth: CGFloat) -> CGFloat {
-        min(paneWidth - 2 * PCodeNativeSessionPaneContent.horizontalPadding, PCodeNativeSessionPaneContent.maxCardWidth)
+        min(paneWidth - 2 * PCodeNativeSessionPaneContent.horizontalPadding, PCodeNativeSessionPaneContent.minFullCardWidth)
     }
 
     private static let single = PCodeNativeSessionPaneContent.modelPillDisplay(

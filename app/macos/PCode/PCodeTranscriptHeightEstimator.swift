@@ -20,9 +20,9 @@ struct PCodeTranscriptHeightEstimator {
     }
 
     /// Characters of `scale`-sized prose that fit on one line of the reading column. The
-    /// measure is `typography.proseWidth` characters (114 by default) whenever the pane is
-    /// wide enough, fewer in a narrow one. Estimates used to assume 72, so every long
-    /// paragraph started up to ~1.6× too tall and the document shrank as rows were measured.
+    /// measure is `typography.proseWidth` characters whenever the pane is wide
+    /// enough, fewer in a narrow one. Never assume a fixed count: paragraphs then start too
+    /// tall and the document shrinks as rows are measured.
     func charsPerLine(scale: CGFloat = 1) -> CGFloat {
         var chars = CGFloat(typography.proseWidth)
         if width > 0 {

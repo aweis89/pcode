@@ -753,7 +753,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             .background(
                 PCodeInspectorEscapeMonitor(
                     enabled: btwOpen || isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,
-                    allowInTextView: !btwOpen && isFileListDropdownActive
+                    allowInTextView: !btwOpen && isFileListDropdownActive,
+                    paneID: pane.id
                 ) {
                     if btwOpen {
                         if btwSession?.btwCompletion.isOpen == true {
@@ -1151,10 +1152,13 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     let enabled: Bool
     var allowInTextView: Bool = false
     var allowInWebView: Bool = true
+    /// The session this belongs to: in a split, only the focused column's takes Escape.
+    var paneID: UUID?
     let onEscape: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
+        view.paneID = paneID
         view.enabled = enabled
         view.allowInTextView = allowInTextView
         view.allowInWebView = allowInWebView
@@ -1163,6 +1167,7 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
+        view.paneID = paneID
         view.enabled = enabled
         view.allowInTextView = allowInTextView
         view.allowInWebView = allowInWebView
@@ -1179,6 +1184,7 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
         }
         var allowInTextView = false
         var allowInWebView = true
+        var paneID: UUID?
         var onEscape: (() -> Void)?
         private var monitor: Any?
 
@@ -1217,7 +1223,8 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
                 // These window monitors can run before the search field or Peek's own
                 // monitor. Even a file-list dropdown must yield to the topmost surface.
                 if let workspace = (window.windowController as? PCodeWorkspaceController)?.workspace,
-                   workspace.sessionSearchOwnsEscape || workspace.peek.isShowing {
+                   workspace.sessionSearchOwnsEscape || workspace.peek.isShowing
+                    || self.paneID.map({ workspace.sessionSplit.isSplit && $0 != workspace.selected }) == true {
                     return event
                 }
                 // Never swallow Escape during active IME composition.
