@@ -568,14 +568,14 @@ def test_worktree_merge_runs_under_a_system_row_with_a_terminal(repo):
     app.controller.interactive = True
 
     app.controller.worktree("merge")
-    assert notes == [] and app.controller.job_requested is not None
-    label, detail, _ = app.controller.job_requested
+    assert notes == [] and app.controller.command_jobs.requested is not None
+    label, detail, _ = app.controller.command_jobs.requested
     assert (label, detail) == ("Merging worktree", "feature")
 
     seen = {}
 
     async def run():
-        task = asyncio.ensure_future(app.controller.perform_job())
+        task = asyncio.ensure_future(app.controller.command_jobs.perform())
         await asyncio.sleep(0)
         seen["kind"] = app.activity.prompt_kind
         seen["prompt"] = app.activity.prompt
@@ -592,13 +592,13 @@ def test_worktree_merge_runs_under_a_system_row_with_a_terminal(repo):
     }
     assert notes == ["merged feature into main"]
     assert app.activity.prompt_state == "done" and not app.activity.busy
-    assert app.controller.job_requested is None
+    assert app.controller.command_jobs.requested is None
 
     # A refusal surfaces as a command error and the row ends failed.
     commit(created.path, "README", "theirs\n")
     commit(repo, "README", "ours\n")
     app.controller.worktree("merge")
-    asyncio.run(app.controller.perform_job())
+    asyncio.run(app.controller.command_jobs.perform())
     assert errors and "conflicts" in errors[-1]
     assert app.activity.prompt_state == "failed"
     # Not a model turn, so the editor box's outcome mark is untouched.
@@ -623,7 +623,7 @@ def test_worktree_merge_runs_mid_turn_without_taking_the_turns_row(repo):
     seen = {}
 
     async def run():
-        task = asyncio.ensure_future(app.controller.perform_job())
+        task = asyncio.ensure_future(app.controller.command_jobs.perform())
         await asyncio.sleep(0)
         seen["notice"] = app.activity.notice
         await task

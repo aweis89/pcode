@@ -39,6 +39,7 @@ from pcode.aside import (
     prompt_target,
     summary_message,
 )
+from pcode.command_jobs import CommandJobs
 from pcode.commands import Command, CommandRegistry
 from pcode.error_report import error_message, workspace_gone
 from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
@@ -818,6 +819,7 @@ class SessionController:
     Collaborators own the rest, each with its own state:
 
     - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
+    - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     """
 
@@ -902,7 +904,7 @@ class SessionController:
         self.interactive = False
         # Work a command asked for, done once its handler returns: a slow job
         # under a system row, a skill's prompt, an extension reload, a sign-in.
-        self.job_requested: tuple[str, str, Callable[[], list[str]]] | None = None
+        self.command_jobs = CommandJobs(self)
         self.skill_requested: str | None = None
         # An extension command's prompt waits for its own turn: steered into a
         # running one, it would miss what the command set up (plan mode's
@@ -2702,8 +2704,8 @@ class SessionController:
 
     async def follow_up(self, tag=None) -> None:
         """Do what the command just handled asked for once its handler returned."""
-        if self.job_requested is not None:
-            await self.perform_job()
+        if self.command_jobs.requested is not None:
+            await self.command_jobs.perform()
         if self.skill_requested is not None:
             if self.skill_mcp_requested is not None:
                 skill, names = self.skill_mcp_requested
@@ -5947,66 +5949,7 @@ class SessionController:
             window = min(window, cap)
         return overhead_rows(parameters, window=window)
 
-    # --- Slow command jobs ---
-
-    def defer(self, label: str, detail: str, job: Callable[[], list[str]]) -> None:
-        """Run a slow command's work under a system badge, or inline without a terminal.
-
-        Handlers run on the terminal's event loop, so a job that takes seconds
-        would freeze the screen with nothing to show for it. With a live
-        terminal the work is picked up by the command loop, which paints a
-        `◈ label ▸ detail` row (distinct from a model turn) and runs the job
-        in a thread. The job returns lines for the transcript; a ValueError
-        becomes the usual command error. A job started mid-turn leaves the
-        turn's live row alone and says what it is doing in a notice instead.
-        """
-        if not self.interactive:
-            self._report(job())
-            return
-        self.job_requested = (label, detail, job)
-
-    def _report(self, lines: list[str]) -> None:
-        """Show a job's lines as one note, so its own indentation sets the hierarchy."""
-        if lines:
-            self.view.note("\n".join(lines))
-
-    async def perform_job(self) -> None:
-        assert self.job_requested is not None
-        label, detail, job = self.job_requested
-        self.job_requested = None
-        if self.activity.prompt_state == "running":
-            await self._perform_job_alongside(label, detail, job)
-            return
-        self.activity.busy = True
-        self.activity.start_prompt(label, kind="system", detail=detail)
-        self.view.redraw()
-        state = "failed"
-        try:
-            lines = await asyncio.to_thread(job)
-            state = "done"
-        except ValueError as error:
-            self.view.error(str(error))
-        else:
-            self._report(lines)
-        finally:
-            self.activity.finish_prompt(state)
-            self.activity.busy = bool(self.activity.queued_prompts)
-            self.view.redraw()
-
-    async def _perform_job_alongside(
-        self, label: str, detail: str, job: Callable[[], list[str]]
-    ) -> None:
-        """Run a job beside a live turn without taking over or ending its row."""
-        self.activity.flash(f"{label} \u25b8 {detail}\u2026" if detail else f"{label}\u2026")
-        try:
-            lines = await asyncio.to_thread(job)
-        except ValueError as error:
-            self.view.error(str(error))
-        else:
-            self._report(lines)
-        finally:
-            self.activity.notice = ""
-            self.view.redraw()
+    # --- Plan usage ---
 
     def usage(self, argument: str) -> None:
         from pcode.usage import usage_provider_for, usage_report
@@ -6018,7 +5961,7 @@ class SessionController:
             target = arg
         else:
             target = usage_provider_for(self.model)
-        self.defer("Checking usage", target or "", lambda: usage_report(target))
+        self.command_jobs.defer("Checking usage", target or "", lambda: usage_report(target))
 
     # --- Worktrees ---
 
@@ -6031,7 +5974,9 @@ class SessionController:
             return
         if action == "clean":
             # Works from the mainline too, where the leftovers are most visible.
-            self.defer("Cleaning worktrees", "", lambda: worktree.clean(self.workspace))
+            self.command_jobs.defer(
+                "Cleaning worktrees", "", lambda: worktree.clean(self.workspace)
+            )
             return
         linked = worktree.describe(self.workspace)
         if linked is None:
@@ -6054,7 +5999,9 @@ class SessionController:
         if action == "merge":
             # Allowed mid-turn: merge refuses a dirty tree, so it never runs
             # over uncommitted edits the model has in flight.
-            self.defer("Merging worktree", linked.branch, lambda: [worktree.merge(linked)])
+            self.command_jobs.defer(
+                "Merging worktree", linked.branch, lambda: [worktree.merge(linked)]
+            )
             return
         if self.activity.busy:
             raise ValueError("Wait for the current turn to finish before changing the worktree.")
@@ -6076,7 +6023,7 @@ class SessionController:
                 self._leave_worktree(linked)
                 return [result, "This session's workspace no longer exists; /quit."]
 
-            self.defer("Removing worktree", linked.branch, remove)
+            self.command_jobs.defer("Removing worktree", linked.branch, remove)
         elif action == "finish":
             # Refusals raise before anything is deleted, so the session stays put.
             def finish() -> list[str]:
@@ -6087,7 +6034,7 @@ class SessionController:
                 self.running = False
                 return [f"\u2713 {result}"]
 
-            self.defer("Finishing worktree", linked.branch, finish)
+            self.command_jobs.defer("Finishing worktree", linked.branch, finish)
 
     def _leave_worktree(self, linked) -> None:
         """Point the saved session at the mainline so `pcode -c` still finds a directory."""
