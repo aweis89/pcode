@@ -235,26 +235,25 @@ struct PCodeConductorTests {
         #expect(!PCodeConductorLayout.shouldUseOverlay(totalWidth: PCodeConductorLayout.splitThreshold))
         #expect(!PCodeConductorLayout.shouldUseOverlay(totalWidth: 1200))
 
-        // In split mode, main pane keeps at least minMainWidth beside the card + gap + trailing inset.
-        let splitWidth = PCodeConductorLayout.cardWidth(
-            in: 900,
-            fraction: 0.55,
-            isOverlay: false
-        )
-        let reserved = PCodeConductorLayout.reservedSplitWidth(cardWidth: splitWidth)
-        #expect(900 - reserved >= PCodeConductorLayout.minMainWidth)
-        #expect(splitWidth >= PCodeConductorLayout.minCardWidth)
-        #expect(splitWidth <= PCodeConductorLayout.maxCardWidth)
+        // Dragged as wide as it goes, the card leaves the sessions minMainWidth.
+        let splitWidth = PCodeConductorLayout.cardWidth(in: 1200, fraction: 0.80, isOverlay: false)
+        #expect(1200 - PCodeConductorLayout.reservedSplitWidth(cardWidth: splitWidth)
+            == PCodeBtwSideChatLayout.minMainWidth)
 
-        // Wide windows cap the card at maxCardWidth.
+        // It always reaches half the pane, even on the narrowest split.
+        #expect(PCodeConductorLayout.cardWidth(
+            in: PCodeConductorLayout.splitThreshold, fraction: 0.80, isOverlay: false
+        ) == PCodeConductorLayout.splitThreshold / 2)
+
+        // Wide windows have no cap in points.
         let wideWidth = PCodeConductorLayout.cardWidth(
             in: 1800,
             fraction: 0.55,
             isOverlay: false
         )
-        #expect(wideWidth == PCodeConductorLayout.maxCardWidth)
+        #expect(abs(wideWidth - 990) < 0.001)
 
-        // Overlay mode can take up to maxOverlayFraction without reserving main width.
+        // Overlay mode can take up to maxFraction without reserving main width.
         let overlayWidth = PCodeConductorLayout.cardWidth(
             in: 600,
             fraction: 0.75,
@@ -278,7 +277,7 @@ struct PCodeConductorTests {
         #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - 0.48) < 0.001)
 
         PCodeConductorLayout.saveFraction(0.95, defaults: defaults)
-        #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - PCodeConductorLayout.maxOverlayFraction) < 0.001)
+        #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - PCodeConductorLayout.maxFraction) < 0.001)
 
         PCodeConductorLayout.saveFraction(0.05, defaults: defaults)
         #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - 0.2) < 0.001)
@@ -320,14 +319,14 @@ struct PCodeConductorTests {
 
     @Test
     func conductorDragResizeClampsToRenderedCeilingWithoutOvershoot() {
-        // On a wide 1800pt detail pane, maxCardWidth (640pt) is ~0.3556 of totalWidth.
-        // Dragging further left must clamp to 640 / 1800 rather than storing 0.55.
+        // On a 1200pt detail pane the card stops at 742pt, leaving the sessions minMainWidth.
+        // Dragging further left must clamp to 742 / 1200 rather than storing 0.70.
         let wideClamped = PCodeConductorLayout.clampedDragFraction(
             proposed: 0.70,
-            in: 1800,
+            in: 1200,
             isOverlay: false
         )
-        #expect(abs(wideClamped - (PCodeConductorLayout.maxCardWidth / 1800)) < 0.0001)
+        #expect(abs(wideClamped - (742.0 / 1200)) < 0.0001)
 
         // Dragging too narrow clamps to minCardWidth / totalWidth.
         let minClamped = PCodeConductorLayout.clampedDragFraction(
@@ -335,15 +334,15 @@ struct PCodeConductorTests {
             in: 1200,
             isOverlay: false
         )
-        #expect(abs(minClamped - (PCodeConductorLayout.minCardWidth / 1200)) < 0.0001)
+        #expect(abs(minClamped - (PCodeBtwSideChatLayout.minCardWidth / 1200)) < 0.0001)
 
-        // On a 600pt narrow overlay pane, maxOverlayFraction (0.80 -> 480pt) applies.
+        // On a 600pt narrow overlay pane, maxFraction (0.80 -> 480pt) applies.
         let overlayClamped = PCodeConductorLayout.clampedDragFraction(
             proposed: 0.95,
             in: 600,
             isOverlay: true
         )
-        #expect(abs(overlayClamped - PCodeConductorLayout.maxOverlayFraction) < 0.0001)
+        #expect(abs(overlayClamped - PCodeConductorLayout.maxFraction) < 0.0001)
     }
 
     @Test

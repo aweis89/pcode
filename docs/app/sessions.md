@@ -72,6 +72,8 @@ end)
 
 Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
 
+Conductor and `/btw` side threads resize too: drag the card's left edge to give it half the pane or more.
+
 With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the left and right arrows to move it, or press Return to give both panes equal width. The sidebar, inspector, browser, Conductor and side thread dividers also support arrow keys. VoiceOver users can adjust the size of the named pane or choose the divider’s reset action.
 
 ## Sidebar views

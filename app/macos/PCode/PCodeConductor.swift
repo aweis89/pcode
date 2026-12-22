@@ -480,27 +480,22 @@ enum PCodeConductor {
 
 // MARK: - Adaptive Side-Card Layout Geometry
 
-/// Sizing rules for the docked Conductor side card, mirroring `PCodeBtwSideChatLayout`:
+/// Sizing rules for the docked Conductor side card, the same as `PCodeBtwSideChatLayout`'s:
 /// sits side-by-side on the right when `detailPane` is wide enough (keeping sessions
 /// visible and interactive on the left), and falls back to a floating right-aligned card
 /// with a light scrim on narrower windows.
 enum PCodeConductorLayout {
-    static let splitThreshold: CGFloat = 820
-    static let minMainWidth: CGFloat = 440
-    static let minCardWidth: CGFloat = 340
-    static let maxCardWidth: CGFloat = 640
-    static let defaultFraction: CGFloat = 0.42
-    static let maxSplitFraction: CGFloat = 0.55
-    static let maxOverlayFraction: CGFloat = 0.80
-    static let trailingInset: CGFloat = 12
+    static let splitThreshold = PCodeBtwSideChatLayout.splitThreshold
+    static let defaultFraction = PCodeBtwSideChatLayout.defaultFraction
+    static let maxFraction = PCodeBtwSideChatLayout.maxFraction
+    static let trailingInset = PCodeBtwSideChatLayout.trailingInset
     /// Matches the Peek card so both cards share top and bottom edges side by side.
     static let verticalTopInset: CGFloat = PCodePeekOverlay.cardVerticalInset
     static let verticalBottomInset: CGFloat = PCodePeekOverlay.cardVerticalInset
-    static let splitGap: CGFloat = 6
     static let fractionDefaultsKey = "PCodeConductorWidthFraction"
 
     static func shouldUseOverlay(totalWidth: CGFloat) -> Bool {
-        totalWidth < splitThreshold
+        PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
     }
 
     static func cardWidth(
@@ -508,42 +503,30 @@ enum PCodeConductorLayout {
         fraction: CGFloat,
         isOverlay: Bool
     ) -> CGFloat {
-        let usable = max(200, totalWidth - trailingInset - 12)
-        let floor = min(usable, minCardWidth)
-        if isOverlay {
-            let ceiling = max(floor, min(maxCardWidth, totalWidth * maxOverlayFraction))
-            return min(ceiling, max(floor, totalWidth * fraction))
-        }
-        let maxByMain = max(floor, totalWidth - minMainWidth - trailingInset - splitGap)
-        let ceiling = max(floor, min(maxCardWidth, min(maxByMain, totalWidth * maxSplitFraction)))
-        return min(ceiling, max(floor, totalWidth * fraction))
+        PCodeBtwSideChatLayout.cardWidth(in: totalWidth, fraction: fraction, isOverlay: isOverlay)
     }
 
     /// Width reserved beside the active session pane in side-by-side mode.
     static func reservedSplitWidth(cardWidth: CGFloat) -> CGFloat {
-        cardWidth + trailingInset + splitGap
+        PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: cardWidth)
     }
 
-    /// Clamp a dragged width fraction to the card's actual rendered `[min, max]` bounds so
-    /// dragging past `maxCardWidth` on wide displays never creates a dead zone.
     static func clampedDragFraction(
         proposed: CGFloat,
         in totalWidth: CGFloat,
         isOverlay: Bool
     ) -> CGFloat {
-        guard totalWidth > 0 else { return defaultFraction }
-        let renderedWidth = cardWidth(in: totalWidth, fraction: proposed, isOverlay: isOverlay)
-        return min(maxOverlayFraction, max(0.1, renderedWidth / totalWidth))
+        PCodeBtwSideChatLayout.clampedDragFraction(proposed: proposed, in: totalWidth, isOverlay: isOverlay)
     }
 
     static func loadFraction(defaults: UserDefaults = .standard) -> CGFloat {
         let raw = defaults.double(forKey: fractionDefaultsKey)
         guard raw > 0.1 else { return defaultFraction }
-        return min(maxOverlayFraction, max(0.2, CGFloat(raw)))
+        return min(maxFraction, max(0.2, CGFloat(raw)))
     }
 
     static func saveFraction(_ fraction: CGFloat, defaults: UserDefaults = .standard) {
-        let clamped = min(maxOverlayFraction, max(0.2, fraction))
+        let clamped = min(maxFraction, max(0.2, fraction))
         defaults.set(Double(clamped), forKey: fractionDefaultsKey)
     }
 }

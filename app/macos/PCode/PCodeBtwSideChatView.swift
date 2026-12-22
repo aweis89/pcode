@@ -3,17 +3,17 @@ import SwiftUI
 
 // MARK: - Adaptive layout geometry
 
-/// Sizing rules for the native `/btw` side chat: sits side-by-side on the right
+/// Sizing rules for the native `/btw` side chat, shared by the docked Conductor: sits side-by-side on the right
 /// when the pane is wide enough (never blocking the main conversation), and
 /// falls back to a Peek-style floating card on narrower panes.
 enum PCodeBtwSideChatLayout {
     static let splitThreshold: CGFloat = 820
     static let minMainWidth: CGFloat = 440
     static let minCardWidth: CGFloat = 340
-    static let maxCardWidth: CGFloat = 640
     static let defaultFraction: CGFloat = 0.42
-    static let maxSplitFraction: CGFloat = 0.55
-    static let maxOverlayFraction: CGFloat = 0.80
+    /// The card can always be dragged this wide, even where that leaves less than `minMainWidth`.
+    static let guaranteedFraction: CGFloat = 0.50
+    static let maxFraction: CGFloat = 0.80
     static let trailingInset: CGFloat = 12
     static let verticalTopInset: CGFloat = 10
     static let verticalBottomInset: CGFloat = 12
@@ -36,18 +36,29 @@ enum PCodeBtwSideChatLayout {
             return min(usable, max(200, target))
         }
         let floor = min(usable, minCardWidth)
-        if isOverlay {
-            let ceiling = max(floor, min(maxCardWidth, totalWidth * maxOverlayFraction))
-            return min(ceiling, max(floor, totalWidth * fraction))
+        var ceiling = totalWidth * maxFraction
+        if !isOverlay {
+            let besideMain = totalWidth - minMainWidth - trailingInset - splitGap
+            ceiling = min(ceiling, max(besideMain, totalWidth * guaranteedFraction))
         }
-        let maxByMain = max(floor, totalWidth - minMainWidth - trailingInset - splitGap)
-        let ceiling = max(floor, min(maxCardWidth, min(maxByMain, totalWidth * maxSplitFraction)))
-        return min(ceiling, max(floor, totalWidth * fraction))
+        return min(max(floor, ceiling), max(floor, totalWidth * fraction))
     }
 
     /// Width reserved beside the main conversation in side-by-side mode.
     static func reservedSplitWidth(cardWidth: CGFloat) -> CGFloat {
         cardWidth + trailingInset + splitGap
+    }
+
+    /// Clamp a dragged width fraction to the card's actual rendered `[min, max]` bounds so
+    /// dragging past the widest it can be never creates a dead zone.
+    static func clampedDragFraction(
+        proposed: CGFloat,
+        in totalWidth: CGFloat,
+        isOverlay: Bool
+    ) -> CGFloat {
+        guard totalWidth > 0 else { return defaultFraction }
+        let renderedWidth = cardWidth(in: totalWidth, fraction: proposed, isOverlay: isOverlay)
+        return min(maxFraction, max(0.1, renderedWidth / totalWidth))
     }
 
     /// Maximum height for the `/btw` completion menu above its mini-composer input so it
@@ -804,11 +815,8 @@ struct PCodeBtwSideChatCard: View {
         if let onResizeInspector {
             onResizeInspector(fraction)
         } else {
-            let minFrac = min(1, PCodeBtwSideChatLayout.minCardWidth / max(1, totalWidth))
-            let maxFrac = usesOverlayClamp
-                ? PCodeBtwSideChatLayout.maxOverlayFraction
-                : PCodeBtwSideChatLayout.maxSplitFraction
-            drawer.sideChatFraction = min(max(minFrac, maxFrac), max(minFrac, fraction))
+            drawer.sideChatFraction = PCodeBtwSideChatLayout.clampedDragFraction(
+                proposed: fraction, in: totalWidth, isOverlay: usesOverlayClamp)
         }
     }
 

@@ -125,13 +125,18 @@ struct PCodeBtwDrawerTests {
 
         let splitWidth = PCodeBtwSideChatLayout.cardWidth(in: 950, fraction: 0.42, isOverlay: false)
         #expect(splitWidth >= PCodeBtwSideChatLayout.minCardWidth)
-        #expect(splitWidth <= PCodeBtwSideChatLayout.maxCardWidth)
-        // Main conversation keeps at least `minMainWidth` in split mode.
+        // At its default width it leaves the main conversation at least `minMainWidth`.
         #expect(950 - PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: splitWidth) >= PCodeBtwSideChatLayout.minMainWidth)
 
         let overlayWidth = PCodeBtwSideChatLayout.cardWidth(in: 700, fraction: 0.55, isOverlay: true)
         #expect(overlayWidth >= PCodeBtwSideChatLayout.minCardWidth)
-        #expect(overlayWidth <= 700 * PCodeBtwSideChatLayout.maxOverlayFraction)
+        #expect(overlayWidth <= 700 * PCodeBtwSideChatLayout.maxFraction)
+
+        // Dragged wide it reaches at least half of any pane, and goes past it on a wide one.
+        for width: CGFloat in [820, 950, 1200, 1800, 3000] {
+            #expect(PCodeBtwSideChatLayout.cardWidth(in: width, fraction: 0.80, isOverlay: false) >= width / 2)
+        }
+        #expect(PCodeBtwSideChatLayout.cardWidth(in: 3000, fraction: 0.80, isOverlay: false) == 2400)
 
         // When covering an open split inspector, fit inside inspectorWidth without overflowing main chat.
         let overInspector = PCodeBtwSideChatLayout.cardWidth(in: 1200, fraction: 0.55, isOverlay: false, inspectorWidth: 380)
