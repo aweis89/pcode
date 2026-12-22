@@ -141,9 +141,10 @@ struct PCodeSessionColumnTitle: View {
         let title = workspace.displayTitle(for: pane)
         let status = workspace.statusResolution(for: .pane(pane))
         return HStack(spacing: 7) {
-            if status.activity != .idle {
+            if status.activity != .idle || status.runningCommands > 0 {
                 PCodeActivityIndicator(
-                    activity: status.activity, failureHelp: status.failureReason, attention: status.attention)
+                    activity: status.activity, failureHelp: status.failureReason, attention: status.attention,
+                    runningCommands: status.runningCommands)
                     .frame(width: 10, height: 10)
             }
             ViewThatFits(in: .horizontal) {

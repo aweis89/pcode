@@ -20,6 +20,7 @@ import threading
 import time
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -5350,3 +5351,27 @@ def test_confirm_args_keep_the_command_visible_to_older_clients():
     )
     # Without a command the old five-argument shape is unchanged.
     assert _confirm_args("T", "m", "d", "A", "D", "", takes_code=False) == ("T", "m", "d", "A", "D")
+
+
+def test_host_publishes_its_sessions_running_commands(host_dir, tmp_path):
+    entry = HostEntry(id="hcmds01", pid=os.getpid(), model="test", workspace=str(tmp_path))
+    host = SessionHost(entry, host_dir)
+    running = [SimpleNamespace(adopted=False), SimpleNamespace(adopted=True)]
+    host.controller.runtime = SimpleNamespace(jobs=SimpleNamespace(running=lambda: running))
+    write_entry(host.entry, host_dir, touch=False)
+    updated = host.entry.updated
+
+    host.activity.job_count = 2
+    saved = list_hosts(host_dir)
+    assert [h.running_commands for h in saved] == [1]  # Not the other session's.
+    assert saved[0].updated == updated  # A turn boundary, not a heartbeat.
+    running.clear()
+    host.activity.job_count = 0
+    assert list_hosts(host_dir)[0].running_commands == 0
+
+    # A stopped host must not recreate its removed entry.
+    host.stop()
+    remove_entry(host.entry.id, host_dir)
+    running.append(SimpleNamespace(adopted=False))
+    host.activity.job_count = 1
+    assert list_hosts(host_dir) == []

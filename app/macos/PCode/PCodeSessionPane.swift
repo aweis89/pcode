@@ -605,6 +605,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self else { return }
+                let commandsChanged = status?.runningCommands != self.hostStatus?.runningCommands
                 self.hostStatus = status
                 if let hostID = status?.hostID { self.lastHostID = hostID }
                 if self.forkedFrom == nil, let parent = status?.forkedFrom {
@@ -612,6 +613,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 }
                 self.resolver.setHost(status)
                 self.resolve()
+                // Not a turn transition, but it moves the row and its Board card.
+                if commandsChanged { self.onActivityChange?() }
             }
         inspectorOpenSubscription = MainActor.assumeIsolated {
             self.changesStore.setDefersHunkParsing(!self.inspectorState.isOpen)

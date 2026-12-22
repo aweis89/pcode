@@ -448,4 +448,18 @@ struct PCodePaneStateTests {
         #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
         #expect(!cycle.turnInProgress)
     }
+
+    @Test func commandsOutlastingTheTurnAreReportedOnlyWhileIdle() throws {
+        func resolution(_ state: String, _ extra: [String: Any] = [:]) throws -> PCodeSidebarStatus.Resolution {
+            let host = try #require(PCodeHostStatus.parse(Self.entry(
+                ["state": state, "outcome": "done", "running_commands": 2].merging(extra) { $1 })))
+            return PCodeSidebarStatus.resolve(host: host)
+        }
+        #expect(try resolution("idle").activity == .idle)
+        #expect(try resolution("idle").runningCommands == 2)
+        #expect(try resolution("working").runningCommands == 0)
+        #expect(try resolution("idle", ["outcome": "failed"]).runningCommands == 0)
+        #expect(PCodeSidebarStatus.commandsLabel(1) == "Waiting on 1 command")
+        #expect(PCodeSidebarStatus.commandsLabel(0) == nil)
+    }
 }

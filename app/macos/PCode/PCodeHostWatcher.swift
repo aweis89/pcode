@@ -21,6 +21,8 @@ struct PCodeHostStatus: Equatable {
     let unseen: Bool
     /// The host is parked waiting on user input (approval, secret, picker, browser handoff).
     let waitingForUser: Bool
+    /// The session's own commands still running, which can outlast its turn.
+    let runningCommands: Int
     /// The session this one was forked from (`/fork`), if any.
     let forkedFrom: String?
     let updated: Double
@@ -36,6 +38,7 @@ struct PCodeHostStatus: Equatable {
         unseen: Bool,
         updated: Double,
         waitingForUser: Bool = false,
+        runningCommands: Int = 0,
         forkedFrom: String? = nil
     ) {
         self.hostID = hostID
@@ -47,6 +50,7 @@ struct PCodeHostStatus: Equatable {
         self.turns = turns
         self.unseen = unseen
         self.waitingForUser = waitingForUser
+        self.runningCommands = runningCommands
         self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
         self.updated = updated
     }
@@ -75,6 +79,7 @@ struct PCodeHostStatus: Equatable {
             unseen: (obj["unseen"] as? Bool) ?? false,
             updated: (obj["updated"] as? NSNumber)?.doubleValue ?? 0,
             waitingForUser: (obj["waiting_for_user"] as? Bool) ?? false,
+            runningCommands: max(0, (obj["running_commands"] as? NSNumber)?.intValue ?? 0),
             forkedFrom: obj["forked_from"] as? String)
     }
 
@@ -408,6 +413,14 @@ enum PCodeSidebarStatus {
         /// The `notify_user` flag a `.waiting` row is waiting on, so its status mark can
         /// say which kind it is. Nil while running or failed, which outrank it.
         var attention: PCodeSessionAttention? = nil
+        /// Commands still running after the turn ended. Zero unless `activity` is `.idle`:
+        /// the turn is over, but the session isn't finished until they are.
+        var runningCommands = 0
+    }
+
+    /// "Waiting on 1 command", or nil when none runs.
+    static func commandsLabel(_ count: Int) -> String? {
+        count > 0 ? "Waiting on \(count) command\(count == 1 ? "" : "s")" : nil
     }
 
     /// Activity implied purely by `session.json`'s `status` plus whether an active process holds it.
@@ -464,6 +477,7 @@ enum PCodeSidebarStatus {
             paneErrorDismissed: paneErrorDismissed,
             hasAttention: attention != nil)
         if resolution.activity == .waiting { resolution.attention = attention }
+        if resolution.activity == .idle { resolution.runningCommands = host?.runningCommands ?? 0 }
         return resolution
     }
 

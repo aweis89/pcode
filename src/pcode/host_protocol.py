@@ -229,6 +229,9 @@ class HostEntry:
     unseen: bool = False
     # Parked waiting on user input (approval, secret prompt, picker, browser handoff).
     waiting_for_user: bool = False
+    # Commands of this session still running, which can outlast its turn: an idle
+    # host with one is waiting on it, not finished.
+    running_commands: int = 0
     # What keeps it running with no terminal attached ("" for nothing), so a
     # host that should have stopped itself says why it has not.
     held: str = ""

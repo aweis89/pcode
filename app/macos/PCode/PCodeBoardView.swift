@@ -1094,7 +1094,9 @@ private struct PCodeBoardCardView: View {
                 .strokeBorder(card.isBlocked ? Color.orange : Color.secondary.opacity(0.6), lineWidth: 1.2)
                 .frame(width: 8, height: 8)
         case .running:
-            if card.hasOutstandingWork && card.session?.activity != .running {
+            if card.session?.isWaitingOnCommands == true {
+                Image(systemName: "hourglass").font(.caption).foregroundStyle(Color.accentColor)
+            } else if card.hasOutstandingWork && card.session?.activity != .running {
                 Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
             } else {
                 ProgressView()
@@ -1135,7 +1137,9 @@ private struct PCodeBoardCardView: View {
     private var metadataRow: some View {
         let unreadDone = card.column == .done && card.session?.isUnread == true
         let jira = card.task?.jira
-        let hasChips = unreadDone || card.isBlocked || work?.status.pendingVerification == true
+        let commands = card.session?.isWaitingOnCommands == true
+            ? PCodeSidebarStatus.commandsLabel(card.session?.runningCommands ?? 0) : nil
+        let hasChips = unreadDone || commands != nil || card.isBlocked || work?.status.pendingVerification == true
             || jira != nil
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil
@@ -1154,6 +1158,9 @@ private struct PCodeBoardCardView: View {
                     } else {
                         chip(text: reason.label, color: needsYouColor)
                     }
+                }
+                if let commands {
+                    chip(text: commands, icon: "hourglass", color: .accentColor)
                 }
                 if let jira {
                     PCodeJiraChip(jira: jira)

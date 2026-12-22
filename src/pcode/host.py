@@ -1225,7 +1225,7 @@ class SessionHost:
         self.runs: dict[tuple, _Run] = {}
         self.run_ids = itertools.count(1)
         self.view = HostView(self)
-        self.activity = MirroredActivity(lambda changes: self.emit("state", (changes,), {}))
+        self.activity = MirroredActivity(self._activity_changed)
         # Started with no model, it previews until /model finishes startup. With
         # one, no preview stands in: a model that fails to start fails loudly.
         runtime = None if entry.model else PreviewRuntime()
@@ -2254,6 +2254,21 @@ class SessionHost:
         for key, value in changes.items():
             setattr(self.entry, key, value)
         write_entry(self.entry, self.directory, touch=touch)
+
+    def _activity_changed(self, changes: dict) -> None:
+        self.emit("state", (changes,), {})
+        if "job_count" in changes:
+            self.publish_commands()
+
+    def publish_commands(self) -> None:
+        """Publish how many of the session's own commands run, for lists of sessions."""
+        jobs = getattr(self.controller.runtime, "jobs", None)
+        # An adopted job is some other session's (see `busy_with`).
+        own = 0 if jobs is None else sum(not job.adopted for job in jobs.running())
+        # The footer leaves out quick foreground waits; so does this.
+        count = min(own, self.activity.job_count)
+        if count != self.entry.running_commands and not self.stopped.is_set():
+            self.update(running_commands=count, touch=False)
 
     @contextlib.contextmanager
     def awaiting_user(self):

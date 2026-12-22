@@ -869,7 +869,8 @@ final class PCodeWorkspace: ObservableObject {
             if previous[id]?.isWorking == false { resources.attention.turnStarted(id, now: now) }
         }
         readState.pruneDismissedHosts(liveStatuses: statuses)
-        if dormantIDs.contains(where: { previous[$0] != statuses[$0] }) {
+        if dormantIDs.contains(where: { previous[$0] != statuses[$0] })
+            || newDetached.contains(where: { previous[$0.key]?.runningCommands != $0.value.runningCommands }) {
             resources.objectWillChange.send()
         }
         syncActivityTracker()
@@ -3069,7 +3070,8 @@ final class PCodeWorkspace: ObservableObject {
             planTotal: planCount.total,
             planHeadline: headline,
             updatedDate: updated,
-            attention: sessionID.isEmpty ? nil : resources.attention.event(for: sessionID)
+            attention: sessionID.isEmpty ? nil : resources.attention.event(for: sessionID),
+            runningCommands: resolution.runningCommands
         )
     }
 
@@ -3132,7 +3134,8 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: hosted.updatedDate,
-                    attention: resources.attention.event(for: hosted.info.id)
+                    attention: resources.attention.event(for: hosted.info.id),
+                    runningCommands: resolution.runningCommands
                 ))
             }
             for saved in group.recentSessions where seenSessionIDs.insert(saved.id).inserted {
@@ -3151,7 +3154,8 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: saved.updatedDate,
-                    attention: resources.attention.event(for: saved.id)
+                    attention: resources.attention.event(for: saved.id),
+                    runningCommands: resolution.runningCommands
                 ))
             }
         }
@@ -3177,7 +3181,8 @@ final class PCodeWorkspace: ObservableObject {
                     planTotal: 0,
                     planHeadline: nil,
                     updatedDate: saved.updatedDate,
-                    attention: resources.attention.event(for: saved.id)
+                    attention: resources.attention.event(for: saved.id),
+                    runningCommands: resolution.runningCommands
                 ))
             }
         }
@@ -3647,6 +3652,7 @@ final class PCodeWorkspace: ObservableObject {
         let facts = rowFacts
         return PCodeSidebarGrouping.sticky(
             forSelectedKey: row.key, isDraft: pane.isBlank, activity: facts.activity(for: row),
+            runningCommands: facts.runningCommands(for: row),
             waitingSince: facts.activityTracker.waitingSince[row.key], finishedAt: facts.responseDate(for: row),
             runningSince: facts.activityTracker.runningSince[row.key], recencyDate: facts.recencyDate(for: row),
             workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },

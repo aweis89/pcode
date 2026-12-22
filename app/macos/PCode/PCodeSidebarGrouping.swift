@@ -299,8 +299,10 @@ enum PCodeSidebarRowLayout {
 
     /// The left status slot is the row's one status mark: a running, waiting or failed
     /// turn shows its activity icon, otherwise an unread response shows the blue dot.
-    static func showsUnreadDot(activity: PCodeSessionPane.Activity?, unread: Bool) -> Bool {
-        unread && (activity == nil || activity == .idle)
+    static func showsUnreadDot(
+        activity: PCodeSessionPane.Activity?, unread: Bool, runningCommands: Int = 0
+    ) -> Bool {
+        unread && runningCommands == 0 && (activity == nil || activity == .idle)
     }
 
     /// Width of the trailing hover controls before they have been measured: the fixed
@@ -351,6 +353,8 @@ enum PCodeSidebarGrouping {
         let isDraft: Bool
         let isStarred: Bool
         let activity: PCodeSessionPane.Activity
+        /// Commands still running; they keep an idle row in `Running`.
+        let runningCommands: Int
         let workStatus: PCodeWorkSnapshot.Status?
         let isUnread: Bool
         /// When the row began waiting for user input/approval.
@@ -372,6 +376,7 @@ enum PCodeSidebarGrouping {
             isDraft: Bool,
             isStarred: Bool,
             activity: PCodeSessionPane.Activity,
+            runningCommands: Int = 0,
             workStatus: PCodeWorkSnapshot.Status? = nil,
             isUnread: Bool,
             waitingSince: Date?,
@@ -387,6 +392,7 @@ enum PCodeSidebarGrouping {
             self.isDraft = isDraft
             self.isStarred = isStarred
             self.activity = activity
+            self.runningCommands = runningCommands
             self.workStatus = workStatus
             self.isUnread = isUnread
             self.waitingSince = waitingSince
@@ -420,6 +426,7 @@ enum PCodeSidebarGrouping {
         forSelectedKey key: String?,
         isDraft: Bool,
         activity: PCodeSessionPane.Activity,
+        runningCommands: Int = 0,
         waitingSince: Date?,
         finishedAt: Date?,
         runningSince: Date? = nil,
@@ -439,6 +446,7 @@ enum PCodeSidebarGrouping {
             return .init(key: key, reason: .failed, arrivedAt: date)
         case .idle:
             if workStatus?.needsAction == true { return .init(key: key, reason: .review, arrivedAt: date) }
+            if runningCommands > 0 { return .init(key: key, reason: .running, arrivedAt: date) }
             // Projects mix unread and actionable items. Exclude shipped work and running checks.
             guard isUnread, !inProject || (workStatus != .done && workStatus?.pendingVerification != true) else { return nil }
             return .init(key: key, reason: .unread, arrivedAt: date)
@@ -469,6 +477,7 @@ enum PCodeSidebarGrouping {
     ) -> Attention? {
         let live = Self.sticky(
             forSelectedKey: candidate.key, isDraft: candidate.isDraft, activity: candidate.activity,
+            runningCommands: candidate.runningCommands,
             waitingSince: candidate.waitingSince, finishedAt: candidate.finishedAt,
             runningSince: candidate.runningSince, recencyDate: candidate.recencyDate,
             workStatus: candidate.workStatus, isUnread: candidate.isUnread, inProject: inProject

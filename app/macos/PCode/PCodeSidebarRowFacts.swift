@@ -69,6 +69,16 @@ struct PCodeSidebarRowFacts {
         statusResolution(for: row).activity
     }
 
+    /// The session's commands still running, whatever its turn is doing.
+    func runningCommands(for row: PCodeSidebarRow) -> Int {
+        switch row {
+        case .pane(let pane):
+            return (pane.hostStatus ?? pane.sessionID.flatMap { hosts[$0] })?.runningCommands ?? 0
+        case .dormant(let info), .recent(let info): return hosts[info.id]?.runningCommands ?? 0
+        case .hosted(let hosted): return hosted.host.runningCommands
+        }
+    }
+
     func isUnread(_ row: PCodeSidebarRow) -> Bool {
         PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
     }
@@ -225,6 +235,7 @@ struct PCodeSidebarRowFacts {
             isDraft: isDraft,
             isStarred: row.sessionID.map(group.starredSessionIDs.contains) == true,
             activity: group.rowActivities[row.key] ?? activity(for: row),
+            runningCommands: runningCommands(for: row),
             workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
             isUnread: isUnread(row),
             waitingSince: activityTracker.waitingSince[row.key],

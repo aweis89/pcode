@@ -221,6 +221,7 @@ struct PCodePaneRow<Actions: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     var info: PCodeSessionInfo?
     var activity: PCodeSessionPane.Activity
+    var runningCommands = 0
     var failureHelp: String? = nil
     var attention: PCodeSessionAttention? = nil
     var traffic: PCodeSessionTraffic.Cue? = nil
@@ -273,6 +274,7 @@ struct PCodePaneRow<Actions: View>: View {
                 folderPath: folderPath,
                 ageText: age,
                 activity: activity,
+                runningCommands: runningCommands,
                 failureHelp: failureHelp,
                 attention: attention,
                 traffic: traffic,
@@ -360,6 +362,8 @@ struct PCodeSessionRow<Actions: View>: View {
     var ageText: String? = nil
     /// Resolved conversation status (idle draws nothing).
     var activity: PCodeSessionPane.Activity?
+    /// Commands an idle session is still waiting on.
+    var runningCommands = 0
     /// Optional tooltip override when `activity == .failed`.
     var failureHelp: String? = nil
     /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
@@ -536,7 +540,7 @@ struct PCodeSessionRow<Actions: View>: View {
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
-        trafficHelp: String? = nil, reviewHelp: String? = nil
+        trafficHelp: String? = nil, reviewHelp: String? = nil, runningCommands: Int = 0
     ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
@@ -544,7 +548,8 @@ struct PCodeSessionRow<Actions: View>: View {
         case .running?: parts.append("Running")
         case .waiting?: parts.append(attention?.label ?? "Waiting for input")
         case .failed?: parts.append("Failed")
-        case .idle?, nil: break
+        case .idle?, nil:
+            if let commands = PCodeSidebarStatus.commandsLabel(runningCommands) { parts.append(commands) }
         }
         if let trafficHelp, !trafficHelp.isEmpty { parts.append(trafficHelp) }
         if let reviewHelp { parts.append(reviewHelp) }
@@ -556,8 +561,9 @@ struct PCodeSessionRow<Actions: View>: View {
         let isFlat = flatSection != nil || folderName != nil
         let isNested = !isFlat && forkEntry?.isNested == true
         let pillLeadingX = isFlat ? 0 : PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
-        let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
-        let isActive = activity != nil && activity != .idle
+        let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(
+            activity: activity, unread: unread, runningCommands: runningCommands)
+        let isActive = (activity != nil && activity != .idle) || runningCommands > 0
         let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
         let hasOrphanForkBadge = !isFlat && !isNested && forkEntry?.isFork == true
         let showsPeekOutline = isPeeked && !isSelected
@@ -736,7 +742,8 @@ struct PCodeSessionRow<Actions: View>: View {
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
-                trafficHelp: traffic?.help, reviewHelp: reviewButton?.badge.help))
+                trafficHelp: traffic?.help, reviewHelp: reviewButton?.badge.help,
+                runningCommands: runningCommands))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions { accessibilityRowActions }
         .onHover { inside in
@@ -799,7 +806,8 @@ struct PCodeSessionRow<Actions: View>: View {
                     .help("Unread response")
             } else {
                 PCodeActivityIndicator(
-                    activity: activity, failureHelp: failureHelp, attention: attention, compact: compact)
+                    activity: activity, failureHelp: failureHelp, attention: attention,
+                    runningCommands: runningCommands, compact: compact)
             }
         }
         .frame(width: slot, height: slot)
@@ -1065,6 +1073,7 @@ struct PCodeSidebarQuietForksRow: View {
 }
 
 /// A session's conversation status: a turn running is an accent dot with an orbiting arc,
+/// a finished turn still waiting on a command is an hourglass,
 /// waiting on user input is amber, failed/incomplete is red, and idle draws nothing.
 /// Waiting on a `notify_user` flag draws that kind's glyph in its colour instead of the
 /// amber dot (question, blocked, incomplete), since a dot this small can't carry three
@@ -1076,6 +1085,7 @@ struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil
     var attention: PCodeSessionAttention? = nil
+    var runningCommands = 0
     var compact: Bool = false
 
     var body: some View {
@@ -1099,8 +1109,16 @@ struct PCodeActivityIndicator: View {
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
         case (.idle?, _), (nil, _):
-            Color.clear
-                .accessibilityHidden(true)
+            if let label = PCodeSidebarStatus.commandsLabel(runningCommands) {
+                Image(systemName: "hourglass")
+                    .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .help(label)
+                    .accessibilityLabel(label)
+            } else {
+                Color.clear
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

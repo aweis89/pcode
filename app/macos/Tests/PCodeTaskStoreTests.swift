@@ -67,6 +67,39 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    @Test func sessionWaitingOnCommandsRunsUnlessItNeedsYouOrIsDone() throws {
+        let now = Date()
+        func card(
+            commands: Int = 1, activity: PCodeSessionPane.Activity = .idle,
+            attention: PCodeSessionAttention? = nil, decision: PCodeBoardDecision? = nil, linked: Bool
+        ) throws -> PCodeBoardCard {
+            let session = PCodeBoardSessionSnapshot(
+                sessionID: "s", paneID: nil, title: "Session", activity: activity,
+                failureReason: nil, isUnread: true, isOpenPane: true, isHosted: true,
+                worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now,
+                attention: attention, runningCommands: commands)
+            let tasks = linked ? [PCodeTask(id: "linked01", title: "Task", sessionID: "s")] : []
+            let columns = PCodeTaskBoard.buildColumns(
+                tasks: tasks, sessions: [session],
+                decisions: decision.map { [linked ? "task:linked01" : "session:s": $0] } ?? [:])
+            return try #require(columns.values.flatMap { $0 }.first)
+        }
+        for linked in [false, true] {
+            let waiting = try card(linked: linked)
+            #expect(waiting.column == .running)
+            #expect(waiting.needsYouReason == nil)
+            #expect(try card(commands: 0, linked: linked).column == .needsYou)
+            #expect(try card(activity: .failed, linked: linked).column == .needsYou)
+            #expect(try card(activity: .waiting, linked: linked).column == .needsYou)
+            let review = PCodeWorkSnapshot(sessionID: "s", status: .review, reason: "Ready to merge")
+            #expect(try card(
+                decision: .init(sessionID: "s", date: now, reason: "", work: review), linked: linked
+            ).column == .needsYou)
+        }
+        let done = PCodeBoardDecision(sessionID: "s", date: now, reason: "Merged into main")
+        #expect(try card(decision: done, linked: false).column == .done)
+    }
+
     @Test func reopenedSessionRemainsVisibleAndReactivatesBlockers() {
         let date = Date()
         let session = PCodeBoardSessionSnapshot(

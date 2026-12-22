@@ -1121,6 +1121,8 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
     let planHeadline: String?
     let updatedDate: Date?
     let attention: PCodeSessionAttention?
+    /// Commands still running after the turn ended.
+    let runningCommands: Int
 
     init(
         sessionID: String,
@@ -1136,7 +1138,8 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
         planTotal: Int,
         planHeadline: String?,
         updatedDate: Date?,
-        attention: PCodeSessionAttention? = nil
+        attention: PCodeSessionAttention? = nil,
+        runningCommands: Int = 0
     ) {
         self.sessionID = sessionID
         self.paneID = paneID
@@ -1152,6 +1155,12 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
         self.planHeadline = planHeadline
         self.updatedDate = updatedDate
         self.attention = attention
+        self.runningCommands = runningCommands
+    }
+
+    /// The turn is over, nobody is being asked for anything, and a command still runs.
+    var isWaitingOnCommands: Bool {
+        runningCommands > 0 && activity == .idle && attention?.isActionable != true
     }
 
     var canAutoComplete: Bool {
@@ -1222,6 +1231,17 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
             completionReason = agentReportedDone ? "Agent reported done" : work?.reason
         }
         if column != .done { completionReason = nil }
+    }
+
+    /// A finished turn is no reason to look while its commands still run: the session
+    /// carries on when they end. A real request, blocker or review stays in the Inbox,
+    /// and verified or marked work stays Done.
+    mutating func applyRunningCommands(decision: PCodeBoardDecision?) {
+        guard column == .needsYou, session?.isWaitingOnCommands == true, !isBlocked,
+              needsYouReason == .unread || needsYouReason == .review,
+              decision?.currentWork(for: session)?.status.needsAction != true else { return }
+        column = .running
+        needsYouReason = nil
     }
 
     var isBlocked: Bool { !blockerIDs.isEmpty }
@@ -1402,6 +1422,7 @@ enum PCodeTaskBoard {
             if let sid = card.sessionID, let items = trackedWork[sid] {
                 card.applyTrackedWork(items, decision: decisions[card.id], policy: policy)
             }
+            card.applyRunningCommands(decision: decisions[card.id])
             columns[card.column, default: []].append(card)
         }
         let sessionsByID = Dictionary(sessions.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first })

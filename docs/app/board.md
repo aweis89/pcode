@@ -37,11 +37,13 @@ pcode task import jira --refresh abc123
 | Column | What is in it | How a card moves there |
 | --- | --- | --- |
 | **Backlog** | Unstarted tasks | Created by you or an agent, or reopened from Done |
-| **Running** | Active sessions and work waiting on checks | A task started, a session began a turn, or verification is still running |
+| **Running** | Active sessions, and work waiting on commands or checks | A task started, a session began a turn, or a command or verification is still running |
 | **Inbox** | Sessions waiting for a look | The session finished a turn, asked a question, or failed |
 | **Done** | Finished work | Marked done, finished with `/worktree finish`, or met the project's completion rule |
 
 Only **Backlog** is yours to arrange. **Running**, **Inbox**, and **Done** track live sessions automatically, including sessions that never started from a task.
+
+A session whose turn ended while a command it started still runs stays in Running, marked **Waiting on 1 command**. It moves on when the command ends.
 
 Work waiting on checks stays in Running. A failed check puts the card in Inbox. Click **Review** or **Inspect** on a card to see the changes and why the work hasn't moved to Done. For decisions across projects, open the [bell’s Needs you tab](sessions.md#session-work-in-the-inbox).
 

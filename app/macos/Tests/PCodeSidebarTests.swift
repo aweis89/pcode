@@ -1404,6 +1404,7 @@ struct PCodeSidebarTests {
         isDraft: Bool = false,
         isStarred: Bool = false,
         activity: PCodeSessionPane.Activity = .idle,
+        runningCommands: Int = 0,
         workStatus: PCodeWorkSnapshot.Status? = nil,
         isUnread: Bool = false,
         waitingSince: Date? = nil,
@@ -1420,6 +1421,7 @@ struct PCodeSidebarTests {
             isDraft: isDraft,
             isStarred: isStarred,
             activity: activity,
+            runningCommands: runningCommands,
             workStatus: workStatus,
             isUnread: isUnread,
             waitingSince: waitingSince,
@@ -1462,6 +1464,25 @@ struct PCodeSidebarTests {
             .init(kind: .running, ids: ["run-early", "run-late"]),
             .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
+    }
+
+    @Test func idleRowsWaitingOnCommandsGroupWithRunningOnes() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let rows = [
+            makeGroupCandidate("idle", recencyDate: t1),
+            makeGroupCandidate("commands", runningCommands: 1, isUnread: true, finishedAt: t1),
+            makeGroupCandidate("turn", activity: .running, runningSince: t2),
+            makeGroupCandidate("review", runningCommands: 1, workStatus: .review, finishedAt: t1),
+            makeGroupCandidate("asks", activity: .waiting, runningCommands: 1, waitingSince: t1),
+        ]
+        #expect(PCodeSidebarGrouping.flatSections(rows).map(\.ids) == [
+            ["asks", "review"], ["commands", "turn"], ["idle"],
+        ])
+        #expect(PCodeSidebarGrouping.sections(rows).map(\.ids) == [
+            ["asks", "review"], ["commands", "turn"], ["idle"],
+        ])
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: true, runningCommands: 1))
     }
 
     @Test func selectedUnreadKeepsQueueOrderUntilDeselectionInBothStatusViews() {

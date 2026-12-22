@@ -218,7 +218,13 @@ struct PCodeProjectGroup: Identifiable {
             case .waiting: counts.waiting += 1
             case .failed: counts.failed += 1
             case .running: counts.running += 1
-            case .idle: break
+            case .idle:
+                // Its turn is over, but a command it waits on isn't.
+                switch row {
+                case .pane(let pane) where (pane.hostStatus?.runningCommands ?? 0) > 0: counts.running += 1
+                case .hosted(let hosted) where hosted.host.runningCommands > 0: counts.running += 1
+                default: break
+                }
             }
         }
         for row in openRows { count(PCodeSidebarRow(row)) }

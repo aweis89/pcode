@@ -1186,11 +1186,12 @@ private struct PCodeActiveSessionTitleContent: View {
     private var titleCluster: some View {
         let resolution = workspace.statusResolution(for: .pane(pane))
         return HStack(spacing: 7) {
-            if resolution.activity != .idle {
+            if resolution.activity != .idle || resolution.runningCommands > 0 {
                 PCodeActivityIndicator(
                     activity: resolution.activity,
                     failureHelp: resolution.failureReason,
-                    attention: resolution.attention
+                    attention: resolution.attention,
+                    runningCommands: resolution.runningCommands
                 )
                 .frame(width: 10, height: 10)
             }
