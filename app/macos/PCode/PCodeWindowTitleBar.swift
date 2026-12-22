@@ -66,6 +66,19 @@ enum PCodeWindowTitleBarMetrics {
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
+
+    /// Where content may start: past the traffic lights, the space switcher when the sidebar
+    /// is hidden, and the sidebar, Back and Forward buttons.
+    static func leadingClearance(windowInset: CGFloat, sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
+        windowInset + PCodeDestinationLayout.compactWidth(sidebarVisible: sidebarVisible, boardEnabled: boardEnabled)
+            + 3 * toggleWidth + 2 * toggleSpacing + 8
+    }
+
+    /// The least the focused session's controls need: four icons, two gaps and the compact
+    /// model and effort pair.
+    static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
+        4 * toggleWidth + 6 + (modelInTitleBar ? 116 : 0)
+    }
 }
 
 /// Custom opaque top title bar that sits in the window's traffic-light strip
@@ -76,6 +89,9 @@ struct PCodeWindowTitleBar: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var sidebar: PCodeSidebarAutoHide
+    /// Set while the window is split and each session's name fits above it.
+    let titles: PCodeSessionTitles?
+    let titleSpan: PCodeSessionTitles.Span?
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
@@ -83,12 +99,18 @@ struct PCodeWindowTitleBar: View {
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
     @AppStorage(PCodeSurface.orderKey) private var surfaceOrder = ""
     @State private var titleBarWidth: CGFloat = 0
+    /// Width of the focused session's controls while `titles` is set.
+    @State private var controlsWidth: CGFloat = 0
 
     private var spaces: [PCodeSurface] {
         PCodeSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder)
     }
 
     private var windowInset: CGFloat {
+        Self.windowInset(for: workspace)
+    }
+
+    static func windowInset(for workspace: PCodeWorkspace) -> CGFloat {
         (workspace.isFullScreen ? 16 : workspace.trafficLightClearance) - 4
     }
 
@@ -153,7 +175,8 @@ struct PCodeWindowTitleBar: View {
             PCodeWindowDragArea()
 
             Group {
-                let leading = leadingClearance + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
+                let leading = PCodeWindowTitleBarMetrics.leadingClearance(
+                    windowInset: windowInset, sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled)
                 let trailing = trailingClearance
                 if showingBrowserToolbar {
                     PCodeBrowserTitleBarChrome(
@@ -177,12 +200,18 @@ struct PCodeWindowTitleBar: View {
                         trailingClearance: trailing
                     )
                 } else if sessionVisible, let pane = workspace.selectedPane {
+                    if let titles, let titleSpan {
+                        PCodeSessionTitleStrip(
+                            workspace: workspace, titles: titles, span: titleSpan, controlsWidth: controlsWidth)
+                    }
                     PCodeActiveSessionTitleContent(
                         pane: pane,
                         workspace: workspace,
                         usageStore: workspace.usageStore,
                         leadingClearance: leading,
-                        trailingClearance: trailing
+                        trailingClearance: trailing,
+                        maxControlsWidth: titleSpan.flatMap { titles?.maxControlsWidth(in: $0) },
+                        controlsWidth: $controlsWidth
                     )
                     .id(pane.id)
                 } else {
@@ -1107,6 +1136,10 @@ private struct PCodeActiveSessionTitleContent: View {
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
+    /// Set when the sessions' names sit above their columns: only the controls draw here, up
+    /// to this wide, and `controlsWidth` reports what they took.
+    let maxControlsWidth: CGFloat?
+    @Binding var controlsWidth: CGFloat
 
     @AppStorage(PCodeModelPlacement.key) private var placement = PCodeModelPlacement.aboveEditor
     @State private var wasRunning = false
@@ -1188,42 +1221,65 @@ private struct PCodeActiveSessionTitleContent: View {
         }
     }
 
-    var body: some View {
-        let controls = PCodeWindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
-        // Allow for the four icons, two gaps and the compact model/effort pair.
-        let reserve = 4 * PCodeWindowTitleBarMetrics.toggleWidth + 6 + (placement == .titleBar ? 116 : 0)
-        PCodeLabellingTitleBar(
-            leadingInset: leadingClearance,
-            trailingInset: trailingClearance,
-            trailingReserve: controls ? reserve : 0
-        ) {
-            projectPill
-                .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
-                .clipped()
-            titleCluster
-                .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil)
-                .clipped()
-            if controls {
-                let session = pane.composer
-                HStack(spacing: 6) {
-                    if placement == .titleBar {
-                        PCodeModelEffortControls(pane: pane, session: session)
-                            .layoutPriority(1)
-                    }
-                    PCodeSessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer)
-                        .layoutPriority(1)
-                    ViewThatFits(in: .horizontal) {
-                        trailingCluster
-                        Color.clear.frame(width: 0, height: 0)
-                    }
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
-                .clipped()
-                .contentShape(Rectangle())
-            } else {
-                trailingCluster.clipped()
+    private var sessionControls: some View {
+        let session = pane.composer
+        return HStack(spacing: 6) {
+            if placement == .titleBar {
+                PCodeModelEffortControls(pane: pane, session: session)
+                    .layoutPriority(1)
+            }
+            PCodeSessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer)
+                .layoutPriority(1)
+            ViewThatFits(in: .horizontal) {
+                trailingCluster
+                Color.clear.frame(width: 0, height: 0)
             }
         }
+    }
+
+    @ViewBuilder private var zones: some View {
+        let controls = PCodeWindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
+        if let maxControlsWidth {
+            Group {
+                if controls { sessionControls } else { trailingCluster }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+            .frame(maxWidth: maxControlsWidth, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            PCodeLabellingTitleBar(
+                leadingInset: leadingClearance,
+                trailingInset: trailingClearance,
+                trailingReserve: controls
+                    ? PCodeWindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0
+            ) {
+                projectPill
+                    .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
+                    .clipped()
+                Group {
+                    // The rows above a session split's columns name them, each with its status.
+                    if workspace.sessionSplit.isSplit {
+                        Color.clear.frame(width: 0, height: 0)
+                    } else {
+                        titleCluster
+                            .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil)
+                            .clipped()
+                    }
+                }
+                if controls {
+                    sessionControls
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                        .clipped()
+                        .contentShape(Rectangle())
+                } else {
+                    trailingCluster.clipped()
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        Group { zones }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
         .onAppear {

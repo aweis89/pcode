@@ -106,4 +106,30 @@ struct PCodeSessionSplitTests {
         #expect(restored.paneIDs == [a, b] && restored.neighbour(-1) == a && restored.weights == [2, 1])
         #expect(PCodeSessionSplit.restored([(a, 1), (c, 1)], selected: b).paneIDs == [b])
     }
+
+    @Test func namesShareTheTitleBarOnlyWhenEveryOneFits() throws {
+        let split = split(a, b)
+        let span = PCodeSessionTitles.Span(detailMinX: 250, detailWidth: 1254, leading: 170, trailing: 1380)
+        func slots(_ widths: [CGFloat], minX: CGFloat = 250, controls: CGFloat = 150) -> [PCodeSessionTitles.Slot]? {
+            PCodeSessionTitles.slots(
+                for: split.columns, widths: widths, minX: minX, gap: 8, controls: controls, in: span)
+        }
+
+        let wide = try #require(slots([623, 623]))
+        #expect(wide.map(\.paneID) == [a, b] && wide.map(\.minX) == [250, 881] && wide.map(\.width) == [623, 623])
+        // Squeezed by the controls over the last column: every name gets a row, not just that one.
+        #expect(slots([906, 340]) == nil)
+        #expect(slots([623, 623], controls: 340) == nil)
+
+        // With the sidebar hidden, the first name starts past the window's own buttons.
+        let hidden = try #require(slots([700, 700], minX: 8))
+        #expect(hidden.map(\.minX) == [170, 716] && hidden[0].width == 538)
+
+        // The last name gives way to the real controls, which leave it its minimum.
+        let titles = PCodeSessionTitles(slots: wide, hiddenCount: 0)
+        #expect(titles.visibleWidth(of: wide[0], controlsWidth: 200, in: span) == 623)
+        #expect(titles.visibleWidth(of: wide[1], controlsWidth: 200, in: span) == 289)
+        let most = titles.maxControlsWidth(in: span)
+        #expect(titles.visibleWidth(of: wide[1], controlsWidth: most, in: span) == PCodeSessionTitles.minTitleWidth)
+    }
 }
