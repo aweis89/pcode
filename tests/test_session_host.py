@@ -1223,6 +1223,30 @@ def test_a_host_stops_as_if_idle_with_a_terminal_attached_unless_busy(tmp_path, 
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_closing_host_says_whether_it_was_asked_to_stop(tmp_path, host_dir, asked):
+    """Pcode.app replaces a host its pane lost at rest, but not one stopped on purpose."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            terminal, _, _ = await attach(host)
+            [client] = host.clients.values()
+            sent = []
+            client.peer.notify = lambda method, *args: sent.append((method, args))
+            if asked:
+                assert await request_host(host.entry, "stop_if_idle") == ""
+            else:
+                host.stop()  # As SIGTERM does.
+            await host.close()
+            assert ("host_closed", (None, asked)) in sent
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_a_released_host_stops_once_its_terminal_and_work_are_gone_as_a_hibernation(
     tmp_path, host_dir
 ):

@@ -774,6 +774,7 @@ class _Client:
         self.host.keep_worktree = bool(keep_worktree) or remote_profile.active() is not None
         # Stopped on purpose, not woken later: it tidies as any stop does.
         self.host.hibernating = False
+        self.host.asked_to_stop = True
         self.host.stop()
 
     def stop_if_idle(self, require_detached: bool = False, keep_worktree: bool = False) -> str:
@@ -885,6 +886,9 @@ class HostView:
                 # ending the session was what this caller asked for, so its
                 # terminal exits as an in-process one would, not as after a crash.
                 client.peer.notify("session_ended")
+            # Unless a signal stopped the host while the command ran.
+            if not self._host.stopped.is_set():
+                self._host.asked_to_stop = True
             self._host.stop()
 
     def session_changed(self) -> None:
@@ -1257,6 +1261,9 @@ class SessionHost:
         self.active_at = time.monotonic()
         # Stopped for being idle, not asked to: an unseen result is remembered.
         self.idle_stopped = False
+        # Someone asked for the stop (`--kill-hosts`, `/stop`): Pcode.app then leaves
+        # its pane stopped, where one that lost its host at rest starts another.
+        self.asked_to_stop = False
         # The host `restart` asked to carry the session on once this one has gone.
         self.successor: str | None = None
         # What that successor needs to pick up a turn the restart stopped
@@ -2373,6 +2380,7 @@ class SessionHost:
         if keep_worktree:
             self.keep_worktree = True
         self.idle_stopped = True
+        self.asked_to_stop = True
         self.stop()
         return ""
 
@@ -2547,8 +2555,8 @@ class SessionHost:
         # (a "Run cancelled" for a host stopped while idle).
         clients, self.clients = list(self.clients.values()), {}
         for client in clients:
-            # Older terminals ignore the argument; newer ones point at the successor.
-            client.peer.notify("host_closed", self.successor)
+            # Older terminals ignore the arguments; newer ones point at the successor.
+            client.peer.notify("host_closed", self.successor, self.asked_to_stop)
             client.peer.close()
         if self._observe_flush is not None:
             self._observe_flush.cancel()
