@@ -1,6 +1,7 @@
 """Exercise the same probe → review → finish boundary used by the native app."""
 
 import json
+import subprocess
 from dataclasses import replace
 
 import pytest
@@ -704,20 +705,73 @@ def test_pull_with_rebase_keeps_the_sessions_commits(repo, sessions, owned, monk
     assert status(repo) == "done"
 
 
-def test_only_deliberately_abandoned_commits_are_dropped(repo, owned, monkeypatch):
+def test_only_replaced_commits_are_dropped(repo, owned, monkeypatch):
     tree, make = owned
-    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 1} +0000")
-    make("mistake")
+
+    def stamped(name, second, text="x\n"):
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + second} +0000")
+        return make(name, NOW + second, text)
+
+    stamped("change", 1, "mistake\n")
     git(tree, "reset", "--hard", "HEAD~1")
-    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 2} +0000")
-    make("change")
-    assert status(repo) == "review"
+    stamped("change", 2)
+    assert status(repo) == "review"  # Redone, so the first attempt is gone.
     git(tree, "switch", "-q", "--detach")
-    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 3} +0000")
-    make("detached")
+    stamped("detached", 3)
     git(tree, "switch", "-q", "own")
     git(repo, "merge", "--ff-only", "own")
     assert status(repo) == "unverified"  # The detached commit never landed.
+
+
+def test_work_reset_away_but_never_redone_is_not_done(repo, owned, monkeypatch):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 1} +0000")
+    make("pushed-by-url", NOW + 1)
+    git(tree, "reset", "--hard", "HEAD~1")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 2} +0000")
+    make("change", NOW + 2)
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_conflicts_resolved_with_commit_during_a_rebase(
+    repo, sessions, owned, monkeypatch, foreign
+):
+    tree, make = owned
+    first = NOW - 500 if foreign else NOW + 5
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{first} +0000")
+    make("change", first)
+    commit(repo, "change", "conflict\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 9} +0000")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 9} +0000")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(tree, "rebase", "main")
+    (tree / "change").write_text("resolved\n")
+    git(tree, "add", "change")
+    git(tree, "commit", "--no-edit", "-m", "resolved")
+    # The transcript has a receipt for it either way.
+    receipt = git(tree, "rev-parse", "--short", "HEAD")
+    sessions["session"] = replace(sessions["session"], commits=[receipt])
+    git(tree, "rebase", "--continue")
+    assert status(repo) == ("unverified" if foreign else "review")
+
+
+def test_undoing_an_earlier_squash_is_not_done_and_offers_no_empty_merge(repo, owned):
+    tree, make = owned
+    for number, name in enumerate(("change", "two")):
+        make(name, NOW + number)
+        git(repo, "merge", "--squash", "own")
+        git(repo, "commit", "-m", f"Squashed (#{number})")
+        assert status(repo) == "done"
+    git(tree, "rm", "-q", "change")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_COMMITTER_DATE", f"{NOW + 9} +0000")
+        git(tree, "commit", "-m", "undo")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+    assert "change nothing" in row["reason"]
+    assert (repo / "change").exists()
 
 
 @pytest.mark.parametrize("branches", [1, 2])

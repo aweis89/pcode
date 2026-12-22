@@ -202,6 +202,8 @@ class LocalDelivery:
         except (_Blocked, worktree.WorktreeError, OSError) as exc:
             reason = f"Merged into {change.base}; {exc}" if landed else str(exc)
             return Work("blocked", reason, "local")
+        if _changes_nothing(checks, change):
+            raise _Unverified(f"Merging into {change.base} would change nothing; review manually")
         return Work("review", f"Ready to merge into {change.base}", "local", can_merge=True)
 
     def merge(
@@ -255,6 +257,20 @@ class LocalDelivery:
                     ) from exc
         except (worktree.WorktreeError, OSError) as exc:
             raise _Blocked(str(exc)) from exc
+
+
+def _changes_nothing(checks: _Checks, change: Change) -> bool:
+    """Whether a merge would leave the baseline's files alone, e.g. undoing squashed work.
+
+    Merging that would report the undo as delivered without applying it.
+    """
+    try:
+        merged = checks.git(
+            "merge-tree", "--write-tree", "--no-messages", change.base_oid, change.head
+        )
+    except _Blocked:
+        return False  # Conflicts are reported when merging.
+    return merged == checks.git("rev-parse", f"{change.base_oid}^{{tree}}")
 
 
 def _target(checks: _Checks, change: Change) -> str:
