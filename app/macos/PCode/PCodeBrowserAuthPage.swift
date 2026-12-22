@@ -129,8 +129,9 @@ extension PCodeBrowserTab {
         if (requireSafe && (window !== top || window.opener ||
             !window.origin || window.origin === 'null' || window.origin !== url.origin ||
             url.protocol !== 'https:' || url.username || url.password || (url.search && !/^\?page=[1-9][0-9]{0,4}$/.test(url.search)) || url.hash ||
-            doc.readyState !== 'complete' || doc.contentType !== 'text/html' || !doc.body ||
             route.includes('%') || unsafeRoute.test(route))) return no('address');
+        if (requireSafe && doc.readyState !== 'complete') return no('loading');
+        if (requireSafe && (doc.contentType !== 'text/html' || !doc.body)) return no('kind');
         if (loginRoute.test(route) || loginRoute.test(decodeURIComponent(url.hash))) return login();
         const roots = [doc];
         while (roots.length) {

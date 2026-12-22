@@ -26,17 +26,22 @@ struct PCodeBrowserLoginBanner: View {
                 Spacer()
                 if browser.busy { ProgressView().controlSize(.small) }
                 if boundary.scoped {
-                    let open = Button("Open page") {
-                        browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin)
-                    }
-                        .disabled(!browser.allowed || browser.busy || browser.reviewBrowser != nil)
-                    if reviewFirst {
-                        signIn.buttonStyle(.bordered)
-                        // No Return shortcut: this banner stays beside the terminal and prompt.
-                        open.buttonStyle(.borderedProminent)
-                    } else {
-                        open
+                    // No Return shortcut: this banner stays beside the terminal and prompt.
+                    if !reviewFirst {
+                        openPage
                         signIn.buttonStyle(.borderedProminent)
+                    } else if let page = boundary.suggestedPage {
+                        Menu("Options") {
+                            Button("See the text first") { browser.openReview(boundary, url: page) }
+                                .disabled(!canOpen)
+                            signIn
+                        }
+                        .fixedSize()
+                        Button("Allow") { browser.openReview(boundary, url: page, allowing: true) }
+                            .buttonStyle(.borderedProminent).disabled(!canOpen)
+                    } else {
+                        signIn.buttonStyle(.bordered)
+                        openPage.buttonStyle(.borderedProminent)
                     }
                 } else {
                     Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
@@ -49,17 +54,27 @@ struct PCodeBrowserLoginBanner: View {
     }
 
     private var detail: String {
-        let page = boundary.suggestedPage?.absoluteString ?? boundary.origin.absoluteString
         guard boundary.scoped else {
             return "It asked for \(boundary.origin.absoluteString). Sign in here with Bitwarden to keep this profile’s session."
         }
-        let next = reviewFirst
-            ? "Nothing is shared until you choose Allow on the next step."
-            : "Sign in, or open the page if you already have. Nothing is shared until you choose Allow."
-        if boundary.suggestedPage == nil, let asked = boundary.requestedAddress {
-            return "It asked for \(asked). This opens \(page), and you can go to that page from there. \(next)"
+        let asked = boundary.suggestedPage?.absoluteString ?? boundary.requestedAddress ?? boundary.origin.absoluteString
+        if !reviewFirst {
+            return "It asked for \(asked). Sign in, or open the page if you already have. Nothing is shared until you choose Allow."
         }
-        return "It asked for \(page). \(next)"
+        if boundary.suggestedPage != nil {
+            return "It asked for \(asked). Allow opens the page and sends its visible text to the agent."
+        }
+        if !boundary.requestedCanBeShared {
+            return "It asked for \(asked), with extra details in the address that can’t be shared. This opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
+        }
+        return "It asked for \(asked). Pcode doesn’t open addresses that may sign you in or change something, so this opens \(boundary.origin.absoluteString). Nothing is shared until you choose Allow on the next step."
+    }
+
+    private var canOpen: Bool { browser.allowed && !browser.busy && browser.reviewBrowser == nil }
+
+    private var openPage: some View {
+        Button("Open page") { browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin) }
+            .disabled(!canOpen)
     }
 
     /// A precautionary pause in a shared profile: no login was seen, so the likely next
@@ -74,7 +89,7 @@ struct PCodeBrowserLoginBanner: View {
     }
 }
 
-/// The second and last step: the text that would be shared, and Allow.
+/// The text that would be shared, and Allow. After sharing, what was shared.
 @available(macOS 15.4, *)
 struct PCodeBrowserLoginReview: View {
     @ObservedObject var boundary: PCodeBrowserAuthHandoff
@@ -100,15 +115,10 @@ struct PCodeBrowserLoginReview: View {
             } icon: {
                 Image(systemName: boundary.sharing ? "doc.text" : "hand.raised.fill")
             }
-            if !boundary.sharing, !signingIn, let preview = boundary.preview {
-                ScrollView {
-                    Text(preview.text)
-                        .font(.caption).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                }
-                .frame(height: 96)
-                .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
-                .accessibilityLabel("Text the agent will get")
+            if boundary.sharing, let text = boundary.approvedText {
+                DisclosureGroup("What the agent got") { textBox(text) }
+            } else if !signingIn, let preview = boundary.preview {
+                textBox(preview.text)
             }
             HStack {
                 if boundary.sharing {
@@ -132,7 +142,10 @@ struct PCodeBrowserLoginReview: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(boundary.checking || tab.isLoading || tab.isAgentBlocked)
                     } else {
-                        options
+                        if boundary.interactive { options }
+                        Button("Refresh text", systemImage: "arrow.clockwise") { boundary.refreshPreview() }
+                            .labelStyle(.iconOnly).help("Read the page again")
+                            .disabled(boundary.preview == nil)
                         Button("Allow") {
                             guard let preview = boundary.preview else { return }
                             Task { await boundary.allow(preview.id) }
@@ -151,6 +164,16 @@ struct PCodeBrowserLoginReview: View {
         }
     }
 
+    private func textBox(_ text: String) -> some View {
+        ScrollView {
+            Text(text)
+                .font(.caption).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .frame(height: 96)
+        .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+    }
+
     private var title: String {
         if boundary.sharing {
             return boundary.interactive
@@ -165,14 +188,11 @@ struct PCodeBrowserLoginReview: View {
 
     private var options: some View {
         Menu("Options") {
-            Button("Refresh text") { boundary.refreshPreview() }
-            if boundary.interactive {
-                Toggle("Include rendered text below the viewport", isOn: $includeOffscreen)
-                if let destination = boundary.suggestedPage, destination != tab.committedURL {
-                    Button("Open requested page: \(destination.absoluteString)") { tab.open(destination) }
-                }
-                Button("Sign in again…") { PCodeBitwardenBrowser.shared.retryLogin(boundary) }
+            Toggle("Include rendered text below the viewport", isOn: $includeOffscreen)
+            if let destination = boundary.suggestedPage, destination != tab.committedURL {
+                Button("Open requested page: \(destination.absoluteString)") { tab.open(destination) }
             }
+            Button("Sign in again…") { PCodeBitwardenBrowser.shared.retryLogin(boundary) }
         }
         .fixedSize()
     }

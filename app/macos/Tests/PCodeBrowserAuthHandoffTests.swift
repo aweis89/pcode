@@ -387,6 +387,118 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(again["elements"] as? String == "Total due")
     }
 
+    /// One Allow on the request covers the address it named, once, and only if it passes the
+    /// same check. Anything else falls back to asking with the text in view.
+    @Test func allowOnTheRequestSharesOnlyThatPage() async throws {
+        let base = "https://fixture.invalid"
+        let billing = URL(string: base + "/project/example/services/billing/overview")!
+        func arrive(_ html: String, at address: String, expectShared: Bool) async throws {
+            let settings = PCodeBrowserProfileTrustTests.makeSettings()
+            let history = PCodeBrowserProfileTrustTests.makeHistory()
+            let store = PCodeInspectorBrowserStore(settings: settings, history: history)
+            let destination = PCodeInspectorBrowserStore(
+                supportsAgent: false,
+                settings: PCodeBrowserSettingsStore(defaults: PCodeBrowserExtensionTests.makeDefaults(), isolatedBitwarden: true),
+                history: history)
+            defer { store.teardown(); destination.teardown() }
+            let boundary = PCodeBrowserAuthHandoff(
+                store: store, source: store.activeTab, origin: URL(string: base + "/")!, request: UUID(),
+                requested: billing, loginDetected: false)
+            #expect(boundary.suggestedPage == billing)
+            boundary.start()
+            defer { boundary.stop() }
+            boundary.show(destination, allowing: billing)
+            let page = destination.activeTab
+            let watching = Task { @MainActor in await boundary.watch(page, includeOffscreen: false) }
+            defer { watching.cancel() }
+            try await PCodeBrowserProfileTrustTests.loadAsUser(page, html, base: address)
+            for _ in 0..<240 where !boundary.sharing { try await Task.sleep(for: .milliseconds(25)) }
+            #expect(boundary.sharing == expectShared, "\(address) \(html)")
+            guard !expectShared else {
+                let shared = await boundary.result(for: store, action: "snapshot", params: [:])
+                #expect(shared["elements"] as? String == "Total due")
+                return
+            }
+            // Reaching the page later doesn't revive the earlier click.
+            try await PCodeBrowserProfileTrustTests.loadAsUser(page, "<p>Total due</p>", base: billing.absoluteString)
+            for _ in 0..<160 where boundary.preview?.settled != true { try await Task.sleep(for: .milliseconds(25)) }
+            try await Task.sleep(for: .seconds(3))
+            #expect(boundary.preview?.text == "Total due" && !boundary.sharing)
+        }
+        try await arrive("<p>Total due</p>", at: billing.absoluteString, expectShared: true)
+        try await arrive("<p>Home</p>", at: base + "/home", expectShared: false)
+        try await arrive("<input type=password>", at: billing.absoluteString, expectShared: false)
+    }
+
+    /// The same one click through the real review browser, whose page also carries controls.
+    @Test func allowOnTheRequestWorksInTheReviewBrowser() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = PCodeBrowserSettingsStore(defaults: PCodeBrowserExtensionTests.makeDefaults(), approvalDirectory: root)
+        let profile = try #require(settings.addProfile(name: "Fixture"))
+        defer { settings.deleteProfile(profile.id) }
+        let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { store.teardown() }
+        let tab = store.newTab(profileID: profile.id)
+        #expect(settings.requirePageApproval(for: tab))
+        let address = "https://fixture.invalid/project/example/services/billing/overview"
+        let request = Task { @MainActor in
+            let result = await store.performRPCAction("navigate", params: ["tab_id": tab.id.uuidString, "url": address])
+            return result["elements"] as? String
+        }
+        defer { request.cancel(); settings.loginBoundary?.stop() }
+        for _ in 0..<100 where settings.loginBoundary == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let boundary = try #require(settings.loginBoundary)
+        let billing = try #require(boundary.suggestedPage)
+        let clean = try #require(boundary.makeReviewBrowser(at: billing))
+        defer { clean.teardown() }
+        boundary.show(clean, allowing: billing)
+        let page = clean.activeTab
+        let watching = Task { @MainActor in await boundary.watch(page, includeOffscreen: false) }
+        defer { watching.cancel() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(
+            page, "<h1>Billing overview</h1><button type=button>Expand</button>", base: address)
+        for _ in 0..<320 where !boundary.sharing { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(boundary.sharing, "\(boundary.problem ?? "no problem") \(String(describing: boundary.preview))")
+        let text = try #require(await request.value)
+        #expect(text.contains("Billing overview") && text.contains("Expand"))
+        let again = await store.performRPCAction("snapshot", params: [:])
+        #expect(again["elements"] as? String == text)
+    }
+
+    /// Regression: signed out, the site redirects to sign-in, which the review doesn't follow.
+    /// Nothing loads and WebKit reports no error, so the banner said "Reading the page…" forever.
+    @Test func aBlockedRedirectSaysSoAndDropsTheAllow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = PCodeBrowserSettingsStore(defaults: PCodeBrowserExtensionTests.makeDefaults(), approvalDirectory: root)
+        let profile = try #require(settings.addProfile(name: "Fixture"))
+        defer { settings.deleteProfile(profile.id) }
+        let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { store.teardown() }
+        let tab = store.newTab(profileID: profile.id)
+        #expect(settings.requirePageApproval(for: tab))
+        let billing = URL(string: "https://fixture.invalid/billing")!
+        let boundary = PCodeBrowserAuthHandoff(
+            store: store, source: tab, origin: URL(string: "https://fixture.invalid/")!, request: UUID(),
+            requested: billing, loginDetected: false)
+        boundary.start()
+        defer { boundary.stop() }
+        let clean = try #require(boundary.makeReviewBrowser(at: billing))
+        defer { clean.teardown() }
+        boundary.show(clean, allowing: billing)
+        let page = clean.activeTab
+        page.open(URL(string: "https://fixture.invalid/login?next=/billing")!)
+        let watching = Task { @MainActor in await boundary.watch(page, includeOffscreen: false) }
+        defer { watching.cancel() }
+        for _ in 0..<200 where boundary.problem == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(boundary.problem?.contains("Sign in again") == true)
+        #expect(!boundary.sharing)
+        // Starting over clears the old message, or it would replace the sign-in instruction.
+        boundary.discardReview()
+        #expect(boundary.problem == nil && boundary.destination == nil)
+    }
+
     @Test func queuedWorkDoesNotSurviveCancellation() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())

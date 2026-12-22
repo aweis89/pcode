@@ -57,6 +57,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     let suggestedPage: URL?
     /// The address the agent asked for, shown to the person without its query or fragment.
     let requestedAddress: String?
+    /// False when the full address has a query or fragment, which a shared page can't have.
+    let requestedCanBeShared: Bool
+    /// Whether the profile asked for approval of each page when this request began.
+    let perPage: Bool
     /// The page showed sign-in fields or an auth route. False for the precautionary pause
     /// before any read in a shared profile, where the user is usually already signed in and
     /// only needs to review the page.
@@ -68,7 +72,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     private weak var approvedTab: PCodeBrowserTab?
     private var approvedSerial = 0
     private var approvedURL: URL?
-    private var approvedText: String?
+    private(set) var approvedText: String?
     private var controls: PCodeBrowserSharedPage?
     private(set) var acting = false
     var scoped: Bool {
@@ -152,6 +156,8 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         self.origin = origin
         suggestedPage = Self.suggestion(requested ?? source.committedURL, origin: origin)
         requestedAddress = Self.displayAddress(requested, origin: origin)
+        requestedCanBeShared = requested.map(Self.reviewableURL) ?? true
+        perPage = store.settings.requiresPageApproval(source.historyProfileID)
         self.request = request
         owner = store.currentAgentOwnerID
     }
@@ -164,14 +170,16 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         return query.range(of: #"^page=[1-9][0-9]{0,4}$"#, options: .regularExpression) != nil
     }
 
-    /// A shortcut a human may explicitly choose, never an automatic agent GET.
-    /// Only known navigation shapes, no arbitrary paths, opaque IDs or callbacks.
+    /// The requested page, when a person may open it straight from the request, with its address in
+    /// full view. Never an automatic GET, and never one that looks like sign-in, an opaque token,
+    /// or a link that changes something when opened.
     static func suggestion(_ url: URL?, origin: URL) -> URL? {
-        guard let url, root(url) == origin, reviewableURL(url),
+        guard let url, root(url) == origin, reviewableURL(url), url.absoluteString.count <= 200,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
-              path.range(of: #"^/(?:dashboard|home|agenda|calendar(?:/u/[0-9]/r/(?:day|week|month))?|events|availability|issues|projects|pulls|browse/[A-Z]{1,10}-[0-9]{1,9}|[\w.-]{1,40}/[\w.-]{1,50}/(?:issues|pull)/[0-9]{1,10})/?$"#, options: .regularExpression) != nil,
-              !path.contains(".."), !path.contains("/./"),
-              path.range(of: #"auth|callback|token|secret|reset|sign[-_]?in|login|logout|redirect|confirm|delete|approve|[a-z0-9]{24}"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+              path.range(of: #"^[A-Za-z0-9_.~/-]*$"#, options: .regularExpression) != nil,
+              !path.contains(".."), !path.contains("/./"), !path.contains("//"),
+              path.range(of: #"auth|callback|token|secret|reset|sign[-_]?(?:in|out|up)|log[-_]?(?:in|out)|sso|saml|redirect|confirm|consent|verif|recover|magic|password|delete|approve|[a-z0-9]{24}"#, options: [.regularExpression, .caseInsensitive]) == nil,
+              path.range(of: #"(?:^|[/._~-])(?:accept|activate|add|apply|buy|cancel|checkout|clear|create|deactivate|destroy|disable|drop|enable|execute|grant|invite|join|leave|merge|pay|publish|purchase|purge|reject|remove|restart|revoke|run|send|start|stop|submit|subscribe|terminate|transfer|trigger|uninstall|unsubscribe|update|upgrade)(?:$|[/._~-])"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
         return url
     }
 
@@ -251,10 +259,19 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
 
     private var reviewEpoch = UUID()
 
+    /// A new load makes the old preview stale. It keeps an Allow chosen on the request, whose own
+    /// load arrives here too: that only ever covers the address it named (`allowArrival`).
+    func reviewLoadStarted() {
+        let arriving = allowedOnArrival
+        pauseReview()
+        allowedOnArrival = arriving
+    }
+
     func pauseReview() {
         // A tab switch can also occur during an async preview or a modal confirmation.
         reviewEpoch = UUID()
         preview = nil
+        allowedOnArrival = nil
         guard sharing else { return }
         sharing = false
         controls = nil
@@ -267,11 +284,14 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     }
 
     /// The waiting request's result when page approval ends without the page being shared.
-    static func ended(declined: Bool) -> [String: Any] {
+    static func ended(declined: Bool, perPage: Bool = true) -> [String: Any] {
         let why = declined
             ? "The user closed the page request without allowing it."
             : "The page request closed before the user answered: the tab, profile or browser settings changed, or the request was dismissed."
-        return ["ok": false, "status": "cancelled", "error": why + " Agent control is still on, but this browser profile shares website sign-ins with Bitwarden, so the user must allow each page. Ask the user before trying again. If they agree, open the full address again, and tell them to choose Open page and then Allow in the browser pane. Sharing the tab from /browser doesn't allow its pages."]
+        guard perPage else {
+            return ["ok": false, "status": "cancelled", "error": why + " Agent control is still on. The page needed the user to sign in. Ask the user before trying again."]
+        }
+        return ["ok": false, "status": "cancelled", "error": why + " Agent control is still on, but this browser profile shares website sign-ins with Bitwarden, so the user must allow each page. Ask the user before trying again. If they agree, open the full address again, and tell them to choose Allow in the browser pane. Sharing the tab from /browser doesn't allow its pages."]
     }
 
     private func eligible(_ page: PCodeBrowserTab) async -> Bool {
@@ -312,6 +332,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         if !sharing { preview = nil }
         var last: String?
         var reads = 0
+        var same = 0
         while !Task.isCancelled, !finished {
             if !sharing, !checking, !acting {
                 if let preview, !preview.describes(page) { self.preview = nil }
@@ -321,12 +342,49 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
                     let content = preview?.content
                     reads += 1
                     // A page that never stops changing (a clock, a counter) still gets an answer.
-                    if content != nil, content == last || reads >= 10 { preview?.settled = true }
+                    same = content == last ? same + 1 : 0
                     last = content
+                    // Nobody checks the text of a page allowed on arrival, so give it longer to
+                    // get past a loading screen.
+                    if content != nil, same >= (allowedOnArrival == nil ? 1 : 4) || reads >= 10 { preview?.settled = true }
+                    await allowArrival()
                 }
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
+    }
+
+    /// The page the person allowed before it loaded. Good for that address, once: anything else on
+    /// screen, or any reason not to share it, drops this and asks with the text in view.
+    private var allowedOnArrival: URL?
+
+    func show(_ browser: PCodeInspectorBrowserStore, allowing url: URL?) {
+        destination = browser
+        problem = nil
+        navigationBlocked = false
+        allowedOnArrival = url == suggestedPage ? url : nil
+    }
+
+    /// The review refused to follow the page somewhere, usually to a sign-in page. WebKit reports
+    /// no error for that, so without this the banner would say it's still reading.
+    private var navigationBlocked = false
+
+    func reviewNavigationBlocked() {
+        navigationBlocked = true
+        allowedOnArrival = nil
+    }
+
+    func discardReview() {
+        pauseReview()
+        destination = nil
+        problem = nil
+    }
+
+    private func allowArrival() async {
+        guard let url = allowedOnArrival, let preview, preview.settled else { return }
+        allowedOnArrival = nil
+        guard preview.url == url else { return }
+        await allow(preview.id)
     }
 
     func refreshPreview() {
@@ -345,9 +403,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         let url = page.committedURL
         guard await eligible(page), let url else {
             let why = await obstacle(on: page)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, epoch == reviewEpoch else { return }
             preview = nil
             problem = why
+            if let why, why != Self.notReady { allowedOnArrival = nil }
             return
         }
         let candidate = interactive ? PCodeBrowserSharedPage(tab: page) : nil
@@ -361,7 +420,9 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
             await readOnlyPreview(page)
         }
         guard !Task.isCancelled, epoch == reviewEpoch else { return }
-        guard let text, !text.isEmpty, await eligible(page), epoch == reviewEpoch,
+        let safe = await eligible(page)
+        guard !Task.isCancelled, epoch == reviewEpoch else { return }
+        guard let text, !text.isEmpty, safe,
               page.documentSerial == serial, page.committedURL == url else {
             preview = nil
             problem = "No text to share yet. Wait for the page to finish loading, or scroll to the part you want."
@@ -399,18 +460,25 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         let host = origin.host ?? "the requested site"
         if store?.settings.manualSignIn == true { return "Finish signing in to the other tab first." }
         if (destination?.tabs.count ?? 1) > 1 { return "Close the extra tabs, then come back to this one." }
-        guard !page.isLoading, let url = page.committedURL else { return nil }
+        guard let url = page.committedURL, url.scheme != "about" else {
+            return navigationBlocked || page.navigationError != nil
+                ? "\(host) didn’t open this page. You may be signed out: choose Options, then Sign in again." : nil
+        }
+        guard !page.isLoading else { return nil }
         if Self.root(url) != origin { return "The agent asked for \(host). Go back to that site to share a page." }
         if !Self.reviewableURL(url) { return Self.addressProblem }
         return switch await page.signedInReadObstacle() {
         case "login": "This page has sign-in fields, so it can’t be shared. Sign in first, or go to another page."
         case "address": Self.addressProblem
+        case "kind": "Only ordinary web pages can be shared, not files such as PDFs. Go to another page on \(host)."
         case "frame": "This page embeds another page, so it can’t be shared. Go to another page on \(host)."
         case "dialog": "Close the dialog on the page to share it."
         case "field": "This page asks for contact details or a code, so it can’t be shared. Go to another page on \(host)."
-        default: "This page can’t be shared yet. Close any popups and let it finish loading."
+        default: Self.notReady
         }
     }
+
+    private static let notReady = "This page can’t be shared yet. Close any popups and let it finish loading."
 
     private static let addressProblem = "This page’s address can carry sign-in or private details, so it can’t be shared. Go to another page on the site."
 

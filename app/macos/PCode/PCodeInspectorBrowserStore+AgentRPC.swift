@@ -29,7 +29,7 @@ extension PCodeInspectorBrowserStore {
                 // only claim control is still on when it actually is.
                 guard !Task.isCancelled, !retired, let tab = tab(withID: boundary.sourceID),
                       isAgentAllowed(tab) else { return Self.accessDenied }
-                return PCodeBrowserAuthHandoff.ended(declined: boundary.declined)
+                return PCodeBrowserAuthHandoff.ended(declined: boundary.declined, perPage: boundary.perPage)
             }
             return await boundary.result(for: self, action: "snapshot", params: [:])
         }

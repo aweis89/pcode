@@ -153,14 +153,15 @@ On macOS 15.4 or later, choose **Extensions → Set up Bitwarden** (under **⋯*
 
 On a shared profile Pcode pauses before opening or reading a site for the agent, even on a fresh tab that might inherit a login. On other profiles with Bitwarden set up, it checks for login pages, password and verification fields, and popups. Browser tools pause across sessions during the handoff.
 
-If you’re already signed in, it takes two clicks:
+The banner shows the address the agent asked for. If you’re already signed in, choose **Allow**. Pcode opens that page in a fresh browser view without extensions, using your website session, and sends its visible text to the requesting agent. You don’t see the text first, so check that you’re happy to share the page. **What the agent got** shows it afterwards.
 
-1. **Open page.** The banner shows the address the agent asked for. Pcode opens recognized pages directly. For any other address it opens the site’s home page, and you go to the page from there. The page loads in a fresh browser view without extensions, using your website session. Nothing is shared yet.
-2. **Allow.** The banner shows the exact text the agent would get. Check it for private information first. Only the requesting agent receives it. If the page was still loading, choose **Options → Refresh text**. **Options** can also include rendered text below the viewport.
+- To check the text before it’s sent, choose **Options → See the text first**, then **Allow**. If the page was still loading, choose the refresh button. **Options** can also include rendered text below the viewport.
+- **Allow** covers only the page named in the banner, once. If the site takes you somewhere else, asks you to sign in or can’t be shared, nothing is sent. The banner says why, and shows the text next to **Allow** when there’s a page to share.
+- Pcode doesn’t directly open addresses that look like sign-in, private links or actions such as delete and approve. It offers **Open page** instead, which opens the site’s home page. Go to the page you want, check the text and choose **Allow**.
 
-**Don’t Allow** ends the request at any point. If a page can’t be shared, the banner says why.
+**Don’t Allow** ends the request at any point.
 
-If you need to sign in, choose **Sign in with Bitwarden** instead of **Open page**. Pcode starts at the HTTPS site root. Complete login, Touch ID and any second factor yourself, return to the original site, close popups and extra tabs, and choose **I’m signed in**. Pcode closes the vault view and reloads the page without extensions, so unsaved page state does not transfer. Then choose **Allow**.
+If you need to sign in, choose **Sign in with Bitwarden**, under **Options** if the banner doesn’t show it. Pcode starts at the HTTPS site root. Complete login, Touch ID and any second factor yourself, return to the original site, close popups and extra tabs, and choose **I’m signed in**. Pcode closes the vault view and reloads the page without extensions, so unsaved page state does not transfer. Then choose **Allow**.
 
 After you allow a page, scrolling doesn’t reveal new text to the agent. Use **Share updated page…** to check and allow a new preview. Check each proposed click or text entry before choosing **Allow once**. Only empty, labeled standalone searches and draft fields marked `[text]` accept text. A site can save it immediately. Clicks and edits require another Allow, as do navigation and switching away from the tab. The agent cannot fill forms, submit via keyboard, inspect network activity or take screenshots. **Stop sharing** ends access but cannot retract text already shared.
 

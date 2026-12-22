@@ -197,7 +197,7 @@ enum PCodeBrowserSharePicker {
                                asksPerPage: Bool = false) -> String {
         if let failure { return enabling ? "Couldn't share \(title): \(failure)" : "Couldn't stop sharing: \(failure)" }
         if enabling && asksPerPage {
-            return "Shared \(title). This profile asks before each page: when the agent opens one, choose Open page, then Allow."
+            return "Shared \(title). This profile asks before each page: when the agent opens one, choose Allow in the browser pane."
         }
         if enabling && alreadyShared { return "\(title) is already shared with this session." }
         return enabling ? "Shared \(title) with this session." : "Stopped sharing the browser."
