@@ -398,7 +398,7 @@ class CopyBrowser(TreeBrowser):
                 who = "btw: " if node.kind == "aside" else "user: "
                 rows.append(((identity, True, 0), who + excerpt(prompt)))
             blocks = self._blocks[identity] = [literal(t) for t in (*node.earlier, node.response)]
-            found = self._snippets[identity] = turn_snippets(blocks[-1], blocks[:-1])
+            found = self._snippets[identity] = turn_snippets(blocks[-1], blocks[:-1], node.notes)
             if not found:
                 continue
             rows.append(((identity, False, 0), "assistant: " + excerpt(found[0].text)))

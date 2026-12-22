@@ -405,6 +405,12 @@ def test_copy_offers_the_write_up_a_short_last_word_signs_off():
         ("quote", "Quote", 1),
     ]
     assert found[1].text.startswith("Merged and tested.") and "Paste me." in found[1].text
+    # Text that led into a tool call is a progress note, however long.
+    tree = signed_off_tree()
+    tree.consume({"kind": "ToolStarted", "name": "shell", "call_id": "c1"})
+    tree.consume({"kind": "Message", "markdown": "Done."})
+    [answer] = answers(tree)
+    assert "answer" not in [s.kind for s in answer.snippets()]
     # A last block of its own weight is the answer, and nothing else is offered.
     [answer] = answers(signed_off_tree("It works now. " * 40))
     assert [s.kind for s in answer.snippets()] == ["response", "quote"]

@@ -20,7 +20,7 @@ struct PCodeTurnWork: Equatable {
     }
 
     /// The row that opened the turn `rows` ends in.
-    static func latestTurnID(in rows: [PCodeTranscriptItem]) -> String? {
+    static func latestTurnID(in rows: some BidirectionalCollection<PCodeTranscriptItem>) -> String? {
         rows.last(where: opensTurn)?.id
     }
 
@@ -123,7 +123,7 @@ extension PCodeToolGrouper.Projection {
     }
 
     /// Side questions bound a segment too: they are a turn of their own, never folded.
-    private static func startsSegment(_ item: PCodeTranscriptItem) -> Bool {
+    static func startsSegment(_ item: PCodeTranscriptItem) -> Bool {
         if case .prompt(_, _, true) = item.payload { return true }
         return PCodeTurnWork.opensTurn(item)
     }
@@ -272,6 +272,8 @@ extension PCodeNarration {
             switch item.payload {
             case .thinking, .note, .continuation(.background): break
             case .prompt where isRoutineEvent(item): break
+            // A job's completion notice, not a call the model made.
+            case .tool where !isToolLike(item): break
             default:
                 if isSteeringPrompt(item), found.last?.index == scan + 1 { found.removeLast() }
                 break scanning

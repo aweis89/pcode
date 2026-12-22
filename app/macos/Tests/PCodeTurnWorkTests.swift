@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -135,6 +136,14 @@ import Testing
         var worked = rows
         worked.insert(Self.tool("b"), at: 3)
         #expect(PCodeNarration.leadingAnswerStart(in: worked)?.messageID == "short")
+        // A job's completion notice is not the model going back to work.
+        var noticed = rows
+        noticed.insert(PCodeTranscriptItem(
+            id: "job-done",
+            payload: .tool(PCodePeekToolCall(
+                id: 9, name: "JobFinished", detail: "", failed: false, elapsedSeconds: 1, command: "make",
+                isJobFinished: true), isExpanded: false)), at: 3)
+        #expect(PCodeNarration.leadingAnswerStart(in: noticed)?.messageID == "long")
         // An answer of its own weight leads.
         let even = [Self.prose("long", Self.writeUp), Self.prose("second", Self.writeUp, answer: true)]
         #expect(PCodeNarration.leadingAnswerStart(in: even)?.messageID == "second")
@@ -262,6 +271,81 @@ import Testing
         #expect(doc.indexOfItem(id: PCodeTurnWork.idPrefix + turnID) != nil)
         #expect(doc.indexOfItem(id: "note0-b0") == nil)
         #expect(abs(try Self.screenY("answer-b0", doc, scroll) - before) < 1)
+    }
+
+    /// Runs a turn holding `rows`, ends it, then scrolls to the end of a long next reply.
+    @MainActor private static func scrollPast(
+        _ rows: [PCodeTranscriptItem], in doc: PCodeTranscriptDocumentView,
+        beforeLeaving: (String) throws -> Void = { _ in }
+    ) async throws -> String {
+        runTurn(doc, notes: 1, answer: "Done.")
+        for row in rows { doc.upsertItem(row, reveal: false) }
+        doc.appendCompleteMessage(id: "answer2", markdown: "All done.")
+        doc.finishStreamingTurn(status: .complete)
+        doc.layoutSubtreeIfNeeded()
+        let turnID = try #require(PCodeTurnWork.latestTurnID(in: doc.items))
+        #expect(doc.isHoldingTurnFold(turnID: turnID))
+        try beforeLeaving(turnID)
+        doc.beginStreamingTurn(prompt: "Next")
+        doc.appendCompleteMessage(
+            id: "next", markdown: (0..<60).map { "Paragraph \($0) of a long reply." }.joined(separator: "\n\n"))
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        for _ in 0..<20 where doc.isHoldingTurnFold(turnID: turnID) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return turnID
+    }
+
+    @Test @MainActor func aLiveEditThatOpenedItselfDoesNotKeepTheTurnOpen() async throws {
+        let diff = PCodeTranscriptItem(id: "call-e", payload: .diff(PCodeDiffPayload(
+            callID: "e", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1,
+            removed: 1, isPreview: false, truncated: false, depth: 0), isExpanded: true), spacingAfter: 5)
+        for readerOpened in [false, true] {
+            let (scroll, doc) = Self.document()
+            defer { withExtendedLifetime(scroll) {} }
+            doc.autoExpand = [.edits]
+            let turnID = try await Self.scrollPast([diff], in: doc) { _ in
+                guard readerOpened else { return }
+                doc.toggleExpansionForAccessibility(id: "call-e")
+                doc.toggleExpansionForAccessibility(id: "call-e")
+            }
+            #expect(doc.isHoldingTurnFold(turnID: turnID) == readerOpened)
+            let fold = doc.item(withID: PCodeTurnWork.idPrefix + turnID)
+            if readerOpened { #expect(fold == nil) } else { #expect(Self.group(fold)?.isExpanded == false) }
+        }
+    }
+
+    @Test @MainActor func anOpenCommandInAListedSectionKeepsTheTurnOpen() async throws {
+        let (scroll, doc) = Self.document()
+        defer { withExtendedLifetime(scroll) {} }
+        let jobs = (0..<6).map { n in
+            PCodeTranscriptItem(id: "call-j\(n)", payload: .tool(PCodePeekToolCall(
+                id: 100 + n, name: "shell", detail: "make \(n)", failed: false, elapsedSeconds: 2,
+                command: "make \(n)", output: "built \(n)", isBackgroundJob: true), isExpanded: false), spacingAfter: 5)
+        }
+        let turnID = try await Self.scrollPast(jobs, in: doc) { _ in
+            #expect(doc.indexOfItem(id: "call-j2") != nil)
+            doc.toggleExpansionForAccessibility(id: "call-j2")
+        }
+        #expect(doc.isHoldingTurnFold(turnID: turnID))
+        #expect(doc.indexOfItem(id: "call-j2") != nil)
+    }
+
+    @Test @MainActor func theHeadingTimesTheTurnThatWroteTheAnswer() throws {
+        let (scroll, doc) = Self.document()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.installResultFooter(NSView())
+        doc.beginStreamingTurn(prompt: "Main task")
+        doc.appendCompleteMessage(id: "long", markdown: Self.writeUp)
+        doc.finishStreamingTurn(status: .complete)
+        doc.noteTurnElapsed(300)
+        doc.beginStreamingTurn(prompt: "[j1] make → exit 0 after 2s. Read it.", promptSource: "job")
+        doc.appendCompleteMessage(id: "short", markdown: "Nothing to change.")
+        doc.finishStreamingTurn(status: .complete)
+        let heading = try #require(doc.answerHeading)
+        #expect(heading.rootView.prompt == "Main task")
+        #expect(heading.rootView.elapsed == "5m")
     }
 
     @Test func journalTimesNameTheTurnsLength() {

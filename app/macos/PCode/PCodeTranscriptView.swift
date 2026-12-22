@@ -587,6 +587,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var turnElapsed: [String: Double] = [:]
     /// Rows the reader just expanded or collapsed: their next height change is theirs.
     private var userResizedIDs: Set<String> = []
+    /// Diffs the reader opened or closed, as opposed to live edits that opened themselves.
+    private var readerToggledDiffIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
@@ -1310,6 +1312,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tailHeldCommandIDs.removeAll(keepingCapacity: false)
         itemizedTurnRows.removeAll(keepingCapacity: false)
         userResizedIDs.removeAll(keepingCapacity: false)
+        readerToggledDiffIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
         for item in newItems where PCodeToolGrouper.isActive(item) {
             activeSinceByRawID[item.id] = loadNow
@@ -2488,12 +2491,26 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewport = enclosingScrollView?.contentView.bounds ?? .zero
         return rowIDs.contains { id in
             guard let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return false }
-            if expandedGroupIDs.contains(id) || expandedNoteIDs.contains(id) || isInUse(rawItem: items[index]) {
-                return true
+            if expandedGroupIDs.contains(id) || expandedNoteIDs.contains(id) { return true }
+            var item = items[index]
+            // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
+            if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(id) {
+                item = item.withPayload(.diff(diff, isExpanded: false))
             }
+            if isInUse(rawItem: item) { return true }
             let entry = layoutEngine.entries[index]
             return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > viewport.minY + 0.5
         }
+    }
+
+    /// The rows on display in the turn `turnID` opened that are not among `newIDs`. Read from
+    /// what is shown, since the fold may name a row's group rather than the row (a `Commands`
+    /// section still listed, say).
+    private func displayedRows(ofTurn turnID: String, missingFrom newIDs: Set<String>) -> [String] {
+        guard let start = itemIndexByID[turnID] else { return [] }
+        return items[(start + 1)...]
+            .prefix { !PCodeToolGrouper.Projection.startsSegment($0) }
+            .map(\.id).filter { !newIDs.contains($0) }
     }
 
     /// Project `rawItems`, keeping back every fold that would take rows from the reader.
@@ -2507,15 +2524,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
         guard foldsFinishedWork, turnFolds != .all else { return projection }
-        var holds = false
-        for item in projection.items {
+        let folding = Set(projection.items.compactMap { item -> String? in
             guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork,
-                  !payload.isExpanded, itemIndexByID[item.id] == nil,
-                  turnFolds == .clearOfReader
-                    ? turnFoldDisturbsReader(work.rowIDs)
-                    : work.rowIDs.contains(where: { itemIndexByID[$0] != nil })
-            else { continue }
-            itemizedTurnRows[work.turnID, default: []] += work.rowIDs
+                  !payload.isExpanded, itemIndexByID[item.id] == nil, itemIndexByID[work.turnID] != nil
+            else { return nil }
+            return work.turnID
+        })
+        guard !folding.isEmpty else { return projection }
+        let newIDs = Set(projection.items.map(\.id))
+        var holds = false
+        for turnID in folding {
+            let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs)
+            guard turnFolds == .clearOfReader ? turnFoldDisturbsReader(rows) : !rows.isEmpty else { continue }
+            itemizedTurnRows[turnID] = rows
             holds = true
         }
         return holds
@@ -2952,6 +2973,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 default: return false
                 }
             }
+            /// Open because the reader opened it, not a live edit that opened itself.
+            func isOpenedByReader(_ rawID: String) -> Bool {
+                guard isRawItemExpanded(rawID) else { return false }
+                if case .diff? = item(withID: rawID)?.payload { return readerToggledDiffIDs.contains(rawID) }
+                return true
+            }
             var autoOpened = false
             for projectedItem in projection.items {
                 guard case .toolGroup(let payload) = projectedItem.payload,
@@ -2964,7 +2991,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         case .note(let id, _, _): return expandedNoteIDs.contains(id)
                         case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
                         case .entry(let entry):
-                            return (isRawItemExpanded(entry.id) && itemIndexByID[entry.id] != nil)
+                            let isOpen = payload.turnWork == nil
+                                ? isRawItemExpanded(entry.id) : isOpenedByReader(entry.id)
+                            return (isOpen && itemIndexByID[entry.id] != nil)
                                 || expandedGroupIDs.contains("tool-group-\(entry.id)")
                         // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
                         case .marker: return false
@@ -3687,6 +3716,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// preview becoming its call's row) without an instant where it is gone.
     func replaceItem(id oldID: String, with item: PCodeTranscriptItem) {
         flushPendingProjection()
+        if readerToggledDiffIDs.remove(oldID) != nil { readerToggledDiffIDs.insert(item.id) }
         guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
             upsertItem(item, reveal: false)
             return
@@ -5090,7 +5120,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let prompt = items[..<answer.index].last(where: {
             $0.kind == .prompt && $0.isMainTurnPrompt
         }), case .prompt(_, let text, false) = prompt.payload, !text.isEmpty else { return }
-        let elapsed = answerStartedAt.map { PCodeComposerStatus.formatElapsed(CACurrentMediaTime() - $0) }
+        // A job's wake can sign off an earlier turn's answer: then the time is that turn's.
+        let turnID = PCodeTurnWork.latestTurnID(in: items[..<answer.index])
+        let seconds = turnID == PCodeTurnWork.latestTurnID(in: items[..<latest.index])
+            ? answerStartedAt.map { CACurrentMediaTime() - $0 }
+            : turnID.flatMap { turnElapsed[$0] }
+        let elapsed = seconds.map(PCodeComposerStatus.formatElapsed)
         let heading = NSHostingView(rootView: PCodeAnswerHeading(prompt: text, elapsed: elapsed, theme: theme))
         heading.sizingOptions = []
         let tint = NSView()
@@ -7232,6 +7267,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               case .diff(let payload, let isExpanded) = items[index].payload
         else { return }
         userResizedIDs.insert(id)
+        readerToggledDiffIDs.insert(id)
         if !isExpanded {
             unpinFromBottom()
         }
