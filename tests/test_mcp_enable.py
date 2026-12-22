@@ -398,7 +398,7 @@ def test_mcp_session_state_and_quiet_ui_controls():
         ctrl = app.controller
 
         # Startup defaults stay silent for succeeding servers, while recording sign-in issues.
-        await ctrl.enable_mcp_defaults(["atlassian", "datadog", "glean"])
+        await ctrl.mcp_servers.enable_defaults(["atlassian", "datadog", "glean"])
         transcript = " ".join(output.getvalue().split())
         assert "enabled (default on)" not in transcript
         assert "MCP 'datadog' needs a browser sign-in" in transcript
@@ -423,28 +423,28 @@ def test_mcp_session_state_and_quiet_ui_controls():
 
         # Quiet UI enable/disable/default/logout update state without adding transcript notes.
         before_len = len(output.getvalue())
-        ctrl.set_mcp_enabled("datadog", True)
-        assert ctrl.mcp_task is not None
-        await ctrl.mcp_task
+        ctrl.mcp_servers.set_enabled("datadog", True)
+        assert ctrl.mcp_servers.task is not None
+        await ctrl.mcp_servers.task
         assert "datadog" in runtime.mcp.enabled
         by_name = {item["name"]: item for item in ctrl.session_state()["mcp"]["servers"]}
         assert by_name["datadog"]["enabled"] is True
         assert by_name["datadog"]["needs_sign_in"] is False
 
-        ctrl.set_mcp_enabled("glean", False)
+        ctrl.mcp_servers.set_enabled("glean", False)
         assert "glean" not in runtime.mcp.enabled
 
-        ctrl.set_mcp_default("local", True)
+        ctrl.mcp_servers.set_default("local", True)
         assert "local" in default_servers()
 
-        ctrl.mcp_logout_ui("atlassian")
-        assert ctrl.mcp_task is not None
-        await ctrl.mcp_task
+        ctrl.mcp_servers.logout_ui("atlassian")
+        assert ctrl.mcp_servers.task is not None
+        await ctrl.mcp_servers.task
         assert "atlassian" not in runtime.mcp.enabled
 
-        ctrl.enable_all_mcp_ui()
-        assert ctrl.mcp_task is not None
-        await ctrl.mcp_task
+        ctrl.mcp_servers.enable_all_ui()
+        assert ctrl.mcp_servers.task is not None
+        await ctrl.mcp_servers.task
         assert sorted(runtime.mcp.enabled) == ["atlassian", "datadog", "glean", "local"]
         assert len(output.getvalue()) == before_len
 
@@ -454,28 +454,28 @@ def test_mcp_session_state_and_quiet_ui_controls():
 
         runtime.mcp.disable("local")
         runtime.mcp.enable = fail_enable
-        ctrl.set_mcp_enabled("local", True)
-        assert ctrl.mcp_task is not None
+        ctrl.mcp_servers.set_enabled("local", True)
+        assert ctrl.mcp_servers.task is not None
         await ctrl.mcp_idle.wait()
         by_name = {item["name"]: item for item in ctrl.session_state()["mcp"]["servers"]}
         assert by_name["local"]["enabled"] is False
         assert "boom" in by_name["local"]["error"]
         assert len(output.getvalue()) == before_len
 
-        # Unknown / empty names over RPC never leak into _mcp_errors.
-        ctrl.set_mcp_enabled("", True)
-        ctrl.set_mcp_enabled("ghost", True)
-        if ctrl.mcp_task is not None:
+        # Unknown / empty names over RPC never leak into _errors.
+        ctrl.mcp_servers.set_enabled("", True)
+        ctrl.mcp_servers.set_enabled("ghost", True)
+        if ctrl.mcp_servers.task is not None:
             await ctrl.mcp_idle.wait()
-        assert "ghost" not in ctrl._mcp_errors
-        assert "" not in ctrl._mcp_errors
+        assert "ghost" not in ctrl.mcp_servers._errors
+        assert "" not in ctrl.mcp_servers._errors
 
         # Retrying an enabled server marked unavailable re-enables it cleanly.
         runtime.mcp.enable = State.enable.__get__(runtime.mcp, State)
         runtime.mcp.enabled["glean"] = object()
         runtime.mcp.unavailable["glean"] = "connect timeout"
-        ctrl.set_mcp_enabled("glean", True)
-        assert ctrl.mcp_task is not None
+        ctrl.mcp_servers.set_enabled("glean", True)
+        assert ctrl.mcp_servers.task is not None
         await ctrl.mcp_idle.wait()
         assert "glean" in runtime.mcp.enabled
         assert "glean" not in runtime.mcp.unavailable
@@ -530,7 +530,7 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
             console=Console(file=StringIO(), color_system=None, width=140),
         )
         ctrl = app.controller
-        ctrl._mcp_needs_sign_in.add("defaults")
+        ctrl.mcp_servers._needs_sign_in.add("defaults")
 
         async def fake_turn():
             nonlocal turn_alive
@@ -542,16 +542,16 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
 
         ctrl.live_task = asyncio.create_task(fake_turn())
         try:
-            ctrl.set_mcp_enabled("defaults", True)
+            ctrl.mcp_servers.set_enabled("defaults", True)
             await asyncio.wait_for(started.wait(), 5)
             # A server literally named "defaults" is NOT enabling_defaults.
             mcp_state = ctrl.session_state()["mcp"]
             assert mcp_state["busy"] is True
             assert mcp_state["enabling_defaults"] is False
 
-            # cancel_mcp cancels only MCP, leaving the active model turn untouched
+            # cancel stops only MCP, leaving the active model turn untouched
             # and preserving needs_sign_in so the Sign In button returns.
-            ctrl.cancel_mcp()
+            ctrl.mcp_servers.cancel()
             await ctrl.mcp_idle.wait()
             assert turn_alive is True
             assert not ctrl.live_task.cancelled()

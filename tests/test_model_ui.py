@@ -277,7 +277,7 @@ def test_model_recovers_failed_startup(monkeypatch, tmp_path, resume):
         assert controller.startup_error is None
         assert isinstance(controller.runtime, AgentRuntime)
         assert controller.model == MODELS[0]
-        assert controller.mcp_defaults_requested
+        assert controller.mcp_servers.defaults_requested
         assert controller.dispatchable(generation, "/new")
         if resume:
             assert controller.runtime.session is saved

@@ -158,8 +158,8 @@ def handle_command(app, text):
             app.handle(text)
         else:
             await controller.run_command(text)
-        if controller.mcp_task is not None:
-            await asyncio.gather(controller.mcp_task, return_exceptions=True)
+        if controller.mcp_servers.task is not None:
+            await asyncio.gather(controller.mcp_servers.task, return_exceptions=True)
 
     asyncio.run(run())
 
@@ -297,7 +297,7 @@ def test_changes_go_ahead_beside_a_running_turn(tmp_path):
         assert controller.has_steering()
         controller.command_started("/mcp enable docs")
         await controller.run_command("/mcp enable docs")
-        assert controller.mcp_task is not None
+        assert controller.mcp_servers.task is not None
         # Steering sent after the enable waits for it, so it arrives with the
         # server's tools; what was sent before is not held up.
         assert controller.has_steering()
@@ -306,7 +306,7 @@ def test_changes_go_ahead_beside_a_running_turn(tmp_path):
         assert controller.take_steering() == []
         # One MCP change at a time.
         await controller.run_command("/mcp disable docs")
-        await asyncio.gather(controller.mcp_task, return_exceptions=True)
+        await asyncio.gather(controller.mcp_servers.task, return_exceptions=True)
         assert controller.has_steering()
         assert controller.take_steering() == ["use docs"]
         assert not controller.has_steering()
@@ -331,7 +331,7 @@ def test_list_and_disable_survive_broken_config(tmp_path):
     handle_command(app, "/mcp list")
     assert "Cannot read MCP configuration" in output.getvalue()
     assert "docs: enabled" in output.getvalue()
-    assert app.controller.mcp_arguments() == ("list", "disable docs")
+    assert app.controller.mcp_servers.arguments() == ("list", "disable docs")
     handle_command(app, "/mcp disable docs")
     assert app.runtime.mcp.enabled == {}
 
@@ -513,7 +513,7 @@ def test_mcp_elicitation(stdio_server, tmp_path, route, action):
 
     async def run():
         # Non-interactive startup OAuth must not disable interactive tool prompts.
-        await app.controller.enable_mcp_defaults(["local"])
+        await app.controller.mcp_servers.enable_defaults(["local"])
         try:
             async with asyncio.timeout(10):
                 async for _ in runtime.stream("hello"):

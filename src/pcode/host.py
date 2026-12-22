@@ -624,7 +624,7 @@ class _Client:
         compaction, mcp = run.work
         if controller.compact_task not in (None, compaction):
             await controller.compact_idle.wait()
-        if controller.mcp_task not in (None, mcp):
+        if controller.mcp_servers.task not in (None, mcp):
             await controller.mcp_idle.wait()
         return True
 
@@ -670,30 +670,30 @@ class _Client:
         profile = remote_profile.active()
         if enabled and profile is not None and not profile.mcp:
             raise PermissionError("MCP is disabled in a remote session.")
-        self.host.controller.set_mcp_enabled(str(name), bool(enabled))
+        self.host.controller.mcp_servers.set_enabled(str(name), bool(enabled))
         self.host.push_state()
 
     def set_mcp_default(self, name: str, enabled: bool) -> None:
         if remote_profile.active() is not None:
             raise PermissionError("MCP defaults cannot be changed in a remote session.")
-        self.host.controller.set_mcp_default(str(name), bool(enabled))
+        self.host.controller.mcp_servers.set_default(str(name), bool(enabled))
         self.host.push_state()
 
     def mcp_logout(self, name: str) -> None:
         if remote_profile.active() is not None:
             raise PermissionError("MCP sign-ins cannot be changed in a remote session.")
-        self.host.controller.mcp_logout_ui(str(name))
+        self.host.controller.mcp_servers.logout_ui(str(name))
         self.host.push_state()
 
     def enable_all_mcp(self) -> None:
         profile = remote_profile.active()
         if profile is not None and not profile.mcp:
             raise PermissionError("MCP is disabled in a remote session.")
-        self.host.controller.enable_all_mcp_ui()
+        self.host.controller.mcp_servers.enable_all_ui()
         self.host.push_state()
 
     def cancel_mcp(self) -> None:
-        self.host.controller.cancel_mcp()
+        self.host.controller.mcp_servers.cancel()
         self.host.push_state()
 
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
@@ -1356,7 +1356,7 @@ class SessionHost:
                 and not controller.conductor_mode
                 and (profile is None or profile.mcp)
             ):
-                controller.start_mcp_defaults()
+                controller.mcp_servers.start_defaults()
         if self.carried is not None:
             # Before the loops start: the continued turn goes ahead of anything
             # a terminal sent while this host booted.
@@ -1957,7 +1957,7 @@ class SessionHost:
     def run_began(self, tag) -> None:
         """A `run` command is being handled: note the background work already going."""
         if (run := self.run_for(tag)) is not None:
-            run.work = (self.controller.compact_task, self.controller.mcp_task)
+            run.work = (self.controller.compact_task, self.controller.mcp_servers.task)
 
     # Showing
 

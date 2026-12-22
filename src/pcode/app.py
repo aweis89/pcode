@@ -3813,7 +3813,7 @@ class PreviewApp:
             else:
                 session.app.create_background_task(refresh_metadata())
                 session.app.create_background_task(controller.warn_outdated())
-                controller.start_mcp_defaults()
+                controller.mcp_servers.start_defaults()
             finally:
                 self._startup_pending = False
                 if self.activity.startup_label:

@@ -48,6 +48,7 @@ from pcode.host_protocol import (
     write_entry,
 )
 from pcode.live import AgentRuntime
+from pcode.mcp_servers import McpServers
 from pcode.remote import (
     HostError,
     HostLaunch,
@@ -3716,13 +3717,13 @@ def test_session_context_reaches_transcript_observers(tmp_path, host_dir, monkey
             assert await next_context(reader) == started | {"branch": "topic"}
 
             # MCP servers follow the session state: off or failed is not enabled.
-            mcp = host.controller._mcp_state()
+            mcp = host.controller.mcp_servers.state()
             mcp["servers"] = [
                 {"name": "docs", "enabled": True, "error": ""},
                 {"name": "down", "enabled": True, "error": "Could not connect."},
                 {"name": "off", "enabled": False, "error": ""},
             ]
-            monkeypatch.setattr(host.controller, "_mcp_state", lambda: mcp)
+            monkeypatch.setattr(host.controller.mcp_servers, "state", lambda: mcp)
             host.push_state()
             assert (await next_context(reader))["mcp_servers"] == [
                 {"name": "docs", "enabled": True},
@@ -3846,7 +3847,7 @@ with activity.waiting('checking'):
     assert activity.waits
 assert not activity.waits
 controller = SessionController(None, activity)
-controller.start_mcp_defaults()
+controller.mcp_servers.start_defaults()
 assert 'pcode.mcp' not in sys.modules
 assert 'pcode.ui' not in sys.modules
 assert 'prompt_toolkit' not in sys.modules
@@ -4282,7 +4283,7 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
     monkeypatch.setattr(
         SessionController, "_load_extensions", lambda self, *args: loaded.append(args)
     )
-    monkeypatch.setattr(SessionController, "start_mcp_defaults", lambda self: mcp_started.append(1))
+    monkeypatch.setattr(McpServers, "start_defaults", lambda self: mcp_started.append(1))
 
     async def run():
         from pcode.host import plan_startup
@@ -4387,7 +4388,7 @@ def test_in_process_preview_model_only_swaps_the_runtime(tmp_path, monkeypatch):
         try:
             assert isinstance(controller.runtime, AgentRuntime)
             assert controller.model == "function:script"
-            assert not controller.mcp_defaults_requested
+            assert not controller.mcp_servers.defaults_requested
             assert controller.extensions is None
         finally:
             controller.runtime.close()
