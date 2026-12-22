@@ -445,8 +445,16 @@ Traps:
   minutes each). Xcode tracks absolute paths, so a slot's sources stay at one
   path and `rsync -c` changes only the files that differ.
 - An edit that changes the app module's interface (a new member, a changed
-  signature) recompiles every test file, whatever `ONLY=` says: about 150s at
-  the local `-jobs 4`. A body-only edit costs about 30s.
+  signature) recompiles every test file in the build. `make app-test ONLY=`
+  therefore builds only the test files that suite needs
+  (`app/scripts/test_sources.py`): usually 2 of 163. If one fails to compile
+  over a name that another test file declares, the selection missed it; fix it
+  there.
+- Splitting `app/macos/PCode` into Swift modules won't speed builds up yet.
+  305 of the app's 439 files (205k of 233k lines) refer to each other in one
+  loop, so nearly any interface change recompiles them all and no part of the
+  loop can become a module. Taking out the 14 files that hold it together most
+  still leaves 136k lines (measured December 2026).
 - `Package.resolved` lives in
   `app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`. Its
   `originHash` differs per checkout path, so a plain `xcodebuild` in any other

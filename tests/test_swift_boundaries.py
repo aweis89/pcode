@@ -120,3 +120,8 @@ def test_roots_hand_out_the_app_through_pcode_ghostty(tree, capsys):
     )
     assert check(root, baseline) == 1
     assert ".pcodeGhostty(ghostty)" in capsys.readouterr().err
+
+
+def test_strip_reads_past_raw_strings():
+    text = r'a #"x " \(No) \#(Yes("k")) \"# B ##"z"# "## C "q\"" D'
+    assert boundaries.strip(text).split() == ["a", '""Yes("")', "B", '""', "C", '""', "D"]

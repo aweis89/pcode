@@ -42,6 +42,7 @@ TYPE_DECL = re.compile(
     r"(?:class|struct|enum|protocol|actor|typealias)\s+([A-Z]\w*)",
     re.M,
 )
+STRING_START = re.compile(r'(#*)("""|")')
 IDENT = re.compile(r"\b[A-Z]\w*\b")
 # Environment objects only; an explicit @ObservedObject (PCodeSurfaceColors) is deliberate.
 GHOSTTY_OBSERVER = re.compile(r"@EnvironmentObject\s+(?:private\s+)?var\s+\w+\s*:\s*Ghostty\.App\b")
@@ -69,14 +70,16 @@ def strip(text: str) -> str:
     def skip_string(i: int, quote: str) -> int:
         """From inside a literal, returns the index after its end, or enters an interpolation."""
         nonlocal depth
+        # In a raw string (#"..."#) an escape carries the same number of #s.
+        escape = "\\" + "#" * quote.count("#")
         while i < n:
             if text.startswith(quote, i):
                 return i + len(quote)
-            if text.startswith("\\(", i):
+            if text.startswith(escape + "(", i):
                 interpolations.append((depth, quote))
                 depth += 1
-                return i + 2
-            i += 2 if text[i] == "\\" else 1
+                return i + len(escape) + 1
+            i += len(escape) + 1 if text.startswith(escape, i) else 1
         return n
 
     while i < n:
@@ -94,10 +97,10 @@ def strip(text: str) -> str:
                 else:
                     i += 1
             out.append(" ")
-        elif c == '"':
-            quote = '"""' if text.startswith('"""', i) else '"'
+        elif opening := STRING_START.match(text, i):
+            hashes, quotes = opening.groups()
             out.append('""')
-            i = skip_string(i + len(quote), quote)
+            i = skip_string(opening.end(), quotes + hashes)
         elif c == ")" and interpolations and depth - 1 == interpolations[-1][0]:
             # The interpolation closes: carry on through the rest of its string.
             depth -= 1
