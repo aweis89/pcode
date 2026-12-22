@@ -47,12 +47,12 @@ struct PCodeSessionTitles: Equatable {
     /// session's controls usually take. It is an allowance, not a measurement, so moving
     /// focus never changes the answer and shifts every transcript.
     static func slots(
-        for columns: [PCodeSessionSplit.Column], widths: [CGFloat], minX: CGFloat, gap: CGFloat,
+        for columns: [PCodeSessionSplit.Column], width: CGFloat, minX: CGFloat, gap: CGFloat,
         controls: CGFloat, in span: Span
     ) -> [Slot]? {
         var edge = minX
         var slots: [Slot] = []
-        for (column, width) in zip(columns, widths) {
+        for column in columns {
             let start = max(edge, span.leading)
             let end = edge + width
             guard min(end, span.trailing - controls - controlsGap) - start >= minTitleWidth else { return nil }
@@ -72,7 +72,7 @@ extension PCodeWorkspace {
         let onRight = spaceLayout.isSplit && spaceLayout.right == .sessions
         let columns = sessionColumnLayout(in: space)
         return PCodeSessionTitles.slots(
-            for: columns.shown, widths: columns.widths,
+            for: columns.shown, width: columns.width,
             minX: span.detailMinX + (onRight ? span.detailWidth - space : 0),
             gap: PCodeChromeStyle.panelChannelWidth, controls: controls, in: span
         ).map { .init(slots: $0, hiddenCount: sessionSplit.columns.count - columns.shown.count) }

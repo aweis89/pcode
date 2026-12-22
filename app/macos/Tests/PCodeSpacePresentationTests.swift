@@ -114,7 +114,6 @@ struct PCodeSpacePresentationTests {
         var saved = PCodeSpacePresentation()
         saved.selection = PCodeSpacePane(panes[0])
         saved.columns = [PCodeSpacePane(panes[1]), PCodeSpacePane(panes[0])]
-        saved.columnWeights = [2, 1]
         saved.terminal = PCodeSpacePane(panes[2])
         resources.spacePresentations[two] = saved
         first.presentedSpaceID = one
@@ -298,6 +297,15 @@ struct PCodeSpacePresentationTests {
         #expect(first.isOpen)
         workspace.selected = panes[0].id
         workspace.sessionSplit = split
+        #expect(!first.isOpen && first.closedForSplit)
+
+        // Unzooming narrows a column whose inspector fitted while it had the whole width.
+        workspace.arrangeSessionColumns(.zoomSplit)
+        first.reveal()
+        workspace.closeInspectorsWithoutRoom()
+        #expect(first.isOpen)
+        workspace.arrangeSessionColumns(.zoomSplit)
+        workspace.closeInspectorsWithoutRoom()
         #expect(!first.isOpen && first.closedForSplit)
 
         // Another window's split shares the panes, and changing it leaves this one alone.

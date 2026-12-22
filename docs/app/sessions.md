@@ -47,10 +47,9 @@ Each session's name and status sit in the title bar, right above it. When the co
 | Swap sides | Drag a session's name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
 | Rotate every session one place right | `⌃⌥⌘R` |
 | Zoom one session, then restore the split | `⌃⌥⌘\` |
-| Resize | Drag the gap; double-click it for equal widths |
 | Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
 
-Three sessions show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
+Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
 ## Work side by side
 
