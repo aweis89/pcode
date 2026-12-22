@@ -7796,71 +7796,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Plain-text string for the current selection (used by `copy(_:)` and unit tests).
     func selectedPlainText() -> String {
         guard let selection, !selection.isEmpty else { return "" }
-        // Rendered Markdown keeps a code block or hard break in one paragraph by
-        // breaking lines with U+2028; pasted into a shell or editor it must be `\n`.
-        return selection.extractText(
-            itemCount: items.count,
-            separatorBetween: { prev, next in
-                if let g1 = items[prev].codeBlockGroupID,
-                   let g2 = items[next].codeBlockGroupID,
-                   g1 == g2
-                {
-                    return "\n"
-                }
-                return "\n\n"
-            },
-            textForItem: { idx in
-                plainTextForCopy(at: idx)
-            },
-            wholeItemText: { idx in
-                if case .narration(let note) = items[idx].payload, !note.isExpanded {
-                    return fullPlainTextForNarration(id: items[idx].id, note: note)
-                }
-                // A whole note copies as written, so a shortened sign-in link copies whole.
-                if case .note(let text, _) = items[idx].payload {
-                    return text
-                }
-                return nil
-            })
-            .replacingOccurrences(of: "\u{2028}", with: "\n")
-    }
-
-    /// Plain text for a collapsed note's full message, matching what copying its expanded rows yields.
-    private func fullPlainTextForNarration(id: String, note: PCodeNarrationPayload) -> String? {
-        var out = ""
-        var prevCodeGroup: String?
-        var hasPart = false
-        for raw in rawItems where narrationIDByRawItemID[raw.id] == id {
-            let piece: String
-            let codeGroup: String?
-            switch raw.payload {
-            case .prose(let markdown, let refDefs, _, _, let indent, _):
-                piece = PCodeTranscriptMarkdown.attributedString(
-                    forProse: markdown,
-                    referenceDefinitions: refDefs,
-                    indent: indent,
+        return PCodeTranscriptCopyText.text(
+            of: selection,
+            in: items,
+            textForItem: { plainTextForCopy(at: $0) },
+            wholeNoteText: { id, note in
+                PCodeTranscriptCopyText.wholeText(
+                    of: note,
+                    parts: rawItems.lazy.filter { self.narrationIDByRawItemID[$0.id] == id },
                     typography: typography,
-                    theme: theme).string
-                codeGroup = nil
-            case .codeBlock(_, let code, _, _, let groupID, _):
-                piece = code
-                codeGroup = groupID
-            case .table(let table):
-                piece = table.plainText
-                codeGroup = nil
-            default:
-                continue
-            }
-            if hasPart {
-                let sameCode = (prevCodeGroup != nil && prevCodeGroup == codeGroup)
-                out.append(sameCode ? "\n" : "\n\n")
-            }
-            out.append(piece)
-            prevCodeGroup = codeGroup
-            hasPart = true
-        }
-        if hasPart { return out }
-        return note.markdown.isEmpty ? nil : note.markdown
+                    theme: theme)
+            })
     }
 
     @objc func copy(_ sender: Any?) {
@@ -7899,67 +7845,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return idx
     }
 
-    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any
-    /// (including trailing slices or nested code blocks of a split blockquote).
+    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any.
     func quoteCopyText(at docPoint: CGPoint) -> String? {
-        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
-              items.indices.contains(idx),
-              layoutEngine.entries.indices.contains(idx),
-              docPoint.y >= layoutEngine.entries[idx].yOffset,
-              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
-        else { return nil }
-        switch items[idx].payload {
-        case .prose(_, _, _, _, let indent, let quoteCopyText):
-            if let quoteCopyText, !quoteCopyText.isEmpty {
-                return quoteCopyText
-            }
-            guard indent.quoteDepth > 0 else { return nil }
-        case .codeBlock(_, _, _, _, _, let indent):
-            guard indent.quoteDepth > 0 else { return nil }
-        default:
-            return nil
-        }
-        // Walk back through contiguous rows belonging to the same split blockquote to find its
-        // entry row's `quoteCopyText`.
-        var cursor = idx - 1
-        while cursor >= 0 {
-            switch items[cursor].payload {
-            case .prose(_, _, _, _, let indent, let quoteCopyText):
-                guard indent.quoteDepth > 0 else { return nil }
-                if let quoteCopyText, !quoteCopyText.isEmpty {
-                    return quoteCopyText
-                }
-            case .codeBlock(_, _, _, _, _, let indent):
-                guard indent.quoteDepth > 0 else { return nil }
-            default:
-                return nil
-            }
-            cursor -= 1
-        }
-        return nil
+        rowIndex(under: docPoint).flatMap { PCodeTranscriptCopyText.quote(at: $0, in: items) }
     }
 
     /// The Markdown source of the answer whose prose or footer is at `docPoint`, if any.
     func answerMarkdown(at docPoint: CGPoint) -> String? {
-        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
-              items.indices.contains(idx),
-              // `itemIndex(atY:)` clamps to the nearest row; the point must be on it.
-              layoutEngine.entries.indices.contains(idx),
-              docPoint.y >= layoutEngine.entries[idx].yOffset,
-              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
-        else { return nil }
-        switch items[idx].payload {
-        case .prose(_, _, let copyMarkdown, _, _, _):
-            guard let copyMarkdown, !copyMarkdown.isEmpty else { return nil }
-            return copyMarkdown
-        case .answerActions(let copyMarkdown):
-            return copyMarkdown.isEmpty ? nil : copyMarkdown
-        case .narration(let note):
-            // A collapsed note copies the whole message, not just the lines it shows.
-            return (note.isExpanded || note.markdown.isEmpty) ? nil : note.markdown
-        default:
-            return nil
-        }
+        rowIndex(under: docPoint).flatMap { PCodeTranscriptCopyText.answerMarkdown(of: items[$0]) }
     }
 
     override func selectAll(_ sender: Any?) {
