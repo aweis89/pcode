@@ -26,6 +26,9 @@ while [ "$#" -gt 0 ]; do
         *) echo "usage: prune.sh [--dry-run] [--over <count>]" >&2; exit 2 ;;
     esac
 done
+case "$over" in
+    *[!0-9]*) echo "error: --over needs a number, not $over" >&2; exit 2 ;;
+esac
 
 cd -P "$(dirname "$0")/../../builds" 2>/dev/null || { echo "no builds/ yet"; exit 0; }
 

@@ -36,3 +36,10 @@ def test_prunes_all_but_the_current_build(checkout):
 def test_over_waits_for_a_batch(checkout):
     assert prune(checkout, "--over", "3") == ALL
     assert prune(checkout, "--over", "2") == {"pcode-now.app"}
+
+
+@pytest.mark.parametrize("count", ["--dry-run", "ten"])
+def test_a_bad_count_prunes_nothing(checkout, count):
+    with pytest.raises(subprocess.CalledProcessError):
+        prune(checkout, "--over", count)
+    assert prune(checkout, "--dry-run") == ALL
