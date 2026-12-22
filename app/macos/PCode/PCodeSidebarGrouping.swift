@@ -1517,6 +1517,63 @@ struct PCodeSidebarSortControl: View {
     }
 }
 
+/// The sidebar header's project filter: tick one or more projects to list only their sessions.
+struct PCodeSidebarProjectFilterControl: View {
+    let projects: [PCodeProjectGroup]
+    let filter: Set<String>
+    let onChange: (Set<String>) -> Void
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let title = Self.title(projects: projects, filter: filter)
+        let help = title.map { "Filtered to \($0)" } ?? "Filter by project"
+        Menu {
+            Toggle("All Projects", isOn: Binding(get: { filter.isEmpty }, set: { _ in onChange([]) }))
+            Divider()
+            ForEach(Self.options(projects), id: \.path) { option in
+                Toggle(option.title, isOn: Binding(
+                    get: { filter.contains(option.path) },
+                    set: { _ in onChange(filter.symmetricDifference([option.path])) }))
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(title != nil ? Color.accentColor : hovering ? Color.primary.opacity(0.9) : Color.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 24, height: 22)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(title != nil ? Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10)
+                    : hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel("Filter by project")
+        .accessibilityValue(title ?? "All Projects")
+    }
+
+    /// What the list is limited to: the project's name, or how many. Nil when unfiltered.
+    static func title(projects: [PCodeProjectGroup], filter: Set<String>) -> String? {
+        let shown = projects.filter { filter.contains($0.path) }
+        return shown.count > 1 ? "\(shown.count) projects" : shown.first?.name
+    }
+
+    /// Projects in sidebar order; ones sharing a name also show their path.
+    static func options(_ projects: [PCodeProjectGroup]) -> [(path: String, title: String)] {
+        let counts = Dictionary(projects.map { ($0.name, 1) }, uniquingKeysWith: +)
+        return projects.map { project in
+            let shared = counts[project.name, default: 0] > 1
+            return (project.path, shared
+                ? "\(project.name) (\((project.path as NSString).abbreviatingWithTildeInPath))" : project.name)
+        }
+    }
+}
+
 // MARK: - View menu item
 
 /// Mirror the sidebar's project sort choices in View.

@@ -92,6 +92,20 @@ struct PCodeSidebarView: View {
                 .buttonStyle(.plain)
                 .help("Show all sessions")
                 .accessibilityLabel("Clear unread filter")
+            } else if let title = PCodeSidebarProjectFilterControl.title(
+                projects: workspace.projectGroups, filter: workspace.activeProjectFilter) {
+                Button { workspace.setProjectFilter([]) } label: {
+                    Label(title, systemImage: "xmark.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .help("Show all projects")
+                .accessibilityLabel("Clear project filter")
+                .accessibilityValue(title)
             } else {
                 Text("Sessions")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -112,12 +126,17 @@ struct PCodeSidebarView: View {
             sidebarIconButton("folder.badge.plus", help: PCodeShortcutAction.openProject.help("Open or add project…")) {
                 workspace.openDirectoryPicker()
             }
+            PCodeSidebarProjectFilterControl(
+                projects: workspace.projectGroups,
+                filter: workspace.activeProjectFilter,
+                onChange: workspace.setProjectFilter
+            )
             PCodeSidebarSortControl(
                 groupMode: workspace.sidebarGroupMode,
                 sortMode: workspace.sidebarSortMode,
                 unreadOnly: $workspace.unreadFilterOn,
                 hideInactive: $workspace.hideInactiveProjects,
-                unreadCount: workspace.unreadCount,
+                unreadCount: workspace.sidebarUnreadCount,
                 onSelectGroup: {
                     workspace.unreadFilterOn = false
                     workspace.setSidebarGroupMode($0)
@@ -242,6 +261,12 @@ struct PCodeSidebarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         if workspace.unreadFilterOn {
                             unreadList(now: now)
+                        } else if workspace.sidebarGroupMode != .project, !workspace.activeProjectFilter.isEmpty,
+                                  workspace.filteredProjectGroups.allSatisfy({ $0.visualRows.isEmpty }) {
+                            // Only Projects has a folder header to show for a project with no sessions.
+                            Button("No sessions. Show all projects") { workspace.setProjectFilter([]) }
+                                .buttonStyle(.plain)
+                                .padding(8)
                         } else if workspace.sidebarGroupMode == .status {
                             flatList(now: now)
                         } else if workspace.sidebarGroupMode == .none {
@@ -357,7 +382,10 @@ struct PCodeSidebarView: View {
     private func unreadList(now: Date) -> some View {
         let rows = workspace.unreadFilterRows
         if rows.isEmpty {
-            PCodeUnreadEmptyState { workspace.unreadFilterOn = false }
+            PCodeUnreadEmptyState {
+                workspace.unreadFilterOn = false
+                workspace.setProjectFilter([])
+            }
         } else {
             PCodeCrossFolderRowsView(
                 workspace: workspace,

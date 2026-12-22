@@ -20,6 +20,7 @@ struct PCodeSpacePresentationTests {
         state.expandedBacklogs = ["/second"]
         state.unreadOnly = true
         state.hideInactiveProjects = true
+        state.projectFilter = ["/project"]
         state.sortMode = PCodeSidebarSortMode.stable.rawValue
         state.browserTab = UUID()
         state.selection = try JSONDecoder().decode(PCodeSpacePane.self, from: Data(#"{"sessionID":"saved"}"#.utf8))
@@ -45,6 +46,7 @@ struct PCodeSpacePresentationTests {
         #expect(restored.expandedBacklogs == ["/second"])
         #expect(restored.boardSearch.isEmpty)
         #expect(!restored.hideInactiveProjects)
+        #expect(store[work]?.projectFilter == ["/project"] && restored.projectFilter.isEmpty)
         #expect(restored.sortMode == state.sortMode)
         #expect(restored.browserTab == nil)
         reopened[work] = nil
@@ -397,6 +399,54 @@ struct PCodeSpacePresentationTests {
         #expect(page(stable).isEmpty)
         #expect(!page(recent).isEmpty)
         #expect(stable.allProjectGroups.contains { $0.path == path })
+    }
+
+    @Test(arguments: PCodeSidebarGroupMode.allCases)
+    @MainActor func projectFilterLimitsEverySidebarView(mode: PCodeSidebarGroupMode) throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let history = workspace.resources.sessionHistory
+        let groupKey = "PCodeWorkspaceSidebarLayoutMode"
+        let group = UserDefaults.standard.string(forKey: groupKey)
+        defer {
+            UserDefaults.standard.set(group, forKey: groupKey)
+            workspace.browserRegistry.stop()
+        }
+        workspace.sidebarGroupMode = mode
+        let root = PCodePaths.normalize("/tmp/filter-\(UUID())")
+        let one = root + "/one", two = root + "/two", three = root + "/three"
+        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.updateProjectScope(.explicit([one, two, three]), in: workspace.activeSpaceID)
+        // Newest first, so every session of `one` is older than a full page of `two`.
+        let busy = try (0..<60).map { try PCodeSessionSearchTests.info("two-\($0)", name: "Two", workspace: two) }
+        let quiet = try (0..<11).map { try PCodeSessionSearchTests.info("one-\($0)", name: "One", workspace: one) }
+        let last = try PCodeSessionSearchTests.info("three-0", name: "Three", workspace: three)
+        history.allHistory = busy + quiet + [last]
+        workspace.resetSidebarHistory()
+        func projects() -> Set<String> { Set(workspace.sidebarRows.compactMap(\.sessionID).map { String($0.prefix(3)) }) }
+        #expect(projects() == ["one", "two", "thr"])
+
+        workspace.setProjectFilter([one])
+        #expect(projects() == ["one"])
+        if mode != .project {
+            #expect(workspace.sidebarRows.count == quiet.count)
+            #expect(workspace.olderSidebarCount == 0)
+        }
+        workspace.setProjectFilter([one, three])
+        #expect(projects() == ["one", "thr"])
+
+        let readState = workspace.resources.readState
+        let unread = ["one-0", "two-0"]
+        unread.forEach(readState.markUnread)
+        defer { unread.forEach(readState.forgetUnread) }
+        workspace.setProjectFilter([one])
+        #expect(workspace.unreadFilterRows.compactMap(\.row.sessionID) == ["one-0"])
+        #expect(workspace.sidebarUnreadCount == 1)
+
+        // A filtered project that leaves the Space doesn't leave an empty list behind.
+        workspace.updateProjectScope(.explicit([two, three]), in: workspace.activeSpaceID)
+        #expect(workspace.activeProjectFilter.isEmpty)
+        #expect(projects() == ["two", "thr"])
     }
 
     @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {

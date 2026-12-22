@@ -44,6 +44,7 @@ struct PCodeSpacePresentation: Codable {
     var collapsed: Set<String> = []
     // Like the sidebar filter itself, this survives switching Spaces, not a restart.
     var hideInactiveProjects = false
+    var projectFilter: Set<String> = []
     var unreadOnly = false
     var groupMode: String?
     var sortMode: String?
@@ -273,6 +274,7 @@ extension PCodeWorkspace {
         state.boardSearch = boardSearch
         state.collapsed = collapsedFolders
         state.hideInactiveProjects = hideInactiveProjects
+        state.projectFilter = projectFilter
         state.expandedBacklogs = expandedBacklogFolders
         state.collapsedSchedules = collapsedScheduleFolders
         state.collapsedForks = collapsedForkParents
@@ -341,6 +343,7 @@ extension PCodeWorkspace {
                 collapsedFolders = state.collapsed
             }
             hideInactiveProjects = state.hideInactiveProjects
+            projectFilter = state.projectFilter // Its page is published below.
             collapsedForkParents = state.collapsedForks
             expandedActiveForkParents = state.expandedForks
             expandedBacklogFolders = state.expandedBacklogs

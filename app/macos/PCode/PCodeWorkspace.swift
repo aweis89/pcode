@@ -1397,7 +1397,7 @@ final class PCodeWorkspace: ObservableObject {
             acknowledgedFailures: resources.readState.acknowledgedFailures,
             actionableReviewIDs: resources.actionableReviewIDs,
             pages: presentations.filter { $0.sidebarHistoryLimit > 0 }.map {
-                (limit: $0.sidebarHistoryLimit, scope: $0.activeSpace.projectScope)
+                (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
             })
     }
 
@@ -1524,9 +1524,18 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Which projects fill this window's page of older sessions.
+    var sidebarHistoryScope: PCodeProjectScope {
+        let filter = activeProjectFilter
+        return filter.isEmpty ? activeSpace.projectScope : .explicit(filter)
+    }
+
     var olderSidebarCount: Int {
-        resources.sessionHistory.remainingRecentCounts.reduce(0) { total, entry in
-            total + (resources.sessionHistory.hiddenFolders.contains(entry.key) || !includesProject(entry.key) ? 0 : entry.value)
+        let filter = activeProjectFilter
+        return resources.sessionHistory.remainingRecentCounts.reduce(0) { total, entry in
+            let shown = !resources.sessionHistory.hiddenFolders.contains(entry.key) && includesProject(entry.key)
+                && (filter.isEmpty || filter.contains(entry.key))
+            return total + (shown ? entry.value : 0)
         }
     }
 
@@ -3847,8 +3856,38 @@ final class PCodeWorkspace: ObservableObject {
     /// A temporary view filter, never applied to discovery, counts or other sidebar modes.
     @Published var hideInactiveProjects = false
 
+    /// The projects the sidebar is limited to, in every view; empty shows them all.
+    /// Not kept across launches. Change it with `setProjectFilter`.
+    @Published var projectFilter: Set<String> = []
+
+    /// `projectFilter` without projects no longer listed (hidden, or moved to another
+    /// Space), so a filter can't leave the sidebar empty with nothing to untick.
+    var activeProjectFilter: Set<String> {
+        projectFilter.isEmpty ? [] : projectFilter.intersection(projectGroups.map(\.path))
+    }
+
+    func setProjectFilter(_ paths: Set<String>) {
+        guard projectFilter != paths else { return }
+        peek.clearHoverAndUnpinned()
+        projectFilter = paths
+        // Older sessions page across the projects shown.
+        if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+    }
+
+    /// The projects every sidebar view draws its rows from.
+    var filteredProjectGroups: [PCodeProjectGroup] {
+        let filter = activeProjectFilter
+        return filter.isEmpty ? projectGroups : projectGroups.filter { filter.contains($0.path) }
+    }
+
+    /// How many sessions Unread Only would list.
+    var sidebarUnreadCount: Int {
+        guard !activeProjectFilter.isEmpty else { return unreadCount }
+        return filteredProjectGroups.reduce(0) { $0 + $1.unreadCount(resources.readState.unseenIDs) }
+    }
+
     var sidebarProjectGroups: [PCodeProjectGroup] {
-        let groups = projectGroups
+        let groups = filteredProjectGroups
         guard hideInactiveProjects else { return groups }
         let pinned = Set(resources.sessionHistory.pinnedFolders)
         return groups.filter { group in
@@ -3874,12 +3913,12 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Group By None: every session across all folders, drafts first, then most recent first.
     var ungroupedSidebarRows: [PCodeSidebarRowList.FolderRow] {
-        PCodeSidebarRowList.ungrouped(projectGroups, facts: rowFacts)
+        PCodeSidebarRowList.ungrouped(filteredProjectGroups, facts: rowFacts)
     }
 
     /// Status sections across all projects, before disclosure and idle history limits.
     func flatSidebarSections() -> [PCodeSidebarRowList.FlatSection] {
-        PCodeSidebarRowList.flatSections(projectGroups, facts: rowFacts, sticky: statusGroupSticky)
+        PCodeSidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky)
     }
 
     /// Toggle whether `sessionID`'s nested forks are collapsed in Idle / Classic mode.
@@ -3992,7 +4031,7 @@ final class PCodeWorkspace: ObservableObject {
     /// The unread filter's flat list: unread rows from every folder, newest finished
     /// response first, with the folder each belongs to.
     var unreadFilterRows: [PCodeSidebarRowList.FolderRow] {
-        PCodeSidebarRowList.unread(projectGroups, facts: rowFacts, sticky: unreadFilterSticky)
+        PCodeSidebarRowList.unread(filteredProjectGroups, facts: rowFacts, sticky: unreadFilterSticky)
     }
 
     /// The selected session's row key.
