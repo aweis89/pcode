@@ -2,13 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The grid owns identity and sizing. Focusing a card only changes its frame, so its
-/// scroll position, transcript subscription and draft can all stay in place. Each card
-/// reports the height its content needs (`naturalHeight`) without measuring its own frame.
+/// scroll position, transcript subscription and draft can all stay in place.
 struct PCodeAgentOverviewCard: View {
-    /// Streaming transcripts step upward in chunks so the conversation above stays steady.
-    static let liveStep: CGFloat = 48
-    /// Floor for a live worker's streaming viewport so one-line output doesn't look cramped.
-    static let minimumLiveContentHeight: CGFloat = 64
     /// Below this width, switch from the single-line header to a compact two-line header.
     static let wideHeaderThreshold: CGFloat = 390
     private static let noticeLimit: CGFloat = 78
@@ -29,14 +24,6 @@ struct PCodeAgentOverviewCard: View {
     @Environment(\.colorScheme) private var scheme
     @State private var showActivity = false
     @State private var isWideHeader = true
-    @State private var headerHeight: CGFloat = 0
-    @State private var composerHeight: CGFloat = 0
-    @State private var noticeHeight: CGFloat = 0
-    @State private var textHeight: CGFloat = 0
-    @State private var reportHeight: CGFloat = 0
-    @State private var transcriptHeight: CGFloat = 0
-    @State private var liveHeight: CGFloat = 0
-    @State private var liveWidth: CGFloat = 0
 
     private typealias Activity = PCodeInspectorActivityView
     private var title: String {
@@ -46,47 +33,6 @@ struct PCodeAgentOverviewCard: View {
     private var hasActivity: Bool { agent.hasLiveOutput || !agent.nestedCalls.isEmpty }
     private var hasReport: Bool { !agent.isActive && !agent.reportMarkdown.isEmpty }
     private var isFolded: Bool { folded == true }
-
-    static func naturalHeight(header: CGFloat, content: CGFloat, footer: CGFloat, folded: Bool) -> CGFloat {
-        guard header > 0 else { return 0 }
-        if folded { return header.rounded(.up) }
-        guard content > 0 else { return 0 }
-        // 1pt for the divider under the header.
-        return (header + 1 + content + footer).rounded(.up)
-    }
-
-    static func quantizedLiveHeight(_ measured: CGFloat, previous: CGFloat) -> CGFloat {
-        guard measured > 0 else { return previous }
-        let stepped = max(minimumLiveContentHeight, ceil(measured / liveStep) * liveStep)
-        return max(previous, stepped)
-    }
-
-    private var naturalHeight: CGFloat {
-        if isFolded {
-            return Self.naturalHeight(header: headerHeight, content: 0, footer: 0, folded: true)
-        }
-        let notice = agent.isActive ? nil : agent.error
-        let showsNotice = notice.map { !$0.isEmpty && $0 != agent.reportMarkdown } ?? false
-        var bodyHeight: CGFloat
-        if hasReport && !showActivity {
-            bodyHeight = reportHeight
-        } else if hasActivity {
-            bodyHeight = agent.isActive ? liveHeight : transcriptHeight
-        } else if !showsNotice {
-            bodyHeight = textHeight
-        } else {
-            bodyHeight = 0
-        }
-        if showsNotice {
-            let capped = (hasReport || hasActivity) ? min(Self.noticeLimit, noticeHeight) : noticeHeight
-            bodyHeight += capped
-        }
-        return Self.naturalHeight(
-            header: headerHeight,
-            content: bodyHeight,
-            footer: agent.isActive ? composerHeight : 0,
-            folded: false)
-    }
 
     private var borderColor: Color {
         if PCodeSessionAgents.isWaiting(agent) { return Color.orange.opacity(0.58) }
@@ -98,7 +44,6 @@ struct PCodeAgentOverviewCard: View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         VStack(spacing: 0) {
             header
-                .modifier(PCodeHeightReader(height: $headerHeight))
             if !isFolded {
                 Divider().opacity(0.55)
                 content
@@ -108,7 +53,6 @@ struct PCodeAgentOverviewCard: View {
                     PCodeAgentOverviewComposer(
                         agent: agent, actions: actions,
                         steering: agentsStore.overview.input(for: agent.id))
-                        .modifier(PCodeHeightReader(height: $composerHeight))
                 }
             }
         }
@@ -116,19 +60,12 @@ struct PCodeAgentOverviewCard: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             let wide = width >= Self.wideHeaderThreshold
             if wide != isWideHeader { isWideHeader = wide }
-            if abs(width - liveWidth) > 4 {
-                liveWidth = width
-                liveHeight = Self.quantizedLiveHeight(transcriptHeight, previous: 0)
-            }
         }
         // Round the surface, not the embedded AppKit views: a SwiftUI shape mask can
         // obscure the native transcript and Markdown reader when nested in a scroll view.
         .background(shape.fill(Color(nsColor: theme.background))
             .shadow(color: .black.opacity(scheme == .dark ? 0.14 : 0.05), radius: 2, y: 1))
         .overlay(shape.strokeBorder(borderColor).allowsHitTesting(false))
-        .preference(
-            key: PCodeOverviewCardHeightKey.self,
-            value: PCodeOverviewCardMeasurement(height: naturalHeight, folded: isFolded))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-overview-\(agent.id)")
     }
@@ -226,6 +163,7 @@ struct PCodeAgentOverviewCard: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 7)
+        .frame(height: singleRow ? PCodeOverviewLayout.foldedHeight : nil)
         .background(
             Color.primary.opacity(0.018),
             in: isFolded
@@ -285,7 +223,6 @@ struct PCodeAgentOverviewCard: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
-                        .modifier(PCodeHeightReader(height: $noticeHeight))
                 }
                 .frame(maxHeight: hasActivity || hasReport ? Self.noticeLimit : .infinity)
                 .background(Color.red.opacity(0.08))
@@ -293,21 +230,13 @@ struct PCodeAgentOverviewCard: View {
             if hasReport && !showActivity {
                 PCodeAgentOverviewReport(
                     agent: agent, agentsStore: agentsStore, actions: actions,
-                    theme: theme, sessionDirectory: sessionDirectory,
-                    onContentHeightChange: { height in
-                        if abs(height - reportHeight) > 0.5 { reportHeight = height }
-                    })
+                    theme: theme, sessionDirectory: sessionDirectory)
             } else if hasActivity {
                 // The same native scroll host as PCodeFittedEventTranscript. The card,
                 // unlike an inspector row, already has a bounded viewport to fill.
                 PCodeEventTranscriptView(
                     feed: agentsStore.streamFeed(for: agent.id), theme: theme,
                     typographyTransform: Activity.reportTypography,
-                    onContentHeightChange: { height in
-                        if abs(height - transcriptHeight) > 0.5 { transcriptHeight = height }
-                        let stepped = Self.quantizedLiveHeight(height, previous: liveHeight)
-                        if abs(stepped - liveHeight) > 0.5 { liveHeight = stepped }
-                    },
                     onInspectFile: { actions.openSource($0, $1, $2) })
             } else if notice?.isEmpty != false {
                 ScrollView {
@@ -320,7 +249,6 @@ struct PCodeAgentOverviewCard: View {
                     .font(.system(size: 12))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(11)
-                    .modifier(PCodeHeightReader(height: $textHeight))
                 }
             }
         }
@@ -341,22 +269,7 @@ struct PCodeAgentOverviewCard: View {
     }
 }
 
-/// Reports a view's intrinsic height inside a container (header, composer, or scroll-view content).
-private struct PCodeHeightReader: ViewModifier {
-    @Binding var height: CGFloat
-
-    func body(content: Content) -> some View {
-        content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in
-            if abs(new - height) > 0.5 { height = new }
-        }
-    }
-}
-
 struct PCodeAgentOverviewReport: View {
-    /// Past this a report fills any card, so it stays lazy instead of eager-laying-out to measure.
-    private static let measuredLimit = 24_000
-    private static let largeReportHeight: CGFloat = 10_000
-
     let agent: PCodeInspectorAgentItem
     let agentsStore: PCodeInspectorAgentsStore
     let actions: PCodeInspectorActions
@@ -364,7 +277,6 @@ struct PCodeAgentOverviewReport: View {
     let sessionDirectory: String?
 
     var embedded = false
-    var onContentHeightChange: ((CGFloat) -> Void)? = nil
     @ObservedObject private var typography = PCodeTypography.shared
     @State private var loadedBody: String?
     @State private var unavailable = false
@@ -372,28 +284,7 @@ struct PCodeAgentOverviewReport: View {
     var body: some View {
         let spill = PCodeAgentReportResolver.parseSpill(agent.reportMarkdown)
         let markdown = loadedBody ?? spill?.previewBody ?? PCodeAgentReportResolver.stripWorkerHeader(agent.reportMarkdown)
-        let wantsMeasure = !embedded && onContentHeightChange != nil
-        let isLong = markdown.utf8.count > Self.measuredLimit
-        Group {
-            if wantsMeasure && !isLong {
-                ScrollView(.vertical) {
-                    reportStack(markdown: markdown, embedInScrollView: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            onContentHeightChange?(height)
-                        }
-                }
-                .background(Color(nsColor: theme.background))
-            } else {
-                reportStack(markdown: markdown, embedInScrollView: !embedded)
-                    .onAppear {
-                        if wantsMeasure && isLong { onContentHeightChange?(Self.largeReportHeight) }
-                    }
-                    .onChange(of: isLong) { _, long in
-                        if wantsMeasure && long { onContentHeightChange?(Self.largeReportHeight) }
-                    }
-            }
-        }
+        reportStack(markdown: markdown)
         .task(id: spill?.handle) {
             loadedBody = nil
             unavailable = false
@@ -410,7 +301,7 @@ struct PCodeAgentOverviewReport: View {
         }
     }
 
-    private func reportStack(markdown: String, embedInScrollView: Bool) -> some View {
+    private func reportStack(markdown: String) -> some View {
         VStack(spacing: 0) {
             if unavailable {
                 Text("Full report unavailable. Showing preview.")
@@ -420,7 +311,7 @@ struct PCodeAgentOverviewReport: View {
                 markdown: markdown,
                 typography: PCodeInspectorActivityView.reportTypography(typography.snapshot),
                 surfaceBackground: Color(nsColor: theme.background), foregroundColor: theme.foreground,
-                isDark: theme.isDark, embedInScrollView: embedInScrollView,
+                isDark: theme.isDark, embedInScrollView: !embedded,
                 contentPadding: EdgeInsets(top: 8, leading: 12, bottom: 10, trailing: 12),
                 emptyMessage: "No report text",
                 onCopyCode: { actions.copyToClipboard($0) },
@@ -477,7 +368,7 @@ struct PCodeAgentOverviewComposer: View {
                     ProgressView().controlSize(.mini).frame(width: 21, height: 21)
                 } else {
                     Button { steering.submit(agent, actions: actions) } label: {
-                        Image(systemName: direct ? "arrow.up.circle.fill" : "arrow.turn.up.left.circle.fill")
+                        Image(systemName: direct ? "arrow.up.circle.fill" : "arrowshape.turn.up.left.circle.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(steering.canSubmit ? Color.accentColor : Color.secondary.opacity(0.45))
                             .frame(width: 21, height: 21)
