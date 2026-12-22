@@ -119,6 +119,15 @@ extension PCodeBrowserTab {
         const box = el.getBoundingClientRect();
         return !el.getClientRects().length || box.width < 2 || box.height < 2 || getComputedStyle(el).visibility !== 'visible';
       };
+      // Apps keep closed dialogs in the page. One counts as closed only if nothing in it can be on
+      // screen: a zero-size or transparent one still counts as open. Its fields are checked either way.
+      const closed = el => {
+        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+          if (getComputedStyle(node).display === 'none') return true;
+        }
+        return [el, ...el.querySelectorAll('*')].every(node =>
+          !node.shadowRoot && getComputedStyle(node).visibility !== 'visible');
+      };
       const inputs = 'input,textarea,select,form,[contenteditable],iframe,frame,object,embed';
       const hiddenFrames = [];
       const docs = [document];
@@ -148,7 +157,8 @@ extension PCodeBrowserTab {
               else if (loginRoute.test(attr(el, ['src', 'name', 'title']))) return true;
               continue;
             }
-            if (requireSafe && el.matches('dialog[open],[aria-modal="true" i],[role="dialog" i],[role="alertdialog" i],meta[http-equiv="refresh" i]')) return no('dialog');
+            if (requireSafe && el.matches('dialog[open],[aria-modal="true" i],[role="dialog" i],[role="alertdialog" i]') && !closed(el)) return no('dialog');
+            if (requireSafe && el.matches('meta[http-equiv="refresh" i]')) return no('refresh');
             if (el.matches('form') && loginRoute.test(attr(el, ['action', 'id', 'name']))) return login();
             if (!el.matches('input,textarea,[contenteditable],[role="textbox" i]')) continue;
             const hints = attr(el, ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder', 'title']) +

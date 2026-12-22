@@ -114,6 +114,36 @@ struct PCodeBrowserAuthPageTests {
         }
     }
 
+    /// Regression: apps keep closed dialogs in the page, so the person was told to close one
+    /// that wasn't there. Fields inside them still count, and so does anything on screen.
+    @Test func closedDialogsDoNotBlockReviewButOpenOnesDo() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for html in [
+            "<h1>Billing</h1><div role=dialog style='display:none'>Menu</div>",
+            "<h1>Billing</h1><div hidden><div role=alertdialog aria-modal=true>Menu</div></div>",
+            "<h1>Billing</h1><div role=dialog style='visibility:hidden'><p>Menu</p></div>"
+        ] {
+            try await load(tab, html)
+            #expect(await tab.isSafeForSignedInRead(), "\(html)")
+        }
+        for (html, why) in [
+            ("<div role=dialog>Menu</div>", "dialog"),
+            // A common pattern: an empty wrapper whose contents are positioned on screen.
+            ("<div role=dialog style='width:0;height:0'><p style='position:fixed;top:0'>Menu</p></div>", "dialog"),
+            ("<div role=dialog style='display:contents'><p>Menu</p></div>", "dialog"),
+            ("<div role=dialog style='visibility:hidden'><p style='visibility:visible'>Menu</p></div>", "dialog"),
+            ("<div role=dialog style='opacity:0'>Menu</div>", "dialog"),
+            ("<div role=dialog style='display:none'><input type=password></div>", "login"),
+            ("<div role=dialog style='display:none'><input type=email></div>", "field"),
+            ("<meta http-equiv=refresh content='600'><p>Billing</p>", "refresh")
+        ] {
+            try await load(tab, html)
+            #expect(await tab.signedInReadObstacle() == why, "\(html)")
+            #expect(await tab.isSafeForSignedInRead() == false, "\(html)")
+        }
+    }
+
     /// The reason is for the person only: a page with one must still fail the actual gate.
     @Test func obstaclesAreNamedWithoutOpeningTheGate() async throws {
         let tab = makeTab()
