@@ -766,7 +766,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let accent = lastIsSide ? NSColor.systemOrange : theme.accent
+            let accent = lastIsSide ? NSColor.pcodeSideThread : theme.accent
             accentBar.layer?.backgroundColor = accent.cgColor
 
             CATransaction.begin()
@@ -783,10 +783,10 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             switch lastStyle {
             case .rightPill:
                 let fill: NSColor = lastIsSide
-                    ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.14 : 0.09)
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
                     : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.055)
                 let border: NSColor = lastIsSide
-                    ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.22 : 0.16)
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.20 : 0.14)
                     : theme.foreground.withAlphaComponent(theme.isDark ? 0.065 : 0.08)
                 surfaceLayer.backgroundColor = fill.cgColor
                 surfaceLayer.cornerRadius = 16
@@ -795,7 +795,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                 surfaceLayer.borderColor = border.cgColor
             case .leftWash:
                 let fill: NSColor = lastIsSide
-                    ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.14 : 0.09)
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
                     : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.062)
                 surfaceLayer.backgroundColor = fill.cgColor
                 surfaceLayer.cornerRadius = 11
@@ -803,7 +803,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                 surfaceLayer.borderColor = nil
             case .band:
                 let fill: NSColor = lastIsSide
-                    ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.11 : 0.075)
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.11 : 0.075)
                     : theme.foreground.withAlphaComponent(theme.isDark ? 0.035 : 0.036)
                 surfaceLayer.backgroundColor = fill.cgColor
                 surfaceLayer.cornerRadius = 0

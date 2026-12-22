@@ -170,7 +170,7 @@ def shaded_styles(shade: str, top: str, btw_hue: str = "") -> dict[str, str]:
     without a drawn line.
 
     While the editor replies to a `/btw` thread (`btw.reply`), the surface and
-    header take a warm tint toward `btw_hue` so the box visibly pairs with the
+    header take a tint toward `btw_hue` so the box visibly pairs with the
     `/btw` drawer.
     """
     # Appended after the palette's `frame.border`: for equal classes the later
@@ -237,6 +237,12 @@ class Palette:
     # keeps it, so its header and plan rows read as one block.
     agents: tuple[str, str, str]
 
+    @property
+    def btw(self) -> str:
+        """The hue of a /btw side thread: the ring's violet, as in Pcode.app. The
+        second slot's orange reads as a warning, and as brown once it tints a box."""
+        return self.agents[0]
+
     @cache
     def rich_theme(self) -> Theme:
         # Body text/background remain terminal-native; accents and bounded code
@@ -254,8 +260,8 @@ class Palette:
                 "pcode.warning": "bold yellow",
                 # A /btw thread's heading in the drawer (`pcode.btw_tail`), in
                 # the hue the editor's box takes while it replies to the thread.
-                "pcode.btw": f"bold {self.agents[1]}",
-                "pcode.btw.badge": f"bold reverse {self.agents[1]}",
+                "pcode.btw": f"bold {self.btw}",
+                "pcode.btw.badge": f"bold reverse {self.btw}",
                 "markdown.code": f"{self.foreground} on {self.surface}",
                 "markdown.code_block": self.foreground,
                 "markdown.block_quote": f"italic {self.muted}",
@@ -384,12 +390,12 @@ class Palette:
                 "block.heading": self.accent,
                 "frame.border": self.muted,
                 # The editor while it replies to a /btw thread
-                # (`pcode.btw_view`): a hue of its own, the second
-                # sub-agent's, so it is plain at a glance where Enter goes.
-                "btw.reply frame.border": f"nodim {self.agents[1]}",
-                "btw.badge": f"nodim bold reverse {self.agents[1]}",
-                "btw.heading": f"nodim bold {self.agents[1]}",
-                "btw.prompt": f"nodim bold {self.agents[1]}",
+                # (`pcode.btw_view`): not the accent, so it is plain at a
+                # glance where Enter goes.
+                "btw.reply frame.border": f"nodim {self.btw}",
+                "btw.badge": f"nodim bold reverse {self.btw}",
+                "btw.heading": f"nodim bold {self.btw}",
+                "btw.prompt": f"nodim bold {self.btw}",
                 "btw.hint": self.muted,
                 # The editor box's session name is the session's own metadata,
                 # in the task heading's hue (unbolded) so it never reads as the
@@ -422,7 +428,7 @@ class Palette:
                 "bottom-toolbar.sep": self.muted,
                 "bottom-toolbar.location": f"{self.accent} bold",
                 "bottom-toolbar.mode": self.task_heading,
-                "bottom-toolbar.btw": f"nodim bold {self.agents[1]}",
+                "bottom-toolbar.btw": f"nodim bold {self.btw}",
                 "bottom-toolbar.hint": self.muted,
                 "bottom-toolbar.model": self.accent,
                 "bottom-toolbar.model-fallback": "nodim ansiyellow",
@@ -459,7 +465,7 @@ class Palette:
                 "reference": f"{self.task_heading} underline",
                 "auto-suggestion": self.muted,
                 **(ICON_TASK_STYLES if task_style == "icons" else {}),
-                **(shaded_styles(*shades, self.agents[1]) if shades is not None else {}),
+                **(shaded_styles(*shades, self.btw) if shades is not None else {}),
                 **kitty_spinner.STYLE_CLASSES,
             }
         )
