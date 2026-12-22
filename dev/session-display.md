@@ -54,7 +54,7 @@ The agent names the criterion; the app supplies the outcome. A check is never up
 ### What the result leaves out
 
 - **Needs you.** One view means the attention banner, the approval card and the worker-question badge are already on screen. The result does not repeat them.
-- **Earlier answers.** They are in the scrollback where they were written. Only the latest turn has a result. The model does not mark answers as superseded: a missed call would leave a stale answer looking current, and a wrong one would hide an answer the reader wanted.
+- **Earlier answers.** They are in the scrollback where they were written (and in Peek, which has no scrollback, behind their questions). Only the latest turn has a result. The model does not mark answers as superseded: a missed call would leave a stale answer looking current, and a wrong one would hide an answer the reader wanted.
 - **Worker outcomes, past PRs, documents, browser pages.** They are reachable in the Inspector and the Inbox. One shows in a result only if the agent attached it to a work item.
 
 ### Claims and verified state
@@ -88,6 +88,15 @@ Never steal the reader's position. The result lives below the last row, so it ca
 ## Peek
 
 Peek is for a glance, so it shows the result instead of the session. A finished session's Peek card holds the question, the final answer, tracked work, changes and the plan, with **Show transcript** to read everything and the usual composer to reply. A closed session's card is built from disk without constructing transcript rows. A session that is still running peeks at its live transcript, because there is no result yet.
+
+The last question often means nothing alone ("do #1"), so Peek lists the **earlier questions** above it: the newest three, with the rest behind **Show N more**. Opening one shows it in full with its answer. This is the one place earlier answers appear in a result, and only when asked for.
+
+Peek has to be instant, so each part loads no sooner than it is needed:
+
+- `PCodePeekDigest` reads only the turn boundaries, the plan and the latest answer's messages, skipping the tool calls and output that are most of a journal. The card shows from that alone. The whole journal loads after it, for **Show transcript**.
+- Earlier answers are read when one is opened (`PCodePeekDigestCache.loadFullTree`).
+- Digests are cached against the journal's file stat, so going back to a session draws in the same frame.
+- A running session's transcript stays connected for a while after it leaves the screen (`PCodeLiveTranscriptController.isWarm`, a few at a time in `PCodeParkedTranscripts`), so returning to it replays nothing. Its rows are updated but not mounted.
 
 ## Ownership
 

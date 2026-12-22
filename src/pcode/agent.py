@@ -44,6 +44,7 @@ from pcode.job_notices import JobNotices
 from pcode.jobs import isolated_registry
 from pcode.mcp import configured_servers, has_proxied_servers
 from pcode.mcp_notice import MCPServers
+from pcode.models import runs_own_loop
 from pcode.output_limits import ModelOutputLimits
 from pcode.pcode_docs import PcodeDocs
 from pcode.planning import IdentifiedPlanning
@@ -801,10 +802,10 @@ def _resolve_single_model(model: str) -> Model | str:
         return claude_model(model)
     if model.startswith("google-cloud:"):
         return google_cloud_model(model)
-    if model.startswith("antigravity:"):
-        from pcode.antigravity import antigravity_model
+    if runs_own_loop(model):
+        from pcode.antigravity import own_loop_model
 
-        return antigravity_model(model)
+        return own_loop_model(model)
     if model.startswith("openai:"):
         return openai_model(model)
     if not model.startswith("anthropic:"):
@@ -865,10 +866,10 @@ def resolve_candidate_model(spec: str, *, side: bool = False) -> Model:
     from pcode.accounts import parse_model_spec
     from pcode.openai_region import track
 
-    if side and spec.startswith("antigravity:"):
-        from pcode.antigravity import antigravity_model
+    if side and runs_own_loop(spec):
+        from pcode.antigravity import own_loop_model
 
-        return track(antigravity_model(spec, side=True))
+        return track(own_loop_model(spec, side=True))
     parsed = parse_model_spec(spec)
     resolved = profile_model(spec) if parsed.profile is not None else _resolve_single_model(spec)
     if isinstance(resolved, str):
@@ -1009,12 +1010,12 @@ def _side_model(name: str, effort: str) -> SideModel:
         except (LoginError, UserError, ValueError, ImportError) as error:
             raise ValueError(f"Cannot use {name}: {error}") from error
         return SideModel(name, resolved, None, effort=effort)
-    if name.startswith("antigravity:"):
-        from pcode.antigravity import antigravity_model
+    if runs_own_loop(name):
+        from pcode.antigravity import own_loop_model
 
         try:
             # Its own `agy` session, never the conversation's.
-            resolved = antigravity_model(name, side=True)
+            resolved = own_loop_model(name, side=True)
         except ValueError as error:
             raise ValueError(f"Cannot use {name}: {error}") from error
         from pcode.openai_region import track

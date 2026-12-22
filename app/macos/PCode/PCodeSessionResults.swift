@@ -59,7 +59,10 @@ struct PCodeSessionResults: Equatable {
         let number: Int
         let title: String
         let url: URL?
-        let status: PCodeWorkSnapshot.Status
+        /// Where the Board's review of it stands. Nil when only GitHub was asked.
+        let status: PCodeWorkSnapshot.Status?
+        let state: PCodeBranchPR.State?
+        let isDraft: Bool
         let branch: String
         let base: String
         let checksLabel: String
@@ -70,7 +73,9 @@ struct PCodeSessionResults: Equatable {
             number: Int,
             title: String,
             url: URL?,
-            status: PCodeWorkSnapshot.Status,
+            status: PCodeWorkSnapshot.Status?,
+            state: PCodeBranchPR.State? = nil,
+            isDraft: Bool = false,
             branch: String = "",
             base: String = "",
             checksLabel: String,
@@ -81,6 +86,8 @@ struct PCodeSessionResults: Equatable {
             self.title = title
             self.url = url
             self.status = status
+            self.state = state
+            self.isDraft = isDraft
             self.branch = branch
             self.base = base
             self.checksLabel = checksLabel
@@ -111,7 +118,7 @@ struct PCodeSessionResults: Equatable {
         let added: Int
         let removed: Int
         let files: [ChangedFile]
-        /// Whether these changes are in the default branch. Nil when unknown.
+        /// Whether these changes are in the branch they are meant for. Nil when unknown.
         var mergeState: PCodeMergeState?
 
         init(
@@ -221,10 +228,14 @@ struct PCodeSessionResults: Equatable {
     ///   - review: `workspace.reviewItems[sessionID]?.snapshot`.
     ///   - reviewCheckedAt: `workspace.reviewItems[sessionID]?.checkedAt`.
     ///   - reviewable: the review sheet can open on that item right now.
+    ///   - branchPR: the pull request GitHub has for the session's branch as checked out now
+    ///     (`PCodeBranchPRs`). Known even while the Board has nothing to review.
+    ///   - branchPRCheckedAt: when GitHub said so.
+    ///   - head: the commit checked out in the session's own worktree, where it has one.
     ///   - commands: `pane.commandsStore.commands`, read only to give an attached check its
     ///     observed result. Nil where no command history is loaded (a closed session).
-    ///   - mergeState: where `changes` stand against the default branch
-    ///     (`PCodeGitDiffProvider.mergeState`). A merged pull request overrides it.
+    ///   - mergeState: where `changes` stand against the branch they are meant for
+    ///     (`PCodeGitDiffProvider.mergeState`).
     static func build(
         tree: PCodeConversationTree,
         plan: [PCodePlanItem] = [],
@@ -232,6 +243,9 @@ struct PCodeSessionResults: Equatable {
         review: PCodeWorkSnapshot? = nil,
         reviewCheckedAt: Date? = nil,
         reviewable: Bool = false,
+        branchPR: PCodeBranchPR? = nil,
+        branchPRCheckedAt: Date? = nil,
+        head: String? = nil,
         changes: [PCodeFileDiff] = [],
         mergeState: PCodeMergeState? = nil,
         commands: [PCodeInspectorCommandItem]? = nil,
@@ -243,8 +257,9 @@ struct PCodeSessionResults: Equatable {
         results.pending = pending(in: tree, isRunning: isRunning)
 
         results.work = work(
-            review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable, changes: changes,
-            mergeState: mergeState)
+            review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable,
+            branchPR: branchPR, branchPRCheckedAt: branchPRCheckedAt, head: head,
+            changes: changes, mergeState: mergeState)
         results.checks = checks(for: trackedWork, commands: commands)
         results.commandsLoaded = commands != nil
 
@@ -290,6 +305,28 @@ struct PCodeSessionResults: Equatable {
                 isSyntheticLive: node.isSyntheticLive))
         }
         return found.reversed()
+    }
+
+    /// Something the user asked, on the way to the latest answer.
+    struct Question: Identifiable, Equatable {
+        /// The turn it started (an answer's `transcriptTurnID`).
+        let id: String
+        let prompt: String
+    }
+
+    /// The active branch's own prompts before the one the latest answer replies to, oldest
+    /// first. The answer's question is often no more than "do #1"; these say what #1 was.
+    static func earlierQuestions(in tree: PCodeConversationTree) -> [Question] {
+        guard let latest = answers(in: tree).first else { return [] }
+        return mainTurns(in: tree)
+            .prefix { $0.id != latest.transcriptTurnID }
+            .filter { !$0.continuation && !$0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { Question(id: $0.id, prompt: $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    /// The last answer given to `question`, by its own turn or one that continued it.
+    static func answer(to question: Question, in tree: PCodeConversationTree) -> Answer? {
+        answers(in: tree).first { $0.transcriptTurnID == question.id }
     }
 
     private static func activeHeadTurnID(in tree: PCodeConversationTree, path: [String]) -> String? {
@@ -498,6 +535,9 @@ struct PCodeSessionResults: Equatable {
         review: PCodeWorkSnapshot?,
         reviewCheckedAt: Date?,
         reviewable: Bool,
+        branchPR: PCodeBranchPR?,
+        branchPRCheckedAt: Date?,
+        head: String?,
         changes: [PCodeFileDiff],
         mergeState: PCodeMergeState?
     ) -> Work? {
@@ -506,18 +546,22 @@ struct PCodeSessionResults: Equatable {
             work.branch = review.branch
             work.base = review.base
             work.canReview = reviewable
-            if review.source == .pullRequest, review.number > 0 {
-                work.pullRequest = PullRequest(
-                    number: review.number,
-                    title: review.title,
-                    url: review.prURL,
-                    status: review.status,
-                    branch: review.branch,
-                    base: review.base,
-                    checksLabel: review.checksLabel,
-                    reviewLabel: review.githubReviewLabel,
-                    checkedAt: reviewCheckedAt)
-            }
+        }
+        if let (pr, isReview) = pullRequest(review: review, branchPR: branchPR, head: head) {
+            work.branch = pr.branch
+            work.base = pr.base
+            work.pullRequest = PullRequest(
+                number: pr.number,
+                title: pr.title,
+                url: pr.prURL,
+                status: isReview ? pr.status : nil,
+                state: pr.prState.flatMap { PCodeBranchPR.State(rawValue: $0.uppercased()) },
+                isDraft: pr.prDraft == true,
+                branch: pr.branch,
+                base: pr.base,
+                checksLabel: pr.checksLabel,
+                reviewLabel: pr.githubReviewLabel,
+                checkedAt: isReview ? reviewCheckedAt : branchPRCheckedAt)
         }
         if !changes.isEmpty {
             work.changes = LocalChanges(
@@ -533,18 +577,26 @@ struct PCodeSessionResults: Equatable {
                         added: $0.added,
                         removed: $0.removed)
                 },
-                mergeState: resolvedMergeState(mergeState, review: review))
+                mergeState: mergeState)
         }
         guard work.pullRequest != nil || work.changes != nil || work.canReview else { return nil }
         return work
     }
 
-    /// GitHub's word that the pull request merged beats local refs nobody fetched since, but
-    /// never files still uncommitted: those aren't in any pull request.
-    private static func resolvedMergeState(_ local: PCodeMergeState?, review: PCodeWorkSnapshot?) -> PCodeMergeState? {
-        if case .uncommitted? = local { return local }
-        guard let review, review.source == .pullRequest, review.prState?.uppercased() == "MERGED",
-              !review.base.isEmpty else { return local }
-        return .merged(base: review.base, pushed: nil)
+    /// The pull request to show, and whether that is the Board's review of it. The review
+    /// says more, but it can still be about the session's last pull request, or from before
+    /// this one merged: the branch's own settles that. Nor does a finished one speak for
+    /// commits made since, so its commit must be `head` where that is known.
+    static func pullRequest(
+        review: PCodeWorkSnapshot?, branchPR: PCodeBranchPR?, head: String?
+    ) -> (pr: PCodeWorkSnapshot, isReview: Bool)? {
+        let reviewed = review.flatMap { $0.source == .pullRequest && $0.number > 0 ? $0 : nil }
+        if let branchPR, branchPR.number != reviewed?.number || branchPR.state.rawValue != reviewed?.prState {
+            return (branchPR.snapshot, false)
+        }
+        guard let reviewed else { return nil }
+        let finished = ["MERGED", "CLOSED"].contains(reviewed.prState?.uppercased())
+        if branchPR == nil, finished, let head, !reviewed.head.isEmpty, reviewed.head != head { return nil }
+        return (reviewed, true)
     }
 }

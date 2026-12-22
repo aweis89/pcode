@@ -412,12 +412,12 @@ def test_resolve_model_rejects_antigravity_objects_direct_wrapped_and_chained(mo
     from pydantic_ai.models.wrapper import WrapperModel
 
     from pcode import agent
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
     from pcode.browser_assistant import _resolve_model
     from pcode.fallback_chains import FailoverCandidate, FailoverModel
 
     safe_model, _ = _script(_text("ok"))
-    ag = AntigravityModel("gemini-4-neon", side=True)
+    ag = AcpModel("gemini-4-neon", side=True)
     cases = [
         ag,
         WrapperModel(ag),
@@ -473,10 +473,10 @@ def test_resolve_model_allows_isolated_claude_and_safe_chains(monkeypatch, tmp_p
 
 
 async def test_model_for_rejects_antigravity_without_caching():
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
 
     emitted: list[dict] = []
-    ag = AntigravityModel("gemini-4-neon", side=True)
+    ag = AcpModel("gemini-4-neon", side=True)
     assistant = BrowserAssistant(
         emitted.append,
         "antigravity:gemini-4-neon",

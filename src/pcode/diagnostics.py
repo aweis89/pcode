@@ -201,7 +201,7 @@ def transient(error: BaseException) -> bool:
                 or detail.get("provider_message", detail.get("message", ""))
                 == "Our servers are currently overloaded. Please try again later."
             )
-        if detail["type"] == "AntigravityError":
+        if detail["type"] == "AcpError":
             message = str(detail.get("message", "")).lower()
             retryable |= any(marker in message for marker in ANTIGRAVITY_TRANSIENT_MARKERS)
         detail = detail.get("cause", detail.get("context", {}))

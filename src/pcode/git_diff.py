@@ -216,9 +216,10 @@ def _branch_base(linked: worktree.Worktree) -> tuple[str, str, str]:
     """A linked worktree's whole branch, against its merge-base with mainline."""
     try:
         mainline = worktree.mainline_branch(linked.main)
+        refs = worktree.mainline_refs(linked.main)
     except worktree.WorktreeError as error:
         raise GitDiffError(str(error)) from error
-    base = _git(linked.path, "merge-base", "HEAD", mainline).decode().strip()
+    base = _git(linked.path, "merge-base", "HEAD", *refs).decode().strip()
     branch, mainline = plain(linked.branch), plain(mainline)
     return (
         base,

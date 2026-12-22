@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestParameters
 
 from pcode import antigravity, antigravity_tools
-from pcode.antigravity import AntigravityError, AntigravityModel, cached_models, replay_text
+from pcode.antigravity import AcpError, AcpModel, cached_models, replay_text
 from pcode.claude_sdk.workspace import CWD_SETTING
 
 
@@ -71,7 +71,7 @@ def fake_agy(tmp_path, monkeypatch):
     return received
 
 
-def agent_for(model: AntigravityModel, workspace: Path) -> Agent:
+def agent_for(model: AcpModel, workspace: Path) -> Agent:
     return Agent(model, model_settings={CWD_SETTING: str(workspace)})
 
 
@@ -91,7 +91,7 @@ def prompts(received) -> list[list[dict]]:
 
 def test_one_turn_maps_text_thinking_tools_and_usage(fake_agy, tmp_path):
     async def go():
-        return await agent_for(AntigravityModel("fake-flash"), tmp_path).run("hello")
+        return await agent_for(AcpModel("fake-flash"), tmp_path).run("hello")
 
     result = run(go())
     response = result.all_messages()[-1]
@@ -127,12 +127,12 @@ def test_one_turn_maps_text_thinking_tools_and_usage(fake_agy, tmp_path):
 
 def test_follow_up_continues_the_session_and_a_new_model_resumes_it(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
         second = await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
         await antigravity.shutdown()
         # As after a restart: a fresh model given the saved history.
-        return await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+        return await agent_for(AcpModel("fake-neon"), tmp_path).run(
             "three", message_history=second.all_messages()
         )
 
@@ -164,7 +164,7 @@ def test_lead_review_tracks_policy_on_live_and_resumed_prompts(fake_agy, tmp_pat
         def runtime():
             return AgentRuntime(
                 Agent(
-                    AntigravityModel("fake-neon"),
+                    AcpModel("fake-neon"),
                     instructions="Do not forward this unrelated instruction.",
                     model_settings={CWD_SETTING: str(tmp_path)},
                     capabilities=[LocalWorkspace(tmp_path)],
@@ -218,7 +218,7 @@ def test_an_idle_conversation_process_stops_and_the_next_turn_resumes(
     fake_agy, tmp_path, quick_idle
 ):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
         connection = model._session.connection
         assert await stopped(connection)
@@ -238,7 +238,7 @@ def test_an_idle_conversation_process_is_kept_while_agy_still_works(
     fake_agy, tmp_path, quick_idle, work
 ):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         await agent_for(model, tmp_path).run("one")
         connection = model._session.connection
         if work == "tool":  # e.g. a schedule left in_progress past the turn
@@ -290,7 +290,7 @@ def test_an_idle_conversation_process_stops_soon_when_memory_is_short(
     monkeypatch.setattr(memory_pressure, "CHECK_SECONDS", 0.05)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         await agent_for(model, tmp_path).run("one")
         for _ in range(40):
             if model._session is None and not antigravity._connections:
@@ -303,11 +303,11 @@ def test_an_idle_conversation_process_stops_soon_when_memory_is_short(
 
 def test_a_rewind_replays_rather_than_resuming_a_session_with_later_turns(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
         await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
         # Back to after "one": the session also holds "two", which this history dropped.
-        return await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+        return await agent_for(AcpModel("fake-neon"), tmp_path).run(
             "branch", message_history=first.all_messages()
         )
 
@@ -327,7 +327,7 @@ def test_another_models_history_is_replayed_tools_included(fake_agy, tmp_path):
         ModelResponse(parts=[TextPart("noted")], provider_name="google"),
     ]
 
-    run(agent_for(AntigravityModel("fake-neon"), tmp_path).run("and now?", message_history=earlier))
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("and now?", message_history=earlier))
     assert fake_agy("session/resume") == []
     replayed, latest = prompts(fake_agy)[-1]
     assert "replayed below as a transcript" in replayed["text"]
@@ -353,7 +353,7 @@ def test_what_pcode_tells_any_model_is_sent_as_text(fake_agy, tmp_path):
         ),
     ]
     settings = {CWD_SETTING: str(tmp_path)}
-    run(AntigravityModel("fake-neon").request(history, settings, ModelRequestParameters()))
+    run(AcpModel("fake-neon").request(history, settings, ModelRequestParameters()))
     texts = [block["text"] for block in prompts(fake_agy)[0]]
     assert texts[1:] == [
         "[pcode] shell returned:\nok",
@@ -368,39 +368,39 @@ def test_a_continuation_with_no_message_says_continue(fake_agy, tmp_path):
 
     kept = ModelRequest(parts=[UserPromptPart("fix it"), UserPromptPart(CANCELLED_MARKER)])
     settings = {CWD_SETTING: str(tmp_path)}
-    run(AntigravityModel("fake-neon").request([kept], settings, ModelRequestParameters()))
+    run(AcpModel("fake-neon").request([kept], settings, ModelRequestParameters()))
     texts = [block["text"] for block in prompts(fake_agy)[0]]
     assert "fix it" in texts[0] and texts[1:] == ["Continue."]
     # A history that ends in a reply has nothing to answer.
     answered = [ModelRequest(parts=[UserPromptPart("x")]), ModelResponse(parts=[TextPart("y")])]
-    with pytest.raises(AntigravityError, match="nothing to answer"):
-        run(AntigravityModel("fake-neon").request(answered, None, None))
+    with pytest.raises(AcpError, match="nothing to answer"):
+        run(AcpModel("fake-neon").request(answered, None, None))
 
 
 def test_unsupported_attachments_are_refused(fake_agy):
     pdf = BinaryContent(b"%PDF", media_type="application/pdf")
     request = ModelRequest(parts=[UserPromptPart(["read this", pdf])])
-    with pytest.raises(AntigravityError, match="text and images here, not BinaryContent"):
-        run(AntigravityModel("fake-neon").request([request], None, None))
+    with pytest.raises(AcpError, match="text and images here, not BinaryContent"):
+        run(AcpModel("fake-neon").request([request], None, None))
 
 
 def test_images_are_sent_as_image_blocks(fake_agy, tmp_path):
     png = BinaryContent(b"\x89PNG", media_type="image/png")
-    run(agent_for(AntigravityModel("fake-neon"), tmp_path).run(["look", png]))
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run(["look", png]))
     assert prompts(fake_agy)[0][1] == {"type": "image", "mimeType": "image/png", "data": "iVBORw=="}
 
 
 def test_never_chooses_always_allow(fake_agy, tmp_path):
-    run(agent_for(AntigravityModel("fake-neon"), tmp_path).run("ALWAYS"))
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("ALWAYS"))
     answers = [e for e in fake_agy() if e.get("id") == "perm"]
     assert answers[0]["result"]["outcome"]["optionId"] == "no"
 
 
 def test_a_refused_turn_leaves_the_session_where_it_was(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
-        with pytest.raises(AntigravityError, match="agy acp --login"):
+        with pytest.raises(AcpError, match="agy acp --login"):
             await agent_for(model, tmp_path).run("AUTH", message_history=first.all_messages())
         return await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
 
@@ -411,9 +411,9 @@ def test_a_refused_turn_leaves_the_session_where_it_was(fake_agy, tmp_path):
 
 def test_a_crash_mid_turn_fails_it_and_the_next_turn_starts_over(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
-        with pytest.raises(AntigravityError, match="exited"):
+        with pytest.raises(AcpError, match="exited"):
             await agent_for(model, tmp_path).run("CRASH", message_history=first.all_messages())
         return await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
 
@@ -432,16 +432,16 @@ def test_a_session_that_cannot_resume_is_replayed(fake_agy, tmp_path):
             parts=[TextPart("ok")], provider_name="antigravity", provider_response_id="gone-1#1"
         ),
     ]
-    run(agent_for(AntigravityModel("fake-neon"), tmp_path).run("two", message_history=earlier))
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("two", message_history=earlier))
     assert [e["params"]["sessionId"] for e in fake_agy("session/resume")] == ["gone-1"]
     assert "[User]\none" in prompts(fake_agy)[-1][0]["text"]
 
 
 def test_an_unknown_model_names_the_offered_ones(fake_agy, tmp_path):
     with pytest.raises(
-        AntigravityError, match="Models this account offers: fake-neon, fake-flash, fake-fixed"
+        AcpError, match="Models this account offers: fake-neon, fake-flash, fake-fixed"
     ):
-        run(agent_for(AntigravityModel("missing"), tmp_path).run("hi"))
+        run(agent_for(AcpModel("missing"), tmp_path).run("hi"))
 
 
 def interrupted(history, prompt: str) -> list:
@@ -454,7 +454,7 @@ def interrupted(history, prompt: str) -> list:
 
 def test_cancel_stops_the_turn_and_the_next_prompt_continues_it(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         first = await agent.run("one")
         # Level-triggered, as pcode's runs are cancelled.
@@ -475,7 +475,7 @@ def test_cancel_stops_the_turn_and_the_next_prompt_continues_it(fake_agy, tmp_pa
 
 def test_a_rewind_past_a_cancelled_turn_replays(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         first = await agent.run("one")
         with anyio.move_on_after(1):
@@ -496,7 +496,7 @@ def test_a_new_session_replays_the_interrupted_request_too(fake_agy, tmp_path):
         ],
         "half-done ask",
     )
-    run(agent_for(AntigravityModel("fake-neon"), tmp_path).run("after", message_history=history))
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("after", message_history=history))
     replayed, latest = prompts(fake_agy)[-1]
     assert "[User]\nhalf-done ask" in replayed["text"]
     assert latest == {"type": "text", "text": "after"}
@@ -504,7 +504,7 @@ def test_a_new_session_replays_the_interrupted_request_too(fake_agy, tmp_path):
 
 def test_two_cancels_in_a_row_still_continue_the_session(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         first = await agent.run("one")
         kept = first.all_messages()
@@ -522,7 +522,7 @@ def test_two_cancels_in_a_row_still_continue_the_session(fake_agy, tmp_path):
 
 def test_a_cancelled_first_turn_still_continues_the_session(fake_agy, tmp_path):
     async def go():
-        agent = agent_for(AntigravityModel("fake-neon"), tmp_path)
+        agent = agent_for(AcpModel("fake-neon"), tmp_path)
         with anyio.move_on_after(1):
             await agent.run("SLOW")
         return await agent.run("after", message_history=interrupted([], "SLOW"))
@@ -535,10 +535,10 @@ def test_a_cancelled_first_turn_still_continues_the_session(fake_agy, tmp_path):
 
 def test_a_fork_that_moved_the_session_on_is_not_continued(fake_agy, tmp_path):
     async def go():
-        original = AntigravityModel("fake-neon")
+        original = AcpModel("fake-neon")
         first = await agent_for(original, tmp_path).run("one")
         # Another pcode process resumes the same session and adds a turn.
-        await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+        await agent_for(AcpModel("fake-neon"), tmp_path).run(
             "fork", message_history=first.all_messages()
         )
         return await agent_for(original, tmp_path).run("mine", message_history=first.all_messages())
@@ -555,7 +555,7 @@ def test_an_unwritable_state_directory_still_continues_live(fake_agy, tmp_path, 
     monkeypatch.setenv("XDG_STATE_HOME", str(blocked))
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
         return await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
 
@@ -579,7 +579,7 @@ def test_the_ledger_keeps_every_writers_turn(tmp_path, monkeypatch):
 
 def test_shutdown_lets_agy_exit_on_its_own(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         await agent_for(model, tmp_path).run("one")
         process = model._session.connection.process
         await antigravity.shutdown()
@@ -600,11 +600,11 @@ def test_replacing_or_closing_the_runtime_stops_its_process(fake_agy, tmp_path):
         return False
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         runtime = AgentRuntime(agent_for(model, tmp_path))
         await runtime.agent.run("one")
         connection = model._session.connection
-        runtime.replace_agent(Agent(AntigravityModel("fake-flash")))  # /model
+        runtime.replace_agent(Agent(AcpModel("fake-flash")))  # /model
         replaced = await stopped(connection)
         second = runtime.agent.model
         await runtime.agent.run("two", model_settings={CWD_SETTING: str(tmp_path)})
@@ -616,7 +616,7 @@ def test_replacing_or_closing_the_runtime_stops_its_process(fake_agy, tmp_path):
 
 def test_malformed_messages_do_not_stop_the_reader(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         result = await agent_for(model, tmp_path).run("BADLINE")
         return result.output, model._session.connection.alive
 
@@ -650,7 +650,7 @@ def test_a_message_sent_mid_turn_steers_it(fake_agy, tmp_path):
     queue: list = []
 
     async def go():
-        agent = steering_agent(AntigravityModel("fake-neon"), tmp_path, queue)
+        agent = steering_agent(AcpModel("fake-neon"), tmp_path, queue)
         run = asyncio.create_task(streamed(agent, "SLOW"))
         for _ in range(200):
             if prompts(fake_agy):
@@ -679,11 +679,11 @@ def test_a_message_sent_mid_turn_steers_it(fake_agy, tmp_path):
 
 
 def test_deferred_steering_commits_at_step_boundary_mid_text_and_mid_tool():
-    """AntigravityStream sends steering immediately, but defers the transcript commit
+    """AcpStream sends steering immediately, but defers the transcript commit
     until the in-flight step (and any running tools) finishes."""
     from pydantic_ai.messages import PartEndEvent, PartStartEvent
 
-    from pcode.antigravity import AntigravityStream
+    from pcode.antigravity import AcpStream
     from pcode.steering import Steering
 
     async def exercise_mid_text():
@@ -720,7 +720,7 @@ def test_deferred_steering_commits_at_step_boundary_mid_text_and_mid_tool():
             messages = [ModelRequest(parts=[UserPromptPart("count")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -802,7 +802,7 @@ def test_deferred_steering_commits_at_step_boundary_mid_text_and_mid_tool():
             messages = [ModelRequest(parts=[UserPromptPart("run bash")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -868,7 +868,7 @@ def test_deferred_steering_commits_before_reply_while_background_tool_is_still_r
     commit until the build finishes (which would place the prompt after the model's answer)."""
     from pydantic_ai.messages import PartEndEvent, PartStartEvent
 
-    from pcode.antigravity import AntigravityStream
+    from pcode.antigravity import AcpStream
     from pcode.steering import Steering
 
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
@@ -910,7 +910,7 @@ def test_deferred_steering_commits_before_reply_while_background_tool_is_still_r
             messages = [ModelRequest(parts=[UserPromptPart("build it")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -1049,7 +1049,7 @@ def test_deferred_steering_commits_before_reply_while_background_tool_is_still_r
             messages = [ModelRequest(parts=[UserPromptPart("build and summarize")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -1167,7 +1167,7 @@ def test_deferred_steering_commits_before_reply_while_background_tool_is_still_r
             messages = [ModelRequest(parts=[UserPromptPart("start server")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -1255,7 +1255,7 @@ def test_deferred_steering_commits_before_reply_while_background_tool_is_still_r
             messages = [ModelRequest(parts=[UserPromptPart("run build")])]
             capabilities = {"steering": steering}
 
-        stream = AntigravityStream(
+        stream = AcpStream(
             model_request_parameters=ModelRequestParameters(),
             model_id="fake-neon",
             run_context=FakeCtx(),
@@ -1316,7 +1316,7 @@ def test_a_steered_turn_that_is_cancelled_still_continues(fake_agy, tmp_path):
     queue: list = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = steering_agent(model, tmp_path, queue)
         first = await agent.run("one")
         with anyio.move_on_after(1.5):
@@ -1351,7 +1351,7 @@ def test_a_steer_reaches_the_copy_pcode_restores_after_a_cancel(fake_agy, tmp_pa
             return taken
 
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[Steering(take, lambda: bool(queue)), checkpoint],
         )
@@ -1380,7 +1380,7 @@ def test_pcode_notices_reach_it_like_any_model():
 
     request = ModelRequest(parts=[UserPromptPart("hi")])
     ctx = SimpleNamespace(messages=[request])
-    context = SimpleNamespace(model=AntigravityModel("fake-neon"), messages=[request])
+    context = SimpleNamespace(model=AcpModel("fake-neon"), messages=[request])
     ids = ["w1"]
     asyncio.run(AbandonedDelegations(ids).before_model_request(ctx, context))
     delegation = WorkspaceSubAgents.__new__(WorkspaceSubAgents)
@@ -1394,7 +1394,7 @@ def test_retiring_drops_unshown_output_after_the_turn():
     shown: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.listener = shown.append
         model._idle_update({"sessionUpdate": "agent_message_chunk", "content": {"text": "late"}})
         model.retire()
@@ -1451,7 +1451,7 @@ def test_antigravity_can_delegate_to_a_worker_on_another_provider(
     ran: list = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = delegating_agent(model, tmp_path, ran)
         prompt = mcp_prompt(
             "delegate_task", {"task": "review", "model": "claude:fable", "run_in_background": True}
@@ -1482,7 +1482,7 @@ def test_omitted_model_defaults_to_antigravitys_own_current_model(
     ran: list = []
 
     async def go():
-        agent = delegating_agent(AntigravityModel("fake-neon"), tmp_path, ran)
+        agent = delegating_agent(AcpModel("fake-neon"), tmp_path, ran)
         return await streamed(agent, mcp_prompt("delegate_task", {"task": "x"}))
 
     result = run(go())
@@ -1496,7 +1496,7 @@ def test_explicit_antigravity_worker_model_is_passed_through(fake_agy, tmp_path,
     ran: list = []
 
     async def go():
-        agent = delegating_agent(AntigravityModel("fake-neon"), tmp_path, ran)
+        agent = delegating_agent(AcpModel("fake-neon"), tmp_path, ran)
         arguments = {"task": "x", "model": "antigravity:fake-flash"}
         return await streamed(agent, mcp_prompt("delegate_task", arguments))
 
@@ -1509,7 +1509,7 @@ def test_only_delegation_is_offered_and_only_during_a_turn(fake_agy, tmp_path, s
     ran: list = []
 
     async def go():
-        agent = delegating_agent(AntigravityModel("fake-neon"), tmp_path, ran)
+        agent = delegating_agent(AcpModel("fake-neon"), tmp_path, ran)
         hidden = await streamed(agent, mcp_prompt("read_file", {"path": "x"}))
         # Unstreamed, the model has no run to execute a call in.
         unstreamed = await agent.run(mcp_prompt("delegate_task", {"task": "x"}))
@@ -1523,7 +1523,7 @@ def test_only_delegation_is_offered_and_only_during_a_turn(fake_agy, tmp_path, s
 
 def test_retiring_closes_the_tool_bridge(fake_agy, tmp_path, subagent_models):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         await streamed(delegating_agent(model, tmp_path, []), "hello")
         socket_dir = Path(model.tools._dir)
         assert (socket_dir / "mcp.sock").exists()
@@ -1543,7 +1543,7 @@ def test_each_turns_calls_run_in_that_turns_context(fake_agy, tmp_path, subagent
     turn: ContextVar[str] = ContextVar("turn", default="none")
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = Agent(model, model_settings={CWD_SETTING: str(tmp_path)})
 
         @agent.tool_plain
@@ -1570,7 +1570,7 @@ def test_a_call_agy_cancels_stops_its_worker(fake_agy, tmp_path, subagent_models
     stopped: list = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = Agent(model, model_settings={CWD_SETTING: str(tmp_path)})
 
         @agent.tool_plain
@@ -1594,7 +1594,7 @@ def test_a_call_agy_cancels_stops_its_worker(fake_agy, tmp_path, subagent_models
 
 def test_shutdown_removes_the_socket(fake_agy, tmp_path, subagent_models):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         await streamed(delegating_agent(model, tmp_path, []), "hello")
         return Path(model.tools._dir)
 
@@ -1620,7 +1620,7 @@ def test_steering_at_a_turns_start_is_sent_with_the_prompt(fake_agy, tmp_path):
     from pcode.steering import STEERING_REMINDER
 
     queue = ["queued early"]
-    run(streamed(steering_agent(AntigravityModel("fake-neon"), tmp_path, queue), "hello"))
+    run(streamed(steering_agent(AcpModel("fake-neon"), tmp_path, queue), "hello"))
     texts = [b["text"] for b in prompts(fake_agy)[0]]
     assert texts == ["hello", "queued early", STEERING_REMINDER]
 
@@ -1630,7 +1630,7 @@ def test_output_after_the_turn_is_shown(fake_agy, tmp_path, monkeypatch):
     shown: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.listener = shown.append
         await agent_for(model, tmp_path).run("LATER")
         for _ in range(100):
@@ -1650,7 +1650,7 @@ def test_output_after_the_turn_is_shown(fake_agy, tmp_path, monkeypatch):
 def test_the_runtime_shows_output_after_the_turn_as_a_lasting_note():
     from pcode.live import AgentRuntime
 
-    model = AntigravityModel("fake-neon")
+    model = AcpModel("fake-neon")
     runtime = AgentRuntime(Agent(model))
     notes: list[str] = []
     runtime.retained_notice = notes.append
@@ -1757,15 +1757,13 @@ def test_non_side_huge_prompt_and_images_replay_budget(fake_agy, tmp_path, monke
     async def go():
         # Huge text prompt omits replay on a brand-new session and never triggers
         # auto-compaction on the 0-turn session.
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.compact_at, model.used = 10, 500
         await agent_for(model, tmp_path).run("x" * 2100, message_history=earlier)
 
         # A large image attachment beside short text does not wipe out replay.
         img = BinaryContent(b"\x89PNG" + b"\x00" * 5000, media_type="image/png")
-        await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
-            ["look", img], message_history=earlier
-        )
+        await agent_for(AcpModel("fake-neon"), tmp_path).run(["look", img], message_history=earlier)
 
     run(go())
     sent = prompts(fake_agy)
@@ -2072,13 +2070,11 @@ def test_replay_spill_file_permissions_and_plain_side_skip(fake_agy, tmp_path, m
 
     async def go():
         # 1. Full replay fits: no spill file written.
-        await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
-            "next", message_history=short_earlier
-        )
+        await agent_for(AcpModel("fake-neon"), tmp_path).run("next", message_history=short_earlier)
         assert not replays_dir.exists() or list(replays_dir.glob("*.txt")) == []
 
         # 2. Plain side completion (no tools): skips spilling even when truncated/condensed.
-        plain_model = AntigravityModel("fake-neon", side=True)
+        plain_model = AcpModel("fake-neon", side=True)
         await Agent(
             plain_model,
             instructions="Summarize.",
@@ -2087,7 +2083,7 @@ def test_replay_spill_file_permissions_and_plain_side_skip(fake_agy, tmp_path, m
         assert not replays_dir.exists() or list(replays_dir.glob("*.txt")) == []
 
         # 3. Main session with oversized replay: writes private 0o600 spill file.
-        await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+        await agent_for(AcpModel("fake-neon"), tmp_path).run(
             "continue", message_history=large_earlier
         )
 
@@ -2144,7 +2140,7 @@ def test_replay_spill_sweeps_files_older_than_24_hours(tmp_path, monkeypatch):
 
 def test_compact_asks_antigravity_and_is_not_a_turn(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         nothing = await model.compact([], str(tmp_path))
         first = await agent_for(model, tmp_path).run("one")
         sizes = await model.compact(first.all_messages(), str(tmp_path), "keep the plan")
@@ -2163,7 +2159,7 @@ def test_auto_compaction_runs_before_the_prompt_and_not_again_until_it_grows(fak
     notices: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.compaction_notice = notices.append
         agent = agent_for(model, tmp_path)
         history = (await agent.run("one")).all_messages()
@@ -2183,7 +2179,7 @@ def test_autocompact_tells_antigravity_when_to_compact():
 
     from pcode.compaction import AutoCompaction
 
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     model._usage_update({"size": 1_000_000})
     runtime = SimpleNamespace(
         auto_compact=True, auto_compact_limit=200_000, compaction_notice=lambda text: None
@@ -2199,7 +2195,7 @@ def test_autocompact_tells_antigravity_when_to_compact():
 
 def test_plan_mode_puts_the_session_in_antigravitys_own(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         model.plan_mode = True
         history = (await agent.run("one")).all_messages()
@@ -2217,7 +2213,7 @@ def test_a_plain_side_job_is_sent_its_instructions_and_its_process_expires(
     monkeypatch.setattr(antigravity, "SIDE_IDLE", 0.1)
 
     async def go():
-        model = AntigravityModel("fake-neon", side=True)
+        model = AcpModel("fake-neon", side=True)
         settings = {CWD_SETTING: str(tmp_path)}
         await Agent(model, instructions="Write a title.", model_settings=settings).run("hello")
         connection = model._session.connection
@@ -2240,7 +2236,7 @@ def test_side_uses_and_workers_get_sessions_of_their_own(fake_agy):
     assert "antigravity:fake-neon" in subagent_menu(["antigravity:fake-neon"])[0]
     # The conversation's own session compacts itself instead (`/compact`).
     with pytest.raises(CompactionError, match="use /compact"):
-        asyncio.run(summarize([], model=AntigravityModel("fake-neon")))
+        asyncio.run(summarize([], model=AcpModel("fake-neon")))
 
 
 def test_btw_runs_in_separate_session_with_replay_and_reuses_for_follow_up(fake_agy, tmp_path):
@@ -2248,7 +2244,7 @@ def test_btw_runs_in_separate_session_with_replay_and_reuses_for_follow_up(fake_
     from pcode.live import AgentRuntime
 
     async def go():
-        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        runtime = AgentRuntime(agent_for(AcpModel("fake-neon"), tmp_path))
         _ = [event async for event in runtime.stream("main task")]
         reports: list[tuple[str, str]] = []
         first = await runtime.aside("why?", report=lambda ans, act: reports.append((ans, act)))
@@ -2289,7 +2285,7 @@ def test_btw_runs_in_parallel_while_main_turn_is_in_flight(fake_agy, tmp_path):
     from pcode.live import AgentRuntime
 
     async def go():
-        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        runtime = AgentRuntime(agent_for(AcpModel("fake-neon"), tmp_path))
         stream = runtime.stream("SLOW")
         # Consume until the slow main turn is actively streaming (holding its lock).
         async for event in stream:
@@ -2354,10 +2350,10 @@ def test_btw_retires_side_process_on_failure_close_and_summarize(fake_agy, tmp_p
     from pcode.live import AgentRuntime
 
     async def go():
-        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        runtime = AgentRuntime(agent_for(AcpModel("fake-neon"), tmp_path))
         # Explicit $antigravity: model that fails mid-turn retires its connection.
         chosen = side_model("antigravity:fake-flash")
-        with pytest.raises(AntigravityError):
+        with pytest.raises(AcpError):
             await runtime.aside("CRASH", model=chosen)
         await asyncio.gather(*list(antigravity._background), return_exceptions=True)
         assert len(antigravity._connections) == 0
@@ -2408,7 +2404,7 @@ def test_background_command_holds_turn_open_until_followup_ends(fake_agy, tmp_pa
     shown: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.listener = shown.append
         return await agent_for(model, tmp_path).run("BGCMD")
 
@@ -2427,7 +2423,7 @@ def test_background_command_holds_turn_open_until_followup_ends(fake_agy, tmp_pa
 
 def test_daemon_command_does_not_hold_turn_open(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         return await agent_for(model, tmp_path).run("BGDAEMON")
 
     result = run(go())
@@ -2439,7 +2435,7 @@ def test_schedule_tool_holds_turn_open(fake_agy, tmp_path, monkeypatch):
     shown: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.listener = shown.append
         return await agent_for(model, tmp_path).run("BGSCHED")
 
@@ -2453,7 +2449,7 @@ def test_steering_during_held_turn_resumes_prompt_lifecycle(fake_agy, tmp_path):
     queue: list[str] = []
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = steering_agent(model, tmp_path, queue)
         task = asyncio.create_task(streamed(agent, "BGHANG"))
         for _ in range(200):
@@ -2476,7 +2472,7 @@ def test_steering_during_held_turn_resumes_prompt_lifecycle(fake_agy, tmp_path):
 
 def test_cancelling_held_turn_sends_session_cancel_and_recovers(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         task = asyncio.create_task(streamed(agent, "BGHANG"))
         for _ in range(200):
@@ -2503,7 +2499,7 @@ def test_cancelling_held_turn_sends_session_cancel_and_recovers(fake_agy, tmp_pa
 def test_usage_update_records_context_window_and_caches_it(fake_agy, tmp_path):
     from pcode.context_usage import context_label, context_window
 
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     assert context_window(model) is None
     assert context_window("antigravity:fake-flash") is None
 
@@ -2520,7 +2516,7 @@ def test_usage_update_records_context_window_and_caches_it(fake_agy, tmp_path):
     # A fresh model instance (as after a restart) reloads the cached window from disk.
     antigravity._windows_loaded_path = None
     antigravity._windows = {}
-    fresh = AntigravityModel("fake-flash")
+    fresh = AcpModel("fake-flash")
     assert context_window(fresh) == 1_048_576
     assert context_label(fresh, []) == " · 0/1.05m"
 
@@ -2528,7 +2524,7 @@ def test_usage_update_records_context_window_and_caches_it(fake_agy, tmp_path):
 def test_usage_update_used_fallback_when_reply_omits_usage(fake_agy, tmp_path):
     from pcode.context_usage import context_label
 
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     result = run(agent_for(model, tmp_path).run("NO_REPLY_USAGE"))
     response = result.all_messages()[-1]
     # Context fill lives in `provider_details["context_used"]`, never stuffed
@@ -2541,9 +2537,9 @@ def test_usage_update_used_fallback_when_reply_omits_usage(fake_agy, tmp_path):
 def test_continuation_turn_does_not_count_context_used_as_uncached_usage():
     from pydantic_ai.models import ModelRequestParameters
 
-    from pcode.antigravity import AntigravityStream
+    from pcode.antigravity import AcpStream
 
-    stream = AntigravityStream(
+    stream = AcpStream(
         model_request_parameters=ModelRequestParameters(),
         model_id="fake-flash",
         continuation=True,
@@ -2558,11 +2554,11 @@ def test_continuation_turn_does_not_count_context_used_as_uncached_usage():
 def test_usage_update_ignores_malformed_and_handles_idle_updates(monkeypatch):
     from pydantic_ai.models import ModelRequestParameters
 
-    from pcode.antigravity import AntigravityStream
+    from pcode.antigravity import AcpStream
     from pcode.context_usage import context_window
 
-    model = AntigravityModel("fake-idle")
-    stream = AntigravityStream(model_request_parameters=ModelRequestParameters())
+    model = AcpModel("fake-idle")
+    stream = AcpStream(model_request_parameters=ModelRequestParameters())
     for bad in (0, -1, True, "1048576", 1.5, None):
         model._idle_update({"sessionUpdate": "usage_update", "size": bad})
     for bad in (-1, True, "42", 1.5, None):
@@ -2581,7 +2577,7 @@ def test_the_compact_cap_applies_to_antigravity_too():
 
     from pcode.controller import SessionController
 
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     model._usage_update({"size": 1_048_576})
     runtime = SimpleNamespace(
         agent=SimpleNamespace(model=model),
@@ -2621,7 +2617,7 @@ def test_session_info_update_titles_antigravity_session_end_to_end(fake_agy, tmp
     monkeypatch.setattr("pcode.session_naming.suggest_title", fail_suggest)
 
     root = tmp_path / "sessions"
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
@@ -2654,7 +2650,7 @@ def test_session_info_update_after_turn_and_guards(tmp_path):
     from pcode.sessions import SavedSession, list_sessions
 
     root = tmp_path / "sessions"
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
     app.model = "antigravity:fake-flash"
     app.runtime = AgentRuntime(Agent(model))
@@ -2719,7 +2715,7 @@ def test_session_info_update_after_turn_end_to_end_and_reset(fake_agy, tmp_path)
 
     save_preferences(session_naming="on")
     root = tmp_path / "sessions"
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
@@ -2766,7 +2762,7 @@ def test_bare_rename_works_on_antigravity_and_retires_side_model(fake_agy, tmp_p
     from pcode.ui import TerminalOutput
 
     root = tmp_path / "sessions"
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
@@ -2836,7 +2832,7 @@ def test_browser_tools_screenshots_and_instructions_are_bridged_when_enabled(fak
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[browser_cap, ext_browser, file_cap],
         )
@@ -2931,7 +2927,7 @@ def test_core_tools_bridged_extensions_and_opt_in_extension_are_exposed(fake_agy
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=caps,
         )
@@ -3044,7 +3040,7 @@ def test_worker_bridges_scoped_tools_and_excludes_parent_only_tools(
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon", worker=True),
+            AcpModel("fake-neon", worker=True),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=caps,
         )
@@ -3132,7 +3128,7 @@ def test_side_btw_bridges_scoped_tools_and_respects_aside_guard(fake_agy, tmp_pa
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon", side=True),
+            AcpModel("fake-neon", side=True),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=caps,
         )
@@ -3152,7 +3148,7 @@ def test_side_btw_bridges_scoped_tools_and_respects_aside_guard(fake_agy, tmp_pa
         )
 
         headless_agent = Agent(
-            AntigravityModel("fake-neon", side=True),
+            AcpModel("fake-neon", side=True),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=headless_caps,
         )
@@ -3183,7 +3179,7 @@ def test_side_btw_bridges_scoped_tools_and_respects_aside_guard(fake_agy, tmp_pa
 
 def test_plain_side_completion_bridges_no_mcp_tools(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon", side=True)
+        model = AcpModel("fake-neon", side=True)
         await Agent(
             model,
             instructions="Write a title.",
@@ -3217,7 +3213,7 @@ def test_delegate_task_lists_browser_subagent_without_notes(fake_agy, tmp_path, 
     ]
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         model.listener = shown.append
         agent = Agent(
             model,
@@ -3254,7 +3250,7 @@ def test_dynamic_tool_change_resumes_session_while_compact_reuses(fake_agy, tmp_
         return cap
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = Agent(
             model,
             model_settings={CWD_SETTING: str(tmp_path)},
@@ -3307,7 +3303,7 @@ def test_enabled_mcp_server_tools_are_bridged_and_follow_mcp_enable(fake_agy, tm
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             toolsets=[docs, other],
         )
@@ -3382,7 +3378,7 @@ for line in sys.stdin:
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[MCPServers(instruct=True, proxy=True)],
         )
@@ -3508,7 +3504,7 @@ def test_dynamic_toggle_off_and_non_core_dynamic_combined_and_prefixed_capabilit
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=ext.capabilities(),
         )
@@ -3541,7 +3537,7 @@ def test_dynamic_toggle_off_and_non_core_dynamic_combined_and_prefixed_capabilit
 
 def test_cold_compact_then_streamed_turn_resumes_to_load_mcp_tools(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = delegating_agent(model, tmp_path, [])
         # Turn 1 unstreamed (no RunContext -> tools_signature=None), then cold /compact,
         # then a streamed turn (with RunContext and tools -> must resume to load MCP tools).
@@ -3591,11 +3587,11 @@ def test_antigravity_workers_run_in_isolated_sessions_and_allow_extension_subage
     from pcode.workers import Workers
 
     api = ExtensionAPI("test", tmp_path, None)
-    api.subagent(Agent(AntigravityModel("fake-neon"), name="ext_worker"))
+    api.subagent(Agent(AcpModel("fake-neon"), name="ext_worker"))
     assert [sub.resolved_name for sub in api.subagents] == ["ext_worker"]
 
     async def go():
-        parent_model = AntigravityModel("fake-neon")
+        parent_model = AcpModel("fake-neon")
         worker = Agent(None, name="worker", model_settings={CWD_SETTING: str(tmp_path)})
         sub_agents = WorkspaceSubAgents(
             workspace=tmp_path,
@@ -3676,7 +3672,7 @@ def test_antigravity_foreground_worker_auto_detaches_before_mcp_timeout(
         yield "slow worker finished"
 
     async def go():
-        parent_model = AntigravityModel("fake-neon")
+        parent_model = AcpModel("fake-neon")
         worker = Agent(FunctionModel(stream_function=slow_worker), name="worker")
         sub_agents = WorkspaceSubAgents(
             workspace=tmp_path,
@@ -3745,7 +3741,7 @@ def test_antigravity_worker_events_stream_live_while_turn_is_running(fake_agy, t
 
     async def go():
         nonlocal saw_live_while_blocked
-        parent_model = AntigravityModel("fake-neon")
+        parent_model = AcpModel("fake-neon")
         worker = Agent(FunctionModel(stream_function=gated_worker), name="worker")
         sub_agents = WorkspaceSubAgents(
             workspace=tmp_path,
@@ -3868,7 +3864,7 @@ def test_non_antigravity_parent_can_delegate_to_antigravity_worker(fake_agy, tmp
             workspace=tmp_path,
             worker_factory=None,
             agents=[SubAgent(worker)],
-            models={"antigravity:fake-neon": ModelOption(AntigravityModel("fake-neon"))},
+            models={"antigravity:fake-neon": ModelOption(AcpModel("fake-neon"))},
             agent_folders=None,
             event_stream_handler=stream_child_activity,
         )
@@ -3896,8 +3892,8 @@ def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_a
     from pcode.live import AgentRuntime
     from pcode.worker_channel import WorkerHub
 
-    retired: list[AntigravityModel] = []
-    orig_retire = AntigravityModel.retire
+    retired: list[AcpModel] = []
+    orig_retire = AcpModel.retire
 
     def track_retire(self):
         retired.append(self)
@@ -3906,12 +3902,12 @@ def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_a
     async def other_model(messages, info):
         yield "switched reply"
 
-    AntigravityModel.retire = track_retire  # type: ignore[method-assign]
+    AcpModel.retire = track_retire  # type: ignore[method-assign]
     try:
 
         async def go():
             hub = WorkerHub()
-            parent_model = AntigravityModel("fake-neon")
+            parent_model = AcpModel("fake-neon")
             worker = Agent(None, name="worker", model_settings={CWD_SETTING: str(tmp_path)})
             sub_agents = WorkspaceSubAgents(
                 workspace=tmp_path,
@@ -3932,7 +3928,7 @@ def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_a
             async for _ in runtime.stream(mcp_prompt("delegate_task", {"task": "step one"})):
                 pass
             handle = hub.get("w1")
-            assert handle is not None and isinstance(handle.worker_model, AntigravityModel)
+            assert handle is not None and isinstance(handle.worker_model, AcpModel)
             first_model = handle.worker_model
             # Turn 2: continue_worker on same antigravity model -> reuses s-2 (no new session).
             async for _ in runtime.stream(
@@ -3954,7 +3950,7 @@ def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_a
 
         run(go())
     finally:
-        AntigravityModel.retire = orig_retire  # type: ignore[method-assign]
+        AcpModel.retire = orig_retire  # type: ignore[method-assign]
 
 
 def test_bridged_delegate_task_cancel_settles_as_interrupted(fake_agy, tmp_path):
@@ -3974,7 +3970,7 @@ def test_bridged_delegate_task_cancel_settles_as_interrupted(fake_agy, tmp_path)
         yield "never"
 
     async def go():
-        parent_model = AntigravityModel("fake-neon")
+        parent_model = AcpModel("fake-neon")
         worker = Agent(FunctionModel(stream_function=blocking_worker), name="worker")
         sub_agents = WorkspaceSubAgents(
             workspace=tmp_path,
@@ -4029,7 +4025,7 @@ def test_post_settle_continuation_streams_bridged_delegate_task(fake_agy, tmp_pa
     from pcode.isolated_delegation import WorkspaceSubAgents
 
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     worker = Agent(None, name="worker", model_settings={CWD_SETTING: str(tmp_path)})
     sub_agents = WorkspaceSubAgents(
         workspace=tmp_path,
@@ -4071,7 +4067,7 @@ def test_post_settle_continuation_streams_bridged_delegate_task(fake_agy, tmp_pa
     run(exercise())
 
 
-def _controller_app(model: AntigravityModel, tmp_path, *, extra_capabilities=()):
+def _controller_app(model: AcpModel, tmp_path, *, extra_capabilities=()):
     from io import StringIO
     from types import SimpleNamespace
 
@@ -4110,7 +4106,7 @@ def test_active_non_execute_tool_pauses_quiet_timer_while_holding(fake_agy, tmp_
     monkeypatch.setattr(antigravity, "OPEN_REPLY_QUIET_LIMIT", 0.05)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         return await agent_for(model, tmp_path).run("BGDELEGATE")
 
     result = run(go())
@@ -4124,7 +4120,7 @@ def test_active_non_execute_tool_pauses_quiet_timer_while_holding(fake_agy, tmp_
 
 def test_invoke_subagent_holds_turn_open_until_wakeup_settles(fake_agy, tmp_path, monkeypatch):
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, _root, buffer = _controller_app(model, tmp_path)
     dropped_idle_mid_wait = False
 
@@ -4165,7 +4161,7 @@ def test_invoke_subagent_followed_by_another_tool_does_not_hold(fake_agy, tmp_pa
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         return await asyncio.wait_for(
             agent_for(model, tmp_path).run("SUBAGENT_THEN_TOOL"), timeout=2.0
         )
@@ -4178,7 +4174,7 @@ def test_failed_invoke_subagent_does_not_hold(fake_agy, tmp_path, monkeypatch):
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         return await asyncio.wait_for(agent_for(model, tmp_path).run("SUBAGENT_FAIL"), timeout=2.0)
 
     result = run(go())
@@ -4189,7 +4185,7 @@ def test_chained_invoke_subagent_during_held_wakeup_keeps_holding(fake_agy, tmp_
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         return await asyncio.wait_for(agent_for(model, tmp_path).run("SUBAGENT_CHAIN"), timeout=3.0)
 
     result = run(go())
@@ -4209,7 +4205,7 @@ def test_cross_turn_daemon_update_does_not_clear_subagent_hold(fake_agy, tmp_pat
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         first = await asyncio.wait_for(agent.run("BGDAEMON"), timeout=2.0)
         second = await asyncio.wait_for(
@@ -4229,7 +4225,7 @@ def test_cancelling_held_subagent_turn_sends_cancel_and_quarantines(
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         task = asyncio.create_task(agent.run("SUBAGENT_HANG"))
         # Under load, startup can outlast a fixed sleep: wait for the prompt to go out.
@@ -4252,7 +4248,7 @@ def test_post_settle_wake_opens_continuation_turn_end_to_end(fake_agy, tmp_path,
     from pcode.sessions import first_prompt, list_sessions, session_turns
 
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, root, buffer = _controller_app(model, tmp_path)
 
     async def exercise():
@@ -4331,7 +4327,7 @@ def test_post_settle_continuation_allows_bridged_mcp_calls(fake_agy, tmp_path, m
         def get_toolset(self):
             return toolset
 
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, _, buffer = _controller_app(model, tmp_path, extra_capabilities=(_PingCap(),))
 
     async def exercise():
@@ -4362,7 +4358,7 @@ def test_post_settle_continuation_supports_steering_and_cancel(fake_agy, tmp_pat
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
 
     # 1. Steering during a continuation turn sends a real prompt and completes.
-    model_steer = AntigravityModel("fake-flash")
+    model_steer = AcpModel("fake-flash")
     app_steer, _, buf_steer = _controller_app(model_steer, tmp_path)
 
     async def steer_exercise():
@@ -4391,7 +4387,7 @@ def test_post_settle_continuation_supports_steering_and_cancel(fake_agy, tmp_pat
     run(steer_exercise())
 
     # 2. Cancelling a continuation turn sends session/cancel and recovers for the next turn.
-    model_cancel = AntigravityModel("fake-flash")
+    model_cancel = AcpModel("fake-flash")
     app_cancel, _, buf_cancel = _controller_app(model_cancel, tmp_path)
 
     async def cancel_exercise():
@@ -4427,7 +4423,7 @@ def test_post_settle_continuation_supports_steering_and_cancel(fake_agy, tmp_pat
 
 def test_cancel_quarantines_trailing_updates_until_next_prompt(fake_agy, tmp_path, monkeypatch):
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, _, buffer = _controller_app(model, tmp_path)
 
     async def exercise():
@@ -4486,7 +4482,7 @@ def test_host_preserves_last_prompt_and_stays_busy_for_provider_wake(tmp_path):
     assert host.entry.title == "initial user prompt"
     # Host reports busy while a provider wake is pending.
     host.controller.runtime = SimpleNamespace(has_provider_wake=lambda: True)
-    assert "Antigravity" in host.busy_with()
+    assert "background work" in host.busy_with()
 
 
 def test_daemon_updates_do_not_trigger_post_settle_wake():
@@ -4515,7 +4511,7 @@ def test_continue_after_continuation_does_not_leak_placeholder_and_history_omits
     from pcode.sessions import list_sessions, session_records
 
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, root, buffer = _controller_app(model, tmp_path)
 
     async def exercise():
@@ -4589,7 +4585,7 @@ def test_navigate_drops_mismatched_antigravity_session_and_clears_wake(
     fake_agy, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.04)
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     app, _, _ = _controller_app(model, tmp_path)
 
     async def exercise():
@@ -4611,7 +4607,7 @@ def test_navigate_drops_mismatched_antigravity_session_and_clears_wake(
 
 def test_effort_sets_thought_level_across_turns_and_restores_default(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         # Default model starts on high; asking for high sends no config RPC.
         agent.model_settings = {CWD_SETTING: str(tmp_path), "antigravity_effort": "high"}
@@ -4637,13 +4633,13 @@ def test_effort_sets_thought_level_across_turns_and_restores_default(fake_agy, t
 
 def test_effort_applies_after_session_resume(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         agent.model_settings = {CWD_SETTING: str(tmp_path), "antigravity_effort": "low"}
         first = await agent.run("one")
         await antigravity.shutdown()
         resumed = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "xhigh"},
         )
         await resumed.run("two", message_history=first.all_messages())
@@ -4660,7 +4656,7 @@ def test_effort_applies_after_session_resume(fake_agy, tmp_path):
 def test_effort_clamps_to_nearest_offered_thought_level(fake_agy, tmp_path):
     async def go():
         agent = Agent(
-            AntigravityModel("fake-flash"),
+            AcpModel("fake-flash"),
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "xhigh"},
         )
         return await agent.run("hi")
@@ -4686,7 +4682,7 @@ def test_model_without_thought_level_skips_rpc_and_gates_effort(fake_agy, tmp_pa
     from pcode.preferences import effort_setting, model_efforts, save_model_effort
 
     async def go():
-        model = AntigravityModel("fake-fixed")
+        model = AcpModel("fake-fixed")
         agent = Agent(
             model,
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "high"},
@@ -4737,7 +4733,7 @@ def test_side_model_and_btw_apply_antigravity_effort(fake_agy, tmp_path):
     from pcode.live import AgentRuntime
 
     async def go():
-        agent = agent_for(AntigravityModel("fake-neon"), tmp_path)
+        agent = agent_for(AcpModel("fake-neon"), tmp_path)
         runtime = AgentRuntime(agent)
         # Explicit $antigravity:model+low side question.
         chosen = side_model("antigravity:fake-flash", "low")
@@ -4775,7 +4771,7 @@ def test_borrowed_turn_effort_applies_for_one_turn_then_restores(fake_agy, tmp_p
     from pcode.agent import with_effort
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = Agent(
             model,
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "medium"},
@@ -4799,12 +4795,12 @@ def test_resume_default_effort_restores_cached_model_default(fake_agy, tmp_path)
     async def go():
         # Fresh session records fake-neon's built-in default ("high") and runs at "low".
         first = await Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "low"},
         ).run("one")
         await antigravity.shutdown()
         # Resumed session where agy preserved "low", then user clears to /effort default.
-        resumed = AntigravityModel("fake-neon")
+        resumed = AcpModel("fake-neon")
         second = await Agent(
             resumed,
             model_settings={CWD_SETTING: str(tmp_path), "antigravity_effort": "low"},
@@ -4867,7 +4863,7 @@ def test_antigravity_tool_started_emits_while_tool_is_still_running(
 
     gate = tmp_path / "release.gate"
     monkeypatch.setenv("FAKE_AGY_GATE", str(gate))
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     runtime = AgentRuntime(agent_for(model, tmp_path))
 
     async def exercise():
@@ -4924,7 +4920,7 @@ def test_antigravity_parallel_tools_both_report_running_before_completion(
 
     gate = tmp_path / "parallel.gate"
     monkeypatch.setenv("FAKE_AGY_GATE", str(gate))
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     runtime = AgentRuntime(agent_for(model, tmp_path))
 
     async def exercise():
@@ -4958,7 +4954,7 @@ def test_antigravity_late_raw_input_updates_running_tool_without_duplicating(
 
     gate = tmp_path / "late.gate"
     monkeypatch.setenv("FAKE_AGY_GATE", str(gate))
-    model = AntigravityModel("fake-flash")
+    model = AcpModel("fake-flash")
     runtime = AgentRuntime(agent_for(model, tmp_path))
 
     async def exercise():
@@ -5011,10 +5007,10 @@ def test_session_new_appends_pcode_system_prompt_when_advertised(fake_agy, tmp_p
 
     async def go():
         # Plain agent: client instructions only, no delegation or advisor notes.
-        await streamed(agent_for(AntigravityModel("fake-neon"), tmp_path), "hello")
+        await streamed(agent_for(AcpModel("fake-neon"), tmp_path), "hello")
         # Agent with delegation and real advisor_capability (Dynamic -> Combined).
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[
                 Capability(id="delegation", tools=[delegate_task]),
@@ -5046,10 +5042,10 @@ def test_system_prompt_append_skipped_for_side_worker_and_unadvertised(
 ):
     async def go():
         for kwargs in ({"side": True}, {"worker": True}):
-            model = AntigravityModel("fake-neon", **kwargs)
+            model = AcpModel("fake-neon", **kwargs)
             await Agent(model, model_settings={CWD_SETTING: str(tmp_path)}).run("hello")
         monkeypatch.setenv("FAKE_AGY_NO_SYSTEM_PROMPT_APPEND", "1")
-        await streamed(agent_for(AntigravityModel("fake-neon"), tmp_path), "hello")
+        await streamed(agent_for(AcpModel("fake-neon"), tmp_path), "hello")
 
     run(go())
     new_calls = fake_agy("session/new")
@@ -5088,7 +5084,7 @@ def test_session_new_appends_ancestor_and_non_native_repo_instructions(
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(sub)},
             capabilities=[LocalWorkspace(sub), create_repo_context(sub)],
         )
@@ -5140,7 +5136,7 @@ def test_session_new_repo_instructions_respect_walk_up_off_and_worktree_dedupe(
         )
         await streamed(
             Agent(
-                AntigravityModel("fake-neon"),
+                AcpModel("fake-neon"),
                 model_settings={CWD_SETTING: str(wt)},
                 capabilities=[LocalWorkspace(wt), create_repo_context(wt)],
             ),
@@ -5151,7 +5147,7 @@ def test_session_new_repo_instructions_respect_walk_up_off_and_worktree_dedupe(
         )
         await streamed(
             Agent(
-                AntigravityModel("fake-neon"),
+                AcpModel("fake-neon"),
                 model_settings={CWD_SETTING: str(wt)},
                 capabilities=[LocalWorkspace(wt), create_repo_context(wt)],
             ),
@@ -5195,7 +5191,7 @@ def test_session_new_repo_instructions_outside_git_repo(fake_agy, tmp_path, monk
     async def go():
         await streamed(
             Agent(
-                AntigravityModel("fake-neon"),
+                AcpModel("fake-neon"),
                 model_settings={CWD_SETTING: str(scratch)},
                 capabilities=[LocalWorkspace(scratch), create_repo_context(scratch)],
             ),
@@ -5244,7 +5240,7 @@ def test_session_new_repo_instructions_symlinks_gemini_all_native_and_combined(
         )
         await streamed(
             Agent(
-                AntigravityModel("fake-neon"),
+                AcpModel("fake-neon"),
                 model_settings={CWD_SETTING: str(native_only)},
                 capabilities=[LocalWorkspace(native_only), create_repo_context(native_only)],
             ),
@@ -5254,7 +5250,7 @@ def test_session_new_repo_instructions_symlinks_gemini_all_native_and_combined(
             "pcode.repo_context.load_preferences", lambda: {"repo_context_walk_up": "on"}
         )
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(combined_repo)},
             capabilities=[
                 LocalWorkspace(combined_repo),
@@ -5300,7 +5296,7 @@ def test_worker_session_forwards_only_non_native_repo_instructions(fake_agy, tmp
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon", worker=True),
+            AcpModel("fake-neon", worker=True),
             model_settings={CWD_SETTING: str(repo)},
             capabilities=[LocalWorkspace(repo), create_repo_context(repo)],
         )
@@ -5322,7 +5318,7 @@ def test_subagent_wait_gives_up_after_its_limit(fake_agy, tmp_path, monkeypatch)
     monkeypatch.setattr(antigravity, "SUBAGENT_WAIT_LIMIT", 0.2)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         started = asyncio.get_running_loop().time()
         result = await asyncio.wait_for(agent_for(model, tmp_path).run("SUBAGENT_HANG"), 3.0)
         return result, asyncio.get_running_loop().time() - started
@@ -5582,7 +5578,7 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
 
     async def go():
         worker_agent = Agent(
-            AntigravityModel("fake-neon", worker=True),
+            AcpModel("fake-neon", worker=True),
             name="worker",
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=list(loaded.capabilities),
@@ -5596,7 +5592,7 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
 
         guard = AsideGuard()
         side_agent = Agent(
-            AntigravityModel("fake-neon", side=True),
+            AcpModel("fake-neon", side=True),
             name="pcode-conductor",
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[guard, *loaded.capabilities],
@@ -5614,7 +5610,7 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
         )
 
         headless_side_agent = Agent(
-            AntigravityModel("fake-neon", side=True),
+            AcpModel("fake-neon", side=True),
             name="pcode-conductor",
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=[AsideGuard(headless=True), *loaded.capabilities],
@@ -5757,7 +5753,7 @@ def test_conductor_end_to_end_delegation_failover_worker_and_runtime_aside_on_an
         # 2. A worker running through a FailoverModel chain (`side=True, worker=False`,
         #    agent.name == "worker") still receives worker (not parent) Conductor instructions.
         chain_worker = Agent(
-            AntigravityModel("fake-neon", side=True, worker=False),
+            AcpModel("fake-neon", side=True, worker=False),
             name="worker",
             model_settings={CWD_SETTING: str(tmp_path)},
             capabilities=list(loaded.capabilities),
@@ -5824,7 +5820,7 @@ def test_inline_404_raises_and_runtime_retries_on_live_session(fake_agy, tmp_pat
     monkeypatch.setattr(retries, "RETRY_DELAY", 0.0)
 
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         runtime = AgentRuntime(agent_for(model, tmp_path))
         notices: list[str] = []
         runtime.retry_notice = notices.append
@@ -5874,7 +5870,7 @@ def test_inline_404_multiple_retries_and_follow_up_keep_live_session(
     monkeypatch.setattr(retries, "RETRY_DELAY", 0.0)
 
     async def retry_twice():
-        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        runtime = AgentRuntime(agent_for(AcpModel("fake-neon"), tmp_path))
         try:
             async for _ in runtime.stream("turn one"):
                 pass
@@ -5899,12 +5895,12 @@ def test_inline_404_multiple_retries_and_follow_up_keep_live_session(
     save_preferences(retry_attempts="1")
 
     async def exhausted_after_retry_then_follow_up():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         runtime = AgentRuntime(agent_for(model, tmp_path))
         try:
             async for _ in runtime.stream("first"):
                 pass
-            with pytest.raises(AntigravityError, match="NOT_FOUND"):
+            with pytest.raises(AcpError, match="NOT_FOUND"):
                 async for _ in runtime.stream("INLINE_404_TWICE"):
                     pass
             assert model._session is not None
@@ -5938,9 +5934,9 @@ def test_inline_quota_raises_without_retrying_and_is_failover_eligible(fake_agy,
     from pcode.live import AgentRuntime
 
     async def go():
-        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        runtime = AgentRuntime(agent_for(AcpModel("fake-neon"), tmp_path))
         try:
-            with pytest.raises(AntigravityError) as caught:
+            with pytest.raises(AcpError) as caught:
                 async for _ in runtime.stream("INLINE_QUOTA"):
                     pass
             return caught.value, runtime.context.checkpoint.emitted_output
@@ -5960,13 +5956,11 @@ def test_inline_quota_raises_without_retrying_and_is_failover_eligible(fake_agy,
 
 def test_inline_banner_with_usage_or_follow_up_or_midturn_stays_prose(fake_agy, tmp_path):
     async def go():
-        with_usage = await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+        with_usage = await agent_for(AcpModel("fake-neon"), tmp_path).run(
             "INLINE_BANNER_WITH_USAGE"
         )
-        then_text = await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
-            "INLINE_BANNER_THEN_TEXT"
-        )
-        midturn = await agent_for(AntigravityModel("fake-neon"), tmp_path).run("INLINE_404_MIDTURN")
+        then_text = await agent_for(AcpModel("fake-neon"), tmp_path).run("INLINE_BANNER_THEN_TEXT")
+        midturn = await agent_for(AcpModel("fake-neon"), tmp_path).run("INLINE_404_MIDTURN")
         return with_usage, then_text, midturn
 
     with_usage, then_text, midturn = run(go())
@@ -5989,7 +5983,7 @@ def test_inline_404_clears_interrupted_on_recovery_and_does_not_reuse_after_fail
 
     # First-turn inline 404 recovers cleanly and unblocks idle retirement (`_still_needed`).
     async def first_turn_recover():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         runtime = AgentRuntime(agent_for(model, tmp_path))
         try:
             async for _ in runtime.stream("INLINE_404_ONCE"):
@@ -6007,9 +6001,9 @@ def test_inline_404_clears_interrupted_on_recovery_and_does_not_reuse_after_fail
     # If turn 1 fails with inline 404 and another provider answers instead (failover),
     # a later identical prompt must NOT reuse the stale `agy` session that missed that reply.
     async def stale_after_failover():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
-        with pytest.raises(AntigravityError, match="NOT_FOUND"):
+        with pytest.raises(AcpError, match="NOT_FOUND"):
             await agent.run("INLINE_404_ONCE")
         failover_history = [
             ModelRequest(parts=[UserPromptPart("INLINE_404_ONCE")]),
@@ -6018,7 +6012,7 @@ def test_inline_404_clears_interrupted_on_recovery_and_does_not_reuse_after_fail
         # Sending the same prompt text again sees `earlier_responses != base_responses` and replays.
         return await agent.run("INLINE_404_ONCE", message_history=failover_history)
 
-    with pytest.raises(AntigravityError, match="NOT_FOUND"):
+    with pytest.raises(AcpError, match="NOT_FOUND"):
         run(stale_after_failover())
     # 1 from first_turn_recover + 2 from stale_after_failover (dropped stale session & replayed).
     assert len(fake_agy("session/new")) == 3
@@ -6030,7 +6024,7 @@ def test_inline_404_clears_interrupted_on_recovery_and_does_not_reuse_after_fail
 
 def test_cancelled_partial_turn_is_not_retried_in_place_with_continue(fake_agy, tmp_path):
     async def go():
-        model = AntigravityModel("fake-neon")
+        model = AcpModel("fake-neon")
         agent = agent_for(model, tmp_path)
         first = await agent.run("one")
         with anyio.move_on_after(1):
@@ -6061,7 +6055,7 @@ def test_bridged_work_start_uses_the_saved_session(fake_agy, tmp_path, monkeypat
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             # As `create_agent` adds it: deferred extensions load for agy's request.
             capabilities=[*exts.capabilities, antigravity_tools.LoadBridgedCapabilities()],
@@ -6094,7 +6088,7 @@ def test_antigravity_executes_deferred_bundled_extensions_without_load_capabilit
 
     async def go():
         agent = Agent(
-            AntigravityModel("fake-neon"),
+            AcpModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
             # As `create_agent` adds it: deferred extensions load for agy's request.
             capabilities=[*exts.capabilities, antigravity_tools.LoadBridgedCapabilities()],

@@ -455,13 +455,13 @@ def _is_excluded_local_error(error: BaseException) -> bool:
 
 def _is_provider_error(error: BaseException) -> bool:
     """Whether `error` (or a cause in its chain) originated from a model provider."""
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
 
     cur: BaseException | None = error
     seen: set[int] = set()
     while cur is not None and id(cur) not in seen and len(seen) < 16:
         seen.add(id(cur))
-        if isinstance(cur, (ModelAPIError, AntigravityError, LoginError)):
+        if isinstance(cur, (ModelAPIError, AcpError, LoginError)):
             return True
         if isinstance(getattr(cur, "status_code", None), int):
             return True
@@ -475,7 +475,7 @@ def is_rate_limit_error(error: BaseException) -> bool:
     """Whether `error` indicates a provider rate limit or quota/capacity exhaustion.
 
     Covers Claude Code (`ClaudeHTTPError` 429, "hit your limit"), Antigravity
-    (`AntigravityError` with RESOURCE_EXHAUSTED / quota / capacity / 429),
+    (`AcpError` with RESOURCE_EXHAUSTED / quota / capacity / 429),
     OpenAI Codex / API providers (HTTP 429, `ModelRateLimitError`,
     `ModelQuotaExceededError`, usage limits), and quota exhaustion messages.
     Rejects local cancellations, budgets, MCP errors, non-provider errors, and
@@ -514,7 +514,7 @@ def should_failover_chain(error: BaseException) -> bool:
     local errors (cancellation, local usage limits, MCP server failures, session
     or workspace errors, local tool-argument retry ceilings).
     """
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
 
     if _is_excluded_local_error(error):
         return False
@@ -526,7 +526,7 @@ def should_failover_chain(error: BaseException) -> bool:
         return True
     if transient(error):
         return True
-    if isinstance(error, (ModelAPIError, LoginError, AntigravityError)):
+    if isinstance(error, (ModelAPIError, LoginError, AcpError)):
         return True
     if isinstance(error, UserError):
         text = str(error).lower()
@@ -831,7 +831,7 @@ class FailoverModel(FallbackModel):
         return unique
 
     def retire(self) -> None:
-        """Retire every instantiated inner model (e.g. `AntigravityModel` subprocesses)."""
+        """Retire every instantiated inner model (e.g. `AcpModel` subprocesses)."""
         for model in self._unique_inner_models():
             retire = getattr(model, "retire", None)
             if callable(retire):
@@ -845,7 +845,7 @@ class FailoverModel(FallbackModel):
                 reset()
 
     def has_non_side_antigravity(self) -> bool:
-        """Whether any inner model is a main-conversation (`side=False`) `AntigravityModel`."""
+        """Whether any inner model is a main-conversation (`side=False`) `AcpModel`."""
         from pcode.antigravity import unwrap
 
         return any(
@@ -854,8 +854,8 @@ class FailoverModel(FallbackModel):
         )
 
     def side_copy(self) -> FailoverModel:
-        """Clone with fresh `side=True` `AntigravityModel` instances for `/btw` isolation."""
-        from pcode.antigravity import AntigravityModel, unwrap
+        """Clone with fresh `side=True` `AcpModel` instances for `/btw` isolation."""
+        from pcode.antigravity import unwrap
 
         rebuilt: dict[int, Model] = {}
 
@@ -865,7 +865,7 @@ class FailoverModel(FallbackModel):
                 return rebuilt[key]
             native = unwrap(model)
             if native is not None and not native._side:
-                clone = AntigravityModel(native.model_name, side=True)
+                clone = native.fresh(side=True)
                 rebuilt[key] = clone
                 return clone
             rebuilt[key] = model

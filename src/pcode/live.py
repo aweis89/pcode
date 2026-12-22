@@ -354,6 +354,13 @@ class AgentRuntime:
         model = unwrap(self.agent.model)
         return model is not None and model.has_pending_wake(self.history)
 
+    def has_provider_work(self) -> bool:
+        """Whether the current model's agent is still running something in the background."""
+        from pcode.antigravity import unwrap
+
+        model = unwrap(self.agent.model)
+        return model is not None and model.has_background_work()
+
     def clear_provider_wake(self, *, quarantine: bool = False) -> None:
         """Drop any buffered unsolicited post-turn updates on the current model."""
         from pcode.antigravity import unwrap
@@ -721,6 +728,8 @@ class AgentRuntime:
 
         target_model = model.model if model is not None else agent.model
         created_side_model = None
+        from pcode.antigravity import unwrap
+
         if isinstance(target_model, FailoverModel) and target_model.has_non_side_antigravity():
             # Rebuild any `antigravity:` candidate inside the chain with `side=True`
             # so `/btw` never shares the main conversation's `agy` session or lock.
@@ -733,21 +742,18 @@ class AgentRuntime:
                 )
             else:
                 model = SideModel(model.name, created_side_model, model.settings)
-        elif getattr(target_model, "system", None) == "antigravity":
-            from pcode.antigravity import AntigravityModel, unwrap
-
-            native = unwrap(target_model)
-            # Never share the main conversation's AntigravityModel: its lock is
+        elif (native := unwrap(target_model)) is not None:
+            # Never share the main conversation's AcpModel: its lock is
             # held mid-turn and its session would be polluted by the side chat.
             if model is None:
-                created_side_model = AntigravityModel(target_model.model_name, side=True)
+                created_side_model = native.fresh(side=True)
                 model = SideModel(
-                    f"antigravity:{target_model.model_name}",
+                    f"{native.system}:{native.model_name}",
                     created_side_model,
                     settings if settings is not None else agent.model_settings,
                 )
-            elif native is not None and not native._side:
-                created_side_model = AntigravityModel(target_model.model_name, side=True)
+            elif not native._side:
+                created_side_model = native.fresh(side=True)
                 model = SideModel(model.name, created_side_model, model.settings)
         if after is not None:
             messages = list(after.messages)
@@ -2579,10 +2585,10 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:
         return quota
-    if "AntigravityError" in transport_types(error) and transient(error):
-        from pcode.antigravity import AntigravityError
+    if "AcpError" in transport_types(error) and transient(error):
+        from pcode.antigravity import AcpError
 
-        agy_cause = find_cause(error, AntigravityError)
+        agy_cause = find_cause(error, AcpError)
         text = str(agy_cause if agy_cause is not None else error).lower()
         if "network issue" in text:
             return (

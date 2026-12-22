@@ -87,6 +87,7 @@ PROVIDER_PREWARM = {
     "google": ("pydantic_ai.models.google",),
     "google-cloud": ("pydantic_ai.models.google",),
     "antigravity": ("pcode.antigravity",),
+    "grok": ("pcode.grok",),
 }
 # What the spare keeps of the environment it was started with: enough for
 # Python, `Path.home()`, temp files, and finding pcode's own settings. The

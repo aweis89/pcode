@@ -130,6 +130,105 @@ def history_status(args: list[str]) -> int:
     return 0
 
 
+_BRANCH_QUERY = """
+query($owner:String!, $name:String!, $branch:String!, $head:String!) {
+  viewer { login }
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    pullRequests(headRefName:$branch, first:20, orderBy:{field:CREATED_AT, direction:DESC}) {
+      nodes {
+        number title state isDraft isCrossRepository reviewDecision headRefOid baseRefName
+        commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+    object(expression:$head) {
+      ... on Commit { associatedPullRequests(first:20) { nodes { number } } }
+    }
+  }
+}
+"""
+
+
+def branch_status(args: list[str]) -> int:
+    """Print the pull request a linked worktree's branch is in, if any, for display.
+
+    What the user sees on a session's result, whatever its plan or evidence says:
+    `inspect` decides whether work may be completed or merged, this never does.
+    Exits 0 with nothing printed when there is none, 1 when it could not tell.
+    """
+    if len(args) != 2:
+        return 2
+    project, workspace = map(Path, args)
+    if not project.is_absolute() or not workspace.is_absolute():
+        return 2
+    try:
+        if not Path.cwd().samefile(project) or not is_folder_trusted(project):
+            return 1
+        checks = _Checks(project)
+        origin = checks.github_origin(required=False)
+        common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        top = ("rev-parse", "--show-toplevel")
+        # A shared checkout's branch says nothing about any one session.
+        if (
+            not origin
+            or checks.git(*common, cwd=workspace) != checks.git(*common)
+            or checks.git(*top, cwd=workspace) == checks.git(*top)
+        ):
+            return 0
+        ref = checks.git("rev-parse", "--symbolic-full-name", "HEAD", cwd=workspace)
+        if not ref.startswith("refs/heads/"):
+            return 0
+        branch = ref.removeprefix("refs/heads/")
+        head = checks.git("rev-parse", "HEAD", cwd=workspace)
+        login = _select_account(checks, project_policy(project))
+        owner, name = origin.split("/")
+        fields = {"query": _BRANCH_QUERY, "owner": owner, "name": name}
+        fields |= {"branch": branch, "head": head}
+        flags = [part for key, value in fields.items() for part in ("-f", f"{key}={value}")]
+        data = _api(checks, "graphql", *flags)["data"]
+        if login and data["viewer"]["login"].lower() != login.lower():
+            return 1
+        found = data["repository"]
+        if (
+            found["nameWithOwner"].lower() != origin.lower()
+            or not is_folder_trusted(project)
+            or checks.github_origin() != origin
+        ):
+            return 1
+        commit = found["object"] or {"associatedPullRequests": {"nodes": []}}
+        holding = {row["number"] for row in commit["associatedPullRequests"]["nodes"]}
+        # A finished PR only speaks for this checkout if it had the commit checked out
+        # now. Otherwise the branch moved on, or an old one had the same name.
+        rows = [
+            row
+            for row in found["pullRequests"]["nodes"]
+            if not row["isCrossRepository"]
+            and (row["state"] == "OPEN" or row["headRefOid"] == head or row["number"] in holding)
+        ]
+        row = next((r for r in rows if r["state"] == "OPEN"), rows[0] if rows else None)
+        if row is None:
+            return 0
+        rollup = row["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        print(
+            json.dumps(
+                {
+                    "number": int(row["number"]),
+                    "title": str(row["title"]),
+                    "url": f"https://github.com/{origin}/pull/{int(row['number'])}",
+                    "state": str(row["state"]),
+                    "isDraft": bool(row["isDraft"]),
+                    "branch": branch,
+                    "base": str(row["baseRefName"]),
+                    "checks": str(rollup["state"]) if rollup else "NONE",
+                    "reviews": str(row["reviewDecision"] or "NONE"),
+                }
+            )
+        )
+    except _Blocked, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError:
+        return 1
+    return 0
+
+
 class _Observation(NamedTuple):
     repo: str
     pr: dict[str, Any]

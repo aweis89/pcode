@@ -159,6 +159,8 @@ class Logins:
                 )
                 return False
             return await self.login_antigravity(cancel)
+        if source == "grok":
+            return await self.login_grok(cancel)
         return await self.login_claude(cancel)
 
     async def login_api_key(self, provider: str, profile: str) -> bool:
@@ -328,7 +330,7 @@ class Logins:
         import os
         from pathlib import Path
 
-        from pcode.antigravity import AntigravityModel
+        from pcode.antigravity import AcpModel
         from pcode.antigravity_login import antigravity_login
         from pcode.auth import LoginError
         from pcode.profiles import (
@@ -369,7 +371,7 @@ class Logins:
             model = getattr(getattr(self.controller.runtime, "agent", None), "model", None)
             from pcode.fallback_chains import FailoverModel
 
-            if isinstance(model, (AntigravityModel, FailoverModel)):
+            if isinstance(model, (AcpModel, FailoverModel)):
                 model.reset()
             self.view.note(
                 "Signed in to Antigravity. Next turn uses the new login; pcode stores nothing."
@@ -384,6 +386,36 @@ class Logins:
         except Exception:
             self.view.error("Antigravity sign-in failed. No credential details were logged.")
             return False
+
+    async def login_grok(self, cancel: str = "Ctrl+C cancels") -> bool:
+        """Run Grok Build's own sign-in for `grok:` models."""
+        from pcode.auth import LoginError
+        from pcode.grok_login import grok_login
+
+        self.view.note(
+            f"Signing in to Grok Build with `grok login`. Finish in the browser ({cancel})."
+        )
+        try:
+            await grok_login(self.view.note)
+        except asyncio.CancelledError:
+            self.view.note("Grok Build sign-in cancelled.")
+            raise
+        except LoginError as error:
+            self.view.error(str(error))
+            return False
+        except Exception:
+            self.view.error("Grok Build sign-in failed. No credential details were logged.")
+            return False
+        from pcode.antigravity import AcpModel
+        from pcode.fallback_chains import FailoverModel
+
+        model = getattr(getattr(self.controller.runtime, "agent", None), "model", None)
+        if isinstance(model, (AcpModel, FailoverModel)):
+            model.reset()
+        self.view.note(
+            "Signed in to Grok Build. Next turn uses the new login; pcode stores nothing."
+        )
+        return True
 
     async def perform_logout(self) -> None:
         from pcode.accounts import remove_profile

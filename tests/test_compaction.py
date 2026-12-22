@@ -832,15 +832,15 @@ def test_gemini_summaries_think_little_so_the_answer_fits():
 
 def test_compact_on_antigravity_that_never_saw_the_history_says_so(monkeypatch):
     """A conversation begun on another model is not "within the budget"."""
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
 
     async def unseen(self, history, cwd, focus=""):
         return None
 
-    monkeypatch.setattr(AntigravityModel, "compact", unseen)
+    monkeypatch.setattr(AcpModel, "compact", unseen)
 
     async def run():
-        runtime = AgentRuntime(Agent(AntigravityModel("fake-neon")))
+        runtime = AgentRuntime(Agent(AcpModel("fake-neon")))
         empty = await runtime.compact()
         runtime.history = history()
         started_elsewhere = await runtime.compact()

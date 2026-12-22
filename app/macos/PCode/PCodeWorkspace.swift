@@ -933,6 +933,7 @@ final class PCodeWorkspace: ObservableObject {
             self.panes.remove(at: index)
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
+            PCodeParkedTranscripts.shared.remove(pane)
             pane.detachAgentHandlers()
             pane.composer.stop()
             self.saveOpen()

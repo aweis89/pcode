@@ -51,6 +51,7 @@ from pcode.diagnostics import strip_controls
 from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
 from pcode.inspection import capture
+from pcode.models import OWN_LOOP_PROVIDERS
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.response_boundary import ResponseEnded
 from pcode.runtime import (
@@ -510,7 +511,7 @@ class EventTranslator:
         return False
 
     def on_native_tool_return(self, part: NativeToolReturnPart) -> Iterator[Event]:
-        if part.provider_name == "antigravity" and part.tool_name == "mcp_pcode_delegate_task":
+        if part.provider_name in OWN_LOOP_PROVIDERS and part.tool_name == "mcp_pcode_delegate_task":
             # `ToolBridge` emits `BridgedToolStarted`/`BridgedToolFinished` for the
             # real `delegate_task` call so it joins the live panel and `/agents`.
             return
@@ -565,7 +566,7 @@ class EventTranslator:
     def on_native_tool_call(
         self, part: NativeToolCallPart, *, from_end: bool = False
     ) -> Iterator[Event]:
-        if part.provider_name == "antigravity" and part.tool_name == "mcp_pcode_delegate_task":
+        if part.provider_name in OWN_LOOP_PROVIDERS and part.tool_name == "mcp_pcode_delegate_task":
             return
         call_id = part.tool_call_id
         if from_end and call_id and call_id in self.settled_native:

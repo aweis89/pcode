@@ -25,6 +25,7 @@ PROVIDERS = {
     "github-copilot": "GitHub Copilot",
     "google": "Google",
     "google-cloud": "Google Cloud",
+    "grok": "Grok Build",
     "groq": "Groq",
     "heroku": "Heroku",
     "moonshotai": "Moonshot",
@@ -82,21 +83,26 @@ ENV_PROVIDERS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
+# Providers whose own CLI runs the agent loop, over ACP (see `pcode.acp_backend`).
+OWN_LOOP_PROVIDERS = frozenset({"antigravity", "grok"})
+
+
 def runs_own_loop(model) -> bool:
     """Whether `model`'s own CLI runs the agent loop, with its tools, context and titles.
 
-    True for `antigravity:` (see `pcode.antigravity`): pcode's tools, plan
+    True for `antigravity:` and `grok:`: pcode's tools, plan
     reminders and summaries don't apply to it. `model` is a model object or a
     `provider:name` string.
     """
     if isinstance(model, str):
-        return model.strip().lower().startswith("antigravity:")
-    return getattr(model, "system", None) == "antigravity"
+        provider, separator, _ = model.strip().lower().partition(":")
+        return bool(separator) and provider in OWN_LOOP_PROVIDERS
+    return getattr(model, "system", None) in OWN_LOOP_PROVIDERS
 
 
 def login_sources() -> tuple[str, ...]:
     """What `/login` accepts; bare `/login` prefers the current model's provider, else the first."""
-    return ("claude", "openai-codex", "antigravity", "google-cloud")
+    return ("claude", "openai-codex", "antigravity", "grok", "google-cloud")
 
 
 def logout_sources() -> tuple[str, ...]:
@@ -189,6 +195,8 @@ def active_providers(current: str | None) -> set[str]:
         active.add("claude")
     if shutil.which("agy"):
         active.add("antigravity")
+    if shutil.which("grok"):
+        active.add("grok")
     active.update(name for name, needs in ENV_PROVIDERS.items() if _configured(needs))
     if os.environ.get("ANTHROPIC_API_KEY", "").strip():
         active.add("anthropic")
@@ -244,12 +252,13 @@ def model_catalog(providers: set[str], current: str | None = None) -> list[str]:
             by_source.setdefault(source, set()).add(model)
     by_source.setdefault("anthropic", set()).update(UNLISTED_ANTHROPIC_MODELS)
     models = set()
-    if "antigravity" in providers:
-        from pcode.antigravity import cached_models
+    for provider, default in (("antigravity", "gemini-4-neon"), ("grok", "grok-4.7")):
+        if provider in providers:
+            from pcode.antigravity import cached_models
 
-        # What the account offered last time; the default until a session has run.
-        offered = cached_models() or ("gemini-4-neon",)
-        models.update(f"antigravity:{name}" for name in offered)
+            # What the account offered last time; the default until a session has run.
+            offered = cached_models(provider) or (default,)
+            models.update(f"{provider}:{name}" for name in offered)
     for provider in providers:
         source = CATALOG_SOURCES.get(provider, provider)
         # Providers without a catalog (openrouter, ollama, vllm...) take any

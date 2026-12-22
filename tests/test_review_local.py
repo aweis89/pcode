@@ -225,3 +225,58 @@ def test_uncommitted_edit_in_a_sibling_worktree_blocks_delivery(repo):
     with pytest.raises(_Blocked, match="Uncommitted changes remain in sibling"):
         checks.clean_others(((str(tree), ("x.py",)),))
     checks.clean_others(((str(tree / "removed"), ("x.py",)),))
+
+
+@pytest.fixture
+def behind(repo, tmp_path):
+    """A session worktree started from an origin that the local baseline is behind."""
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "checkout", "-q", "-b", "theirs")
+    commit(repo, "theirs")
+    git(repo, "push", "-q", "origin", "theirs:main")
+    git(repo, "checkout", "-q", "main")
+    tree = worktree.create(repo, "topic")
+    assert (tree.path / "theirs").exists()
+    return tree
+
+
+def started(tree, start, *names):
+    commits = []
+    for name in names:
+        commit(tree.path, name)
+        commits.append(head(tree.path))
+    return Evidence(tree.path, commits, list(names), False, "turn", start_commit=start)
+
+
+def test_what_the_session_started_from_is_not_its_work(repo, behind):
+    change = resolve(repo, started(behind, head(behind.path), "edited"))
+    assert git(repo, "diff", "--name-only", change.diff_base, change.head) == "edited"
+    delivery = LocalDelivery()
+    review = delivery.inspect(_Checks(repo), change, {})
+    assert review.can_merge
+    delivery.merge(_Checks(repo), change, review, {}, lambda: None)
+    assert head(repo) == change.head
+
+
+def test_work_pushed_to_the_remote_baseline_still_shows_in_review(repo, behind):
+    session = started(behind, head(behind.path), "one", "two")
+    git(behind.path, "push", "-q", "origin", "HEAD~1:main")
+    change = resolve(repo, session)
+    assert git(repo, "diff", "--name-only", change.diff_base, change.head) == "one\ntwo"
+
+
+def test_pushing_a_commit_does_not_make_it_reviewed(repo, behind):
+    start = head(behind.path)
+    commit(behind.path, "sneaky")
+    git(behind.path, "push", "-q", "origin", "HEAD:main")
+    with pytest.raises(_Blocked, match="outside this session"):
+        resolve(repo, started(behind, start, "mine"))
+
+
+def test_a_start_only_a_similarly_named_branch_has_is_not_landed(repo, behind):
+    git(repo, "branch", "release", "main")
+    git(behind.path, "push", "-q", "origin", "HEAD:release/1.0")
+    with pytest.raises(_Blocked, match="outside this session"):
+        resolve(repo, started(behind, head(behind.path), "mine"), baseline="release")

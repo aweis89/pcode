@@ -209,7 +209,7 @@ class CompactionResult:
     def description(self) -> str:
         if self.unseen:
             return (
-                "Nothing compacted: Antigravity hasn't seen this conversation yet, since "
+                "Nothing compacted: the model's agent hasn't seen this conversation yet, since "
                 "it started on another model. Send a turn first, or /compact on the "
                 "earlier model before switching."
             )
@@ -217,9 +217,9 @@ class CompactionResult:
             # Right after, it reports the compaction request itself, which in a
             # small session is more than it freed.
             if not self.before or not self.after or self.after >= self.before:
-                return "Antigravity compacted its own context."
+                return "The model's agent compacted its own context."
             return (
-                f"Antigravity compacted its own context: ~{compact_tokens(self.before)} "
+                f"The model's agent compacted its own context: ~{compact_tokens(self.before)} "
                 f"→ ~{compact_tokens(self.after)}."
             )
         if not self.changed:
@@ -322,7 +322,7 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
     if native is not None and not native._side:
         # The conversation's own session compacts itself (`AgentRuntime.compact`);
         # only a side session can summarize a history handed to it.
-        raise CompactionError("Antigravity compacts its own context; use /compact.")
+        raise CompactionError(f"{native.backend.label} compacts its own context; use /compact.")
     await refresh_context(model)
     window = window or effective_window(model)
     keep = min(20_000, window // 8) if window else 12_000

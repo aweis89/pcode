@@ -386,11 +386,13 @@ class ContextCatalog:
             return entry
         identity = model if isinstance(model, str) else model.model_id
         provider, _, name = identity.partition(":")
-        if provider == "antigravity" and name:
+        from pcode.models import OWN_LOOP_PROVIDERS
+
+        if provider in OWN_LOOP_PROVIDERS and name:
             from pcode.antigravity import cached_window
 
-            if (size := cached_window(name)) is not None:
-                return ModelLimits(context=size, source="antigravity")
+            if (size := cached_window(name, provider)) is not None:
+                return ModelLimits(context=size, source=provider)
         return None
 
     def window(self, model: str | Model) -> int | None:

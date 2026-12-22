@@ -130,6 +130,8 @@ def image_support(model: str | Model) -> bool | None:
         return True
     if provider == "antigravity" and name.startswith(("gemini", "claude")):
         return True
+    if provider == "grok" and name.startswith(("grok", "gemini", "claude", "gpt")):
+        return True
     return None
 
 

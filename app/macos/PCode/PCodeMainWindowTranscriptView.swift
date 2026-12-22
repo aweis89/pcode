@@ -168,9 +168,13 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         context.coordinator.nativePane = nativePane
         let sid = sessionID
         let hid = hostID
+        // Rows added while it was off screen are already here. Go to the live tail, or to the
+        // answer if the turn ended meanwhile, as a fresh view would, unless the reader had scrolled away or there is an unread mark to show.
+        let followsTail = parked?.isWarm == true && !landsAtResult && dividerPosition == nil && !completedUnread
         DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView, weak pane = paneResolver()()] in
             guard let controller, let doc else { return }
             controller.attach(sessionID: sid, hostID: hid, documentView: doc)
+            if followsTail, controller.drewWhileWarm { doc.openPeek(running: controller.sessionState.busy) }
             pane?.retryPendingPosition()
         }
         return scrollView
@@ -557,7 +561,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     pane: pane, controller: controller, scrollView: view,
                     theme: theme, typography: typography, typographyID: typographyID))
             }
-            if !controller.isParked { controller.detach() }
+            if !controller.isParked && !controller.isWarm { controller.detach() }
         }
     }
 

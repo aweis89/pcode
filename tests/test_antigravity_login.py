@@ -239,14 +239,14 @@ def test_secret_prompt_accepts_masked_input_and_cancels():
 
 
 def test_controller_login_antigravity_uses_read_secret_and_resets_model(monkeypatch, tmp_path):
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
     from pcode.app import PreviewApp
 
     monkeypatch.setattr(al, "_open_browser", lambda _: None)
     agy = fake_agy(tmp_path)
     monkeypatch.setattr(al.shutil, "which", lambda _: agy)
 
-    model = AntigravityModel("gemini-4-neon")
+    model = AcpModel("gemini-4-neon")
     model.reset = Mock()
     runtime = SimpleNamespace(agent=SimpleNamespace(model=model), history=[])
     buffer = StringIO()

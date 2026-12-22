@@ -2338,7 +2338,11 @@ class SessionHost:
             (controller.startup_pending, "it is starting up"),
             (
                 getattr(controller.runtime, "has_provider_wake", lambda: False)(),
-                "Antigravity is continuing background work",
+                "the model is continuing background work",
+            ),
+            (
+                getattr(controller.runtime, "has_provider_work", lambda: False)(),
+                "the model has background work running",
             ),
             (controller.asides.running or self._host_asides, "a side question is running"),
             # A thread brought into the conversation from it would be lost.
