@@ -1093,22 +1093,22 @@ extension PCodeTranscriptTests {
         doc.setItems(Self.longTranscript(), pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
         doc.measureOffscreenRows(budget: 10)
-        let first = try #require(doc.cachedAttributedString(for: "p-0"))  // never mounted
-        let last = try #require(doc.cachedAttributedString(for: "p-159"))  // mounted
-        #expect(doc.cachedAttributedString(for: "tool-3") != nil)
+        let first = try #require(doc.attributedCache.value(for: "p-0"))  // never mounted
+        let last = try #require(doc.attributedCache.value(for: "p-159"))  // mounted
+        #expect(doc.attributedCache.value(for: "tool-3") != nil)
 
         scrollView.frame.size.width = 540
         scrollView.layoutSubtreeIfNeeded()
         doc.finishWidthSettling()
         doc.measureOffscreenRows(budget: 10)
-        #expect(doc.cachedAttributedString(for: "p-0") === first)
-        #expect(doc.cachedAttributedString(for: "p-159") === last)
-        #expect(doc.attributedCacheCost <= PCodeTranscriptDocumentView.attributedCacheCostLimit)
+        #expect(doc.attributedCache.value(for: "p-0") === first)
+        #expect(doc.attributedCache.value(for: "p-159") === last)
+        #expect(doc.attributedCache.cost <= PCodeAttributedStringCache.costLimit)
 
         // A changed row is parsed again.
         doc.upsertItem(Self.prose("p-159", "Rewritten."))
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.cachedAttributedString(for: "p-159")?.string.contains("Rewritten") == true)
+        #expect(doc.attributedCache.value(for: "p-159")?.string.contains("Rewritten") == true)
     }
 
     /// AppKit's responsive scrolling sends `prepareContent` and `boundsDidChange` for the same
@@ -1141,7 +1141,7 @@ extension PCodeTranscriptTests {
         let editedID = doc.items[range.lowerBound].id
         doc.upsertItem(Self.prose(editedID, "Edited in place."))
         doc.handleBoundsDidChange()
-        #expect(doc.cachedAttributedString(for: editedID)?.string.contains("Edited in place.") == true)
+        #expect(doc.attributedCache.value(for: editedID)?.string.contains("Edited in place.") == true)
 
         // A tick that moves the viewport mounts again.
         let beforeMove = doc.coveredMountRequestCounts
@@ -1155,28 +1155,28 @@ extension PCodeTranscriptTests {
     @Test @MainActor func oversizedRowKeepsItsParsedTextAcrossRewraps() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         let words = "lorem ipsum dolor sit amet "
-        let giantCount = PCodeTranscriptDocumentView.attributedCacheCostLimit / 4 / words.count + 200
+        let giantCount = PCodeAttributedStringCache.costLimit / 4 / words.count + 200
         let giant = String(repeating: words, count: giantCount)
         doc.setItems([
             Self.prose("before", "A short paragraph."),
             Self.prose("giant", giant),
         ], pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
-        let parsed = try #require(doc.cachedAttributedString(for: "giant"))
-        #expect(parsed.length > PCodeTranscriptDocumentView.attributedCacheCostLimit / 4)
+        let parsed = try #require(doc.attributedCache.value(for: "giant"))
+        #expect(parsed.length > PCodeAttributedStringCache.costLimit / 4)
         // Outside the budget: the normal cache isn't emptied for it.
-        #expect(doc.attributedCacheCost < PCodeTranscriptDocumentView.attributedCacheCostLimit / 4)
-        #expect(doc.cachedAttributedString(for: "before") != nil)
+        #expect(doc.attributedCache.cost < PCodeAttributedStringCache.costLimit / 4)
+        #expect(doc.attributedCache.value(for: "before") != nil)
 
         scrollView.frame.size.width = 560
         scrollView.layoutSubtreeIfNeeded()
         doc.finishWidthSettling()
-        #expect(doc.cachedAttributedString(for: "giant") === parsed)
+        #expect(doc.attributedCache.value(for: "giant") === parsed)
 
         doc.upsertItem(Self.prose("giant2", giant + "more"))
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.cachedAttributedString(for: "giant2") != nil)
-        #expect(doc.cachedAttributedString(for: "giant") == nil)
+        #expect(doc.attributedCache.value(for: "giant2") != nil)
+        #expect(doc.attributedCache.value(for: "giant") == nil)
     }
 
     /// A programmatic jump while a rewrap settles (a tree click as the inspector animates open)
@@ -2236,7 +2236,7 @@ extension PCodeTranscriptTests {
         #expect(doc.reusePoolCount == 0)
         #expect(doc.subviews.allSatisfy { !($0 is any PCodeTranscriptRowHosting) })
         // The rows that were on screen keep their parsed text; it is all a remount needs.
-        #expect(doc.cachedAttributedString(for: "answer") != nil)
+        #expect(doc.attributedCache.value(for: "answer") != nil)
         scrollView.layoutSubtreeIfNeeded()
         #expect(doc.mountedRowCount == 0, "nothing mounts while parked off screen")
 

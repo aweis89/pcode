@@ -571,19 +571,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
     /// joins a window again, which remounts the rows in view.
     private(set) var isParkedUnmounted = false
-    /// Width-independent row text (parsed Markdown, tool and note strings) by item ID, so
-    /// remounting a row or rewrapping at a new width only re-runs layout. Entries are dropped
-    /// when their item changes (`removeAttributedCache`) or the look does (`clearAttributedCache`).
-    private var attributedCache: [String: (value: NSAttributedString, seq: UInt64)] = [:]
-    /// Insertion order for eviction; an entry whose `seq` no longer matches the cache is stale.
-    private var attributedCacheOrder: [(id: String, seq: UInt64)] = []
-    private var attributedCacheOrderHead = 0
-    private var attributedCacheSeq: UInt64 = 0
-    private(set) var attributedCacheCost = 0
-    /// The newest row too big for the budget (`attributedCacheCost`), held outside it so a giant
-    /// answer on screen is parsed once rather than on every remount and rewrap. The next
-    /// oversized row replaces it.
-    private var oversizedAttributed: (id: String, value: NSAttributedString)?
+    /// Parsed row text by item ID. Entries are dropped when their item changes
+    /// (`removeAttributedCache`) or the look does (`clearAttributedCache`).
+    let attributedCache = PCodeAttributedStringCache()
     /// Collapsed tool rows' trailing metadata (`"j7 · 12 lines"`) by item ID and revision, so
     /// remounting skips the output line count and summary regex.
     private var toolTrailingMetaCache: [String: (revision: UInt64, isExpanded: Bool, meta: String?)] = [:]
@@ -593,11 +583,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
     private var naturalWidthCache: [String: (revision: UInt64, typography: PCodeTypographySnapshot, measure: NaturalMeasure)] = [:]
-    /// What the attributed cache may hold, in UTF-16 units plus a per-entry overhead
-    /// (`attributedCacheEntryOverhead`): room for every row of a long transcript, so a width
-    /// change re-lays out text without re-parsing it, while bounding a huge one.
-    static let attributedCacheCostLimit = 1_500_000
-    static let attributedCacheEntryOverhead = 64
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
@@ -6384,8 +6369,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// One unmounted row view per kind, used only to lay out rows nobody can see yet.
     private var measuringViews: [PCodeTranscriptItem.Kind: any PCodeTranscriptRowHosting] = [:]
     private var isOffscreenMeasuringScheduled = false
-    /// Set while `measureOffscreenRows` configures rows, so it doesn't churn the attributed cache.
-    private var isMeasuringOffscreen = false
     /// Main-thread time one idle slice may spend measuring.
     static let offscreenMeasureBudget: TimeInterval = 0.004
     /// Default row radius above and below the viewport that background idle slices pre-measure.
@@ -6511,7 +6494,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // pull the clip back and move the rows on screen. Leave those rows to mounting then.
         let skipAbove = bottomSlack > 0
             && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
-        isMeasuringOffscreen = true
+        attributedCache.isMeasuringOffscreen = true
         while above >= lowerLimit || below < upperLimit {
             if measuredCount > 0 && Date() >= deadline {
                 windowExhausted = false
@@ -6564,7 +6547,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             measuredCount += 1
         }
-        isMeasuringOffscreen = false
+        attributedCache.isMeasuringOffscreen = false
         if windowExhausted && lowerLimit == 0 && upperLimit == items.count {
             layoutEngine.mayHaveUnmeasured = false
         }
@@ -8572,79 +8555,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Attributed String Cache & Height Estimates
 
-    private static func attributedCacheCost(of value: NSAttributedString) -> Int {
-        value.length + attributedCacheEntryOverhead
-    }
-
-    func cachedAttributedString(for id: String) -> NSAttributedString? {
-        if let oversized = oversizedAttributed, oversized.id == id { return oversized.value }
-        return attributedCache[id]?.value
-    }
-
-    private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
-        let cost = Self.attributedCacheCost(of: value)
-        // One string bigger than the whole budget would evict everything else, then itself:
-        // it gets the single oversized slot instead.
-        guard cost <= Self.attributedCacheCostLimit / 4 else {
-            removeCachedAttributedValue(for: id)
-            // A sweep over rows nobody sees doesn't take the slot from one being read.
-            if !isMeasuringOffscreen || oversizedAttributed == nil { oversizedAttributed = (id, value) }
-            return
-        }
-        if oversizedAttributed?.id == id { oversizedAttributed = nil }
-        if let old = attributedCache[id] {
-            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
-        } else if isMeasuringOffscreen, attributedCacheCost + cost > Self.attributedCacheCostLimit {
-            // A sweep over the whole transcript fills free room only; evicting would drop the
-            // rows near the viewport for rows nobody is looking at.
-            return
-        }
-        attributedCacheSeq &+= 1
-        attributedCache[id] = (value, attributedCacheSeq)
-        attributedCacheOrder.append((id, attributedCacheSeq))
-        attributedCacheCost += cost
-        while attributedCacheCost > Self.attributedCacheCostLimit, attributedCacheOrderHead < attributedCacheOrder.count {
-            let oldest = attributedCacheOrder[attributedCacheOrderHead]
-            attributedCacheOrderHead += 1
-            guard let entry = attributedCache[oldest.id], entry.seq == oldest.seq else { continue }
-            attributedCache.removeValue(forKey: oldest.id)
-            attributedCacheCost -= Self.attributedCacheCost(of: entry.value)
-        }
-        compactAttributedCacheOrderIfNeeded()
-    }
-
-    /// Drop stale order entries once they outnumber live ones, keeping the order list linear in the cache.
-    private func compactAttributedCacheOrderIfNeeded() {
-        let stale = attributedCacheOrder.count - attributedCache.count
-        guard stale > 1024, stale > attributedCache.count else { return }
-        attributedCacheOrder = attributedCacheOrder[attributedCacheOrderHead...].filter { entry in
-            attributedCache[entry.id]?.seq == entry.seq
-        }
-        attributedCacheOrderHead = 0
-    }
-
     private func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
         toolTrailingMetaCache.removeValue(forKey: id)
-        removeCachedAttributedValue(for: id)
+        attributedCache.remove(for: id)
     }
 
-    private func removeCachedAttributedValue(for id: String) {
-        if oversizedAttributed?.id == id { oversizedAttributed = nil }
-        if let old = attributedCache.removeValue(forKey: id) {
-            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
-            compactAttributedCacheOrderIfNeeded()
-        }
-    }
-
-    private func clearAttributedCache(keepingCapacity: Bool = true) {
-        attributedCache.removeAll(keepingCapacity: keepingCapacity)
-        attributedCacheOrder.removeAll(keepingCapacity: keepingCapacity)
-        attributedCacheOrderHead = 0
-        attributedCacheCost = 0
-        oversizedAttributed = nil
-        naturalWidthCache.removeAll(keepingCapacity: keepingCapacity)
-        toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
+    private func clearAttributedCache() {
+        attributedCache.removeAll(keepingCapacity: true)
+        naturalWidthCache.removeAll(keepingCapacity: true)
+        toolTrailingMetaCache.removeAll(keepingCapacity: true)
     }
 
     /// Kept off screen for later (`PCodeParkedTranscripts`): let go of what a few parked
@@ -8654,12 +8574,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// again remounts the same rows at the same place (`viewDidMoveToWindow`), re-parsing
     /// nothing at the same width since the rows that were on screen keep their parsed text.
     func releaseCachesForParking() {
-        let shownIDs = Set(mountedViews.keys)
-        let keptText = shownIDs.compactMap { id in attributedCache[id].map { (id, $0.value) } }
-        let keptOversized = oversizedAttributed.flatMap { shownIDs.contains($0.id) ? $0 : nil }
-        clearAttributedCache(keepingCapacity: false)
-        for (id, value) in keptText { storeAttributedCache(value, for: id) }
-        oversizedAttributed = keptOversized
+        attributedCache.removeAll(except: Set(mountedViews.keys))
+        naturalWidthCache.removeAll(keepingCapacity: false)
+        toolTrailingMetaCache.removeAll(keepingCapacity: false)
         widthSettleWorkItem?.cancel()
         widthSettleWorkItem = nil
         for view in mountedViews.values {
@@ -8805,7 +8722,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         referenceDefinitions: String,
         indent: PCodeMarkdownIndent
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeTranscriptMarkdown.attributedString(
@@ -8814,7 +8731,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             indent: indent,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8825,7 +8742,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isSide: Bool,
         promptSource: String = ""
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         // The event header already owns the source label and worker ID.
@@ -8884,7 +8801,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     inlineCodeFill: codePillFill))
             }
         }
-        storeAttributedCache(out, for: id)
+        attributedCache.store(out, for: id)
         return out
     }
 
@@ -8893,7 +8810,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         call: PCodePeekToolCall,
         isExpanded: Bool
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeToolCardView.attributedText(
@@ -8901,7 +8818,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             isExpanded: isExpanded,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8909,14 +8826,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeToolGroupPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeToolGroupCardView.attributedText(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8925,7 +8842,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         text: String,
         tone: PCodeNoteTone
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeNoteRowView.attributedText(
@@ -8933,7 +8850,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             tone: tone,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8941,14 +8858,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         status: PCodePeekTurn.Status
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeStatusRowView.attributedText(
             for: status,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8956,14 +8873,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         kind: PCodeContinuationKind
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeContinuationRowView.attributedText(
             for: kind,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8971,14 +8888,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeDiffPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeDiffCardView.attributedPatch(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -8986,14 +8903,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         thinking: PCodeThinkingPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeThinkingCardView.attributedText(
             for: thinking,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 
@@ -9001,14 +8918,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeNarrationPayload
     ) -> NSAttributedString {
-        if let cached = cachedAttributedString(for: id) {
+        if let cached = attributedCache.value(for: id) {
             return cached
         }
         let built = PCodeNarrationRowView.attributedText(
             for: payload,
             typography: typography,
             theme: theme)
-        storeAttributedCache(built, for: id)
+        attributedCache.store(built, for: id)
         return built
     }
 }
