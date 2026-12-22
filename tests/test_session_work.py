@@ -642,3 +642,106 @@ def test_auto_baseline_is_the_branch_the_worktree_was_made_from(repo, sessions, 
     with open(path, "w") as file:
         file.write("deleted\n")
     assert review.perform(repo, AUTO | {"readOnly": False}, "probe", "session")["base"] == "main"
+
+
+def status(repo, **policy):
+    return review.perform(repo, AUTO | policy, "probe", "session")["status"]
+
+
+def test_partly_undone_squash_is_not_delivered(repo, owned):
+    tree, make = owned
+    make("change")
+    make("kept")
+    git(repo, "merge", "--squash", "own")
+    git(repo, "commit", "-m", "Squashed (#1)")
+    assert status(repo) == "done"
+    git(tree, "rm", "-q", "change")
+    git(tree, "commit", "-m", "undo")
+    assert status(repo) != "done"
+
+
+def test_a_merge_driver_cannot_make_work_look_landed(repo, owned):
+    tree, make = owned
+    commit(repo, ".gitattributes", "change merge=ours\n")
+    commit(repo, "change", "base\n")
+    git(repo, "config", "merge.ours.driver", "true")
+    git(tree, "merge", "--ff-only", "main")
+    make("change", text="session\n")
+    commit(repo, "change", "unrelated\n")
+    assert status(repo) != "done"
+
+
+@pytest.mark.parametrize("copy", ["rebase", "cherry-pick"])
+def test_copies_of_foreign_commits_are_not_claimed(repo, owned, monkeypatch, copy):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW - 500} +0000")
+    if copy == "rebase":
+        make("foreign", NOW - 500)
+        monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 5} +0000")
+        make("change", NOW + 5)
+        commit(repo, "moved")
+        git(tree, "rebase", "main")
+    else:
+        git(repo, "switch", "-q", "-c", "colleague")
+        commit(repo, "change")
+        git(repo, "switch", "-q", "main")
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW + 5} +0000")
+        git(tree, "cherry-pick", "--ff", "colleague")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+
+
+def test_pull_with_rebase_keeps_the_sessions_commits(repo, sessions, owned, monkeypatch):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 5} +0000")
+    receipt = make("change", NOW + 5)[:10]
+    sessions["session"] = replace(sessions["session"], commits=[receipt])
+    commit(repo, "moved")
+    git(tree, "pull", "-q", "--rebase", str(repo), "main")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert (row["status"], row["head"]) == ("review", git(tree, "rev-parse", "HEAD"))
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "done"
+
+
+def test_only_deliberately_abandoned_commits_are_dropped(repo, owned, monkeypatch):
+    tree, make = owned
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 1} +0000")
+    make("mistake")
+    git(tree, "reset", "--hard", "HEAD~1")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 2} +0000")
+    make("change")
+    assert status(repo) == "review"
+    git(tree, "switch", "-q", "--detach")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{NOW + 3} +0000")
+    make("detached")
+    git(tree, "switch", "-q", "own")
+    git(repo, "merge", "--ff-only", "own")
+    assert status(repo) == "unverified"  # The detached commit never landed.
+
+
+@pytest.mark.parametrize("branches", [1, 2])
+def test_squash_delivery_survives_worktree_cleanup(repo, sessions, owned, branches):
+    tree, make = owned
+    for number in range(branches):
+        if number:
+            git(tree, "switch", "-q", "-c", "followup", "main")
+        make("change" if not number else "more")
+        git(repo, "merge", "--squash", "followup" if number else "own")
+        git(repo, "commit", "-m", f"Squashed (#{number})")
+    git(repo, "branch", "-f", "elsewhere", "main")
+    assert status(repo) == "done"
+    git(repo, "worktree", "remove", "--force", str(tree))
+    git(repo, "branch", "-D", "own")
+    # The next turn only answers a question.
+    delivered = sessions["session"]
+    quiet = replace(delivered, commits=[], paths=[], read_only=True, revision="later", turns=())
+
+    def after(project, sid, since="", start=None):
+        return quiet if since else delivered
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(review, "evidence", after)
+        assert status(repo) == "done"
+        git(repo, "reset", "--hard", "HEAD~1")
+        assert status(repo) != "done"

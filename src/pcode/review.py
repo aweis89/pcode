@@ -16,7 +16,7 @@ from pcode import deliveries
 from pcode.board_evidence import Evidence, evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified, completion_reason
 from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
-from pcode.review_local import LocalDelivery, origin_id, resolve_change
+from pcode.review_local import LocalDelivery, base_oid, origin_id, resolve_change
 from pcode.review_policy import mode_for
 from pcode.review_types import Change, Delivery, Work
 from pcode.tasks import TaskStore
@@ -29,6 +29,8 @@ class Projection:
     work: Work
     change: Change | None = None
     can_accept: bool = False
+    # The baseline and its tip when delivery was verified without a reviewable range.
+    landed: tuple[str, str] = ("", "")
 
     def snapshot(self, sid: str, policy: dict[str, object]) -> dict[str, object]:
         change, work = self.change, self.work
@@ -41,7 +43,7 @@ class Projection:
             "canAccept": self.can_accept,
             "branch": change.branch if change else "",
             "head": change.head if change else "",
-            "base": change.base if change else "",
+            "base": change.base if change else self.landed[0],
             "baseOID": change.base_oid if change else "",
             "url": work.url,
             "number": work.number,
@@ -185,7 +187,11 @@ def _with_range(
     # the one that passed the push or CI check.
     if origin != origin_id(checks, policy):
         raise _Blocked("Origin changed while verifying delivery; refresh before completing")
-    return Projection(replace(work, origin_id=origin), change)
+    landed = ("", "")
+    if change is None and policy.get("requirement") == "merged":
+        base = checks.baseline(str(policy.get("baseline", "auto")), session.workspace)
+        landed = base, base_oid(checks, base)
+    return Projection(replace(work, origin_id=origin), change, landed=landed)
 
 
 def _gate(change: Change, work: Work, mode: object) -> Projection:
@@ -257,7 +263,10 @@ def _still_delivered(entry: dict, policy: dict[str, object], checks: _Checks) ->
         return True
     try:
         base = checks.git("rev-parse", "--verify", f"refs/heads/{row.get('base')}^{{commit}}")
-        return bool(row.get("head")) and checks.contains(base, [str(row["head"])])
+        # A squash never puts the session's own head on the baseline. The baseline
+        # it was verified against outlives the worktree and its reflog.
+        known = [str(oid) for oid in (row.get("head"), entry["landed"]) if oid]
+        return any(checks.contains(base, [oid]) for oid in known)
     except _Blocked:
         return False
 
@@ -466,7 +475,7 @@ def _remember(
             row,
             since=since,
             revision=session.revision,
-            landed=change.base_oid if change else "",
+            landed=change.base_oid if change else current.landed[1],
             policy=policy,
         )
     return row

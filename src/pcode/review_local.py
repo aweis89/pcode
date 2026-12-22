@@ -19,7 +19,7 @@ def _branch(checks: _Checks, cwd: Path) -> str:
     return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
 
 
-def _base_oid(checks: _Checks, base: str) -> str:
+def base_oid(checks: _Checks, base: str) -> str:
     try:
         return checks.git("rev-parse", "--verify", f"refs/heads/{base}^{{commit}}")
     except _Blocked as exc:
@@ -64,7 +64,7 @@ def resolve_change(
         raise _Blocked("Invalid delivery gates")
     workspace = evidence.workspace
     base = checks.baseline(name, workspace)
-    base_oid = _base_oid(checks, base)
+    tip = base_oid(checks, base)
     paths = set(evidence.paths)
     if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
         raise _Blocked("Invalid session path")
@@ -80,7 +80,7 @@ def resolve_change(
     verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
     head = verified[-1]
     if dedicated and dedicated != head:
-        if checks.contains(base_oid, [dedicated]):
+        if checks.contains(tip, [dedicated]):
             raise _Unverified(
                 f"Worktree tip reached {base}, but not all session commits could be verified"
             )
@@ -90,10 +90,10 @@ def resolve_change(
     branch = ""
     if dedicated or (workspace.exists() and checks.git("rev-parse", "HEAD", cwd=workspace) == head):
         branch = _branch(checks, workspace)
-    if checks.contains(base_oid, [head]):
+    if checks.contains(tip, [head]):
         diff_base = _landed_base(checks, verified)
     else:
-        landed = [base_oid, *_remote_start(checks, evidence, base)]
+        landed = [tip, *_remote_start(checks, evidence, base)]
         try:
             bases = checks.git("merge-base", "--all", head, *landed).splitlines()
         except _Blocked as exc:
@@ -108,7 +108,7 @@ def resolve_change(
         )
         if set(pending.splitlines()) - set(verified):
             raise _Unverified("Branch contains commits outside this session; review them manually")
-    return Change(session_id, evidence, branch, head, base, base_oid, diff_base)
+    return Change(session_id, evidence, branch, head, base, tip, diff_base)
 
 
 def _source(checks: _Checks, change: Change) -> worktree.Worktree:
@@ -233,7 +233,7 @@ class LocalDelivery:
                     _branch(checks, tree.path) != change.branch
                     or checks.git("rev-parse", "HEAD", cwd=tree.path) != change.head
                     or _branch(checks, tree.main) != change.base
-                    or _base_oid(checks, change.base) != change.base_oid
+                    or base_oid(checks, change.base) != change.base_oid
                 ):
                     raise _Blocked("Branch changed; refresh the review before merging")
                 validate()

@@ -14,10 +14,11 @@ from pcode.worktree import BASE_FILE, OWNER_FILE
 # Reflog actions that create a commit, whichever program ran Git. Checkouts,
 # resets and fast-forwards only move to commits that already exist.
 _CREATED = re.compile(
-    r"(?:commit(?: \([^)]*\))*|cherry-pick|revert|am"
-    r"|rebase(?: -\w+)? \((?!start|finish|abort)[^)]*\)): "
+    r"(?:commit(?: \([^)]*\))*|cherry-pick|revert|am): (?!fast-forward$)"
     r"|(?:merge|pull)\b.*: Merge made by "
 )
+# These copy commits that may be someone else's.
+_COPIED = re.compile(r"(?:rebase|pull)\b.*?\((?:pick|reword|edit|squash|fixup|continue)\): ")
 
 
 def github_repo(url: str) -> str | None:
@@ -166,10 +167,10 @@ class _Checks:
     ) -> list[str]:
         """The session's commits, oldest first, however they were made.
 
-        Nothing else works in a worktree the session owns, so a commit its reflog
-        dates to one of the session's turns is the session's: made by a script,
-        an alias or an app, and whoever it names as the author. Anything made
-        between turns isn't claimed. Elsewhere only recorded receipts count.
+        A commit the reflog of a worktree the session owns dates to one of the
+        session's turns is the session's: made by a script, an alias or an app,
+        and whoever it names as the author. Commits made between turns aren't
+        claimed, nor are their rebased copies. Elsewhere only receipts count.
         """
         if not turns or session_id not in self._worktree_file(workspace, OWNER_FILE).split():
             return recorded
@@ -179,36 +180,51 @@ class _Checks:
                 "-g",
                 "-512",
                 "--date=unix",
-                "--format=%H %gd %gs",
+                "--format=%H%x00%gd%x00%at %ae%x00%gs",
                 "HEAD",
                 "--",
                 cwd=workspace,
             )
-            made: dict[str, None] = {}
+            made: dict[str, str] = {}  # Commit to author stamp, which rewriting keeps.
+            replaced: set[str] = set()
+            resets: list[tuple[str, str]] = []
+            previous = ""
             for line in reversed(log.splitlines()):
-                oid, selector, action = [*line.split(" ", 2), ""][:3]
+                oid, selector, author, action = line.split("\0", 3)
                 when = re.search(r"@\{(\d+)\}$", selector)
                 # Git keeps whole seconds; the turn's own times are finer.
-                if (
-                    when
-                    and _CREATED.match(action)
-                    and any(int(start) <= int(when[1]) <= end for start, end in turns)
-                ):
-                    made.pop(oid, None)
-                    made[oid] = None
+                if when and any(int(start) <= int(when[1]) <= end for start, end in turns):
+                    if _CREATED.match(action) or (
+                        _COPIED.match(action) and author in made.values()
+                    ):
+                        made.pop(oid, None)
+                        made[oid] = author
+                    if action.startswith("commit (amend)"):
+                        replaced.add(previous)
+                    elif action.startswith("reset: ") and previous not in ("", oid):
+                        resets.append((previous, oid))
+                previous = oid
             if not made:
                 return recorded
-            # Amended, rebased away or on a deleted branch: no longer the work.
-            dropped = set(
+            unreachable = set(
                 self.git(
                     "rev-list", *made, "--not", "HEAD", "--branches", "--remotes", cwd=workspace
                 ).splitlines()
             )
-        except _Blocked:
+            for old, new in resets[-16:] if unreachable.intersection(made) else ():
+                replaced.update(self.git("rev-list", "-n", "512", old, "--not", new).splitlines())
+        except _Blocked, ValueError:
             return recorded
+        # Drop only what was amended, rebased or reset away. A deleted branch or a
+        # detached commit may be work that never landed, or that was squashed.
+        live = {author for oid, author in made.items() if oid not in unreachable}
+        kept = [
+            oid
+            for oid, author in made.items()
+            if oid not in unreachable or not (oid in replaced or author in live)
+        ]
         # An unambiguous reflog entry replaces its abbreviated receipt.
-        others = [c for c in recorded if not any(oid.startswith(c.lower()) for oid in made)]
-        return others + [oid for oid in made if oid not in dropped]
+        return [c for c in recorded if not any(oid.startswith(c.lower()) for oid in made)] + kept
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""
@@ -447,10 +463,10 @@ class _Checks:
     def _squashed(self, tip: str, commits: list[str]) -> list[str] | None:
         """Map each unmerged branch of `commits` to the baseline commit that squashed it.
 
-        That is a commit into which merging the branch changes nothing. It need
-        not match the branch's own diff: the baseline may have moved in between.
-        Checking history, not just the tip, still finds it once later work has
-        rewritten the same lines.
+        That is a commit which is exactly what merging the branch into its parent
+        gives. It need not match the branch's own diff: the baseline may have
+        moved in between. Checking history, not just the tip, still finds it once
+        later work has rewritten the same lines.
         """
         missing = self.git("rev-list", "--max-count=65", *commits, "--not", tip).splitlines()
         if len(missing) > 64:
@@ -463,13 +479,13 @@ class _Checks:
             paths = [path for path in self.git(*names).split("\0") if path]
             if not paths or len(paths) > 512:  # Undone work changes nothing, but never landed.
                 return None
-            log = ("log", "-32", "--format=%H %T", f"{base}..{tip}", "--", *paths)
+            log = ("log", "-32", "--no-merges", "--format=%H %T %P", f"{base}..{tip}", "--", *paths)
             for line in self.git("--literal-pathspecs", *log).splitlines():
-                oid, tree = line.split()
+                oid, tree, parent = line.split()
                 try:
-                    merged = self.git("merge-tree", "--write-tree", "--no-messages", oid, head)
+                    merged = self.git("merge-tree", "--write-tree", "--no-messages", parent, head)
                 except _Blocked:
-                    continue  # Conflicts, so this commit doesn't have the work.
+                    continue  # Conflicts: resolved by hand, so nothing to compare.
                 if merged == tree:
                     landed.append(oid)
                     break
