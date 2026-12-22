@@ -60,10 +60,27 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
-/// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
-/// The Peek card itself stays borderless (a coloured card edge made the expand reveal look off).
+/// The accent that ties a peeked sidebar/board row to its preview: an outline on the row,
+/// distinct from the selected row's fill, and a quieter edge on the drawer beside it.
+/// The floating card stays borderless (a coloured card edge made the expand reveal look off).
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
+    static let drawerEdge = Color.accentColor.opacity(0.5)
+    static let drawerCornerRadius: CGFloat = 16
+
+    static func drawerHeaderFill(isDark: Bool) -> Color {
+        Color.accentColor.opacity(isDark ? 0.17 : 0.11)
+    }
+}
+
+extension View {
+    /// Clip a pane, reaching as far under the sidebar (which draws above it) as the Peek
+    /// drawer tucks its edge. A clip that cuts through the drawer's rounded corners makes
+    /// SwiftUI mask every layer in it.
+    func clippedBesideSidebar(_ beside: Bool = true) -> some View {
+        let reach = beside ? PCodePeekStyle.drawerCornerRadius : 0
+        return padding(.leading, reach).clipped().padding(.leading, -reach)
+    }
 }
 
 /// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
@@ -2016,8 +2033,10 @@ struct PCodePeekPlacement: Equatable {
     }
 }
 
-/// A session preview beside the active conversation when it fits, otherwise a floating
-/// card centered over it, clear of a split Inspector. A session's card has a
+/// A session preview in a drawer beside the active conversation when it fits, otherwise a
+/// floating card centered over it, clear of a split Inspector. The drawer comes out of the
+/// sidebar, shorter than the conversation and raised over its edge, so it never reads as a
+/// second column of the split. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
@@ -2041,7 +2060,7 @@ struct PCodePeekOverlay: View {
         return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
-    /// Gap above and below the floating card. The docked Conductor card shares it so the two
+    /// Gap above and below the card or drawer. The docked Conductor card shares it so the two
     /// line up when shown side by side.
     static let cardVerticalInset: CGFloat = 14
 
@@ -2052,6 +2071,8 @@ struct PCodePeekOverlay: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var sideInset: CGFloat = Self.cardSideInset
+    /// The sidebar is right beside this overlay, so the drawer sits flush against it.
+    var joinsSidebar = false
     var placement = PCodePeekPlacement()
 
     func placed(_ placement: PCodePeekPlacement) -> some View {
@@ -2120,7 +2141,7 @@ struct PCodePeekOverlay: View {
             if let target = peek.target {
                 if let taskTarget = target.taskTarget {
                     taskPeekView(taskTarget)
-                        .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+                        .transition(cardTransition)
                 } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
                     // Live panes own single AppKit views (`Ghostty.SurfaceView` or `session.editor`),
                     // so remove them synchronously on exit to avoid dual-mount during a fade-out
@@ -2128,19 +2149,23 @@ struct PCodePeekOverlay: View {
                     livePeekView(target: target, pane: livePane)
                         .transition(
                             .asymmetric(
-                                insertion: AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion)),
+                                insertion: AnyTransition(cardTransition),
                                 removal: .identity
                             )
                         )
                 } else if !target.isOpen {
                     transcriptPeekView(target: target)
-                        .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+                        .transition(cardTransition)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(isOpen)
         .animation(animation, value: isOpen)
+    }
+
+    private var cardTransition: PCodePeekCardTransition {
+        PCodeMotion.peekTransition(fromSidebar: placement.splitWidth != nil, reduceMotion: reduceMotion)
     }
 
     private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
@@ -2174,27 +2199,40 @@ struct PCodePeekOverlay: View {
 
     /// Keep the gutters outside the hover region so stopping there dismisses a passive Peek.
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let split = placement.splitWidth != nil
-        let shape = RoundedRectangle(cornerRadius: split ? PCodeChromeStyle.panelCornerRadius : 12, style: .continuous)
+        let drawer = placement.splitWidth != nil
+        let isDark = transcriptColorScheme == .dark
+        let radius = drawer ? PCodePeekStyle.drawerCornerRadius : 12
+        // Tuck the drawer's leading corners and edge under the sidebar, which draws above it.
+        // Rounding only two corners instead would cost a mask layer over the live transcript.
+        let tucked = drawer && joinsSidebar ? radius : 0
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return content()
+            // The drawer keeps its own width: `placed` stops sizing the overlay the moment Peek
+            // is dismissed, while a closing drawer is still fading out.
+            .frame(width: placement.splitWidth)
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+            .padding(.leading, tucked)
             .clipShape(shape)
             .background(
                 shape
                     .fill(surfaceColors.background)
-                    .shadow(color: split ? .clear : .black.opacity(0.42), radius: split ? 0 : 24, y: 10)
+                    .shadow(
+                        color: .black.opacity(drawer ? (isDark ? 0.55 : 0.2) : 0.42),
+                        radius: drawer ? 16 : 24, x: drawer ? 5 : 0, y: drawer ? 3 : 10)
             )
             .overlay {
-                if split {
-                    shape.strokeBorder(PCodeChromeStyle.panelBorderColor(isDark: transcriptColorScheme == .dark), lineWidth: 1)
+                if drawer {
+                    shape.strokeBorder(PCodePeekStyle.drawerEdge, lineWidth: 1)
                         .allowsHitTesting(false)
                 }
             }
+            .padding(.leading, -tucked)
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
-            .padding(.horizontal, split ? 0 : sideInset)
-            .padding(.vertical, split ? 0 : Self.cardVerticalInset)
-            .padding(.trailing, split ? 0 : placement.trailingReserve)
+            .padding(.horizontal, drawer ? 0 : sideInset)
+            .padding(.vertical, Self.cardVerticalInset)
+            .padding(.trailing, drawer ? 0 : placement.trailingReserve)
+            .frame(maxWidth: .infinity, alignment: drawer ? .leading : .center)
     }
 
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
@@ -2241,14 +2279,17 @@ struct PCodePeekOverlay: View {
         @ViewBuilder title: @escaping () -> Title
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
+        let drawer = placement.splitWidth != nil
         return VStack(spacing: 0) {
             PCodePeekHeader(
-                workspace: workspace, target: target, pinned: peek.pinned, cardBackground: cardBackground,
+                workspace: workspace, target: target, pinned: peek.pinned, showsBadge: drawer,
+                cardBackground: cardBackground,
                 onOpen: { onOpen(target) }, onOpenAlongside: { onOpenAlongside(target) },
                 onClose: { peek.dismiss() }, title: title)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
+            .background(
+                drawer ? PCodePeekStyle.drawerHeaderFill(isDark: isDark) : Color.primary.opacity(isDark ? 0.04 : 0.025))
 
             Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
@@ -2537,6 +2578,23 @@ private struct PCodeLivePeekTitle: View {
 
     var body: some View {
         PCodePeekTitle(title: workspace.displayTitle(for: pane))
+    }
+}
+
+/// Names the drawer for what it is, in the color of the sidebar row it previews.
+struct PCodePeekBadge: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
+            Text("Peek").font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(Color.accentColor.opacity(0.16), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Peek")
     }
 }
 

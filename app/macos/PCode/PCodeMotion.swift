@@ -224,9 +224,10 @@ enum PCodeMotion {
         PCodeToastTransition(reduceMotion: reduceMotion)
     }
 
-    /// Peek card fade with a subtle scale unless Reduce Motion is on.
-    static func peekTransition(reduceMotion: Bool) -> PCodePeekCardTransition {
-        PCodePeekCardTransition(reduceMotion: reduceMotion)
+    /// Peek card fade with a subtle scale, or a slide out of the sidebar for the drawer,
+    /// unless Reduce Motion is on.
+    static func peekTransition(fromSidebar: Bool, reduceMotion: Bool) -> PCodePeekCardTransition {
+        PCodePeekCardTransition(fromSidebar: fromSidebar, reduceMotion: reduceMotion)
     }
 }
 
@@ -321,15 +322,20 @@ struct PCodeToastTransition: Transition {
     }
 }
 
-/// Fade and scale in place so the centered preview doesn't drift sideways.
+/// The floating card fades and scales in place so it doesn't drift sideways; the drawer
+/// slides out from under the sidebar, which draws above it.
 struct PCodePeekCardTransition: Transition {
+    static let drawerSlide: CGFloat = 72
+
+    let fromSidebar: Bool
     let reduceMotion: Bool
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         let hidden = !phase.isIdentity
         return content
             .opacity(hidden ? 0 : 1)
-            .scaleEffect(hidden && !reduceMotion ? 0.985 : 1)
+            .scaleEffect(hidden && !reduceMotion && !fromSidebar ? 0.985 : 1)
+            .offset(x: hidden && !reduceMotion && fromSidebar ? -Self.drawerSlide : 0)
     }
 }
 
@@ -392,14 +398,15 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
         splitWidth: CGFloat? = nil
     ) -> EdgeInsets {
         let mainWidth = max(0, containerWidth)
+        let vertical = PCodePeekOverlay.cardVerticalInset
         if let splitWidth {
-            return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: max(0, mainWidth - splitWidth))
+            return EdgeInsets(
+                top: vertical, leading: 0, bottom: vertical, trailing: max(0, mainWidth - splitWidth))
         }
         let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
         let gutter = max(PCodePeekOverlay.cardSideInset, (effectiveDetailWidth - PCodePeekOverlay.cardMaxWidth) / 2)
         let leading = min(gutter, mainWidth)
         let trailing = max(0, mainWidth - max(leading, effectiveDetailWidth - gutter))
-        let vertical = PCodePeekOverlay.cardVerticalInset
         return EdgeInsets(top: vertical, leading: leading, bottom: vertical, trailing: trailing)
     }
 

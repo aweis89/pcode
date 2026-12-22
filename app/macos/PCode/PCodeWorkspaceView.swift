@@ -604,6 +604,8 @@ struct PCodeWorkspaceView: View {
     private func peekOverlay(sideInset: CGFloat = PCodePeekOverlay.cardSideInset) -> PCodePeekOverlay {
         PCodePeekOverlay(
             workspace: workspace, peek: workspace.peek, sideInset: sideInset,
+            joinsSidebar: sidebar.visible
+                && (!workspace.spaceLayout.isSplit || workspace.spaceLayout.left == .sessions),
             resolveLivePane: { paneID in
                 guard !workspace.sessionSplit.contains(paneID) else { return nil }
                 return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }

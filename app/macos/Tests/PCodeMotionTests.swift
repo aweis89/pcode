@@ -193,7 +193,7 @@ struct PCodeMotionTests {
         let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1")
         let insets = PCodePeekRevealOverlay.startInsets(
             containerWidth: 980, detailWidth: 1600, splitWidth: promotion?.placement.splitWidth)
-        #expect(insets == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 360))
+        #expect(insets == EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 360))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)
         #expect(promotion?.sessionID == "sess-live-1")

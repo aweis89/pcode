@@ -195,6 +195,7 @@ struct PCodePeekHeader<Title: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     let target: PCodePeekTarget
     let pinned: Bool
+    let showsBadge: Bool
     let cardBackground: Color
     let onOpen: () -> Void
     let onOpenAlongside: () -> Void
@@ -215,6 +216,13 @@ struct PCodePeekHeader<Title: View>: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, Self.buttonsClearance)
                 .opacity(hovered == nil ? 1 : 0)
+            if showsBadge {
+                // Makes way for a button's caption, like the name.
+                PCodePeekBadge()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(hovered == nil ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
             if let hovered {
                 Text((hovered == .open ? open : alongside).caption(title: workspace.openPreviewTitle))
                     .font(.system(size: 12, weight: .medium))

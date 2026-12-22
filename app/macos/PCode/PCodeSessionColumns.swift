@@ -90,7 +90,8 @@ struct PCodeSessionColumns: View {
                         detailWidth: max(1, width - promotion.placement.trailingReserve),
                         splitWidth: promotion.placement.splitWidth,
                         surfaceBackground: NSColor(surfaceColors.background),
-                        startCornerRadius: 12,
+                        startCornerRadius: promotion.placement.splitWidth == nil
+                            ? 12 : PCodePeekStyle.drawerCornerRadius,
                         reduceMotion: reduceMotion,
                         onComplete: { workspace.clearPeekPromotion(token: promotion.token) }
                     )

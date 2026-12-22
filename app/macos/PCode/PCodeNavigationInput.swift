@@ -224,7 +224,7 @@ struct PCodeNavigationTransition: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .clipped()
+            .clippedBesideSidebar()
             .background(PCodeNavigationInput(workspace: workspace, amount: $amount))
     }
 }
