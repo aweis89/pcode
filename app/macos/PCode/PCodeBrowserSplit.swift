@@ -303,6 +303,22 @@ extension PCodeWorkspace {
         if globalBrowser.focusStore !== target { globalBrowser.focusStore = target }
     }
 
+    /// Show a tab beside the one in use, and go to it. In a split it takes the other side.
+    func showBrowserTabAlongside(_ id: UUID) {
+        let split = globalBrowser.split
+        let current = displayedBrowserStore.activeTabID
+        guard id != current, browserSplitTab(id) != nil else { return showBrowserTab(id) }
+        if split.isActive {
+            split.show(id, on: split.focused.other)
+        } else {
+            split.begin(primary: current, secondary: id)
+        }
+        focusBrowserSplitTab(id)
+        syncGlobalBrowserSplit()
+        // Browser may be on screen with the other pane focused.
+        openGlobalBrowser()
+    }
+
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.
     func newBrowserSplitTab(beside id: UUID) -> UUID {
         let source = browserSplitTab(id)?.store ?? displayedBrowserStore

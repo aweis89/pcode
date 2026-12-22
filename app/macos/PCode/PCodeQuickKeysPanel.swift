@@ -60,7 +60,15 @@ struct PCodeQuickKeysOverlay: View {
                         .padding(.top, top)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                 } else if let state, state.repeating {
-                    PCodeQuickRepeatPill(items: menu(state).all.filter(\.repeats))
+                    PCodeQuickHintPill(hints: menu(state).all.filter(\.repeats).map { ($0.key, $0.title) })
+                        .padding(.top, top)
+                        .transition(.opacity)
+                } else if let state, state.jumping {
+                    PCodeQuickHintPill(hints: [
+                        ("A–Z", "Open"), ("⇧", "Alongside"), ("↑↓", "Scroll"), ("/", "Search"), ("esc", "Cancel"),
+                    ])
+                        .modifier(PCodeQuickShake(phase: reduceMotion ? 0 : CGFloat(state.misses)))
+                        .animation(reduceMotion ? nil : .linear(duration: 0.28), value: state.misses)
                         .padding(.top, top)
                         .transition(.opacity)
                 }
@@ -69,6 +77,7 @@ struct PCodeQuickKeysOverlay: View {
         }
         .animation(PCodeMotion.overlay(isOpen: showing, reduceMotion: reduceMotion), value: showing)
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: state?.repeating)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: state?.jumping)
         .allowsHitTesting(showing)
         .onChange(of: showing) { _, showing in if showing { announce() } }
         .onChange(of: state?.path) { _, path in if showing, path != nil { announce() } }
@@ -380,15 +389,16 @@ private struct PCodeQuickLayoutMap: View {
 }
 
 /// While a repeatable command waits: which keys still belong to it.
-private struct PCodeQuickRepeatPill: View {
-    let items: [PCodeQuickItem]
+/// What the next key can be, when that is too little for the panel.
+private struct PCodeQuickHintPill: View {
+    let hints: [(key: String, title: String)]
 
     var body: some View {
         HStack(spacing: 12) {
-            ForEach(items) { item in
+            ForEach(hints, id: \.key) { hint in
                 HStack(spacing: 5) {
-                    PCodeQuickKeycap(key: item.key, size: .small)
-                    Text(item.title).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    PCodeQuickKeycap(key: hint.key, size: .small)
+                    Text(hint.title).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
         }

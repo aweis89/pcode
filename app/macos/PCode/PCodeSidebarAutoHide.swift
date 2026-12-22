@@ -46,6 +46,9 @@ final class PCodeSidebarAutoHide: ObservableObject {
         }
     }
 
+    /// Opened for something that never took the keyboard, so hiding has none to give back.
+    private var focusStayed = false
+
     /// Whether the auto-hiding sidebar is currently slid open.
     @Published var revealed = false
 
@@ -127,9 +130,11 @@ final class PCodeSidebarAutoHide: ObservableObject {
     }
 
     /// Slides an auto-hidden sidebar open now, for something that needs it on screen.
-    func reveal() {
+    /// `keepingFocus` if the keyboard stays where it is, wherever that is.
+    func reveal(keepingFocus: Bool = false) {
         guard autoHide else { return }
         cancelHide()
+        focusStayed = keepingFocus
         revealed = true
     }
 
@@ -282,8 +287,7 @@ final class PCodeSidebarAutoHide: ObservableObject {
             else { return }
             let point = window.mouseLocationOutsideOfEventStream
             if PCodeSidebarLayout.shouldReveal(at: point, in: window.contentLayoutRect) {
-                self.cancelHide()
-                self.revealed = true
+                self.reveal()
             }
         }
         revealWork = work
@@ -299,6 +303,7 @@ final class PCodeSidebarAutoHide: ObservableObject {
         guard revealed else { return }
         cancelHide()
         revealed = false
-        host?.sidebarDidHide()
+        if !focusStayed { host?.sidebarDidHide() }
+        focusStayed = false
     }
 }

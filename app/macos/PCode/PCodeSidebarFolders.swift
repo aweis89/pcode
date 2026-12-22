@@ -519,6 +519,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, renderItems.isEmpty ? 0 : 2)
+                .quickJump(in: workspace, more: "Show more", clearsAge: true) {
+                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
+                }
             }
 
             if group.openRows.isEmpty && group.hostedSessions.isEmpty && group.recentSessions.isEmpty {
