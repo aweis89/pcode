@@ -114,6 +114,23 @@ struct PCodeBrowserAuthPageTests {
         }
     }
 
+    /// The reason is for the person only: a page with one must still fail the actual gate.
+    @Test func obstaclesAreNamedWithoutOpeningTheGate() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for (html, why) in [
+            ("<input type=password>", "login"), ("<h1>Benefits</h1><iframe></iframe>", "frame"),
+            ("<div role=dialog>Welcome</div>", "dialog"), ("<input type=tel name=phone>", "field")
+        ] {
+            try await load(tab, html)
+            #expect(await tab.signedInReadObstacle() == why, "\(html)")
+            #expect(await tab.isSafeForSignedInRead() == false, "\(html)")
+        }
+        try await load(tab, "<h1>Benefits</h1>")
+        #expect(await tab.signedInReadObstacle() == nil)
+        #expect(await tab.isSafeForSignedInRead())
+    }
+
     @Test func returnTargetsOnlyOfferRecognizedPagesAndNumericPagination() async throws {
         let origin = URL(string: "https://fixture.invalid/")!
         let tab = makeTab()

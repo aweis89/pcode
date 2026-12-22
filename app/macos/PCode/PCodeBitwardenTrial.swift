@@ -646,6 +646,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
         let ended = slot.manual ? Self.returnPage(store.tabs.first?.committedURL, start: sites?.start) : nil
         let root = ended ?? (slot.manual ? nil : login?.origin) ?? sites?.start
         let shared = sites?.valid == true || reviewBrowser === store
+        if !slot.manual { login?.stop(declined: true) }
         end(sourceID: id)
         guard shared, let tab, !tab.isClosed, tab.documentSerial == slot.serial, let root else { return }
         tab.open(root)

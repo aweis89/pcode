@@ -184,6 +184,8 @@ struct PCodeBrowserShareTests {
     @Test func outcomeMessages() {
         #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true) == "Shared Docs with this session.")
         #expect(Picker.outcomeMessage("busy", title: "Docs", enabling: true) == "Couldn't share Docs: busy")
+        // Sharing the tab isn't the page's approval, so the toast can't stop at "Shared".
+        #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true, asksPerPage: true).contains("then Allow"))
         #expect(Picker.outcomeMessage(nil, title: "", enabling: false) == "Stopped sharing the browser.")
         #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true, alreadyShared: true)
             == "Docs is already shared with this session.")

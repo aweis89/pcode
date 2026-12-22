@@ -601,6 +601,12 @@ extension PCodeWorkspace {
             return toast(PCodeBrowserSharePicker.outcomeMessage(
                 "the \(profile.name) profile doesn't allow the agent.", title: title, enabling: true))
         }
+        // Sharing a tab never allows a page in a profile that asks for each one. If the agent is
+        // already asking about this tab, its request is now on screen: point there.
+        let asksPerPage = pane.browserStore.settings.requiresPageApproval(tab.historyProfileID)
+        if asksPerPage, let request = pane.browserStore.settings.loginBoundary, request.source === tab {
+            return toast(PCodeBrowserSharePicker.pageRequestMessage)
+        }
         let wasAllowed = pane.browserStore.isAgentAllowed(tab)
         let alreadyShared = wasAllowed && composer.state.browserPaneEnabled
         pane.browserStore.setAgentAllowed(true, for: tab)
@@ -616,7 +622,7 @@ extension PCodeWorkspace {
                 }
             }
             toast(PCodeBrowserSharePicker.outcomeMessage(
-                failure, title: title, enabling: true, alreadyShared: alreadyShared))
+                failure, title: title, enabling: true, alreadyShared: alreadyShared, asksPerPage: asksPerPage))
         }
     }
 
