@@ -84,6 +84,64 @@ struct PCodeSessionSplitTests {
         #expect(!split.zoomed && split.paneIDs == [a, c, b])
     }
 
+    @Test func openPreviewSaysWhetherItAddsOrReplaces() {
+        func alongside(_ before: PCodeSessionSplit, _ id: UUID, shown: [UUID], after: [UUID]) -> PCodeOpenPreview {
+            var next = before
+            next.open(id)
+            return PCodeOpenPreview(opening: id, from: before, showing: shown, to: next, showing: after)
+        }
+        let names = [a: "A", b: "B", c: "C", d: "D"]
+        func caption(_ preview: PCodeOpenPreview) -> String { preview.caption { names[$0] ?? "?" } }
+
+        let added = alongside(split(a), b, shown: [a], after: [a, b])
+        #expect(added.effect == .add && added.columns == 2 && added.landing == 1)
+        #expect(caption(added) == "Add a column on the right")
+
+        let replaced = alongside(split(a, b, c), d, shown: [a, b, c], after: [a, b, d])
+        #expect(replaced.effect == .replace && replaced.removed == c && replaced.landing == 2)
+        #expect(caption(replaced) == "Replace right: C")
+        #expect(replaced.menuTitle { names[$0] ?? "?" } == "Open Alongside, Replacing “C”")
+
+        // No room for a third: the split keeps B, but it goes off screen.
+        let hiding = alongside(split(a, b), c, shown: [a, b], after: [a, c])
+        #expect(hiding.effect == .replace && hiding.removed == nil && hiding.hidden == b)
+        #expect(caption(hiding) == "Add right, hiding: B")
+
+        // Opening takes the focused column, or goes to the one the session already has.
+        let before = split(a, b)
+        var after = before
+        after.select(c)
+        let opened = PCodeOpenPreview(opening: c, from: before, showing: [a, b], to: after, showing: [c, b])
+        #expect(caption(opened) == "Replace left: A")
+        #expect(alongside(before, b, shown: [a, b], after: [a, b]).effect == .focus)
+
+        var alone = split(a)
+        alone.select(b)
+        #expect(PCodeOpenPreview(opening: b, from: split(a), showing: [a], to: alone, showing: [b]).effect == .show)
+    }
+
+    @Test @MainActor func spotlightWaitsOnceThenFollowsThePointer() {
+        let spotlight = PCodeColumnSpotlight()
+        spotlight.show(a, .hovered)
+        #expect(spotlight.target == nil)
+        // Swept past before the dwell was up.
+        spotlight.hide(a, .hovered)
+        spotlight.reveal()
+        #expect(spotlight.target == nil)
+
+        spotlight.show(a, .hovered)
+        spotlight.reveal()
+        #expect(spotlight.target?.paneID == a)
+        // The next row's enter can come before this one's exit.
+        spotlight.show(b, .hovered)
+        spotlight.hide(a, .hovered)
+        #expect(spotlight.target?.paneID == b)
+        spotlight.clear(.replacing)
+        #expect(spotlight.target?.paneID == b)
+        spotlight.clear(.hovered)
+        #expect(spotlight.target == nil)
+    }
+
     @Test func columnsOnScreenAlwaysShareTheWidthEqually() {
         #expect(PCodeSessionSplit.columnWidth(count: 3, in: 1816, gap: 8) == 600)
         #expect(PCodeSessionSplit.columnWidth(count: 2, in: 1208, gap: 8) == 600)

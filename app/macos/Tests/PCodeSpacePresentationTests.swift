@@ -219,8 +219,15 @@ struct PCodeSpacePresentationTests {
         workspace.selected = panes[0].id
         // Room for two: the session just asked for shows, and an older one waits.
         workspace.detailSize = CGSize(width: 1200, height: 800)
+        // Each preview says what the click after it then does.
+        #expect(workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[1])).effect == .add)
         workspace.addSessionColumn(panes[1])
+        let hiding = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[2]))
+        #expect(hiding.effect == .replace && hiding.hidden == panes[1].id && hiding.removed == nil)
+        #expect(workspace.previewOpening(workspace.peekTarget(for: panes[2])).removed == panes[0].id)
         workspace.addSessionColumn(panes[2])
+        let full = workspace.previewOpeningAlongside(workspace.peekTarget(for: panes[3]))
+        #expect(full.removed == panes[1].id && full.hidden == panes[2].id && full.landing == 1)
         #expect(workspace.selectedPane === panes[0] && workspace.splitPanes.count == 3)
         #expect(workspace.isShowingColumn(panes[2].id) && !workspace.isShowingColumn(panes[1].id))
 

@@ -176,7 +176,11 @@ struct PCodeSidebarView: View {
             PCodeWorkTypesSheet(workspace: workspace, target: target).id(target.id)
         }
         .background(PCodeSwipeMarker.workspace(workspace))
-        .onHover { workspace.sidebar.hoverChanged($0) }
+        .onHover {
+            workspace.sidebar.hoverChanged($0)
+            // A row archived or scrolled away under the pointer never reports its exit.
+            if !$0 { workspace.columnSpotlight.clear(.hovered) }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 4)
                 .stroke(Color.accentColor.opacity(isDropTargeted ? 0.8 : 0), lineWidth: 2)
@@ -961,9 +965,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             Divider()
         }
         if !state.isSelected {
-            Button { workspace.openAlongside(row) } label: {
-                Label("Open Alongside", systemImage: "rectangle.split.2x1")
-            }
+            PCodeOpenAlongsideMenuItem(workspace: workspace, row: row)
         }
         menu(row)
     }
@@ -1011,7 +1013,15 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
             onArchive: archive,
             onHoverChange: { hovering in
-                guard !workspace.sessionSplit.contains(pane.id) else { return }
+                // On screen already, so there is nothing to Peek at: point out its column instead.
+                guard !workspace.sessionSplit.contains(pane.id) else {
+                    if hovering {
+                        workspace.columnSpotlight.show(pane.id, .hovered)
+                    } else {
+                        workspace.columnSpotlight.hide(pane.id, .hovered)
+                    }
+                    return
+                }
                 // A new draft has no saved transcript to preview in a second window.
                 if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)

@@ -39,6 +39,10 @@ Choosing an already open Space brings its window forward. Even if a project belo
 
 Follow two or three agents at once on a wide screen. `⌘`-click a session in the sidebar, choose **Open Alongside** from its right-click menu, or press the split button on its [Peek card](#peek-and-quick-reply-without-switching-sessions). It opens to the right and your cursor stays where it was.
 
+The buttons on a Peek card show what will happen before you click. The filled column is where the session lands. A green `+` means it gets a column of its own; orange arrows mean it takes another session's place, because the split already has three or the window has no room for more. Hover a button to see which session that is; its column gets an orange outline. A replaced session stays open in the sidebar.
+
+To find a session that's already on screen, hover it in the sidebar and its column lights up. This works with a single session too.
+
 Each session's name and status sit in the title bar, right above it. When the columns are too narrow for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
 
 | To | Do this |

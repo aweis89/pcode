@@ -80,6 +80,7 @@ final class PCodeWorkspace: ObservableObject {
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
         }
     }
+    @MainActor lazy var columnSpotlight = PCodeColumnSpotlight()
     /// The saved session a split is waiting on while its old host exits.
     var pendingSplit: String?
 
@@ -2209,10 +2210,14 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func openAlongside(_ row: PCodeSidebarRow) {
         guard selectedPane != nil else { choose(row); return }
+        openAlongside(peekTarget(for: row))
+    }
+
+    func peekTarget(for row: PCodeSidebarRow) -> PCodePeekTarget {
         switch row {
-        case .pane(let pane): openAlongside(peekTarget(for: pane))
-        case .recent(let info), .dormant(let info): openAlongside(peekTarget(for: info))
-        case .hosted(let hosted): openAlongside(peekTarget(for: hosted))
+        case .pane(let pane): peekTarget(for: pane)
+        case .recent(let info), .dormant(let info): peekTarget(for: info)
+        case .hosted(let hosted): peekTarget(for: hosted)
         }
     }
 

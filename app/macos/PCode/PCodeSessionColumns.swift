@@ -46,6 +46,7 @@ struct PCodeSessionColumns: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    .overlay { PCodeColumnSpotlightOverlay(spotlight: workspace.columnSpotlight, paneID: pane.id) }
                 }
             }
         }
@@ -176,7 +177,13 @@ extension PCodeWorkspace {
 
     /// The columns the Sessions space shows when it is `width` wide.
     func sessionColumns(in width: CGFloat) -> [PCodeSessionSplit.Column] {
-        guard sessionSplit.isSplit else { return sessionSplit.columns }
+        columns(of: sessionSplit, in: width, besideSurface: spaceLayout.isSplit)
+    }
+
+    private func columns(
+        of split: PCodeSessionSplit, in width: CGFloat, besideSurface: Bool
+    ) -> [PCodeSessionSplit.Column] {
+        guard split.isSplit else { return split.columns }
         // Room for a comfortable line of text at the current size, so bigger type shows
         // fewer columns. A wider Line width setting doesn't count against it.
         let comfortable = MainActor.assumeIsolated {
@@ -185,12 +192,15 @@ extension PCodeWorkspace {
             return prose * min(1, PCodeSessionSplit.comfortableCharacters / typography.proseWidth)
                 + 2 * PCodeTranscriptDocumentView.horizontalPadding
         }
-        return sessionSplit.visible(in: width, comfortable: comfortable, minimum: spaceLayout.isSplit ? 1 : 2)
+        return split.visible(in: width, comfortable: comfortable, minimum: besideSurface ? 1 : 2)
     }
 
-    var visibleSessionColumns: [PCodeSessionSplit.Column] {
-        guard spaceLayout.visible.contains(.sessions) else { return [] }
-        return sessionColumns(in: sessionColumnsWidth(in: detailSize.width))
+    var visibleSessionColumns: [PCodeSessionSplit.Column] { visibleColumns(of: sessionSplit, in: spaceLayout) }
+
+    /// The columns that would be on screen with this split and these surfaces.
+    func visibleColumns(of split: PCodeSessionSplit, in layout: PCodeSpaceLayout) -> [PCodeSessionSplit.Column] {
+        guard layout.visible.contains(.sessions) else { return [] }
+        return columns(of: split, in: sessionColumnsWidth(in: detailSize.width), besideSurface: layout.isSplit)
     }
 
     func isShowingColumn(_ paneID: UUID) -> Bool {
@@ -224,17 +234,10 @@ extension PCodeWorkspace {
         guard includesProject(projectPath(for: pane)) else { return }
         if let owner = otherOwner(of: pane) { return PCodeWorkspaceController.focus(owner) }
         if sessionSplit.contains(pane.id) { return focusSessionColumn(pane) }
-        var split = sessionSplit
-        split.open(pane.id)
-        replaceSplit(with: split)
-        // Beside a Browser, Board or Terminal there may only be room for one session.
-        if visibleSessionColumns.count < 2 { spaceLayout.keep(.sessions) }
-        // The session just asked for is the one to show; an older one waits for room.
-        if !isShowingColumn(pane.id), let added = sessionSplit.columns.first(where: { $0.paneID == pane.id }),
-           let older = visibleSessionColumns.first(where: { $0.paneID != selected }) {
-            sessionSplit.move(added.id, onto: older.id)
-        }
-        // The move above can put a column on screen that was waiting when the split changed.
+        let next = layoutAdding(pane.id, in: spaceLayout)
+        replaceSplit(with: next.split)
+        if next.layout != spaceLayout { spaceLayout = next.layout }
+        // Changing the surfaces can bring more columns on screen than when the split changed.
         closeInspectorsWithoutRoom()
         sessionColumnsChanged()
     }

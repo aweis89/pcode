@@ -1,0 +1,283 @@
+import SwiftUI
+
+/// What opening a session would do to the sessions on screen, worked out before it happens
+/// so the buttons that do it can show it. Built from the split as it is and as it would be,
+/// never from separate rules, so it can't disagree with the click.
+struct PCodeOpenPreview: Equatable {
+    enum Effect: Equatable {
+        /// It is in another window or Space, which comes forward instead.
+        case elsewhere
+        /// It already has a column.
+        case focus
+        /// It takes over the lone session's place.
+        case show
+        /// It gets a column of its own and every session on screen stays.
+        case add
+        /// It takes the place of a session on screen or in the split.
+        case replace
+    }
+
+    let effect: Effect
+    /// Columns on screen afterwards, and which of them the session lands in.
+    var columns = 1
+    var landing = 0
+    /// The session that leaves the split.
+    var removed: UUID?
+    /// The session that stays in the split but goes off screen for want of room.
+    var hidden: UUID?
+
+    static let elsewhere = Self(effect: .elsewhere)
+
+    private init(effect: Effect) { self.effect = effect }
+
+    /// `shownBefore` and `shownAfter` are the sessions on screen, left to right.
+    init(
+        opening paneID: UUID, from before: PCodeSessionSplit, showing shownBefore: [UUID],
+        to after: PCodeSessionSplit, showing shownAfter: [UUID]
+    ) {
+        columns = max(1, shownAfter.count)
+        landing = shownAfter.firstIndex(of: paneID) ?? 0
+        if before.contains(paneID) {
+            effect = .focus
+        } else if !after.isSplit {
+            effect = .show
+        } else {
+            let removed = before.paneIDs.first { !after.contains($0) }
+            let hidden = shownBefore.first { $0 != removed && !shownAfter.contains($0) }
+            effect = removed != nil || hidden != nil ? .replace : .add
+            self.removed = removed
+            self.hidden = hidden
+        }
+    }
+
+    /// Where it lands, when there is more than one place it could.
+    private var place: String? {
+        guard columns > 1 else { return nil }
+        if landing == 0 { return "left" }
+        return landing == columns - 1 ? "right" : "middle"
+    }
+
+    /// One line for the Peek header. The name comes last, so a long one is what gets cut.
+    func caption(title: (UUID) -> String) -> String {
+        switch effect {
+        case .elsewhere: return "Open in its own Space"
+        case .focus: return "Go to its column"
+        case .show: return "Open here"
+        case .add: return "Add a column on the \(place ?? "right")"
+        case .replace:
+            let side = place.map { " \($0)" } ?? ""
+            if let removed { return "Replace\(side): \(title(removed))" }
+            return "Add\(side), hiding: \(hidden.map(title) ?? "")"
+        }
+    }
+
+    /// The tooltip and accessibility hint: the caption, plus what becomes of the others.
+    func explanation(title: (UUID) -> String) -> String {
+        var lines = [caption(title: title)]
+        if removed != nil { lines.append("The replaced session stays open in the sidebar.") }
+        if let hidden { lines.append("“\(title(hidden))” stays in the split, off screen until there is room.") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The sidebar menu's name for opening a session alongside.
+    func menuTitle(title: (UUID) -> String) -> String {
+        guard let removed else { return "Open Alongside" }
+        let name = title(removed)
+        return "Open Alongside, Replacing “\(name.count > 32 ? name.prefix(31) + "…" : name)”"
+    }
+}
+
+/// The columns as they would be, the landing one filled, badged with a plus when it is
+/// extra or swap arrows when it takes another session's place.
+struct PCodeOpenPreviewGlyph: View {
+    let preview: PCodeOpenPreview
+
+    private static let size = CGSize(width: 19, height: 13)
+
+    private var badge: String? {
+        switch preview.effect {
+        case .add: "plus"
+        case .replace: "arrow.left.arrow.right"
+        case .focus, .show, .elsewhere: nil
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ForEach(0..<preview.columns, id: \.self) { index in
+                let shape = RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                if index == preview.landing {
+                    shape.fill(Color.accentColor)
+                } else {
+                    shape.strokeBorder(.primary.opacity(0.55), lineWidth: 1)
+                }
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .overlay(alignment: .topTrailing) {
+            if let badge {
+                Image(systemName: badge)
+                    .font(.system(size: 6, weight: .black))
+                    .foregroundStyle(.white)
+                    .frame(width: 10, height: 10)
+                    .background(Circle().fill(preview.effect == .replace ? Color.orange : .green))
+                    .offset(x: 5, y: -5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+extension PCodeWorkspace {
+    /// The split and surfaces after giving `paneID` a column, which `addSessionColumn` applies
+    /// and `previewOpeningAlongside` describes.
+    func layoutAdding(_ paneID: UUID, in layout: PCodeSpaceLayout) -> (split: PCodeSessionSplit, layout: PCodeSpaceLayout) {
+        var split = sessionSplit, layout = layout
+        split.open(paneID)
+        // Beside a Browser, Board or Terminal there may only be room for one session.
+        if visibleColumns(of: split, in: layout).count < 2 { layout.keep(.sessions) }
+        // The session just asked for is the one to show; an older one waits for room.
+        let shown = visibleColumns(of: split, in: layout)
+        if !shown.contains(where: { $0.paneID == paneID }),
+           let added = split.columns.first(where: { $0.paneID == paneID }),
+           let older = shown.first(where: { $0.paneID != selected }) {
+            split.move(added.id, onto: older.id)
+        }
+        return (split, layout)
+    }
+
+    /// What `openAlongside` would do with this session.
+    @MainActor func previewOpeningAlongside(_ target: PCodePeekTarget) -> PCodeOpenPreview {
+        guard selectedPane != nil else { return previewOpening(target) }
+        return preview(target) { paneID, layout in layoutAdding(paneID, in: layout) }
+    }
+
+    /// What `openPeekTarget` would do with this session.
+    @MainActor func previewOpening(_ target: PCodePeekTarget) -> PCodeOpenPreview {
+        preview(target) { paneID, layout in
+            var split = sessionSplit
+            split.select(paneID)
+            return (split, layout)
+        }
+    }
+
+    @MainActor private func preview(
+        _ target: PCodePeekTarget,
+        opening: (UUID, PCodeSpaceLayout) -> (split: PCodeSessionSplit, layout: PCodeSpaceLayout)
+    ) -> PCodeOpenPreview {
+        let pane = panes.first { target.matches(paneID: $0.id, sessionID: $0.sessionID) }
+        let project = pane.map { projectPath(for: $0) } ?? target.info?.normalizedProjectPath
+        if project.map(includesProject) == false || pane.flatMap(otherOwner) != nil { return .elsewhere }
+        // A saved session has no pane yet; any id stands in for the one it will get.
+        let paneID = pane?.id ?? UUID()
+        var layout = spaceLayout
+        layout.activate(.sessions)
+        let after = opening(paneID, layout)
+        return PCodeOpenPreview(
+            opening: paneID,
+            from: sessionSplit, showing: visibleSessionColumns.map(\.paneID),
+            to: after.split, showing: visibleColumns(of: after.split, in: after.layout).map(\.paneID))
+    }
+
+    func openPreviewTitle(_ paneID: UUID) -> String {
+        panes.first { $0.id == paneID }.map { displayTitle(for: $0) } ?? "session"
+    }
+}
+
+/// The top row of a session Peek card: its name, then the buttons that open it. Each button
+/// shows where the session would land, and hovering one says so in place of the name.
+struct PCodePeekHeader<Title: View>: View {
+    private enum Choice { case open, alongside }
+
+    @ObservedObject var workspace: PCodeWorkspace
+    let target: PCodePeekTarget
+    let pinned: Bool
+    let cardBackground: Color
+    let onOpen: () -> Void
+    let onOpenAlongside: () -> Void
+    let onClose: () -> Void
+    @ViewBuilder let title: () -> Title
+    @State private var hovered: Choice?
+
+    /// Space kept clear on each side of the centered name: three 26pt buttons 6pt apart, plus a gap.
+    private static var buttonsClearance: CGFloat { 102 }
+
+    var body: some View {
+        let open = workspace.previewOpening(target)
+        let alongside = workspace.previewOpeningAlongside(target)
+        // Centered like the window's title. Both sides keep the buttons' width clear, so the
+        // name stays centered on the card and is cut off before it reaches them.
+        ZStack(alignment: .trailing) {
+            title()
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Self.buttonsClearance)
+                .opacity(hovered == nil ? 1 : 0)
+            if let hovered {
+                Text((hovered == .open ? open : alongside).caption(title: workspace.openPreviewTitle))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, Self.buttonsClearance)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 6) {
+                button(.open, open, label: target.isOpen ? "Switch to session" : "Open session", action: onOpen)
+                button(.alongside, alongside, label: "Open alongside", action: onOpenAlongside)
+                if pinned {
+                    PCodePeekIconButton(
+                        help: "Close Peek (Esc)", accessibilityLabel: "Close Peek",
+                        cardBackground: cardBackground, action: onClose
+                    ) {
+                        Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold))
+                    }
+                }
+            }
+        }
+        // A click takes the card away without the pointer leaving the button.
+        .onDisappear { workspace.columnSpotlight.clear(.replacing) }
+        .onChange(of: target) { workspace.columnSpotlight.clear(.replacing) }
+    }
+
+    private func button(
+        _ choice: Choice, _ preview: PCodeOpenPreview, label: String, action: @escaping () -> Void
+    ) -> some View {
+        PCodePeekIconButton(
+            help: preview.explanation(title: workspace.openPreviewTitle), accessibilityLabel: label,
+            cardBackground: cardBackground,
+            onHover: { inside in
+                if inside { hovered = choice } else if hovered == choice { hovered = nil }
+                // Outline the column that goes off screen, under the card.
+                guard let leaving = preview.hidden ?? preview.removed else { return }
+                if inside {
+                    workspace.columnSpotlight.show(leaving, .replacing)
+                } else {
+                    workspace.columnSpotlight.hide(leaving, .replacing)
+                }
+            },
+            action: action
+        ) {
+            // With one place to open it, the arrow says it better than a lone filled box.
+            if preview.columns > 1, preview.effect != .elsewhere {
+                PCodeOpenPreviewGlyph(preview: preview)
+            } else {
+                Image(systemName: "arrow.up.right.square").font(.system(size: 12, weight: .medium))
+            }
+        }
+    }
+}
+
+/// The sidebar menu's Open Alongside, which names the session it would replace.
+struct PCodeOpenAlongsideMenuItem: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let row: PCodeSidebarRow
+
+    var body: some View {
+        let preview = workspace.previewOpeningAlongside(workspace.peekTarget(for: row))
+        Button { workspace.openAlongside(row) } label: {
+            Label(preview.menuTitle(title: workspace.openPreviewTitle), systemImage: "rectangle.split.2x1")
+        }
+    }
+}
