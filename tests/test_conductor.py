@@ -135,7 +135,7 @@ def test_host_peek_is_read_only_preserves_idle_clock_and_reports_jobs(tmp_path):
                     [PlanItem(id="p1", content="Verify peek", status="in_progress")]
                 )
                 fake_job = SimpleNamespace(
-                    id="j1", command="pytest", purpose="run tests", adopted=False
+                    id="j1", command="pytest", purpose="run tests", adopted=False, session=""
                 )
                 host.controller.runtime.jobs = SimpleNamespace(running=lambda: [fake_job])
                 host.active_at = 123.0
