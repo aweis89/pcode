@@ -503,7 +503,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         case "kind": "Only ordinary web pages can be shared, not files such as PDFs. Go to another page on \(host)."
         case "frame": "This page embeds another page, so it can’t be shared. Go to another page on \(host)."
         case "dialog": "Close the dialog or notice on the page to share it."
-        case "refresh": "This page reloads itself, so it can’t be shared. Go to another page on \(host)."
+        case "refresh": "This page reloads or redirects itself, so it can’t be shared. Go to another page on \(host)."
         case "field": "This page asks for contact details or a code, so it can’t be shared. Go to another page on \(host)."
         default: Self.notReady
         }

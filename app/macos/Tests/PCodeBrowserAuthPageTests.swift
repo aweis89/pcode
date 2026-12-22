@@ -134,6 +134,17 @@ struct PCodeBrowserAuthPageTests {
             ("<div role=dialog style='display:contents'><p>Menu</p></div>", "dialog"),
             ("<div role=dialog style='visibility:hidden'><p style='visibility:visible'>Menu</p></div>", "dialog"),
             ("<div role=dialog style='opacity:0'>Menu</div>", "dialog"),
+            // Pages that could disguise an open dialog, or send the check round in circles.
+            ("<form><input type=hidden name=parentElement><div role=dialog>Menu</div></form>", "dialog"),
+            ("<form><input name=parentNode><div role=dialog>Menu</div></form>", "dialog"),
+            ("<style>#d{visibility:hidden}#d::before{content:'Menu';visibility:visible}</style><div id=d role=dialog></div>", "dialog"),
+            ("<svg style='display:none'><g id=g role=dialog><text y=20>Menu</text></g></svg><svg><use href='#g'/></svg>", "dialog"),
+            ("""
+            <div id=host><p style='visibility:visible'>Menu</p></div><script>
+            document.getElementById('host').attachShadow({mode:'open'}).innerHTML =
+              '<div role=dialog style="visibility:hidden"><slot></slot></div>';
+            </script>
+            """, "dialog"),
             ("<div role=dialog style='display:none'><input type=password></div>", "login"),
             ("<div role=dialog style='display:none'><input type=email></div>", "field"),
             ("<meta http-equiv=refresh content='600'><p>Billing</p>", "refresh")

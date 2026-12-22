@@ -120,13 +120,21 @@ extension PCodeBrowserTab {
         return !el.getClientRects().length || box.width < 2 || box.height < 2 || getComputedStyle(el).visibility !== 'visible';
       };
       // Apps keep closed dialogs in the page. One counts as closed only if nothing in it can be on
-      // screen: a zero-size or transparent one still counts as open. Its fields are checked either way.
+      // screen: a zero-size or transparent one, or one whose contents we can't see into, still
+      // counts as open. Its fields are checked either way. Uses the native parent getter because a
+      // form field named `parentElement` or `parentNode` replaces the form's own property.
+      const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get;
       const closed = el => {
-        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+        if (!(el instanceof HTMLElement)) return false;
+        for (let node = el; node instanceof Element;) {
           if (getComputedStyle(node).display === 'none') return true;
+          const parent = parentOf.call(node);
+          node = parent instanceof ShadowRoot ? parent.host : parent;
         }
         return [el, ...el.querySelectorAll('*')].every(node =>
-          !node.shadowRoot && getComputedStyle(node).visibility !== 'visible');
+          !node.shadowRoot && !node.localName.includes('-') && node.localName !== 'slot' &&
+          [null, '::before', '::after', '::marker', '::backdrop'].every(pseudo =>
+            getComputedStyle(node, pseudo).visibility !== 'visible'));
       };
       const inputs = 'input,textarea,select,form,[contenteditable],iframe,frame,object,embed';
       const hiddenFrames = [];
