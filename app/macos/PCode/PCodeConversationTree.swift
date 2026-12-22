@@ -3,6 +3,15 @@ import Foundation
 
 // MARK: - Conversation Tree Data Model
 
+/// Something a turn told the user besides its final answer: a response the model stopped on
+/// before a background report started it again, or its reply to a message sent mid-turn.
+struct PCodeTurnReply: Equatable, Sendable {
+    let markdown: String
+    let at: Date?
+    /// The mid-turn message it replies to; nil when it speaks to the turn's own request.
+    var question: String? = nil
+}
+
 /// One node in a session's conversation tree, reconstructed directly from `transcript.jsonl`
 /// and kept current with live `PCodeHostEvent` updates.
 ///
@@ -44,6 +53,44 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     var toolAfterResponse = false
     /// When the turn ended (the journal record's `time`); nil while it runs or streams live.
     var endedAt: Date? = nil
+    /// A finished job started this turn (`source: "job"`), so its prompt is pcode's notice
+    /// and not something the user asked.
+    var startedByJob = false
+    /// What the turn told the user along the way, oldest first. The last can be the final
+    /// answer itself. Read from the journal only: live events don't say where a response ends.
+    private(set) var replies: [PCodeTurnReply] = []
+    /// The newest message, until its response's `ResponseEnd` says whether the model stopped.
+    private var openReply: PCodeTurnReply?
+    /// Mid-turn messages from the user that no text has followed yet.
+    private var openQuestion: String?
+
+    /// Whether the session went on by itself here: a job or a worker reported back.
+    var isAutomatic: Bool { startedByJob || continuationKind == .background }
+
+    mutating func noteMessage(_ markdown: String, at: Date?) {
+        if let question = openQuestion {
+            // The transcript's rule too (`PCodeNarration.project`): the first text after a
+            // steering message answers it, whatever the model does next.
+            openQuestion = nil
+            openReply = nil
+            replies.append(PCodeTurnReply(markdown: markdown, at: at, question: question))
+        } else if replies.last?.markdown != markdown {
+            openReply = PCodeTurnReply(markdown: markdown, at: at)
+        }
+    }
+
+    mutating func noteSteering(_ text: String) {
+        openReply = nil
+        openQuestion = openQuestion.map { $0 + "\n\n" + text } ?? text
+    }
+
+    /// See `dev/response-boundaries.md`: no calls to run means the model stopped here.
+    mutating func noteResponseEnd(toolCalls: Int) {
+        if toolCalls == 0, let reply = openReply { replies.append(reply) }
+        openReply = nil
+    }
+
+    mutating func noteToolCall() { openReply = nil }
 
     /// The turn's final answer as the transcript marks it (the row that gets the copy
     /// button in `PCodeTranscriptDocumentView.finishStreamingTurn`): the last top-level
@@ -355,7 +402,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                 ? PCodeHostEventDecoder.decodeContinuationKind(from: record, prompt: prompt)
                 : nil
             let continuation = continuationKind != nil
-            let node = PCodeConversationTurnNode(
+            var node = PCodeConversationTurnNode(
                 id: id,
                 parentID: parent,
                 kind: isAside || !isMain ? .aside : .turn,
@@ -371,6 +418,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                 editCount: 0,
                 order: insertionOrder.count
             )
+            node.startedByJob = isMain && record["source"] as? String == "job"
             if nodesByID[id] == nil {
                 insertionOrder.append(id)
             }
@@ -438,8 +486,16 @@ struct PCodeConversationTree: Equatable, Sendable {
                         }
                         node.response = markdown
                     }
-                    if !trimmed.isEmpty { node.toolAfterResponse = false }
+                    if !trimmed.isEmpty {
+                        node.toolAfterResponse = false
+                        node.noteMessage(markdown, at: Self.journalTime(record))
+                    }
                 }
+            case "ResponseEnd":
+                node.noteResponseEnd(toolCalls: (record["tool_calls"] as? NSNumber)?.intValue ?? 0)
+            case "steering":
+                let text = ((record["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { node.noteSteering(text) }
             case "ToolStarted":
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
                 if parentCall.isEmpty {
@@ -447,6 +503,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                     if callID.isEmpty || seenToolCallIDsByTurn[targetID, default: []].insert(callID).inserted {
                         node.toolCount += 1
                     }
+                    node.noteToolCall()
                     if !node.response.isEmpty { node.toolAfterResponse = true }
                 }
             case "ToolSummary":
@@ -458,6 +515,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
                 if parentCall.isEmpty {
                     node.editCount += 1
+                    node.noteToolCall()
                     if !node.response.isEmpty { node.toolAfterResponse = true }
                 }
             case "turn_completed":
@@ -562,7 +620,7 @@ struct PCodeConversationTree: Equatable, Sendable {
     private static let skippedKinds: Set<String> = [
         "TextDelta", "ThinkingDelta", "Thinking", "RunStatus", "PlanUpdated", "PlanPreview",
         "ChildText", "ChildPlan", "WorkerStatus", "CacheBust", "request", "response",
-        "EditPreview", "CommandOutput", "steering", "shell_result", "note", "warning", "error",
+        "EditPreview", "CommandOutput", "shell_result", "note", "warning", "error",
     ]
 
     /// Parse a full `transcript.jsonl` buffer into a `PCodeConversationTree`.

@@ -85,15 +85,29 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 
 Never steal the reader's position. The result lives below the last row, so it can never move answer text by changing on its own: it grows and shrinks into space below everything the reader is on. This extends the rule that answer text on screen never moves up on its own.
 
+## Everything said about one request
+
+A request often gets more than one reply: the model stops to wait for a reviewer, answers a message sent mid-turn, or a job reports after the write-up. `PCodeSessionResults.answers(in:)` groups them by the turn the user started, across turns the session continued by itself (a finished job, provider background work).
+
+- The newest reply always leads. It can be a correction, so nothing decides that it doesn't matter.
+- If an earlier reply is much longer (`fuller(than:in:)`), it shows in full below, because the newest is often "nothing else to change". Length only decides what is open, never what is listed.
+- The rest are listed under **earlier replies**, a reply to a mid-turn message by that message. Don't lead with the first reply instead: most early stops are "waiting for the review".
+- Requests after the latest answer that ended without one are named (`unanswered`).
+- Reply boundaries come from `ResponseEnd` and `steering` records ([response-boundaries.md](response-boundaries.md)), so older journals show the final answer alone. Job turns are known by `source: "job"`, recorded since December 2026.
+
 ## Peek
 
 Peek is for a glance, so it shows the result instead of the session. A finished session's Peek card holds the question, the final answer, tracked work, changes and the plan, with **Show transcript** to read everything and the usual composer to reply. A closed session's card is built from disk without constructing transcript rows. A session that is still running peeks at its live transcript, because there is no result yet.
 
 The last question often means nothing alone ("do #1"), so Peek lists the **earlier questions** above it: the newest three, with the rest behind **Show N more**. Opening one shows it in full with its answer. This is the one place earlier answers appear in a result, and only when asked for.
 
+The card opens with a **status line** (`PCodeSessionResults.statusFacts`): how the last turn ended, what waits on the user, the pull request and the changes. It holds observed state only, and an open pull request not checked lately says how old that look is.
+
+The **session brief** (`PCodeSessionBrief`, off by default) is an experiment: outcome, open and you, over every request. The on-device model writes it from the original questions and answers each time, never from its last brief, and one that names a number or commit the session didn't is dropped. Keep it to Peek until it has proved accurate.
+
 Peek has to be instant, so each part loads no sooner than it is needed:
 
-- `PCodePeekDigest` reads only the turn boundaries, the plan and the latest answer's messages, skipping the tool calls and output that are most of a journal. The card shows from that alone. The whole journal loads after it, for **Show transcript**.
+- `PCodePeekDigest` reads only the turn boundaries, the plan and the latest answer's messages, skipping the tool calls and output that are most of a journal. For a request the session went on with by itself it reads back to the turn the user started. The card shows from that alone. The whole journal loads after it, for **Show transcript**.
 - Earlier answers are read when one is opened (`PCodePeekDigestCache.loadFullTree`).
 - Digests are cached against the journal's file stat, so going back to a session draws in the same frame.
 - A running session's transcript stays connected for a while after it leaves the screen (`PCodeLiveTranscriptController.isWarm`, a few at a time in `PCodeParkedTranscripts`), so returning to it replays nothing. Its rows are updated but not mounted.

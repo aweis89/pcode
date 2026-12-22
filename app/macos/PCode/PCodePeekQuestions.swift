@@ -130,7 +130,7 @@ private struct PCodeEarlierQuestionRow: View {
             }
         case .found(let answer):
             PCodeResultMarkdown(
-                markdown: answer.markdown, typography: typography.snapshot,
+                markdown: answer.fullText, typography: typography.snapshot,
                 background: theme.background, foreground: theme.foreground,
                 isDark: theme.isDark, directory: directory, openFile: openFile)
                 .equatable()
@@ -148,21 +148,42 @@ private extension PCodeEarlierQuestionRow {
     }
 }
 
-/// An open session's earlier questions. Its tree already holds their answers.
-struct PCodePaneEarlierQuestions: View {
+/// What an open session's Peek shows above the answer: the brief, when on, and the earlier
+/// questions. Its tree already holds their answers.
+struct PCodePanePeekLead: View {
     let pane: PCodeSessionPane
     @ObservedObject var treeStore: PCodeConversationTreeStore
     let theme: PCodeTranscriptTheme
 
     var body: some View {
-        PCodeEarlierQuestionsView(
-            questions: PCodeSessionResults.earlierQuestions(in: treeStore.tree),
-            theme: theme, directory: pane.directory,
-            openFile: { [weak pane] path, line, endLine in
-                pane?.openFileInInspector(path: path, line: line, endLine: endLine)
+        let questions = PCodeSessionResults.earlierQuestions(in: treeStore.tree)
+        VStack(alignment: .leading, spacing: 16) {
+            PCodePeekBrief(questions: questions.count, version: treeStore.tree.activeID) { [weak treeStore] in
+                treeStore?.tree
             }
-        ) { [weak treeStore] question in
-            treeStore.map { PCodeEarlierAnswer(to: question, in: $0.tree) } ?? .unreadable
+            PCodeEarlierQuestionsView(
+                questions: questions,
+                theme: theme, directory: pane.directory,
+                openFile: { [weak pane] path, line, endLine in
+                    pane?.openFileInInspector(path: path, line: line, endLine: endLine)
+                }
+            ) { [weak treeStore] question in
+                treeStore.map { PCodeEarlierAnswer(to: question, in: $0.tree) } ?? .unreadable
+            }
+        }
+    }
+}
+
+/// The session brief where it applies: turned on, a model to write it, and more than one request.
+struct PCodePeekBrief: View {
+    let questions: Int
+    let version: AnyHashable
+    let loadTree: @MainActor () async -> PCodeConversationTree?
+    @ObservedObject private var preferences = PCodeTranscriptPreferences.shared
+
+    var body: some View {
+        if preferences.sessionBrief, questions > 0, PCodeSpeechCleanup.isAvailable {
+            PCodeSessionBriefView(version: version, loadTree: loadTree)
         }
     }
 }
@@ -176,30 +197,46 @@ struct PCodeClosedPeekResultView: View {
     @ObservedObject var workspace: PCodeWorkspace
     let theme: PCodeTranscriptTheme
     let onShowTranscript: () -> Void
+    /// The commit the session's worktree is on now, so a pull request that merged before later
+    /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
+    @State private var head: String?
 
     var body: some View {
         let item = workspace.reviewItems[sessionID]
+        let questions = PCodeSessionResults.earlierQuestions(in: digest.tree)
         let results = PCodeSessionResults.build(
             tree: digest.tree,
             plan: digest.plan,
             review: item?.snapshot,
             reviewCheckedAt: item?.checkedAt,
+            head: head,
             trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
         var actions = PCodeResultCardActions()
         if let item {
             actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
         }
         return PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
-            PCodeEarlierQuestionsView(
-                questions: PCodeSessionResults.earlierQuestions(in: digest.tree),
-                theme: theme, directory: directory
-            ) { [sessionID] question in
-                // The digest leaves earlier answers out: read them once one is asked for.
-                guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID) else { return .unreadable }
-                return PCodeEarlierAnswer(to: question, in: tree)
-            }
             PCodeResultCard(
-                results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions)
+                results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions,
+                attention: workspace.resources.attention.event(for: sessionID),
+                lead: questions.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 16) {
+                    PCodePeekBrief(
+                        questions: questions.count, version: [sessionID, results.latest?.id ?? ""]
+                    ) { [sessionID] in await PCodePeekDigestCache.shared.loadFullTree(sessionID) }
+                    PCodeEarlierQuestionsView(
+                        questions: questions, theme: theme, directory: directory
+                    ) { [sessionID] question in
+                        // The digest leaves earlier answers out: read them once one is asked for.
+                        guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID)
+                        else { return .unreadable }
+                        return PCodeEarlierAnswer(to: question, in: tree)
+                    }
+                }))
+        }
+        .task(id: directory) {
+            let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: directory)
+            guard !Task.isCancelled else { return }
+            head = checkout?.split(separator: " ").last.map(String.init)
         }
     }
 }

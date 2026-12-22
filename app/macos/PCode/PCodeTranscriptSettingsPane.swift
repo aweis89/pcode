@@ -35,6 +35,14 @@ struct PCodeTranscriptSettingsPane: View {
                             + "and folds it in with the calls around it.")
                 }
                 .settingsAnchor("transcript.demoteNotes")
+                Toggle(isOn: $transcriptPrefs.sessionBrief) {
+                    PCodeSettingLabel(
+                        "Session brief in Peek (experimental)",
+                        detail: "Sums up a session with several questions in three lines above its answer. "
+                            + "Written on this Mac by Apple Intelligence, so it can be wrong.")
+                }
+                .disabled(!PCodeSpeechCleanup.isAvailable)
+                .settingsAnchor("transcript.sessionBrief")
             }
 
             Section {

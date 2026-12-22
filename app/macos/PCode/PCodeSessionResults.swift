@@ -6,6 +6,15 @@ import Foundation
 /// and tracked work. No command shows unless the agent attached it to a work item as a check.
 /// It holds no state of its own, and reads no AppKit, so it can be built and checked without a window.
 struct PCodeSessionResults: Equatable {
+    /// Something else the session said about the same request.
+    struct Reply: Identifiable, Equatable {
+        let id: String
+        let markdown: String
+        let at: Date?
+        /// The message the user sent mid-turn that it replies to, if that is what it does.
+        let question: String?
+    }
+
     /// One finished answer, named by the prompt that produced it.
     struct Answer: Identifiable, Equatable {
         /// The turn that wrote it.
@@ -26,6 +35,10 @@ struct PCodeSessionResults: Equatable {
         let isHead: Bool
         /// True for placeholder live turns not yet persisted to the journal.
         let isSyntheticLive: Bool
+        /// A much longer earlier reply to the same request, shown in full below this one.
+        let fuller: Reply?
+        /// The other replies to the same request, oldest first.
+        let earlierReplies: [Reply]
 
         init(
             id: String,
@@ -36,7 +49,9 @@ struct PCodeSessionResults: Equatable {
             isContinuation: Bool = false,
             turnNumber: Int? = nil,
             isHead: Bool = false,
-            isSyntheticLive: Bool = false
+            isSyntheticLive: Bool = false,
+            fuller: Reply? = nil,
+            earlierReplies: [Reply] = []
         ) {
             self.id = id
             self.transcriptTurnID = transcriptTurnID
@@ -47,7 +62,12 @@ struct PCodeSessionResults: Equatable {
             self.turnNumber = turnNumber
             self.isHead = isHead
             self.isSyntheticLive = isSyntheticLive
+            self.fuller = fuller
+            self.earlierReplies = earlierReplies
         }
+
+        /// Everything shown in full, for Copy: the fuller reply and the update to it.
+        var fullText: String { fuller.map { $0.markdown + "\n\n" + markdown } ?? markdown }
 
         /// Whether "Branch from here" makes sense for this turn (caller also checks not running).
         var canBranch: Bool { !isHead && !isSyntheticLive }
@@ -201,6 +221,9 @@ struct PCodeSessionResults: Equatable {
     /// The newest finished answer; while a turn runs, the one before it.
     var latest: Answer?
     var pending: Pending?
+    /// What the user asked after the request `latest` replies to, oldest first: requests that
+    /// ended without an answer. Empty while a turn runs.
+    var unanswered: [Question] = []
     /// Plan steps the model marked completed. Its claim, not verified state.
     var completedSteps: [PCodePlanItem] = []
     /// Plan steps not yet done: pending, in progress or blocked.
@@ -255,6 +278,9 @@ struct PCodeSessionResults: Equatable {
 
         results.latest = answers(in: tree).first
         results.pending = pending(in: tree, isRunning: isRunning)
+        if case .noAnswer = results.pending {
+            results.unanswered = questions(in: tree, after: results.latest)
+        }
 
         results.work = work(
             review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable,
@@ -284,28 +310,57 @@ struct PCodeSessionResults: Equatable {
         let turnNumbers = tree.activeTurnNumberByID()
         let headID = activeHeadTurnID(in: tree, path: path)
         var found: [Answer] = []
-        var origin: (id: String, prompt: String)?
-        for id in path {
-            guard let node = tree.nodesByID[id], node.kind == .turn, !node.isSide else { continue }
-            if !node.continuation || origin == nil {
-                origin = (node.id, node.prompt)
+        var origin: PCodeConversationTurnNode?
+        /// Everything said about `origin`'s request so far, oldest first.
+        var replies: [Reply] = []
+        for node in mainTurns(in: tree) {
+            let continues = node.continuation || node.isAutomatic
+            if !continues || origin == nil {
+                origin = node
+                replies = []
+            }
+            // It replaces the answer it was asked again for.
+            if node.continuationKind == .regenerate { replies = [] }
+            replies += node.replies.enumerated().map { index, reply in
+                Reply(id: "\(node.id)#\(index)", markdown: reply.markdown, at: reply.at, question: reply.question)
             }
             guard let markdown = node.finalAnswer else { continue }
-            let prompt = node.continuation ? (origin?.prompt ?? node.prompt) : node.prompt
-            let title = PCodeConversationTurnNode.singleLineExcerpt(prompt, limit: 160)
+            // The journal usually marks the final answer as a reply too. One to a mid-turn
+            // message keeps its question that way.
+            let marked = node.replies.last?.markdown == markdown
+            let before = marked ? Array(replies.dropLast()) : replies
+            let fuller = Self.fuller(than: markdown, in: before)
+            let title = PCodeConversationTurnNode.singleLineExcerpt((continues ? origin : node)?.prompt ?? "", limit: 160)
             found.append(Answer(
                 id: node.id,
-                transcriptTurnID: node.continuation ? (origin?.id ?? node.id) : node.id,
+                transcriptTurnID: origin?.id ?? node.id,
                 title: title.isEmpty ? "Untitled prompt" : title,
                 markdown: markdown,
                 endedAt: node.endedAt,
-                isContinuation: node.continuation,
+                isContinuation: continues,
                 turnNumber: turnNumbers[node.id],
                 isHead: node.id == headID,
-                isSyntheticLive: node.isSyntheticLive))
+                isSyntheticLive: node.isSyntheticLive,
+                fuller: fuller,
+                earlierReplies: before.filter { $0.id != fuller?.id }))
+            if !marked { replies.append(Reply(id: node.id, markdown: markdown, at: node.endedAt, question: nil)) }
         }
         return found.reversed()
     }
+
+    /// The reply to show in full beside a short last word on the same request. A late report
+    /// from a job or a reviewer often ends a turn in "nothing else to change", under the
+    /// write-up it follows. Length only decides what is open: the newest reply always leads,
+    /// and every other one is listed, so a wrong guess here hides nothing.
+    static func fuller(than markdown: String, in replies: [Reply]) -> Reply? {
+        replies
+            .filter { $0.question == nil && $0.markdown.utf8.count >= fullerFloor }
+            .max { $0.markdown.utf8.count < $1.markdown.utf8.count }
+            .flatMap { $0.markdown.utf8.count > 2 * markdown.utf8.count ? $0 : nil }
+    }
+
+    /// Shorter than this, a reply is "waiting for the review", not a write-up.
+    static let fullerFloor = 600
 
     /// Something the user asked, on the way to the latest answer.
     struct Question: Identifiable, Equatable {
@@ -318,15 +373,34 @@ struct PCodeSessionResults: Equatable {
     /// first. The answer's question is often no more than "do #1"; these say what #1 was.
     static func earlierQuestions(in tree: PCodeConversationTree) -> [Question] {
         guard let latest = answers(in: tree).first else { return [] }
-        return mainTurns(in: tree)
-            .prefix { $0.id != latest.transcriptTurnID }
-            .filter { !$0.continuation && !$0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return questions(among: mainTurns(in: tree).prefix { $0.id != latest.transcriptTurnID })
+    }
+
+    private static func questions(in tree: PCodeConversationTree, after answer: Answer?) -> [Question] {
+        let turns = mainTurns(in: tree)
+        guard let answer, let asked = turns.firstIndex(where: { $0.id == answer.transcriptTurnID })
+        else { return questions(among: turns[...]) }
+        return questions(among: turns[(asked + 1)...])
+    }
+
+    private static func questions(among turns: ArraySlice<PCodeConversationTurnNode>) -> [Question] {
+        turns
+            .filter { !$0.continuation && !$0.isAutomatic }
             .map { Question(id: $0.id, prompt: $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.prompt.isEmpty }
     }
 
     /// The last answer given to `question`, by its own turn or one that continued it.
     static func answer(to question: Question, in tree: PCodeConversationTree) -> Answer? {
         answers(in: tree).first { $0.transcriptTurnID == question.id }
+    }
+
+    /// The user's requests that got an answer, oldest first, each with its latest.
+    static func answeredRequests(in tree: PCodeConversationTree) -> [(question: Question, answer: Answer)] {
+        let latest = Dictionary(answers(in: tree).map { ($0.transcriptTurnID, $0) }, uniquingKeysWith: { first, _ in first })
+        return questions(among: mainTurns(in: tree)[...]).compactMap { question in
+            latest[question.id].map { (question, $0) }
+        }
     }
 
     private static func activeHeadTurnID(in tree: PCodeConversationTree, path: [String]) -> String? {

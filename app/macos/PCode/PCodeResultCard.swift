@@ -42,6 +42,10 @@ struct PCodeResultCard: View {
     let theme: PCodeTranscriptTheme
     let directory: String
     var actions = PCodeResultCardActions()
+    /// What the session is flagged for in the Inbox, for the status line.
+    var attention: PCodeSessionAttention?
+    /// Peek's own rows between the status line and the answer (the brief, earlier questions).
+    var lead: AnyView?
 
     @ObservedObject private var typography = PCodeTypography.shared
     @State private var changedFilesExpanded = false
@@ -54,6 +58,9 @@ struct PCodeResultCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if showsAnswer {
+                let facts = results.statusFacts(attention: attention)
+                if !facts.isEmpty { PCodeResultStatusLine(facts: facts, isDark: isDark) }
+                lead
                 if let pending = results.pending {
                     pendingRow(pending)
                 }
@@ -150,9 +157,19 @@ struct PCodeResultCard: View {
                     Image(systemName: "exclamationmark.circle")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.orange)
-                    Text(Self.noAnswerText(status))
-                        .font(.system(size: 12.5))
-                        .lineLimit(2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Self.noAnswerText(status))
+                            .font(.system(size: 12.5))
+                            .lineLimit(2)
+                        // Which request that was: the answer below replies to an earlier one.
+                        ForEach(results.unanswered.suffix(3)) { question in
+                            Text(verbatim: PCodeConversationTurnNode.singleLineExcerpt(question.prompt, limit: 300))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .help(question.prompt)
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -170,7 +187,9 @@ struct PCodeResultCard: View {
 
     private func answerSection(_ answer: PCodeSessionResults.Answer, isLatest: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(isLatest ? "Answer" : "Latest finished answer", detail: Self.relativeTime(answer.endedAt))
+            sectionTitle(
+                answer.fuller != nil ? "Latest update" : isLatest ? "Answer" : "Latest finished answer",
+                detail: Self.relativeTime(answer.endedAt))
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: answer.isContinuation ? "arrow.triangle.2.circlepath" : "text.bubble")
                     .font(.system(size: 10.5))
@@ -182,24 +201,39 @@ struct PCodeResultCard: View {
                     .truncationMode(.tail)
             }
             .help(answer.isContinuation ? "Continued from: \(answer.title)" : answer.title)
-            PCodeResultMarkdown(
-                markdown: answer.markdown,
-                typography: typography.snapshot,
-                background: theme.background,
-                foreground: theme.foreground,
-                isDark: theme.isDark,
-                directory: directory,
-                openFile: actions.openFileLink ?? { _, _, _ in })
-                .equatable()
+            markdown(answer.markdown)
+            if let fuller = answer.fuller {
+                sectionTitle("Full answer", detail: Self.relativeTime(fuller.at))
+                    .padding(.top, 8)
+                markdown(fuller.markdown)
+            }
             answerActions(answer)
+            if !answer.earlierReplies.isEmpty {
+                PCodeResultReplies(
+                    replies: answer.earlierReplies, theme: theme, directory: directory,
+                    openFile: actions.openFileLink ?? { _, _, _ in })
+                    .id(answer.id)
+            }
         }
+    }
+
+    private func markdown(_ text: String) -> some View {
+        PCodeResultMarkdown(
+            markdown: text,
+            typography: typography.snapshot,
+            background: theme.background,
+            foreground: theme.foreground,
+            isDark: theme.isDark,
+            directory: directory,
+            openFile: actions.openFileLink ?? { _, _, _ in })
+            .equatable()
     }
 
     private func answerActions(_ answer: PCodeSessionResults.Answer) -> some View {
         HStack(spacing: 6) {
             actionButton(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(answer.markdown, forType: .string)
+                NSPasteboard.general.setString(answer.fullText, forType: .string)
                 copied = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
             }
@@ -684,6 +718,8 @@ struct PCodePaneResultView: View {
     var canOpenInspector = true
     /// Peek: leave the result and read the transcript.
     var onShowTranscript: (() -> Void)?
+    /// Peek's own rows above the answer.
+    let lead: AnyView?
     @State private var mergeState: PCodeMergeState?
     @State private var branchPR: PCodeBranchPRs.Entry?
     /// The commit checked out in the session's own worktree.
@@ -692,7 +728,7 @@ struct PCodePaneResultView: View {
     init(
         pane: PCodeSessionPane, session: PCodeComposerSession, workspace: PCodeWorkspace,
         showsAnswer: Bool, theme: PCodeTranscriptTheme, canOpenInspector: Bool = true,
-        onShowTranscript: (() -> Void)? = nil
+        onShowTranscript: (() -> Void)? = nil, lead: AnyView? = nil
     ) {
         self.pane = pane
         self.session = session
@@ -704,6 +740,7 @@ struct PCodePaneResultView: View {
         self.theme = theme
         self.canOpenInspector = canOpenInspector
         self.onShowTranscript = onShowTranscript
+        self.lead = lead
     }
 
     private var reviewItem: PCodeReviewItem? {
@@ -882,7 +919,10 @@ struct PCodePaneResultView: View {
             if let results, showsAnswer || results.hasOutcome {
                 PCodeResultCard(
                     results: results, showsAnswer: showsAnswer, theme: theme,
-                    directory: directory, actions: actions)
+                    directory: directory, actions: actions,
+                    attention: showsAnswer
+                        ? pane.sessionID.flatMap { workspace.resources.attention.event(for: $0) } : nil,
+                    lead: PCodeSessionResults.earlierQuestions(in: treeStore.tree).isEmpty ? nil : lead)
             }
         }
         // The transcript footer has its own hosting view, outside the pane's environment.
@@ -958,10 +998,10 @@ struct PCodePeekResultView: View {
 
     var body: some View {
         PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
-            PCodePaneEarlierQuestions(pane: pane, treeStore: pane.treeStore, theme: theme)
             PCodePaneResultView(
                 pane: pane, session: session, workspace: workspace, showsAnswer: true,
-                theme: theme, canOpenInspector: false, onShowTranscript: onShowTranscript)
+                theme: theme, canOpenInspector: false, onShowTranscript: onShowTranscript,
+                lead: AnyView(PCodePanePeekLead(pane: pane, treeStore: pane.treeStore, theme: theme)))
         }
     }
 }

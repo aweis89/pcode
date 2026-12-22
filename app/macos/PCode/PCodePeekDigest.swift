@@ -16,6 +16,8 @@ struct PCodePeekDigest: Equatable, Sendable {
         /// Turn boundaries and branch moves: always decoded.
         case structure
         case message
+        /// Where a model response ended, or the user wrote mid-turn: which messages were replies.
+        case boundary
         /// A tool call or an edit, which matters only after a turn's last message.
         case toolLike
         case plan
@@ -31,7 +33,7 @@ struct PCodePeekDigest: Equatable, Sendable {
     private static let kindsByName: KeyValuePairs<String, LineKind> = [
         "turn_started": .structure, "turn_completed": .structure, "turn_failed": .structure,
         "turn_cancelled": .structure, "tree_selected": .structure, "compaction_checkpoint": .structure,
-        "Message": .message, "ToolStarted": .toolLike, "EditCompleted": .toolLike, "PlanUpdated": .plan,
+        "Message": .message, "ResponseEnd": .boundary, "steering": .boundary, "ToolStarted": .toolLike, "EditCompleted": .toolLike, "PlanUpdated": .plan,
     ]
     private static let kinds: [(name: [UInt8], kind: LineKind)] =
         kindsByName.map { (name: Array($0.key.utf8), kind: $0.value) }
@@ -82,7 +84,10 @@ struct PCodePeekDigest: Equatable, Sendable {
             lines[index].turn = mainTurns.count - 1
         }
 
-        // Newest first, until a turn on the selected branch turns out to have an answer.
+        // Newest first, until a turn on the selected branch turns out to have an answer, and on
+        // through what the session continued by itself to the turn the user started: all of it
+        // replies to one request.
+        var foundAnswer = false
         let path = tree.activePathSet()
         var upper = lines.count
         while upper > 0 {
@@ -99,19 +104,36 @@ struct PCodePeekDigest: Equatable, Sendable {
                 object["run_id"] = id
                 return object
             }
-            var lastMessage: Int?
+            // The messages first: tools matter only after the last of them that isn't blank (as
+            // in `consume`), or between one and the end of its response.
+            var messages: [Int: [String: Any]] = [:]
+            var lastMessage = upper
             for index in lower..<upper where lines[index].kind == .message {
                 guard let object = own(lines[index]) else { continue }
-                tree.consume(record: object)
-                // A blank message is no answer, so tools before it still count (as in `consume`).
+                messages[index] = object
                 let text = object["markdown"] as? String ?? ""
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastMessage = index }
             }
-            guard let lastMessage else { continue }
-            for index in lastMessage..<upper where lines[index].kind == .toolLike {
-                if let object = own(lines[index]) { tree.consume(record: object) }
+            var responseOpen = false
+            for index in lower..<upper {
+                switch lines[index].kind {
+                case .message:
+                    guard let object = messages[index] else { continue }
+                    tree.consume(record: object)
+                    responseOpen = true
+                case .boundary:
+                    guard let object = own(lines[index]) else { continue }
+                    tree.consume(record: object)
+                    responseOpen = false
+                case .toolLike:
+                    guard responseOpen || index > lastMessage, let object = own(lines[index]) else { continue }
+                    tree.consume(record: object)
+                case .structure, .plan: continue
+                }
             }
-            if tree.nodesByID[id]?.finalAnswer != nil { break }
+            guard let node = tree.nodesByID[id] else { continue }
+            if node.finalAnswer != nil { foundAnswer = true }
+            if foundAnswer, !node.continuation, !node.isAutomatic { break }
         }
 
         var plan: [PCodePlanItem] = []

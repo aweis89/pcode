@@ -109,6 +109,11 @@ _TERMINAL_FORMAT_INSTRUCTIONS = (
     "nested bullets, and use tables only to compare items across columns. "
     "Full URLs are clickable in the terminal, so use them liberally and "
     "prefer them over bare references like issue numbers or page titles. "
+    # Peek and notifications show the start of this reply on its own, often long
+    # after the work.
+    "Open the final reply with the outcome in a sentence or two that make sense "
+    "without the rest of the conversation, then anything the user has to do or "
+    "decide, then the details. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text meant for the user to paste elsewhere in a > blockquote."
