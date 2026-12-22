@@ -341,19 +341,6 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// settled, but neither a success nor a failure to run.
     var exitedNonZero: Bool { !failed && (exitCode ?? 0) != 0 }
 
-    /// A settled call whose failure the reader should not have to dig for: it failed
-    /// outright, or it is a command that exited non-zero and printed something (a failed
-    /// test run or build). A quiet non-zero exit (grep found nothing) is routine. Such a
-    /// call keeps its own transcript row with its closing lines instead of folding into a
-    /// group (`PCodeToolGrouper.isGroupable`). Sub-agents and background jobs already keep
-    /// their own rows and report how they ended there.
-    var isConspicuousFailure: Bool {
-        guard !isRunning, !isDelegate, !isBackgroundJob, !isJobFinished else { return false }
-        if failed { return true }
-        return exitedNonZero && isShellLike
-            && !PCodeToolCardView.outputTail(output, limit: 1).isEmpty
-    }
-
     /// An `exit_code` field as decoded JSON: an integral number, never a bool
     /// (`NSNumber` bridging would otherwise read `true` as 1).
     static func exitCode(from value: Any?) -> Int? {

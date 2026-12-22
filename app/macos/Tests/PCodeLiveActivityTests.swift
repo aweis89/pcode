@@ -182,7 +182,6 @@ extension PCodeTranscriptTests {
         // Settled and successful, the row is one line again: its output is a click away.
         let done = Self.liveCall(4, output: output, exitCode: 0)
         #expect(PCodeToolCardView.latestOutputLines(for: done).isEmpty)
-        #expect(PCodeToolCardView.failureOutputLines(for: done).isEmpty)
 
         let typography = PCodeTypography.shared.snapshot
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
@@ -194,56 +193,39 @@ extension PCodeTranscriptTests {
 
     // MARK: Failures
 
-    @Test func aFailureWorthSeeingIsAFailedCallOrANoisyNonZeroExit() {
-        #expect(Self.liveCall(1, "read_file", failed: true).isConspicuousFailure)
-        #expect(Self.liveCall(2, output: "FAILED test_x", exitCode: 1).isConspicuousFailure)
-        // grep found nothing: routine, and it folds with its neighbours.
-        #expect(!Self.liveCall(3, output: "", exitCode: 1).isConspicuousFailure)
-        #expect(!Self.liveCall(4, output: "[exit 1 · 0.1s]", exitCode: 1).isConspicuousFailure)
-        #expect(!Self.liveCall(5, output: "ok", exitCode: 0).isConspicuousFailure)
-        // Still running, nothing has failed yet; jobs and sub-agents report on their own rows.
-        #expect(!Self.liveCall(6, output: "boom", running: true, failed: true).isConspicuousFailure)
-        #expect(!Self.liveCall(7, output: "boom", failed: true, isBackgroundJob: true).isConspicuousFailure)
-        #expect(!Self.liveCall(8, "delegate_task", failed: true).isConspicuousFailure)
-
-        let failed = Self.liveCall(9, output: "a\nb\nc\nAssertionError: 1 != 2", exitCode: 1)
-        #expect(PCodeToolCardView.failureOutputLines(for: failed) == ["b", "c", "AssertionError: 1 != 2"])
+    @Test func aFailedCallShowsOnlyItsHeaderUntilOpened() {
         let typography = PCodeTypography.shared.snapshot
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let text = PCodeToolCardView.attributedText(
-            for: failed, isExpanded: false, typography: typography, theme: theme)
-        let range = (text.string as NSString).range(of: "AssertionError")
-        #expect(range.location != NSNotFound)
-        #expect(text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
-            == theme.toolFailureForeground)
-        // Expanded, the row shows its whole output instead of the excerpt.
-        let expanded = PCodeToolCardView.attributedText(
-            for: failed, isExpanded: true, typography: typography, theme: theme).string
-        #expect(!expanded.contains("╰"))
+        for call in [
+            Self.liveCall(1, output: "a\nAssertionError: 1 != 2", exitCode: 1),
+            Self.liveCall(2, "read_file", output: "AssertionError: no file", failed: true),
+        ] {
+            func text(expanded: Bool) -> String {
+                PCodeToolCardView.attributedText(
+                    for: call, isExpanded: expanded, typography: typography, theme: theme).string
+            }
+            #expect(!text(expanded: false).contains("\n"))
+            #expect(!text(expanded: false).contains("AssertionError"))
+            #expect(text(expanded: true).contains("AssertionError"))
+        }
     }
 
-    @Test func aFailedCallKeepsItsOwnRowBetweenTheGroupsAroundIt() {
+    @Test func failedCallsFoldIntoTheGroupAroundThem() throws {
         let rows = [
             Self.liveRow(Self.liveCall(1, "read_file")),
-            Self.liveRow(Self.liveCall(2, "read_file")),
+            Self.liveRow(Self.liveCall(2, "read_file", output: "no file", failed: true)),
             Self.liveRow(Self.liveCall(3, output: "FAILED test_x", exitCode: 1)),
             Self.liveRow(Self.liveCall(4, "read_file")),
-            Self.liveRow(Self.liveCall(5, "read_file")),
         ]
-        #expect(!PCodeToolGrouper.isGroupable(rows[2]))
         let projection = PCodeToolGrouper.project(
             rawItems: rows, groupTools: true, expandedGroupIDs: [], absorbPulses: [:])
-        #expect(projection.items.map(\.kind) == [.toolGroup, .tool, .toolGroup])
-        #expect(projection.items[1].id == "call-3")
-        #expect(projection.groupIDByRawItemID["call-3"] == nil)
-        // Routine calls still fold, including a quiet non-zero exit.
-        let quiet = rows[0...1] + [Self.liveRow(Self.liveCall(6, output: "", exitCode: 1))]
-        let folded = PCodeToolGrouper.project(
-            rawItems: Array(quiet), groupTools: true, expandedGroupIDs: [], absorbPulses: [:])
-        #expect(folded.items.map(\.kind) == [.toolGroup])
+        #expect(projection.items.map(\.kind) == [.toolGroup])
+        guard case .toolGroup(let payload) = try #require(projection.items.first).payload else { return }
+        #expect(payload.totalCount == 4)
+        #expect(payload.failedCount == 1)
     }
 
-    @Test @MainActor func aCallThatFailsLiveStaysOnScreenWithItsReason() throws {
+    @Test @MainActor func aCallThatFailsLiveFoldsWithItsNeighbours() throws {
         let (scrollView, doc) = Self.activityDoc()
         defer { withExtendedLifetime(scrollView) {} }
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -265,11 +247,9 @@ extension PCodeTranscriptTests {
         doc.flushHeldOpenToolFolds()
         doc.layoutSubtreeIfNeeded()
 
-        let failedIndex = try #require(doc.indexOfItem(id: "call-t"))
-        #expect(doc.items[failedIndex].kind == .tool)
-        #expect(doc.items[failedIndex].depth == 0)
-        #expect(doc.plainTextForCopy(at: failedIndex).contains("FAILED test_x - assert 1 == 2"))
-        #expect(doc.items.first(where: { $0.kind == .toolGroup }) != nil)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+        guard case .toolGroup(let payload) = try #require(doc.items.last).payload else { return }
+        #expect(payload.totalCount == 4)
     }
 
     // MARK: Live edits

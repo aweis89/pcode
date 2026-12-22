@@ -25,7 +25,7 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 - Progress notes are not dimmed or clamped. While you are watching, they are the most useful thing the model writes.
 - Edits appear as they happen: files touched, inline diffs, meaningful command output.
 - The current operation is always visible: generating, running a command, waiting on CI, waiting on a worker, and for how long.
-- Failures and their recovery are conspicuous.
+- A failed turn is conspicuous. A failed tool call is not: most are retried straight away, so it is marked and counted but never opens or keeps a row by itself.
 - Understanding what is happening never requires opening the inspector. The inspector adds depth.
 
 Sub-agents are participants. Delegation adds no rows to the conversation. The editor toolbar shows the team; choosing a worker changes the transcript and editor together. The split opens only on request.
@@ -161,10 +161,10 @@ The live transcript (formerly "Phase 2, live Activity") is in `app/macos/PCode`:
 
 - **Progress notes full size by default:** `PCodeTranscriptPreferences.demoteNotes` (`PCodeToolGrouping.swift`) now defaults to `false` under a new key (`PCodeTranscriptDimNotes`). The legacy `PCodeTranscriptDemoteNotes` key is dropped on load because a stored `true` cannot be distinguished from the old default. **Settings > Transcript** (`PCodeTranscriptSettingsPane.swift`) keeps an opt-in **Dim progress notes** toggle. 
 - **Thinking visible and readable:** `src/pcode/preferences.py` already defaults `show_thinking` to `"scrollback"`, and `PCodeThinkingVisibility.loadDefaultFromPreferences()` returns `true` unless set to `"off"`, so both the host and the app show thinking by default without changing the CLI or overriding users who turned it off. `PCodeThinkingCardView` (`PCodeTranscriptCards.swift`) uses `thinkingTheme(_:)` (`foregroundAlpha = 0.84`, `bodyScale = 0.94`, stronger left rail) instead of `mutedTheme` (`0.68`, `0.9`), which remains for opt-in dimmed notes (`PCodeNarrationRowView.swift`).
-- **Live edits, command output, and conspicuous failures:**
+- **Live edits, command output, and failures:**
   - `PCodeTranscriptDocumentView.opensLiveEdit(depth:lineCount:)` (`PCodeTranscriptView.swift`, called from `PCodeTranscriptEventReducer` in `PCodeHostClient.swift`) opens live top-level edit previews and short completed edits (`<= 60` lines) with their diff showing when `autoExpand` contains `.edits`. History replay keeps diffs folded, and an open live edit stays open until the reader closes it so nothing above later prose shrinks on its own.
   - `PCodeToolCardView.latestOutputLines` (`PCodeToolCardView.swift`) streams up to 5 newest lines (`liveOutputLineLimit`) beneath a running foreground command while keeping background jobs at 1 line.
-  - `PCodePeekToolCall.isConspicuousFailure` (`PCodePeek.swift`) identifies failed calls and non-zero shell exits with output; `PCodeToolGrouper.isGroupable` excludes them (and failed diffs) so they keep their own top-level row with up to 3 closing lines in failure colour (`PCodeToolCardView.failureOutputLines`).
+  - Failed calls, non-zero exits and failed diffs fold like any other call (`PCodeToolGrouper.isGroupable`) and never show output until opened. The row's glyph and exit tag mark them, a group's summary counts failed calls, and a failed job's event card starts compact under its red title.
 - **Worker switcher and transcript:** `PCodeComposerAgentsButton` and `PCodeAgentSwitcher` use `PCodeActiveAgents` to present the team in existing composer chrome. The count opens `PCodeAgentOverviewSplit`, which occupies no space when closed.
   - The switcher lists active and current-turn workers. Opening a historical worker explicitly from Activity or Threads includes that worker too. A question links directly to the worker.
   - When a session attaches mid-turn with the Inspector closed, `PCodeSessionPane.latestOpenTurnHasSubAgents` applies the history to `agentsStore` right away if the latest main turn is still open with workers (settled histories stay deferred).
