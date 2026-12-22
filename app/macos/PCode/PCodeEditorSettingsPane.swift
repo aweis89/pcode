@@ -26,6 +26,7 @@ struct PCodeEditorSettingsPane: View {
     @State private var sequence = ""
     @State private var wrappedRows = true
     @AppStorage(PCodeModelPlacement.key) private var placement = PCodeModelPlacement.aboveEditor
+    @AppStorage(PCodeComposerStyle.key) private var composerStyle = PCodeComposerStyle.classic
 
     /// The text fields save on Return or when focus leaves them, never mid-word:
     /// a half-typed `jk` must not leave `j` as the escape sequence.
@@ -56,11 +57,14 @@ struct PCodeEditorSettingsPane: View {
             }
 
             Section {
+                PCodeComposerStylePicker(selection: $composerStyle)
+                    .settingsAnchor("editor.composerStyle")
+
                 Picker(selection: $placement) {
-                    Text("Above editor").tag(PCodeModelPlacement.aboveEditor)
+                    Text("With editor").tag(PCodeModelPlacement.aboveEditor)
                     Text("Title bar").tag(PCodeModelPlacement.titleBar)
                 } label: {
-                    PCodeSettingLabel("Model and effort", detail: "Panes without a dedicated title bar keep these controls above the editor.")
+                    PCodeSettingLabel("Model and effort", detail: "Panes without a dedicated title bar keep these controls with the editor.")
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()

@@ -9,6 +9,15 @@ The native composer sits at the bottom of every session pane. You can type immed
 
 In narrow panes, **Send** and **Stop** stay on the right. Open **…** for controls that no longer fit, such as send mode or thinking effort. Hover a shortened model label to see the full pairing. In Peek and Conductor, the label above the draft shows where your message will go.
 
+## Composer styles
+
+Pick a look in **Settings > Editor > Composer**. Open composers change right away, and every style has the same controls.
+
+- **Classic** (default): controls and text share one card.
+- **Slim:** a thin pill that grows as you type, with the controls floating above it.
+- **Studio:** a roomy raised card with a toolbar under the text.
+- **Line:** no card, just your text under a fine rule with the controls below.
+
 ## Per-turn `$model` / `+effort` overrides and model switching
 
 Anywhere in a prompt (or in `/side`), type `$` to complete a `$provider:model` ID and `+` to complete an effort level (`low`, `medium`, `high`, `xhigh`, `default`). That overrides the model or thinking effort for that single turn without changing the session's default.
