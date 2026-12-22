@@ -930,7 +930,7 @@ struct PCodeTranscriptTests {
         #expect(snap.codeNSFont(scale: snap.codeBlockScale) === snap.codeNSFont(scale: snap.codeBlockScale))
     }
 
-    @Test @MainActor func estimatedLineCountWrapsEachLineAndHalvesParagraphBreaks() {
+    @Test @MainActor func wrappedLineCountWrapsEachLineAndHalvesParagraphBreaks() {
         let count = PCodeTranscriptHeightEstimator.wrappedLineCount
         #expect(count("", 100, 40) == 1)
         #expect(count(String(repeating: "a", count: 100), 100, 40) == 1)

@@ -729,9 +729,9 @@ struct PCodeConversationTreeTests {
         #expect(!headAnswer.moreButton.isHidden)
 
         // Answer overflow menu stays answer-scoped (no prompt editing or Copy Prompt).
-        let answerMoreMenu = doc.menus.turnMoreMenu(
+        let answerMoreMenu = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
-            answerMarkdown: "First answer.")
+            answerMarkdown: "First answer."))
         let answerTitles = answerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(answerTitles == [
             "Branch from Here",
@@ -746,9 +746,9 @@ struct PCodeConversationTreeTests {
         #expect(shownInTree == "t1")
 
         // HEAD answer overflow menu omits redundant Branch from Here.
-        let headAnswerMoreMenu = doc.menus.turnMoreMenu(
+        let headAnswerMoreMenu = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t2", promptText: "Second prompt", isPromptRow: false),
-            answerMarkdown: "Second answer.")
+            answerMarkdown: "Second answer."))
         let headAnswerTitles = headAnswerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(headAnswerTitles == [
             "Fork into New Session…",
@@ -757,9 +757,9 @@ struct PCodeConversationTreeTests {
         ])
 
         // Prompt overflow menu stays prompt-scoped (Edit Prompt, no Branch from Here).
-        let promptMoreMenu = doc.menus.turnMoreMenu(
+        let promptMoreMenu = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
-            answerMarkdown: nil)
+            answerMarkdown: nil))
         let promptTitles = promptMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(promptTitles == [
             "Edit Prompt",
@@ -797,6 +797,10 @@ struct PCodeConversationTreeTests {
         let forkMenuItem = try #require(answerContextMenu.items.first { $0.title == "Fork into New Session…" })
         #expect(!doc.menus.validateUserInterfaceItem(branchMenuItem))
         #expect(doc.menus.validateUserInterfaceItem(forkMenuItem))
+        // AppKit asks the items' own target when the menu opens.
+        answerContextMenu.update()
+        #expect(!branchMenuItem.isEnabled)
+        #expect(forkMenuItem.isEnabled)
 
         let promptRows = doc.subviews
             .compactMap { $0 as? PCodePromptRowView }
@@ -821,14 +825,14 @@ struct PCodeConversationTreeTests {
         #expect(!doc.menus.validateUserInterfaceItem(editMenuItem))
 
         // Busy state also disables mutating items directly in overflow menus.
-        let busyAnswerMore = doc.menus.turnMoreMenu(
+        let busyAnswerMore = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
-            answerMarkdown: "First answer.")
+            answerMarkdown: "First answer."))
         #expect(busyAnswerMore.items.first { $0.title == "Branch from Here" }?.isEnabled == false)
         #expect(busyAnswerMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
-        let busyPromptMore = doc.menus.turnMoreMenu(
+        let busyPromptMore = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
-            answerMarkdown: nil)
+            answerMarkdown: nil))
         #expect(busyPromptMore.items.first { $0.title == "Edit Prompt" }?.isEnabled == false)
         #expect(busyPromptMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
 

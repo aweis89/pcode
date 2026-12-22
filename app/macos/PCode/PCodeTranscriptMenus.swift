@@ -181,7 +181,7 @@ final class PCodeTranscriptMenus: NSObject, NSUserInterfaceValidations {
     // MARK: Menus
 
     /// Overflow menu (`⋯`) anchored to a prompt or assistant answer's action row.
-    func turnMoreMenu(for turn: PCodeTranscriptRowTurn, answerMarkdown: String?) -> NSMenu {
+    func turnMoreMenu(for turn: PCodeTranscriptRowTurn, answerMarkdown: String?) -> NSMenu? {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for item in branchItems(for: turn) { menu.addItem(item) }
@@ -203,7 +203,7 @@ final class PCodeTranscriptMenus: NSObject, NSUserInterfaceValidations {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             menu.addItem(treeItem)
         }
-        return menu
+        return menu.items.isEmpty ? nil : menu
     }
 
     /// Right-click menu: Copy for the selection, the whole answer's Markdown when the
