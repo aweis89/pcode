@@ -22,7 +22,7 @@ enum PCodeQuickAction: String, CaseIterable {
     // Panes and windows
     case zoomPane, onlyPane, closePane, swapPanes, equalPanes, widerPane, narrowerPane, nextWindow, previousSpace
     // Session
-    case sideChat, copyResponse
+    case sideChat
     // Terminal
     case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal, pinTerminal
     // Browser
@@ -50,6 +50,24 @@ extension PCodeQuickCommand {
                  .pageBack, .pageForward, .boardNextProject, .boardPreviousProject: return true
             default: return false
             }
+        case .space, .custom: return false
+        }
+    }
+}
+
+extension PCodeQuickCommand {
+    /// Means nothing without a split, a second window, tab or project: left off the panel
+    /// until there is one.
+    var needsLayout: Bool {
+        switch self {
+        case .app(let action):
+            return [.focusLeftSpace, .focusRightSpace, .moveSplitLeft, .moveSplitRight].contains(action)
+        case .quick(let action):
+            return [
+                .zoomPane, .onlyPane, .closePane, .swapPanes, .equalPanes, .widerPane, .narrowerPane, .nextWindow,
+                .previousSpace, .nextTerminalTab, .previousTerminalTab, .pinTerminal, .boardNextProject,
+                .boardPreviousProject,
+            ].contains(action)
         case .space, .custom: return false
         }
     }
@@ -179,7 +197,6 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.sessions), "y", .app(.forkSession), "Fork session…"),
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
         .init(.surface(.sessions), "j", .app(.togglePlan), "Plan"),
-        .init(.surface(.sessions), "c", .quick(.copyResponse), "Copy response…"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
 
         .init(.surface(.sessions), "ii", .app(.toggleInspector), "Show or hide"),

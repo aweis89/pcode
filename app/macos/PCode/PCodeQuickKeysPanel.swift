@@ -154,7 +154,7 @@ private struct PCodeQuickKeysPanel: View {
                 .frame(width: 28, height: 28)
                 .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
-                Text(group?.title ?? state.surface.rawValue.capitalized)
+                Text(group?.title ?? surfaceTitle)
                     .font(.system(size: 14, weight: .semibold))
                 if let subtitle {
                     Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -173,6 +173,12 @@ private struct PCodeQuickKeysPanel: View {
         }
     }
 
+    /// The drawer has Terminal's keys, but it belongs to the session above it.
+    private var surfaceTitle: String {
+        state.surface == .terminal && workspace.spaceLayout.focused == .sessions
+            ? "Shell drawer" : state.surface.rawValue.capitalized
+    }
+
     private var groupSymbol: String {
         switch state.path.first {
         case "w": "rectangle.split.2x1"
@@ -184,7 +190,14 @@ private struct PCodeQuickKeysPanel: View {
     }
 
     private var subtitle: String? {
-        if alongside { return "Open beside \(workspace.spaceLayout.focused.rawValue.capitalized), or arrange what's here" }
+        if alongside {
+            return "Open beside \(workspace.spaceLayout.focused.rawValue.capitalized)"
+                + (workspace.spaceLayout.isSplit ? ", or arrange what's here" : "")
+        }
+        // The one group that acts on a session you may not be looking at.
+        if state.path == PCodeQuickKeyMap.customPrefix {
+            return workspace.selectedPane.map { "Runs in \(workspace.displayTitle(for: $0))" } ?? "Open a session to run these"
+        }
         if state.surface == .board, state.path.isEmpty, let card = workspace.selectedBoardCard { return card.title }
         return workspace.quickProjectName
     }
@@ -274,8 +287,8 @@ private struct PCodeQuickRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(item.enabled ? 1 : 0.36)
-        .disabled(!item.enabled)
+        .opacity(item.enabled ? 1 : 0.42)
+        .allowsHitTesting(item.enabled)
         .onHover { hovered = $0 && item.enabled }
         .help(item.title)
         .accessibilityLabel("\(item.title), key \(item.key)")
@@ -313,8 +326,8 @@ private struct PCodeQuickTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(item.enabled ? 1 : 0.36)
-        .disabled(!item.enabled)
+        .opacity(item.enabled ? 1 : 0.42)
+        .allowsHitTesting(item.enabled)
         .onHover { hovered = $0 && item.enabled }
         .accessibilityLabel("\(item.title), key \(item.key)")
         .accessibilityAddTraits(current ? .isSelected : [])

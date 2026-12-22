@@ -183,7 +183,7 @@ enum DebugInput {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
             else { return }
-            _ = MainActor.assumeIsolated { PCodeQuickKeys.shared.intercept(event, in: window) }
+            NSApp.sendEvent(event)  // Runs local monitors even while the app is in the background.
         }
     }
 

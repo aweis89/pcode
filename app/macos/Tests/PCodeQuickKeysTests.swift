@@ -238,6 +238,16 @@ struct PCodeQuickKeysTests {
         }
     }
 
+    @MainActor @Test func tappingAgainStartsOverOnceYouAreLost() throws {
+        try withKeys { keys, workspace in
+            keys.begin(in: workspace, immediately: true)
+            _ = keys.press(.character("w"))
+            keys.begin(in: workspace, immediately: true)
+            #expect(keys.state?.path == "")
+            #expect(keys.state?.visible == true)
+        }
+    }
+
     // MARK: Board
 
     @MainActor @Test func boardArrowsSkipEmptyLanes() {

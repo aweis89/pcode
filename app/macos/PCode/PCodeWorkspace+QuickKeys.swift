@@ -57,7 +57,8 @@ extension PCodeWorkspace {
         menu.shared = shared.filter { !Self.isSurface($0, alongside: path == "w") }
         switch path {
         case "":
-            menu.shared.append(.init(key: "/", title: "Search everything", target: .search))
+            menu.shared.insert(.init(key: "/", title: "Search everything", target: .search), at: min(2, menu.shared.count))
+        case "g" where browserRegistry.spaces.count < 2: break
         case "g", "wn":
             menu.shared += browserRegistry.spaces.prefix(9).enumerated().map { index, space in
                 PCodeQuickItem(
@@ -81,10 +82,14 @@ extension PCodeWorkspace {
     }
 
     private func items(after path: String, in scope: PCodeQuickScope, map: PCodeQuickKeyMap) -> [PCodeQuickItem] {
-        let commands = map.bindings(after: path, in: scope).map { binding in
-            PCodeQuickItem(
+        let commands = map.bindings(after: path, in: scope).compactMap { binding -> PCodeQuickItem? in
+            let enabled = canPerformQuick(binding.command)
+            // Dimmed says "not right now"; with nothing split there is nothing to learn from
+            // a list of pane keys, so those wait until they mean something.
+            guard enabled || !binding.command.needsLayout else { return nil }
+            return PCodeQuickItem(
                 key: String(map.keys(for: binding).suffix(1)), title: quickTitle(binding, map: map),
-                target: .command(binding.command), enabled: canPerformQuick(binding.command))
+                target: .command(binding.command), enabled: enabled)
         }
         let groups = map.groups(after: path, in: scope).compactMap { group -> PCodeQuickItem? in
             if group.keys == PCodeQuickKeyMap.customPrefix, PCodeViLeaderBindings.custom().isEmpty { return nil }
@@ -100,6 +105,9 @@ extension PCodeWorkspace {
         case .quick(.newSession): return quickProjectName.map { "New session in \($0)" } ?? "New session…"
         case .quick(.zoomPane):
             return spaceLayout.maximized || sessionSplit.zoomed ? "Restore split" : "Zoom"
+        case .quick(.swapPanes): return quickColumns ? "Rotate sessions" : "Swap sides"
+        case .app(.toggleShell) where binding.scope == .surface(.terminal):
+            return spaceLayout.focused == .terminal ? "Dock below session" : "Hide drawer"
         case .quick(.pinTerminal):
             return quickTerminalPane?.id == terminals.pinnedID ? "Unpin terminal" : binding.title
         case .quick(.boardRun): return boardRunTitle
@@ -152,7 +160,7 @@ extension PCodeWorkspace {
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
         case .nextWindow: return Self.quickWindows.count > 1
         case .previousSpace: return browserRegistry.spaces.count > 1
-        case .sideChat, .copyResponse: return selectedPane != nil
+        case .sideChat: return selectedPane != nil
         case .newTerminalTab: return quickTerminalPane != nil
         case .closeTerminalTab, .findInTerminal: return shells > 0
         case .nextTerminalTab, .previousTerminalTab: return shells > 1
@@ -174,6 +182,17 @@ extension PCodeWorkspace {
     // MARK: Running
 
     func performQuick(_ command: PCodeQuickCommand) {
+        let before = spaceLayout.focused
+        run(command)
+        // Asking for the surface you are on goes to its main input, out of a drawer or filter.
+        let again = spaceLayout.focused == before && command == .app(before.showAction)
+        // The other surfaces take the keyboard as they gain focus. Browser waits for a click,
+        // which would leave the keys going to the pane you just left.
+        let arrived = spaceLayout.focused == .browser && before != .browser
+        if again || arrived { focusSurfaceInput() }
+    }
+
+    private func run(_ command: PCodeQuickCommand) {
         switch command {
         case .app(let action):
             // Showing and splitting never close anything: pressed twice, the pane is still there.
@@ -223,7 +242,6 @@ extension PCodeWorkspace {
         case .previousSpace: switchToPreviousSpace()
 
         case .sideChat: selectedPane?.composer.toggleBtw()
-        case .copyResponse: selectedPane?.composer.submit("/copy")
 
         case .newTerminalTab:
             guard let pane = quickTerminalPane else { return }
@@ -264,6 +282,25 @@ extension PCodeWorkspace {
 
     private static var quickWindows: [NSWindow] {
         NSApp.orderedWindows.filter { $0.windowController is PCodeWorkspaceController && $0.isVisible }
+    }
+
+    private func focusSurfaceInput() {
+        switch spaceLayout.focused {
+        case .sessions: selectedPane?.focusInput()
+        case .board: boardKeyboard.takeFocus()
+        case .terminal: terminalPane?.shell.map { Ghostty.moveFocus(to: $0) }
+        case .browser:
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.spaceLayout.focused == .browser, self.window?.attachedSheet == nil else { return }
+                let page = self.displayedBrowserStore.activeTab
+                if let view = page.loadedWebView, view.window === self.window, Self.copyableBrowserURL(of: page) != nil {
+                    self.window?.makeFirstResponder(view)
+                } else {
+                    // A blank tab: the next thing typed is an address.
+                    page.requestAddressFocus()
+                }
+            }
+        }
     }
 
     // MARK: Sessions

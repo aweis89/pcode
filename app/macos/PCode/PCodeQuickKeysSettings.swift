@@ -22,7 +22,7 @@ struct PCodeQuickKeysSettings: View {
             } label: {
                 PCodeSettingLabel("Tap to start", detail: triggerDetail)
             }
-            .settingsAnchor("shortcuts.quickKeysTrigger")
+            .settingsAnchor(PCodeSettingsSearch.Anchor.quickKeys("trigger"))
             Picker(selection: $store.delay) {
                 Text("At once").tag(0.0)
                 Text("Short pause").tag(PCodeQuickKeysStore.defaultDelay)
@@ -31,11 +31,11 @@ struct PCodeQuickKeysSettings: View {
             } label: {
                 PCodeSettingLabel("Show the panel", detail: "Keys work before it appears, so a sequence you know never waits.")
             }
-            .settingsAnchor("shortcuts.quickKeysDelay")
+            .settingsAnchor(PCodeSettingsSearch.Anchor.quickKeys("delay"))
             Toggle(isOn: $store.showsHints) {
                 PCodeSettingLabel("Show key hints", detail: "The title bar button and the line of keys under the Board.")
             }
-            .settingsAnchor("shortcuts.quickKeysHints")
+            .settingsAnchor(PCodeSettingsSearch.Anchor.quickKeys("hints"))
             DisclosureGroup("Change keys") {
                 ForEach(PCodeQuickScope.all, id: \.self) { scope in
                     Text(scope.title).font(.headline).padding(.top, 6)
@@ -46,12 +46,12 @@ struct PCodeQuickKeysSettings: View {
                 Button("Restore Default Keys") { store.resetBindings() }
                     .disabled(store.map.overrides.isEmpty)
             }
-            .settingsAnchor("shortcuts.quickKeysBindings")
+            .settingsAnchor(PCodeSettingsSearch.Anchor.quickKeys("bindings"))
         } header: {
             Text("Quick Keys")
         } footer: {
-            Text("Add your own with /bind: they appear under \(PCodeQuickKeyMap.customPrefix), and /bind r /review makes "
-                + "\(PCodeQuickKeyMap.customPrefix) r run /review.")
+            Text("Add your own with /bind: they appear under \(PCodeQuickKeyMap.customPrefix), and /bind f /worktree finish makes "
+                + "\(PCodeQuickKeyMap.customPrefix) f finish the worktree.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

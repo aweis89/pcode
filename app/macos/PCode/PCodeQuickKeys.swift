@@ -240,17 +240,15 @@ final class PCodeQuickKeys: ObservableObject {
     // MARK: Listening
 
     /// The modifier was tapped or the chord pressed. A second time straight away goes back to
-    /// the last session; deeper in, it closes.
+    /// the last session; deeper in, or after a wrong key, it starts over.
     func trigger(in target: PCodeWorkspace?) {
-        guard state == nil else {
-            let bounce = state?.path.isEmpty == true && state?.repeating == false && workspace === target
-            let active = workspace
+        guard let target, target.canStartQuickKeys else { return end() }
+        if let state, workspace === target, state.path.isEmpty, state.misses == 0, !state.repeating {
             end()
-            if bounce, let active { perform(.quick(.lastSession), in: active) }
-            return
+            perform(.quick(.lastSession), in: target)
+        } else {
+            begin(in: target, immediately: state?.visible == true)
         }
-        guard let target, target.canStartQuickKeys else { return }
-        begin(in: target)
     }
 
     /// `immediately` for a click on the button or the menu item: nothing was typed from memory.
