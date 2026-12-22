@@ -1,5 +1,6 @@
 """Project-scoped evidence for board tasks, never transcript text or checkout-wide diffs."""
 
+import math
 import re
 import shlex
 from collections.abc import Iterable
@@ -33,6 +34,9 @@ class Evidence:
     others: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # When this change's turns ran, in Unix time: (start, end).
     turns: tuple[tuple[float, float], ...] = ()
+    # When the last of `paths` was edited, in Unix time; None without one.
+    # Infinity when an edit's time wasn't recorded.
+    edited_at: float | None = None
 
 
 _KINDS = (
@@ -256,6 +260,7 @@ def _extract(
     complete = pending = False
     read_only = True
     unscoped = False
+    edited_at: float | None = None
     turns: list[tuple[float, float]] = []
     started: float | None = None
     for record in records:
@@ -299,6 +304,7 @@ def _extract(
                 others.clear()
                 turns.clear()
                 read_only, unscoped = True, False
+                edited_at = None
         elif kind == "Message" and (not run or run == revision):
             text = record.get("markdown")
             answer = (
@@ -324,6 +330,7 @@ def _extract(
                 merge_candidates.clear()
                 paths[path] = None
                 withdrawn.discard(path)
+                edited_at = max(edited_at or 0.0, _time(record) or math.inf)
         elif kind in {"ToolStarted", "ToolSummary", "JobFinished"}:
             name = record.get("name")
             if not isinstance(name, str):
@@ -352,6 +359,7 @@ def _extract(
                         merge_candidates.clear()
                         paths[path] = None
                         withdrawn.discard(path)
+                        edited_at = max(edited_at or 0.0, _time(record) or math.inf)
             if name in {"shell", "run_command", "start_command"} and record.get("exit_code") == 0:
                 command = record.get("command") or ""
                 result = record.get("result") or ""
@@ -392,4 +400,5 @@ def _extract(
         tuple(integrations),
         tuple((root, tuple(sorted(found))) for root, found in sorted(others.items())),
         tuple(turns),
+        edited_at,
     )

@@ -267,3 +267,15 @@ def test_turn_times_restart_after_a_delivered_change(project):
     save(project, *interrupted, *second)
     assert evidence(project, "session").turns == ((zero, zero + 10), (zero + 20, zero + 30))
     assert evidence(project, "session", "rest").turns == ((zero + 20, zero + 30),)
+
+
+def test_last_edit_time_restarts_with_each_delivered_change(project):
+    def edit(time, path="a.py"):
+        return dict(kind="EditCompleted", path=path, time=f"2026-12-20T10:00:{time:02}+00:00")
+
+    save(project, *turn(edit(5), edit(3)), *turn(edit(9, "/elsewhere"), run="second"))
+    first = evidence(project, "session")
+    assert first.edited_at == 1797760805.0  # The edit outside the workspace isn't its work.
+    assert evidence(project, "session", since="first").edited_at is None
+    save(project, *turn(edit(5), dict(kind="EditCompleted", path="b.py")))
+    assert evidence(project, "session").edited_at == float("inf")

@@ -43,14 +43,17 @@ PARENT_INSTRUCTIONS = (
     "or unlink from a session, or delete obsolete items). When you spot an unrelated bug, "
     "follow-up cleanup, or non-blocking review finding mid-task, file it with task_create "
     "(it lands in Backlog with discovered_from set to this session) instead of ignoring it "
-    "or derailing the current diff."
+    "or derailing the current diff. Check task_list first so the same problem isn't filed "
+    "twice. When your finished work resolves an open task, even one you weren't started from, "
+    "mark it done with task_update."
 )
 
 WORKER_INSTRUCTIONS = (
     "You can inspect this project's local Kanban board with task_list. When you spot an "
     "unrelated bug, follow-up cleanup, or non-blocking review finding mid-task, file it "
     "with task_create (it lands in Backlog with discovered_from set to this session) "
-    "instead of ignoring it or derailing the current diff."
+    "instead of ignoring it or derailing the current diff. Check task_list first so the same "
+    "problem isn't filed twice."
 )
 
 

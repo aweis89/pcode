@@ -174,6 +174,28 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
     return _gate(change, work, mode)
 
 
+def _inspect_landed(
+    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object]
+) -> Projection:
+    """Fall back to the baseline's record of merging the session's branch."""
+    unverified: _Unverified | None = None
+    projection = None
+    try:
+        projection = _inspect(checks, sid, session, policy)
+        if projection.work.status != "manual":
+            return projection
+    except _Unverified as exc:
+        unverified = exc
+    if policy["review"] == "automatic" and policy.get("requirement") == "merged":
+        origin = origin_id(checks, policy)
+        if reason := checks.session_landed(sid, session, policy):
+            return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
+    if projection is None:
+        assert unverified is not None
+        raise unverified
+    return projection
+
+
 def _with_range(
     checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], work: Work, origin: str
 ) -> Projection:
@@ -291,7 +313,7 @@ def inspect(
     if session is None:
         return Projection(Work("manual", "Session not ready or evidence unavailable"))
     try:
-        return _inspect(checks, sid, session, policy)
+        return _inspect_landed(checks, sid, session, policy)
     except _Unverified as exc:
         # An explicit human review hold must remain visible and fail closed.
         if policy["review"] == "automatic":

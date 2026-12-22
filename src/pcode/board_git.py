@@ -9,6 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from pcode.board_evidence import Evidence
 from pcode.worktree import BASE_FILE, OWNER_FILE
 
 # Reflog actions that create a commit, whichever program ran Git. Checkouts,
@@ -593,6 +594,77 @@ class _Checks:
         if pending:
             raise _Pending(f"CI running on {tip[:10]}")
 
+    def _landed_gates(
+        self, tip: str, commits: list[str], branch: str, policy: dict[str, object]
+    ) -> str:
+        try:
+            if policy.get("requirePush"):
+                self.pushed(commits, branch)
+            if policy.get("requireCI"):
+                self.ci(tip)
+        except _Blocked as exc:
+            raise _LandedGate(f"Merged into {branch}; {exc}") from exc
+        return f"Merged into {branch}"
+
+    def _branch_landings(self, name: str, base: str, since: float) -> list[tuple[int, str]]:
+        """When the baseline's own reflog says it merged branch `name`, newest first."""
+        log = self.git("log", "-g", "-4096", "--date=unix", "--format=%H%x00%gd%x00%gs", base, "--")
+        found = []
+        for line in log.splitlines():
+            oid, selector, action = line.split("\0", 2)
+            when = re.search(r"@\{(\d+)\}$", selector)
+            # Git keeps whole seconds; session times are finer.
+            if when and int(when[1]) >= int(since) and action.startswith(f"merge {name}: "):
+                found.append((int(when[1]), oid))
+        return found
+
+    def session_landed(
+        self, session_id: str, session: Evidence, policy: dict[str, object]
+    ) -> str | None:
+        """Whether the baseline merged the session's own branch after its last edit.
+
+        For when individual commits can't be attributed: made quietly, by a
+        worker, or in a worktree since removed. The branch is named after the
+        session, so the baseline's record of merging it needs no attribution.
+        Anything still outstanding (a dirty checkout, a branch or HEAD past the
+        merge, a recorded commit that isn't there) leaves the work unproven.
+        """
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]+)?", session_id) or not session.turns:
+            return None
+        self.clean_others(session.others)
+        name = f"pcode-{session_id[:8]}"
+        branch = self.baseline(str(policy.get("baseline", "auto")), session.workspace)
+        landings = self._branch_landings(name, f"refs/heads/{branch}", session.turns[0][0])
+        if not landings:
+            return None
+        if session.paths and (session.edited_at is None or landings[0][0] + 1 <= session.edited_at):
+            return None
+        commits = [oid for _, oid in landings] + session.commits
+        commits += self.integrated(session.integrations)
+        if left := self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{name}"):
+            commits.append(left)
+        if session.workspace.exists():
+            top = ("rev-parse", "--show-toplevel")
+            shared = self.git(*top, cwd=session.workspace) == self.git(*top)
+            # Other sessions' edits in the shared checkout say nothing about this one.
+            if not shared or session.paths:
+                if self.git(
+                    "--literal-pathspecs",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--",
+                    *(session.paths if shared else ()),
+                    cwd=session.workspace,
+                ):
+                    raise _Blocked("Uncommitted changes remain in the workspace")
+            if not shared:
+                commits.append(self.git("rev-parse", "HEAD", cwd=session.workspace))
+        tip = self.git("rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+        if not self.contains(tip, commits):
+            return None
+        return self._landed_gates(tip, commits, branch, policy)
+
     def check(
         self,
         workspace: Path,
@@ -635,14 +707,7 @@ class _Checks:
                 if not landed or not self.contains(tip, landed):
                     raise _Blocked(f"Session commits not merged into {branch}")
                 verified = landed
-            try:
-                if policy.get("requirePush"):
-                    self.pushed(verified, branch)
-                if policy.get("requireCI"):
-                    self.ci(tip)
-            except _Blocked as exc:
-                raise _LandedGate(f"Merged into {branch}; {exc}") from exc
-            return f"Merged into {branch}"
+            return self._landed_gates(tip, verified, branch, policy)
         elif not self.contains(tip, verified):
             raise _Blocked("Session commits not all included in the latest commit")
         if mode == "committed" and self.git("rev-list", "--max-count=1", tip, "--not", "--all"):

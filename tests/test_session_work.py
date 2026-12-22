@@ -847,3 +847,96 @@ def test_squash_delivery_survives_worktree_cleanup(repo, sessions, owned, branch
         assert status(repo) == "done"
         git(repo, "reset", "--hard", "HEAD~1")
         assert status(repo) != "done"
+
+
+SID = "0123abcd-0000-4000-8000-000000000000"
+
+
+@pytest.fixture
+def branch(repo, sessions, monkeypatch):
+    """A session's own Pcode worktree whose commits nothing recorded."""
+    tree = worktree.create(repo, "pcode-0123abcd").path
+    (repo.parent / "session-state" / SID).mkdir()
+
+    def make(name, when=NOW, text="x\n"):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{when} +0000")
+        commit(tree, name, text)
+
+    def land(*args, when=NOW + 10):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{when} +0000")
+        git(repo, "merge", *args, "pcode-0123abcd")
+
+    def work():
+        return review.perform(repo, AUTO, "probe", SID)["status"]
+
+    def evidence(**changes):
+        base = Evidence(
+            tree,
+            [],
+            ["change", "scratch"],
+            False,
+            "first",
+            unscoped=True,
+            turns=((NOW - 5.0, NOW + 60.0),),
+            edited_at=NOW + 0.7,
+        )
+        sessions[SID] = replace(base, **changes)
+
+    evidence()
+    return tree, make, land, work, evidence
+
+
+@pytest.mark.parametrize("merge", ["--ff-only", "--no-ff"])
+@pytest.mark.parametrize("removed", [True, False])
+def test_merging_the_sessions_branch_counts_without_commit_receipts(repo, branch, merge, removed):
+    tree, make, land, work, _ = branch
+    make("change")
+    assert work() == "unverified"
+    land(merge)
+    if removed:
+        git(repo, "worktree", "remove", str(tree))
+        git(repo, "branch", "-d", "pcode-0123abcd")
+    assert work() == "done"
+    # Later baseline work changes nothing; losing the merge does.
+    commit(repo, "later")
+    assert work() == "done"
+    git(repo, "reset", "--hard", "HEAD~2")
+    assert work() != "done"
+
+
+@pytest.mark.parametrize(
+    "case", ["edited later", "unknown edit time", "earlier turn", "commit left", "lost commit"]
+)
+def test_a_branch_merge_does_not_cover_work_outside_it(repo, branch, case):
+    tree, make, land, work, evidence = branch
+    make("change")
+    land("--ff-only")
+    if case == "edited later":
+        evidence(edited_at=NOW + 11.0)
+    elif case == "unknown edit time":
+        evidence(edited_at=float("inf"))
+    elif case == "earlier turn":
+        evidence(turns=((NOW + 20.0, NOW + 60.0),), edited_at=NOW + 5.0)
+    elif case == "commit left":
+        make("more", NOW + 20)
+    else:
+        make("more", NOW + 20)
+        evidence(commits=[git(tree, "rev-parse", "HEAD")])
+        git(tree, "reset", "--hard", "HEAD~1")
+    assert work() != "done"
+
+
+def test_a_merged_branch_with_a_dirty_worktree_is_not_done(repo, branch):
+    tree, make, land, work, _ = branch
+    make("change")
+    land("--ff-only")
+    (tree / "shell-made").write_text("x")
+    assert work() == "blocked"
+
+
+def test_a_branch_merge_still_waits_for_its_push(repo, branch):
+    _, make, land, _, _ = branch
+    make("change")
+    land("--ff-only")
+    row = review.perform(repo, AUTO | {"requirePush": True}, "probe", SID)
+    assert row["status"] == "blocked" and row["reason"].startswith("Merged into main; ")
