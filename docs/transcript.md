@@ -147,6 +147,8 @@ Replies reach scrollback one finished Markdown block at a time. `paced_scrollbac
 - `typed`: types finished prose (paragraphs, lists, headings, quotes, thinking) onto a live row before committing it to scrollback, while code blocks, tables, rules, and tool output still roll in by row.
 - `off`: writes every finished block immediately.
 
+In Pcode.app, `typed` doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving.
+
 Opening a popup, resizing, redrawing, or exiting flushes any remaining text immediately. Pacing affects only presentation, not what is written or retained.
 
 ## Regenerating the terminal transcript

@@ -874,7 +874,7 @@ struct PCodeTranscriptTests {
 
         let body = style("Intro")
         #expect(body?.paragraphSpacing == 11)
-        #expect(body?.lineBreakStrategy == .standard)
+        #expect(body?.lineBreakStrategy == [])
         #expect(body?.hyphenationFactor == 0)
         #expect(body?.minimumLineHeight == snap.lineHeight())
 

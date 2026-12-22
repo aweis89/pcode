@@ -21,7 +21,7 @@ enum PCodeMarkdownDraft {
         var inline = InlineScanner()
         var cut: Int?
 
-        while lineStart < source.count {
+        scan: while lineStart < source.count {
             let end = source[lineStart...].firstIndex(of: "\n") ?? source.count
             let isComplete = end < source.count
             defer { lineStart = end + 1 }
@@ -52,6 +52,12 @@ enum PCodeMarkdownDraft {
                 }
                 inline = InlineScanner()
                 content = marker.contentStart
+                // What follows a marker can itself open a list, a fence or a quote.
+                while true {
+                    guard !startsOtherBlock(source[content..<end]) else { break scan }
+                    guard let nested = listMarker(source[content..<end]) else { break }
+                    content = nested.contentStart
+                }
             } else {
                 // "2" or "12." may be about to become a list marker.
                 if !isComplete, line.allSatisfy({ isDigit($0) || $0 == "." || $0 == ")" }) { break }
@@ -73,12 +79,12 @@ enum PCodeMarkdownDraft {
     /// How many of `blocks`, from the first, are prose that `draft` already showed in full.
     static func countShown(of blocks: [PCodeMarkdownBlock], draft: String?) -> Int {
         guard let draft else { return 0 }
-        var rest = draft[...]
+        // Rows split out of a list lose its indentation, so only the characters count.
+        var rest = draft.filter { !$0.isWhitespace }[...]
         var count = 0
         for block in blocks {
             guard case .prose(let markdown, _, _, _) = block else { break }
-            let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
-            rest = rest.drop(while: \.isWhitespace)
+            let text = markdown.filter { !$0.isWhitespace }
             guard !text.isEmpty, rest.hasPrefix(text) else { break }
             rest = rest.dropFirst(text.count)
             count += 1
@@ -173,7 +179,8 @@ enum PCodeMarkdownDraft {
                             &underscores, run,
                             opens: !isSpace(after) && !before.properties.isAlphabetic && !isDigit(before),
                             closes: !isSpace(before) && !after.properties.isAlphabetic && !isDigit(after))
-                    case "~" where run >= 2:
+                    case "~" where run >= 2 || strikes > 0 || after.properties.isAlphabetic:
+                        // Not `~200` or `~/path`, which are far likelier than a struck number.
                         Self.toggle(&strikes, run, opens: !isSpace(after), closes: !isSpace(before))
                     case "[":
                         brackets += 1
@@ -196,7 +203,8 @@ enum PCodeMarkdownDraft {
             if isComplete, isBalanced {
                 var textEnd = end
                 while textEnd > from, isSpace(s[textEnd - 1]) { textEnd -= 1 }
-                if textEnd > from { cut = textEnd }
+                // A trailing backslash is a line break, but only once another line follows.
+                if textEnd > from, s[textEnd - 1] != "\\" { cut = textEnd }
             }
             return cut
         }

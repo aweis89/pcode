@@ -3810,30 +3810,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// types out as the model writes it instead of appearing once it is finished.
     private func updateStreamingDraft() {
         guard paceMode == .typed, isPaneActive, !isReloadingHistory,
-              var stream = activeStream, !stream.isDraftScheduled
+              var stream = activeStream, !stream.isDraftScheduled, !stream.settler.isInsideFence
         else { return }
-        let tail = stream.settler.unsettledTail
-        // Each update lays the whole row out again: space them further apart as it grows.
-        let interval = max(minimumDraftInterval, Double(tail.utf8.count) / 40_000)
+        // Each update lays the whole row out again: space them further apart as it grows. A new
+        // row never waits: callers place rows below the answer as soon as its text is fed.
+        let shownBytes = stream.draftMarkdown?.utf8.count
+        let interval = max(minimumDraftInterval, Double(shownBytes ?? 0) / 40_000)
         let wait = stream.draftedAt + interval - CACurrentMediaTime()
-        guard wait <= 0 || minimumDraftInterval == 0 else {
+        if shownBytes != nil, wait > 0, minimumDraftInterval > 0 {
             activeStream?.isDraftScheduled = true
             let messageID = stream.id
+            let blockIndex = stream.emittedBlockCount
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, self.activeStream?.id == messageID else { return }
+                guard let self, let current = self.activeStream,
+                      current.id == messageID, current.emittedBlockCount == blockIndex
+                else { return }
                 self.activeStream?.isDraftScheduled = false
                 self.flushPendingProjection()
                 self.updateStreamingDraft()
             }
             return
         }
-        stream.draftedAt = CACurrentMediaTime()
-        activeStream = stream
         // Never take back text already on screen.
-        guard let markdown = PCodeMarkdownDraft.stablePrefix(of: tail),
-              markdown.utf8.count > (stream.draftMarkdown?.utf8.count ?? 0)
+        guard let markdown = PCodeMarkdownDraft.stablePrefix(of: stream.settler.unsettledTail),
+              markdown.utf8.count > (shownBytes ?? 0)
         else { return }
-        let isNew = stream.draftMarkdown == nil
+        stream.draftedAt = CACurrentMediaTime()
+        let isNew = shownBytes == nil
         stream.draftMarkdown = markdown
         activeStream = stream
         let item = Self.streamingItem(
@@ -3851,10 +3854,24 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             appendStreamedItem(item, reveal: true, isOpen: true)
         } else {
             notifySearchContentWillChange()
+            resumeDraftRevealIfNeeded(for: item)
             updateStreamedItem(item)
             ensureDisplayLinkRunning()
         }
         finishStreamedItemsUpdate()
+    }
+
+    /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
+    /// shown, so what comes next types out without fading anything on screen again.
+    private func resumeDraftRevealIfNeeded(for item: PCodeTranscriptItem) {
+        guard revealQueue.state(for: item.id) == nil, isRevealRowInView(item.id),
+              let shown = mountedViews[item.id]?.primaryTextView?.totalInkSweepLength
+        else { return }
+        enqueueRevealIfNeeded(
+            for: item,
+            estimatedHeight: 0,
+            isOpen: true,
+            progress: shown + PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -4154,6 +4171,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let shownCount = PCodeMarkdownDraft.countShown(of: blocks, draft: stream.draftMarkdown)
         let draftIndex = stream.draftMarkdown == nil ? nil : stream.emittedBlockCount
         stream.draftMarkdown = nil
+        stream.isDraftScheduled = false
         notifySearchContentWillChange()
 
         for block in blocks {
@@ -4271,7 +4289,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func enqueueRevealIfNeeded(
-        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false
+        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, progress: CGFloat = 0
     ) {
         guard window != nil,
               isPaneActive,
@@ -4301,7 +4319,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             style: style,
             targetExtent: initialExtent,
             featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams),
-            isOpen: isOpen)
+            isOpen: isOpen,
+            progress: progress)
         ensureDisplayLinkRunning()
     }
 

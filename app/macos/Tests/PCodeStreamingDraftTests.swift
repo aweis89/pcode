@@ -22,6 +22,11 @@ import Testing
         ("1. one\n2", "1. one"),
         ("- [ ] write te", "- [ ] write"),
         ("- one\n\n  more te", "- one\n\n  more"),
+        ("- one\n- > quoted te", "- one"),
+        ("- one\n- ```sh\n  make all\n\n  make ins", "- one"),
+        ("About ~200 lines in ~/src no", "About ~200 lines in ~/src"),
+        ("Was ~struck wor", "Was"),
+        ("A break\\\n", "A"),
     ])
     func draftStopsAtTheLastCertainWord(tail: String, expected: String) {
         #expect(PCodeMarkdownDraft.stablePrefix(of: tail) == expected)
@@ -90,6 +95,11 @@ import Testing
         #expect(PCodeMarkdownDraft.countShown(of: list, draft: "1. First\n2. Second") == 2)
         #expect(PCodeMarkdownDraft.countShown(of: list, draft: "1. First") == 1)
         #expect(PCodeMarkdownDraft.countShown(of: list, draft: nil) == 0)
+        let nested = "- Item\n  - one\n  - two\n  - three\n    ```sh\n    make\n    ```\n"
+        let shown = "- Item\n  - one\n  - two\n  - three"
+        let rows = PCodeTranscriptMarkdown.parseBlocks(nested)
+        let proseRows = rows.prefix { if case .prose = $0 { true } else { false } }
+        #expect(PCodeMarkdownDraft.countShown(of: rows, draft: shown) == proseRows.count)
     }
 
     // MARK: - The drafted row
@@ -194,6 +204,66 @@ import Testing
         let grown = height
         doc.appendStreamingDelta("end.\n\n")
         #expect(doc.layoutEngine.entries[row].height >= grown)
+    }
+
+    @MainActor private static func lineStarts(_ view: PCodeTextKit2BlockView) -> [Int] {
+        var starts: [Int] = []
+        let manager = view.textLayoutManager
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+            let base = view.textContentStorage.offset(
+                from: manager.documentRange.location, to: fragment.rangeInElement.location)
+            starts += fragment.textLineFragments.map { base + $0.characterRange.location }
+            return true
+        }
+        return starts
+    }
+
+    /// Every word stays on the line it first appeared on, at any width.
+    @Test @MainActor func growingParagraphNeverMovesAWordToAnotherLine() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let words = "The reader decides how fast to go, so a line that has been read should never change under them while the rest arrives."
+            .split(separator: " ")
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        for width in stride(from: CGFloat(180), through: 520, by: 20) {
+            let view = PCodeTextKit2BlockView(frame: .zero)
+            var starts: [Int] = []
+            for count in 1...words.count {
+                let text = PCodeTranscriptMarkdown.attributedString(
+                    forProse: words.prefix(count).joined(separator: " "),
+                    referenceDefinitions: "", typography: typography, theme: theme)
+                _ = view.configure(attributedText: text, width: width)
+                let now = Self.lineStarts(view)
+                #expect(Array(now.prefix(starts.count)) == starts, "width \(width), \(count) words")
+                starts = now
+            }
+        }
+    }
+
+    /// `/btw` keeps its status row under the answer by moving it right after feeding text, so
+    /// a new block's first words must be a row by then, however soon after the last update.
+    @Test @MainActor func newDraftRowNeverWaitsForTheUpdateInterval() {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.minimumDraftInterval = 60
+        doc.appendStreamingDelta("First one ")
+        doc.appendStreamingDelta("goes on ")
+        #expect(Self.prose(doc) == ["First one"])
+        doc.appendStreamingDelta("here.\n\nSecond one ")
+        #expect(Self.prose(doc) == ["First one goes on here.", "Second one"])
+    }
+
+    @Test @MainActor func draftKeepsTypingAfterLeavingAndReturning() throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.appendStreamingDelta("Some words before leaving ")
+        let id = try #require(doc.items.last?.id)
+        doc.setPaneActive(false)
+        #expect(doc.revealProgressForTesting(itemID: id) == nil)
+        doc.setPaneActive(true)
+        doc.resumingDwellDuration = 0
+        doc.completeResumingDwellIfNeeded()
+        doc.appendStreamingDelta("and quite a few more words after coming back to it ")
+        #expect(doc.revealProgressForTesting(itemID: id) != nil)
     }
 
     // MARK: - Glide

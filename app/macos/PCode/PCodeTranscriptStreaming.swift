@@ -38,6 +38,9 @@ final class PCodeMarkdownSettler {
     private var completeLineEnd = 0
     private(set) var streamingParseBytes = 0
 
+    /// Whether the open block is a top-level code fence.
+    var isInsideFence: Bool { openFence != nil }
+
     /// Source of the blocks still open: everything not yet returned by `append`.
     var unsettledTail: String {
         let bytes = fullMarkdown.utf8
@@ -206,7 +209,10 @@ struct PCodeRevealQueue {
         }
     }
 
-    mutating func enqueue(itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48, isOpen: Bool = false) {
+    mutating func enqueue(
+        itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48,
+        isOpen: Bool = false, progress: CGFloat = 0
+    ) {
         if entries.contains(where: { $0.itemID == itemID }) { return }
         let safeExtent = max(1, targetExtent)
         let margin: CGFloat = (style == .inkSweep) ? featherMargin : 0
@@ -214,7 +220,7 @@ struct PCodeRevealQueue {
             itemID: itemID,
             style: style,
             targetExtent: safeExtent,
-            progress: 0,
+            progress: progress,
             speed: 0,
             featherMargin: margin,
             isOpen: isOpen))
