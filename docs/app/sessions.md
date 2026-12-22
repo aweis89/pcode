@@ -83,7 +83,7 @@ Use the options button above the session list to switch views. Pcode remembers y
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
 2. **Running** shows active turns, longest-running first.
 3. **Pinned** shows pinned sessions, newest first. Pinning an unread session moves it here immediately without marking it read. Pinned sessions that need attention or are running appear in their respective sections.
-4. **Unread** queues unpinned replies oldest first. New replies join the end. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
+4. **Unread** lists unpinned replies newest first, so a reply that just arrived is at the top. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
@@ -96,7 +96,7 @@ Choose **Sort Within Projects** in the sidebar options or the View menu. Forks s
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
-A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single oldest-first triage queue across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
+A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single newest-first list across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
 
 ## Peek and quick-reply without switching sessions
 

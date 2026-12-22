@@ -1458,7 +1458,7 @@ struct PCodeSidebarTests {
             .init(kind: .drafts, ids: ["draft"]),
             // Pinned rows sit above Inbox whatever their status, oldest created first.
             .init(kind: .pinned, ids: ["star-run", "star-old", "star-new"]),
-            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "failed-mid", "unread-old", "unread-new", "unread-nodate"]),
+            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "failed-mid", "unread-new", "unread-old", "unread-nodate"]),
             .init(kind: .running, ids: ["run-early", "run-late"]),
             .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
@@ -1485,9 +1485,9 @@ struct PCodeSidebarTests {
         let flat = PCodeSidebarGrouping.flatSections(rows, sticky: sticky)
         #expect(flat.map(\.kind) == [.unread, .idle])
         #expect(flat.map(\.liveCount) == [2, 2])
-        #expect(flat.first?.ids == ["early", "mid", "late"])
+        #expect(flat.first?.ids == ["late", "mid", "early"])
         #expect(PCodeSidebarGrouping.sections(rows, sticky: sticky) == [
-            .init(kind: .needsYou, ids: ["early", "mid", "late"]),
+            .init(kind: .needsYou, ids: ["late", "mid", "early"]),
             .init(kind: .inactive, ids: ["idle"]),
         ])
         #expect(PCodeSidebarGrouping.flatSections(rows).last?.ids == ["mid", "idle"])
@@ -1927,7 +1927,7 @@ struct PCodeSidebarTests {
 
         let held = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
         #expect(held.map(\.kind) == [.needsYou])
-        #expect(held.first?.ids == ["other-unread", "child", "parent"])
+        #expect(held.first?.ids == ["child", "parent", "other-unread"])
         #expect(held.first?.activeIDs == ["other-unread"])
         let released = PCodeSidebarGrouping.familySections(candidates)
         #expect(released.map(\.kind) == [.needsYou, .inactive])
@@ -2319,7 +2319,7 @@ extension PCodeSidebarTests {
             .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
             .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
-            .init(kind: .unread, ids: ["unread-older", "unread-newer"]),
+            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
         ])
     }

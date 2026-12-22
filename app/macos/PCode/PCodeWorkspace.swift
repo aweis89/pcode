@@ -3976,7 +3976,7 @@ final class PCodeWorkspace: ObservableObject {
         )
     }
 
-    /// The unread filter's flat list: unread rows from every folder, oldest finished
+    /// The unread filter's flat list: unread rows from every folder, newest finished
     /// response first, with the folder each belongs to.
     var unreadFilterRows: [PCodeSidebarRowList.FolderRow] {
         PCodeSidebarRowList.unread(projectGroups, facts: rowFacts, sticky: unreadFilterSticky)

@@ -22,7 +22,7 @@ struct PCodeUnreadTests {
         #expect(PCodeUnread.key(sessionID: nil, paneID: nil) == "")
     }
 
-    @Test func filterOrderSortsOldestFinishedFirstAndKeepsSticky() {
+    @Test func filterOrderSortsNewestFinishedFirstAndKeepsSticky() {
         let t1 = Date(timeIntervalSince1970: 1000)
         let t2 = Date(timeIntervalSince1970: 2000)
         let t3 = Date(timeIntervalSince1970: 3000)
@@ -35,12 +35,12 @@ struct PCodeUnreadTests {
         ]
         #expect(
             PCodeUnread.filterOrder(candidates, sticky: "s:read-sticky")
-                == ["s:oldest", "s:read-sticky", "s:newest", "s:nodate"]
+                == ["s:newest", "s:read-sticky", "s:oldest", "s:nodate"]
         )
         // Without sticky, read rows are excluded.
         #expect(
             PCodeUnread.filterOrder(candidates, sticky: nil)
-                == ["s:oldest", "s:newest", "s:nodate"]
+                == ["s:newest", "s:oldest", "s:nodate"]
         )
     }
 

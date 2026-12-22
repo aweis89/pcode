@@ -83,7 +83,7 @@ enum PCodeUnread {
     }
 
     /// The unread filter's rows: every unread one plus `sticky` (the row opened from
-    /// the list, kept until another is selected), oldest finished response first.
+    /// the list, kept until another is selected), newest finished response first.
     /// A row with no date sorts last; ties keep sidebar order. Read state is not part
     /// of the sort, so a row does not move when it becomes read.
     static func filterOrder(_ candidates: [PCodeUnreadCandidate], sticky: String? = nil) -> [String] {
@@ -93,7 +93,7 @@ enum PCodeUnread {
         }
         return shown.sorted { lhs, rhs in
             switch (lhs.element.finishedAt, rhs.element.finishedAt) {
-            case (let a?, let b?) where a != b: return a < b
+            case (let a?, let b?) where a != b: return a > b
             case (.some, nil): return true
             case (nil, .some): return false
             default: return lhs.offset < rhs.offset

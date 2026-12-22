@@ -75,7 +75,7 @@ enum PCodeSidebarRowList {
         }
     }
 
-    /// The unread filter's flat list: unread rows from every folder, oldest finished
+    /// The unread filter's flat list: unread rows from every folder, newest finished
     /// response first, with the folder each belongs to.
     static func unread(
         _ groups: [PCodeProjectGroup], facts: PCodeSidebarRowFacts, sticky: String?

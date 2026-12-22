@@ -445,7 +445,9 @@ enum PCodeSidebarGrouping {
         }
     }
 
-    /// Shared by Status and project folders. Missing dates sort last; ties keep input order.
+    /// Shared by Status and project folders. Unread replies sort newest first, like an inbox;
+    /// everything blocking on the user sorts longest wait first. Missing dates sort last;
+    /// ties keep input order.
     private struct Attention: Comparable {
         let reason: PCodeSidebarStickyRow.Reason
         let date: Date?
@@ -454,7 +456,7 @@ enum PCodeSidebarGrouping {
         static func < (lhs: Self, rhs: Self) -> Bool {
             if lhs.reason != rhs.reason { return lhs.reason.rawValue < rhs.reason.rawValue }
             switch (lhs.date, rhs.date) {
-            case (let a?, let b?) where a != b: return a < b
+            case (let a?, let b?) where a != b: return lhs.reason == .unread ? a > b : a < b
             case (.some, nil): return true
             case (nil, .some): return false
             default: return lhs.offset < rhs.offset
@@ -490,7 +492,8 @@ enum PCodeSidebarGrouping {
     /// 1. `drafts`: blank new panes (preserves input order)
     /// 2. `pinned`: families with any starred member, whatever their status (oldest created
     ///    first, so pinned rows hold still while turns start and finish)
-    /// 3. `needsYou`: families with any waiting/failed/unread/sticky member (oldest first within each reason)
+    /// 3. `needsYou`: families with any waiting/failed/unread/sticky member (oldest first within
+    ///    each reason, except unread: newest first)
     /// 4. `running`: families with any running member (oldest start first)
     /// 5. `inactive`: remaining families (newest activity across the family first)
     static func familySections<ID: Hashable>(
@@ -713,7 +716,7 @@ enum PCodeSidebarGrouping {
     /// Partition and sort a folder's rows into non-empty conveyor-belt sections:
     /// 1. `drafts`: blank new panes (preserves input order)
     /// 2. `pinned`: starred rows whatever their status, oldest created first
-    /// 3. `needsYou`: oldest first within each reason
+    /// 3. `needsYou`: oldest first within each reason, except unread: newest first
     /// 4. `running`: actively running turns, oldest start first
     /// 5. `inactive`: everything else newest first
     static func sections<ID: Hashable>(

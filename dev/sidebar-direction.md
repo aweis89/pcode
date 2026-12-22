@@ -20,9 +20,9 @@ The test: leave ten agents working across five projects. A minute later you shou
 - **Recent** should use the same conversational clock as global Recent, scoped to a project.
 - Separate Earlier sessions from Backlog. Prefer explicit put-away; if adding cleanup later, only on launch and never for unread, active, blocked, pinned, selected or draft rows.
 
-**Status remains the global default.** Needs You (blocking requests first, then failures and reviews, longest waiting first within a reason), Running (oldest start first), Pinned (manual order), Unread (oldest reply first), Idle (drafts, then latest meaningful work). New arrivals append to queues. Keep pins in place even while active once there's a reliable cross-section attention control. Never hide urgent work just to keep a pin still.
+**Status remains the global default.** Needs You (blocking requests first, then failures and reviews, longest waiting first within a reason), Running (oldest start first), Pinned (manual order), Unread (newest reply first), Idle (drafts, then latest meaningful work). New arrivals append to queues, except Unread, which reads like an inbox: replies block nothing, and the latest is the one most likely wanted. Keep pins in place even while active once there's a reliable cross-section attention control. Never hide urgent work just to keep a pin still.
 
-**Recent is a timeline.** Order by creation, message submission or a new response, not opening, reading, background saves or host state. **Unread Only** is a temporary oldest-first filter; retain the opened item until navigating away. Keep keyboard navigation in visible order.
+**Recent is a timeline.** Order by creation, message submission or a new response, not opening, reading, background saves or host state. **Unread Only** is a temporary newest-first filter; retain the opened item until navigating away. Keep keyboard navigation in visible order.
 
 ## Delivery and verification
 
@@ -34,6 +34,6 @@ The test: leave ten agents working across five projects. A minute later you shou
 ## Rollout ledger
 
 - First slice: one remembered folder list, migration from both legacy lists, temporary Hide Inactive Projects, Stable by default for unset project preferences, draft creation dates, parent-anchored forks and creation-based paging. An explicitly chosen Status or Recent sort is retained. Recent within projects now uses the global activity clock, while still grouping drafts, pins and forks.
-- Queue slice: oldest-first unread in both status sorts, no read-time boost in Idle, and temporary placement with live counts for selected replies, running work and resolved attention. New blockers can still promote a selection. Scroll-to-selection is already limited to explicit view changes.
+- Queue slice: ordered unread in both status sorts (first oldest-first, now newest-first), no read-time boost in Idle, and temporary placement with live counts for selected replies, running work and resolved attention. New blockers can still promote a selection. Scroll-to-selection is already limited to explicit view changes.
 - Next: manual ordering of session families and pins, Earlier sessions, and compact local status headings. Extra surfaced history in Stable currently lasts for the workspace lifetime. Legacy undated sessions fall back to ID order.
 - Then: attention navigation before permanent pin placement, input and scroll anchoring, burst coalescing and motion checks. Keep global Status pins eligible for Running and Needs You until attention is discoverable without promotion. Don't treat an ordering unit test as verification of pointer or viewport stability.
