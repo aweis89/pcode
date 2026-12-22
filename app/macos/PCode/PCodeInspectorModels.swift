@@ -922,7 +922,7 @@ final class PCodeInspectorState: ObservableObject {
 
     @Published var isOpen: Bool {
         didSet {
-            closedForSplit = false
+            if isOpen != oldValue { closedForSplit = false }
             if !isOpen { dismissTransientOverlays() }
             refreshVisibleInlinePlan()
         }
@@ -1181,6 +1181,7 @@ final class PCodeInspectorState: ObservableObject {
     /// so a resize doesn't push the `/btw` card aside.
     func windowSizeClassChanged(windowWidth width: CGFloat?) {
         let open = Self.opensByDefault(windowWidth: width, defaults: openDefaults)
+        closedForSplit = false
         guard open != isOpen else { return }
         if open { isOpen = true } else { close() }
     }

@@ -308,13 +308,8 @@ extension PCodeWorkspace {
            let older = visibleSessionColumns.first(where: { $0.paneID != selected }) {
             sessionSplit.move(added.id, onto: older.id)
         }
-        // A column too narrow for an inspector would be covered by it instead.
-        for column in visibleSessionColumns {
-            guard let shown = panes.first(where: { $0.id == column.paneID }), shown.inspectorState.isOpen,
-                  PCodeInspectorState.shouldUseOverlay(
-                      containerWidth: sessionColumnWidth(of: column.paneID, in: detailSize.width)) else { continue }
-            shown.inspectorState.closeForSplit()
-        }
+        // The move above can put a column on screen that was waiting when the split changed.
+        closeInspectorsWithoutRoom()
         sessionColumnsChanged()
     }
 
@@ -401,12 +396,28 @@ extension PCodeWorkspace {
         }
     }
 
-    /// Reopen the inspectors a split closed for lack of room, once their session is out of it.
-    @MainActor func reopenInspectorsClosedForSplit() {
-        for pane in panes where pane.inspectorState.closedForSplit
-            && !(sessionSplit.isSplit && sessionSplit.contains(pane.id)) {
+    /// Every way into or out of the split comes through here: a session that left gets back
+    /// the inspector the split closed, and one that joined makes the columns narrower. Only
+    /// this window's sessions are touched; `panes` holds every window's.
+    @MainActor func fitInspectorsToSplit(from old: PCodeSessionSplit) {
+        let before = Set(old.paneIDs), now = Set(sessionSplit.paneIDs)
+        let left = sessionSplit.isSplit ? before.subtracting(now) : before
+        for pane in panes where left.contains(pane.id) {
             pane.inspectorState.reopenAfterSplit(
                 hasRoom: !PCodeInspectorState.shouldUseOverlay(containerWidth: detailSize.width))
+        }
+        if !now.isSubset(of: before) { closeInspectorsWithoutRoom() }
+    }
+
+    /// A split column too narrow for an inspector would be covered by it instead.
+    @MainActor private func closeInspectorsWithoutRoom() {
+        // Before the window's first layout there is no width to judge by.
+        guard sessionSplit.isSplit, detailSize.width > 0 else { return }
+        for column in visibleSessionColumns {
+            guard let shown = panes.first(where: { $0.id == column.paneID }), shown.inspectorState.isOpen,
+                  PCodeInspectorState.shouldUseOverlay(
+                      containerWidth: sessionColumnWidth(of: column.paneID, in: detailSize.width)) else { continue }
+            shown.inspectorState.closeForSplit()
         }
     }
 
