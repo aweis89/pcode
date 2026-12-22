@@ -23,7 +23,32 @@ extension PCodeSidebarRowPropsSource {
     func reviewOverride(sessionID: String) -> PCodeReviewMode? { nil }
 }
 
-extension PCodeWorkspace: PCodeSidebarRowPropsSource {}
+extension PCodeWorkspace: PCodeSidebarRowPropsSource {
+    // `nonisolated`: the workspace itself is not on the main actor, and calls these too.
+
+    /// Disk-derived + live-overlaid status for any sidebar row.
+    nonisolated func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution {
+        rowFacts.statusResolution(for: row)
+    }
+
+    nonisolated func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date? {
+        let tracker = resources.sessionHistory.activityTracker
+        let key = PCodeSidebarRow.pane(pane).key
+        switch activity {
+        case .running: return tracker.runningSince[key]
+        case .waiting: return tracker.waitingSince[key]
+        case .idle, .failed: return nil
+        }
+    }
+
+    nonisolated func isUnread(_ row: PCodeSidebarRow) -> Bool {
+        PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
+    }
+
+    nonisolated func isStarred(_ sessionID: String?) -> Bool {
+        resources.sessionHistory.isStarred(sessionID)
+    }
+}
 
 /// Everything one sidebar session row shows, resolved by the list that owns it.
 ///
@@ -294,10 +319,11 @@ enum PCodeSidebarTitleDetail {
     static func details<Row>(
         _ rows: [Row], workspace: PCodeWorkspace, row: (Row) -> PCodeSidebarRow, project: (Row) -> String
     ) -> [String: String] {
-        details(
+        let facts = workspace.rowFacts
+        return details(
             rows,
             sessionID: { row($0).sessionID },
-            title: { workspace.displayTitle(for: row($0)) },
+            title: { facts.displayTitle(for: row($0)) },
             project: project)
     }
 }

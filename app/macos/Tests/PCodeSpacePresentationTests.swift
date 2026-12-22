@@ -204,13 +204,10 @@ struct PCodeSpacePresentationTests {
         registry.updateSpace(recent.activeSpaceID) { $0.projectScope = .explicit([path]) }
         stable.presentedSpaceID = registry.addSpace(name: "Stable").id
         // Undated rows sort by ID in Stable. The on-disk index is newest update first.
-        let rows = try (0...PCodeWorkspace.initialRecentLimit).reversed().map { index in
+        let rows = try (0...PCodeHistoryStore.initialRecentLimit).reversed().map { index in
             try PCodeSessionSearchTests.info("page-\(index)", name: "Test", workspace: path)
         }
-        resources.allHistory = rows + [try PCodeSessionSearchTests.info("other", name: "Other", workspace: outside)]
-        resources.stableSessionOrder.invalidateHistory()
-        resources.historyByID = Dictionary(uniqueKeysWithValues: resources.allHistory.map { ($0.id, $0) })
-        resources.activeDiskGeneration &+= 1
+        resources.sessionHistory.allHistory = rows + [try PCodeSessionSearchTests.info("other", name: "Other", workspace: outside)]
         func page(_ workspace: PCodeWorkspace) -> Set<String> {
             Set(workspace.sidebarProjectGroups.first { $0.path == path }?.recentSessions.map(\.id) ?? [])
         }
@@ -235,8 +232,10 @@ struct PCodeSpacePresentationTests {
         let id = workspace.browserRegistry.activeSpaceID
         let root = PCodePaths.normalize("/tmp/launcher-\(UUID())")
         let saved = try PCodeSessionSearchTests.info("aa000001", name: "Saved", workspace: root + "/.worktrees/a", project: root)
-        workspace.resources.allHistory = [saved, try PCodeSessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
-        workspace.resources.hiddenFolders = [root]
+        workspace.resources.sessionHistory.allHistory = [saved, try PCodeSessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
+        let hidden = UserDefaults.standard.object(forKey: PCodeHistoryStore.hiddenKey)
+        defer { UserDefaults.standard.set(hidden, forKey: PCodeHistoryStore.hiddenKey) }
+        workspace.resources.sessionHistory.hiddenFolders = [root]
         workspace.updateProjectScope(.explicit([]), in: id)
         #expect(workspace.pickerCandidates.isEmpty)
         workspace.updateProjectScope(.explicit([root]), in: id)

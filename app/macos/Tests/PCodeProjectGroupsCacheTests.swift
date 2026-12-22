@@ -6,7 +6,7 @@ import Testing
 /// `PCodeProjectGroupsCache`: `projectGroups` is built once and every input change
 /// reaches the next read. The fixture stands in for `PCodeWorkspace` (which needs a
 /// running Ghostty app) and wires the cache the same way: shared resources' `objectWillChange`,
-/// its panes, and `buildProjectGroups` over its published inputs.
+/// its panes, and `PCodeProjectGroupBuilder` over its published inputs.
 @MainActor
 @Suite
 struct PCodeProjectGroupsCacheTests {
@@ -24,7 +24,7 @@ struct PCodeProjectGroupsCacheTests {
 
         var groups: [PCodeProjectGroup] {
             cache.groups {
-                PCodeWorkspace.buildProjectGroups(
+                PCodeProjectGroupBuilder.groups(
                     panes: panes,
                     projectPathForPane: { $0.projectPath },
                     history: history,
@@ -195,7 +195,7 @@ struct PCodeProjectGroupsCacheTests {
 
         func buildGroups() -> [PCodeProjectGroup] {
             cache.groups {
-                PCodeWorkspace.buildProjectGroups(
+                PCodeProjectGroupBuilder.groups(
                     panes: [],
                     projectPathForPane: { $0.projectPath },
                     history: [session],

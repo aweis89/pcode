@@ -93,7 +93,7 @@ struct PCodeArchivedSessionsSheet: View {
     @State private var query = ""
 
     var body: some View {
-        let shown = PCodeArchivedSessions.matching(workspace.archivedHistory, query: query)
+        let shown = PCodeArchivedSessions.matching(workspace.resources.sessionHistory.archivedHistory, query: query)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Archived Sessions")
@@ -107,7 +107,7 @@ struct PCodeArchivedSessionsSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if shown.isEmpty {
-                Text(workspace.archivedHistory.isEmpty ? "Nothing is archived." : "No archived session matches.")
+                Text(workspace.resources.sessionHistory.archivedHistory.isEmpty ? "Nothing is archived." : "No archived session matches.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

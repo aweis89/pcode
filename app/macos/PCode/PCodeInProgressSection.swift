@@ -24,11 +24,11 @@ extension PCodeWorkspace {
         let project = projectPath(for: pane)
         guard PCodeInProgressSnapshot.eligible(
             sessionID: sessionID, composerID: pane.composer.state.sessionID,
-            hostSessionID: pane.hostStatus?.sessionID, activity: activity(for: .pane(pane)),
-            hidden: hiddenFolders.contains(project),
+            hostSessionID: pane.hostStatus?.sessionID, activity: rowFacts.activity(for: .pane(pane)),
+            hidden: resources.sessionHistory.hiddenFolders.contains(project),
             archived: tasksByProject[project]?.contains { $0.archived && $0.sessionID == sessionID } == true
         ) else { return false }
-        return !archivedHistory.contains { $0.id == sessionID }
+        return !resources.sessionHistory.archivedHistory.contains { $0.id == sessionID }
     }
 }
 

@@ -584,7 +584,7 @@ struct PCodeSessionSearchPanel: View {
 
     var body: some View {
         let rows = search.rows(
-            sessions: workspace.allHistory,
+            sessions: workspace.resources.sessionHistory.allHistory,
             tabs: registry.entries,
             profileName: { profileStore.profile(id: $0)?.name })
         let all = rows.targets
@@ -729,7 +729,7 @@ struct PCodeSessionSearchPanel: View {
         PCodeSessionSearchResultRow(
             row: row,
             words: words,
-            subtitle: PCodeWorkspace.sessionSubtitle(
+            subtitle: PCodeSidebarRowList.sessionSubtitle(
                 folderName: PCodeSessionSearchModel.folderDisplayName(
                     for: row,
                     profileName: { profileStore.profile(id: $0)?.name }),
@@ -777,7 +777,7 @@ struct PCodeSessionSearchPanel: View {
             queryIsEmpty: search.query.isEmpty, peekIsShowing: workspace.peek.isShowing)
         guard action != .pass else { return event }
         let all = search.rows(
-            sessions: workspace.allHistory,
+            sessions: workspace.resources.sessionHistory.allHistory,
             tabs: workspace.browserRegistry.entries,
             profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }).targets
         let selected = all.indices.contains(search.selection) ? all[search.selection] : nil

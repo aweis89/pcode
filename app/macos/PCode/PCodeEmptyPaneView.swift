@@ -65,7 +65,7 @@ struct PCodeEmptyPaneView: View {
         // Yield to the host error / reopen card if host startup failed.
         if !transcript.connectionState.showsAction {
             let recents = PCodeBlankPane.recentSessions(
-                workspace.history,
+                workspace.resources.sessionHistory.history,
                 project: workspace.projectPath(for: pane),
                 openIDs: workspace.openSessionIDs)
             // Too short for all of it: the recent list goes first, then the whole block.

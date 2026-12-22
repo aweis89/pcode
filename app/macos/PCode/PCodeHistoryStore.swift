@@ -1,7 +1,490 @@
 import Combine
 import Foundation
 
-/// Saved sessions and how the sidebar lists them, shared by every window.
+/// Saved sessions and how the sidebar lists them, shared by every window: the index read
+/// from disk, the slices of it the sidebar shows, and the folders and stars the user chose.
+///
+/// Main thread only, apart from the disk read in `load`.
 final class PCodeHistoryStore: ObservableObject {
-    let objectWillChange = ObservableObjectPublisher()
+    /// What the slices depend on that lives outside this store, read afresh for each use.
+    struct Inputs {
+        /// Nothing is ordered until the saved sessions are back.
+        var hasRestored = false
+        var panes: [PCodeSessionPane] = []
+        var dormant: [PCodeSessionInfo] = []
+        var hosts: [String: PCodeHostStatus] = [:]
+        var detachedHosts: [String: PCodeHostStatus] = [:]
+        var unseenIDs: Set<String> = []
+        var acknowledgedFailures: [String: String] = [:]
+        var actionableReviewIDs: Set<String> = []
+        /// One page of older sessions per window that shows them across projects.
+        var pages: [Page] = []
+
+        var openIDs: Set<String> {
+            Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
+        }
+    }
+
+    typealias Page = (limit: Int, scope: PCodeProjectScope)
+
+    /// Set once by the workspace that owns the shared services.
+    var inputs: () -> Inputs = { Inputs() }
+    /// Runs after the slices are published, before the folder order follows them.
+    var didPublish: () -> Void = {}
+    /// Reads history again, with everything else that follows a reload.
+    var reload: () -> Void = {}
+
+    // MARK: Saved sessions
+
+    /// Shared discovery and recent page of `allHistory`, newest first: every starred,
+    /// unseen, open, and hosted session, plus each project's newest `initialRecentLimit`
+    /// others (`remainingRecentCounts` counts the rest).
+    @Published private(set) var history: [PCodeSessionInfo] = []
+    /// Per project, how many recent sessions `history` leaves out.
+    @Published private(set) var remainingRecentCounts: [String: Int] = [:]
+    @Published private(set) var stableHistory: [PCodeSessionInfo] = []
+    @Published private(set) var stableRemaining: [String: Int] = [:]
+    /// Sent once `allHistory` and `historyByID` have changed. Also a grouping input
+    /// (`PCodeProjectGroupsCache`), since neither of them publishes.
+    let allHistoryChanged = PassthroughSubject<Void, Never>()
+    /// Every saved session with a turn (or a live host), newest first. Not
+    /// published: the sidebar redraws from its slice, `history`.
+    var allHistory: [PCodeSessionInfo] = [] {
+        didSet {
+            stableSessionOrder.invalidateHistory()
+            historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            activeDiskGeneration &+= 1
+            allHistoryChanged.send()
+        }
+    }
+    private(set) var historyByID: [String: PCodeSessionInfo] = [:]
+    /// Archived sessions (`archived_at` in `session.json`), newest first: the
+    /// Archived Sessions sheet lists them; nothing else in the app does.
+    @Published private(set) var archivedHistory: [PCodeSessionInfo] = []
+    /// Sessions a live host held at the last history load.
+    private(set) var hostedAtLastLoad: Set<String> = []
+    /// Sessions whose `session.json` says `"running"` without a live host, where `.lock`
+    /// is still held (e.g. a plain CLI `pcode` session mid-turn). Probed off-main in `load`.
+    @Published private(set) var lockedRunningIDs: Set<String> = [] {
+        didSet { invalidateActiveDisk() }
+    }
+
+    /// The saved session `pane` shows, if the history list has it.
+    func info(for pane: PCodeSessionPane) -> PCodeSessionInfo? {
+        guard let id = pane.sessionID else { return nil }
+        return historyByID[id]
+    }
+
+    /// Canonical project path for an open pane (uses `session.json`'s `project` once loaded).
+    func projectPath(for pane: PCodeSessionPane) -> String {
+        info(for: pane)?.normalizedProjectPath ?? pane.projectPath
+    }
+
+    // MARK: Loading
+
+    /// One read of the saved sessions from disk.
+    struct Load {
+        let listed: [PCodeSessionInfo]
+        let archived: [PCodeSessionInfo]
+        let hosted: Set<String>
+        let lockedRunning: Set<String>
+        let stoppedEntries: [String: PCodeHostStatus.StoppedUnseenEntry]
+        let attention: [String: PCodeSessionAttention]
+        /// Tracked sessions deleted outside the app (no directory left at all).
+        let gone: Set<String>
+    }
+
+    private(set) var lastHistoryReload = Date.distantPast
+    private var historyReloadWork: DispatchWorkItem?
+    private var historyGeneration = 0
+    private var pendingHistoryCallbacks: [([PCodeSessionInfo]) -> Void] = []
+    private static let historyReloadCoalesce: TimeInterval = 0.25
+
+    /// Read the saved sessions off the main thread; only the newest load reaches `apply`,
+    /// and any callbacks queued by superseded loads still run once it completes.
+    /// `tracked` are the sessions to check for deletion.
+    func load(
+        tracked: Set<String>, then done: (([PCodeSessionInfo]) -> Void)?, apply: @escaping (Load) -> Void
+    ) {
+        if let done { pendingHistoryCallbacks.append(done) }
+        lastHistoryReload = Date()
+        historyGeneration += 1
+        let generation = historyGeneration
+        DispatchQueue.global(qos: .userInitiated).async {
+            let load = Self.read(tracked: tracked)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.historyGeneration else { return }
+                apply(load)
+                let callbacks = self.pendingHistoryCallbacks
+                self.pendingHistoryCallbacks.removeAll()
+                callbacks.forEach { $0(load.listed) }
+            }
+        }
+    }
+
+    private static func read(tracked: Set<String>) -> Load {
+        let hosted = PCodeSessionInfo.hosted()
+        let split = PCodeSessionInfo.loadSplit(hosted: hosted)
+        let all = split.listed.filter { !PCodeConductor.isConductorSession($0) }
+        let archived = split.archived.filter { !PCodeConductor.isConductorSession($0) }
+        // Probe `.lock` only for the handful of sessions whose `session.json` says "running"
+        // without a live host (e.g. a plain CLI `pcode` in a terminal vs. a crashed process).
+        let lockedRunning = Set(
+            all.lazy
+                .filter { $0.status == "running" && !hosted.contains($0.id) }
+                .filter { PCodeSessionInfo.isOpen($0.id) }
+                .map(\.id)
+        )
+        let stoppedEntries = PCodeHostStatus.stoppedUnseenEntries()
+        let attention = PCodeSessionAttention.loadBatch(sessionIDs: all.map(\.id))
+        // String paths: `URL.appendingPathComponent` stats each one to guess a directory hint.
+        let rootPath = PCodeSessionInfo.root.path
+        let base = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let gone = tracked.filter { !FileManager.default.fileExists(atPath: base + $0) }
+        return Load(
+            listed: all, archived: archived, hosted: hosted, lockedRunning: lockedRunning,
+            stoppedEntries: stoppedEntries, attention: attention, gone: gone)
+    }
+
+    /// Take a load's index, assigning only what changed. `publish` re-slices it, once
+    /// the caller has reconciled what else the load affects.
+    func accept(_ load: Load) {
+        if load.listed != allHistory { allHistory = load.listed }
+        if load.archived != archivedHistory { archivedHistory = load.archived }
+        hostedAtLastLoad = load.hosted
+        if load.lockedRunning != lockedRunningIDs { lockedRunningIDs = load.lockedRunning }
+    }
+
+    /// Reload history shortly, folding in every request until then: at launch
+    /// each restored pane reports its session and host, one reload apiece.
+    func scheduleReload() {
+        guard historyReloadWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.historyReloadWork = nil
+            self.reload()
+        }
+        historyReloadWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.historyReloadCoalesce, execute: work)
+    }
+
+    /// `ids` without the `gone` ones, or nil when none of them is gone.
+    static func pruning(_ ids: Set<String>, gone: Set<String>) -> Set<String>? {
+        ids.isDisjoint(with: gone) ? nil : ids.subtracting(gone)
+    }
+
+    /// `entries` without the `gone` keys, or nil when none of them is gone.
+    static func pruning<Value>(_ entries: [String: Value], gone: Set<String>) -> [String: Value]? {
+        entries.keys.contains(where: gone.contains) ? entries.filter { !gone.contains($0.key) } : nil
+    }
+
+    // MARK: Slices
+
+    /// Recent sessions a folder shows before "Show more…".
+    static let initialRecentLimit = 5
+    /// How many more each "Show more…" click reveals.
+    static let recentPageSize = 50
+
+    /// Per folder, how many recent sessions to show once the user clicked
+    /// "Show more…" (`initialRecentLimit` otherwise); collapsing resets it.
+    @Published private(set) var recentLimits: [String: Int] = [:] {
+        didSet { if recentLimits != oldValue { publish() } }
+    }
+    var stableSessionOrder = PCodeProjectSessionOrder()
+    /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
+    var activityTracker = PCodeSidebarActivityTracker()
+    /// Bumped whenever an input of `activeDiskSessionIDs` changes.
+    private var activeDiskGeneration = 0
+    private var activeDiskMemo: (generation: Int, ids: Set<String>)?
+
+    /// Call when the failures the user acknowledged change: `activeDiskSessionIDs` reads them.
+    func invalidateActiveDisk() {
+        activeDiskGeneration &+= 1
+    }
+
+    /// Unseen, running, and unacknowledged-failed sessions always show, so their
+    /// folder's indicators always have a row to point at.
+    private func requiredHistoryIDs(_ inputs: Inputs) -> Set<String> {
+        // A hosted session with no turn is listed only because it is hosted;
+        // others are open, detached (`detachedHosts`), or plain recents.
+        let open = inputs.openIDs
+        let hostedOnly = allHistory.lazy.filter { $0.turns == 0 && self.hostedAtLastLoad.contains($0.id) }.map(\.id)
+        let activeDisk = activeDiskSessionIDs(inputs, open: open)
+        return starredSessionIDs
+            .union(inputs.unseenIDs)
+            .union(open)
+            .union(inputs.detachedHosts.keys)
+            .union(hostedOnly)
+            .union(activeDisk)
+            .union(inputs.actionableReviewIDs)
+    }
+
+    /// Re-slice `allHistory` into `history` (in memory, no disk), publishing
+    /// only what changed: the usual periodic reload doesn't redraw the sidebar.
+    func publish() {
+        let inputs = self.inputs()
+        let keep = requiredHistoryIDs(inputs)
+        // A Stable project window and a Recent window can coexist. Derive both
+        // pages from the same global snapshot, regardless of who refreshed it.
+        let stableIDs = stableSessionOrder.page(
+            history: historyByID, keep: keep, pinned: starredSessionIDs,
+            limits: recentLimits, defaultLimit: Self.initialRecentLimit)
+        let stable = Self.slice(allHistory, keep: stableIDs, recentLimits: [:], defaultLimit: 0)
+        if stable.sessions != stableHistory { stableHistory = stable.sessions }
+        if stable.remaining != stableRemaining { stableRemaining = stable.remaining }
+        publishRecent(keep: keep, pages: inputs.pages)
+        didPublish()
+        syncFolderOrder()
+    }
+
+    /// Changing Space membership only affects cross-project pages, not Stable
+    /// ordering, activity, or folder discovery.
+    func publishPages() {
+        guard !allHistory.isEmpty else { return }
+        let inputs = self.inputs()
+        publishRecent(keep: requiredHistoryIDs(inputs), pages: inputs.pages)
+    }
+
+    private func publishRecent(keep: Set<String>, pages: [Page]) {
+        let slice = Self.slice(
+            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
+            pages: pages, hidden: hiddenFolders)
+        if slice.sessions != history { history = slice.sessions }
+        if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
+    }
+
+    /// Saved sessions whose `session.json` (with held locks and acknowledgments) reads as
+    /// failed, running or waiting, which `publish` keeps listed. Hosts are left out:
+    /// every hosted session is kept anyway, open or detached, so the result depends only on
+    /// what bumps `activeDiskGeneration`, and is reused until that changes.
+    private func activeDiskSessionIDs(_ inputs: Inputs, open: Set<String>) -> Set<String> {
+        let base: Set<String>
+        if let memo = activeDiskMemo, memo.generation == activeDiskGeneration {
+            base = memo.ids
+        } else {
+            var ids = Set<String>()
+            for info in allHistory {
+                let res = PCodeSidebarStatus.resolve(
+                    host: nil,
+                    info: info,
+                    isLockHeld: lockedRunningIDs.contains(info.id),
+                    acknowledgedToken: inputs.acknowledgedFailures[info.id])
+                if res.activity == .failed || res.activity == .running || res.activity == .waiting {
+                    ids.insert(info.id)
+                }
+            }
+            activeDiskMemo = (activeDiskGeneration, ids)
+            base = ids
+        }
+        var result = base
+        // Hosted sessions neither open nor yet in `detachedHosts` (a pane that just
+        // switched sessions, before the detached set is synced): host status overrides disk
+        // status in both directions (active inserts, settled removes).
+        for (id, host) in inputs.hosts where !open.contains(id) && inputs.detachedHosts[id] == nil {
+            guard let info = historyByID[id] else { continue }
+            let res = PCodeSidebarStatus.resolve(
+                host: host,
+                info: info,
+                isLockHeld: lockedRunningIDs.contains(id),
+                acknowledgedToken: inputs.acknowledgedFailures[id])
+            if res.activity == .failed || res.activity == .running || res.activity == .waiting {
+                result.insert(id)
+            } else {
+                result.remove(id)
+            }
+        }
+        return result
+    }
+
+    /// Of `all` (newest first), every session in `keep` plus each project's
+    /// newest `recentLimits[project]` (else `defaultLimit`) others, in order,
+    /// plus the union of each window's page of visible non-kept rows.
+    /// Return the exact count of the others left out per project.
+    static func slice(
+        _ all: [PCodeSessionInfo], keep: Set<String>, recentLimits: [String: Int], defaultLimit: Int,
+        pages: [Page] = [], hidden: Set<String> = []
+    ) -> (sessions: [PCodeSessionInfo], remaining: [String: Int]) {
+        var budgets = pages.map(\.limit)
+        var eligible: [String: [Int]] = [:]
+        func takePageSlot(_ project: String) -> Bool {
+            guard budgets.contains(where: { $0 > 0 }), !hidden.contains(project) else { return false }
+            if eligible[project] == nil {
+                // Resolve profile rules at most once per project, even across windows.
+                lazy var profile = MainActor.assumeIsolated { PCodeProfileStore.shared.profile(forProject: project).id }
+                eligible[project] = pages.indices.filter { index in
+                    budgets[index] > 0 && pages[index].scope.includesProject(project) { _ in profile }
+                }
+            }
+            var included = false
+            for index in eligible[project, default: []] where budgets[index] > 0 {
+                budgets[index] -= 1
+                included = true
+            }
+            return included
+        }
+        var sessions: [PCodeSessionInfo] = []
+        var shown: [String: Int] = [:]
+        var remaining: [String: Int] = [:]
+        for info in all {
+            if keep.contains(info.id) {
+                sessions.append(info)
+                continue
+            }
+            let project = info.normalizedProjectPath
+            let count = shown[project, default: 0]
+            if takePageSlot(project) || count < (recentLimits[project] ?? defaultLimit) {
+                shown[project] = count + 1
+                sessions.append(info)
+            } else {
+                remaining[project, default: 0] += 1
+            }
+        }
+        return (sessions, remaining)
+    }
+
+    /// "Show more…": reveal the next page of a folder's recent sessions. `stable` when the
+    /// window asking lists them in Stable order.
+    func showMoreRecent(_ path: String, stable: Bool) {
+        let limit = recentLimits[path] ?? Self.initialRecentLimit
+        if stable {
+            let next = stableSessionOrder.nextLimit(
+                in: path, history: historyByID, visible: Set(stableHistory.map(\.id)),
+                pinned: starredSessionIDs, pageSize: Self.recentPageSize)
+            recentLimits[path] = max(next, limit + Self.recentPageSize)
+        } else {
+            recentLimits[path] = limit + Self.recentPageSize
+        }
+    }
+
+    /// Back to the first page of a folder's recent sessions.
+    func resetRecentLimit(_ path: String) {
+        recentLimits[path] = nil
+    }
+
+    // MARK: Folders
+
+    private static let pinnedKey = "PCodeWorkspacePinnedFolders"
+    static let hiddenKey = "PCodeWorkspaceHiddenFolders"
+
+    /// Folders explicitly added to the sidebar (may have no sessions yet).
+    @Published var pinnedFolders: [String] = (UserDefaults.standard.stringArray(forKey: pinnedKey) ?? [])
+        .map(PCodePaths.normalize)
+    {
+        didSet {
+            UserDefaults.standard.set(pinnedFolders, forKey: Self.pinnedKey)
+            syncFolderOrder()
+        }
+    }
+    /// Folders the user hid from the sidebar (never deletes sessions on disk).
+    @Published var hiddenFolders: Set<String> = Set(
+        (UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []).map(PCodePaths.normalize)
+    ) {
+        didSet {
+            guard hiddenFolders != oldValue else { return }
+            UserDefaults.standard.set(Array(hiddenFolders), forKey: Self.hiddenKey)
+            publish() // Refill the global page and sync folder order.
+        }
+    }
+    @Published private(set) var folderOrder =
+        UserDefaults.standard.stringArray(forKey: PCodeFolderOrdering.orderKey) ?? []
+    /// Defer order reconciliation until a compound transition has finished.
+    private var folderOrderSyncSuppressionDepth = 0
+
+    private func setFolderOrder(_ order: [String]) {
+        guard order != folderOrder else { return }
+        folderOrder = order
+        UserDefaults.standard.set(order, forKey: PCodeFolderOrdering.orderKey)
+    }
+
+    /// Leave the folder order alone until the matching `resumeFolderOrderSync`.
+    func suspendFolderOrderSync() {
+        folderOrderSyncSuppressionDepth += 1
+    }
+
+    func resumeFolderOrderSync() {
+        folderOrderSyncSuppressionDepth = max(0, folderOrderSyncSuppressionDepth - 1)
+        syncFolderOrder()
+    }
+
+    func withDeferredFolderOrderSync<T>(_ body: () -> T) -> T {
+        suspendFolderOrderSync()
+        defer { resumeFolderOrderSync() }
+        return body()
+    }
+
+    /// Keep remembered slots even while a folder is absent during a history refresh.
+    private func syncFolderOrder() {
+        guard folderOrderSyncSuppressionDepth == 0 else { return }
+        let inputs = self.inputs()
+        guard inputs.hasRestored else { return }
+        let dormant = inputs.dormant.map { historyByID[$0.id] ?? $0 }
+        if UserDefaults.standard.object(forKey: PCodeFolderOrdering.orderKey) == nil {
+            let groups = PCodeProjectGroupBuilder.groups(
+                panes: inputs.panes,
+                projectPathForPane: projectPath(for:),
+                history: history,
+                detachedHostStatuses: inputs.detachedHosts,
+                pinnedFolders: pinnedFolders,
+                hiddenFolders: hiddenFolders,
+                starredSessionIDs: starredSessionIDs,
+                dormant: dormant)
+            setFolderOrder(PCodeFolderOrdering.load(activePaths: Set(groups.filter(\.isActive).map(\.path))))
+        }
+        let candidates = PCodeProjectGroupBuilder.folderCandidates(
+            panes: inputs.panes,
+            projectPathForPane: projectPath(for:),
+            history: history,
+            detachedHostStatuses: inputs.detachedHosts,
+            pinnedFolders: pinnedFolders,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starredSessionIDs,
+            dormant: dormant)
+        setFolderOrder(PCodeFolderOrdering.normalize(folderOrder + candidates))
+    }
+
+    /// Move a folder next to another one, given the folders on screen in their order.
+    /// False when that changes nothing.
+    @discardableResult
+    func moveFolder(
+        _ path: String, relativeTo targetPath: String, edge: PCodeFolderDropEdge, visiblePaths: [String]
+    ) -> Bool {
+        let order = PCodeFolderOrdering.move(
+            path, relativeTo: targetPath, edge: edge, in: folderOrder, visiblePaths: visiblePaths)
+        guard order != folderOrder else { return false }
+        setFolderOrder(order)
+        return true
+    }
+
+    // MARK: Stars
+
+    private static let starredKey = "PCodeWorkspaceStarredSessions"
+
+    /// Starred session IDs (always float to the top of their folder).
+    @Published private(set) var starredSessionIDs: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: starredKey) ?? []
+    ) {
+        didSet {
+            if starredSessionIDs != oldValue {
+                UserDefaults.standard.set(Array(starredSessionIDs), forKey: Self.starredKey)
+                publish()
+            }
+        }
+    }
+
+    func isStarred(_ sessionID: String?) -> Bool {
+        guard let sessionID, !sessionID.isEmpty else { return false }
+        return starredSessionIDs.contains(sessionID)
+    }
+
+    func setStarred(_ starred: Bool, sessionID: String) {
+        if starred {
+            starredSessionIDs.insert(sessionID)
+        } else {
+            starredSessionIDs.remove(sessionID)
+        }
+    }
+
+    func pruneStarred(gone: Set<String>) {
+        if let kept = Self.pruning(starredSessionIDs, gone: gone) { starredSessionIDs = kept }
+    }
 }

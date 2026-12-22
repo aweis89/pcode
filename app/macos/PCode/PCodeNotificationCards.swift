@@ -296,12 +296,12 @@ struct PCodeInboxProjection {
         for pane in workspace.panes {
             guard let id = pane.sessionID else { continue }
             let failed = pane.hasUnannouncedFailure && !pane.paneErrorDismissed
-                && workspace.activity(for: .pane(pane)) == .failed
+                && workspace.rowFacts.activity(for: .pane(pane)) == .failed
             live.observe(id: id, title: pane.title, workspace: workspace.info(for: pane)?.workspace ?? "",
                          activity: pane.activity, unannouncedFailure: failed)
         }
         for host in workspace.detachedHostStatuses.values where host.waitingForUser {
-            live.observe(host: host, workspace: workspace.savedSessionInfo(host.sessionID)?.workspace ?? "")
+            live.observe(host: host, workspace: workspace.resources.sessionHistory.historyByID[host.sessionID]?.workspace ?? "")
         }
         // Dormant rows are excluded from the detached set even if a host is still attached elsewhere.
         for info in workspace.dormant {
@@ -461,7 +461,7 @@ private struct NotificationHistory: View {
         case .work:
             return workspace.trackedWorkIndex.inbox.filter { item in
                 item.matches(query) || item.sessionID.localizedCaseInsensitiveContains(query)
-                    || workspace.savedSessionInfo(item.sessionID)?.projectPath.localizedCaseInsensitiveContains(query) == true
+                    || workspace.resources.sessionHistory.historyByID[item.sessionID]?.projectPath.localizedCaseInsensitiveContains(query) == true
             }
         }
     }
@@ -592,7 +592,7 @@ extension PCodeWorkspace {
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             return (projectName(for: pane), displayTitle(for: pane))
         }
-        guard let info = savedSessionInfo(sessionID) else { return (nil, nil) }
+        guard let info = resources.sessionHistory.historyByID[sessionID] else { return (nil, nil) }
         let profiles = PCodeProfileStore.shared.profiles
         let project = PCodeProjectGroup.displayName(
             forPath: info.projectPath,

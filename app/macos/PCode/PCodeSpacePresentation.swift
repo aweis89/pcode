@@ -147,7 +147,7 @@ extension PCodeWorkspace {
     }
 
     func reconcileSpaceMembership() {
-        refreshScopedHistory()
+        if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
         if let id = pinnedTerminalID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
             pinnedTerminalID = nil
@@ -338,7 +338,7 @@ extension PCodeWorkspace {
             if let mode = state.groupMode.flatMap(PCodeSidebarGroupMode.init(rawValue:)), mode != sidebarGroupMode {
                 sidebarGroupMode = mode // didSet republishes history.
             } else {
-                refreshScopedHistory()
+                if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
             }
             if let mode = state.sortMode.flatMap(PCodeSidebarSortMode.init(rawValue:)) { sidebarSortMode = mode }
             if let width = state.sidebarWidth { sidebarWidth = width }

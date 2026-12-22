@@ -1075,7 +1075,7 @@ struct PCodeCoordinationView: View {
         }), !pane.title.isEmpty, pane.title != "👻" {
             return pane.title
         }
-        if let info = workspace.savedSessionInfo(id),
+        if let info = workspace.resources.sessionHistory.historyByID[id],
            profiles.profile(forProject: info.normalizedProjectPath).id == profileID {
             let label = info.label
             if !label.isEmpty { return label }
@@ -1106,7 +1106,7 @@ struct PCodeCoordinationView: View {
             $0.sessionID == id && profiles.profile(forProject: workspace.projectPath(for: $0)).id == profileID
         }) {
             workspace.select(pane)
-        } else if let saved = workspace.allHistory.first(where: {
+        } else if let saved = workspace.resources.sessionHistory.allHistory.first(where: {
             $0.id == id && profiles.profile(forProject: $0.normalizedProjectPath).id == profileID
         }) {
             _ = workspace.open(saved, select: true)

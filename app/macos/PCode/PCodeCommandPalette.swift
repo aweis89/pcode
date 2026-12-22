@@ -508,7 +508,7 @@ extension PCodeWorkspace {
         )
         let profileName: (UUID) -> String? = { profileNames[$0] }
         let open = openSessionIDs
-        let sessions = allHistory.filter { includesProject($0.normalizedProjectPath) }.map { info in
+        let sessions = resources.sessionHistory.allHistory.filter { includesProject($0.normalizedProjectPath) }.map { info in
             PCodeCommandPalette.Session(
                 id: info.id,
                 title: info.label,
@@ -567,7 +567,7 @@ extension PCodeWorkspace {
             if alongside, selectedPane != nil {
                 if let pane = panes.first(where: { $0.sessionID == id }) {
                     openAlongside(.pane(pane))
-                } else if let info = allHistory.first(where: { $0.id == id }) {
+                } else if let info = resources.sessionHistory.allHistory.first(where: { $0.id == id }) {
                     openAlongside(.recent(info))
                 }
             } else {

@@ -332,10 +332,10 @@ extension PCodeUnreadTests {
     }
 
     @Test func pruningGoneSessionsReturnsNilWhenNothingIsGone() {
-        #expect(PCodeWorkspace.pruning(Set(["a", "b"]), gone: ["c"]) == nil)
-        #expect(PCodeWorkspace.pruning(Set(["a", "b"]), gone: ["b", "c"]) == ["a"])
-        #expect(PCodeWorkspace.pruning(["a": 1], gone: ["c"]) == nil)
-        #expect(PCodeWorkspace.pruning(["a": 1, "b": 2], gone: ["b"]) == ["a": 1])
+        #expect(PCodeHistoryStore.pruning(Set(["a", "b"]), gone: ["c"]) == nil)
+        #expect(PCodeHistoryStore.pruning(Set(["a", "b"]), gone: ["b", "c"]) == ["a"])
+        #expect(PCodeHistoryStore.pruning(["a": 1], gone: ["c"]) == nil)
+        #expect(PCodeHistoryStore.pruning(["a": 1, "b": 2], gone: ["b"]) == ["a": 1])
     }
 
     @Test func noOpPruneDoesNotPublish() {
@@ -344,13 +344,13 @@ extension PCodeUnreadTests {
         let watch = model.objectWillChange.sink { changes += 1 }
         defer { watch.cancel() }
         let gone: Set<String> = ["deleted-elsewhere"]
-        if let kept = PCodeWorkspace.pruning(model.unseen, gone: gone) { model.unseen = kept }
-        if let kept = PCodeWorkspace.pruning(model.acknowledged, gone: gone) { model.acknowledged = kept }
+        if let kept = PCodeHistoryStore.pruning(model.unseen, gone: gone) { model.unseen = kept }
+        if let kept = PCodeHistoryStore.pruning(model.acknowledged, gone: gone) { model.acknowledged = kept }
         #expect(changes == 0)
         // What the reload did before: an in-place subtract publishes even when it removes nothing.
         model.unseen.subtract(gone)
         #expect(changes == 1)
-        if let kept = PCodeWorkspace.pruning(model.unseen, gone: ["a"]) { model.unseen = kept }
+        if let kept = PCodeHistoryStore.pruning(model.unseen, gone: ["a"]) { model.unseen = kept }
         #expect(changes == 2)
         #expect(model.unseen == ["b"])
     }

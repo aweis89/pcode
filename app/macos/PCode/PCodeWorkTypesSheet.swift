@@ -24,7 +24,7 @@ struct PCodeWorkTarget: Identifiable {
     }
 
     init(_ row: PCodeSidebarRow, in workspace: PCodeWorkspace) {
-        title = workspace.displayTitle(for: row)
+        title = workspace.rowFacts.displayTitle(for: row)
         sessionID = row.sessionID
         let directory: String?
         switch row {

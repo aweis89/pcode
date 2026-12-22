@@ -242,7 +242,9 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 dragState: folderDrag,
                 onMove: { moving, target, edge in
                     withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {
-                        workspace.moveFolder(moving, relativeTo: target, edge: edge)
+                        workspace.resources.sessionHistory.moveFolder(
+                            moving, relativeTo: target, edge: edge,
+                            visiblePaths: workspace.sidebarProjectGroups.map(\.path))
                     }
                 }
             )
@@ -505,9 +507,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
             if group.remainingRecentCount > 0 {
                 let remaining = group.remainingRecentCount
-                let next = min(remaining, PCodeWorkspace.recentPageSize)
+                let next = min(remaining, PCodeHistoryStore.recentPageSize)
                 Button {
-                    workspace.showMoreRecent(group.path)
+                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
                 } label: {
                     Text(next == remaining ? "Show \(remaining) more…" : "Show \(next) more of \(remaining)…")
                         .font(.caption)

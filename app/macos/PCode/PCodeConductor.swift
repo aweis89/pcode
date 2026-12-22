@@ -1384,7 +1384,7 @@ enum PCodeConductorWorkspaceRPC {
         in workspace: PCodeWorkspace
     ) -> PCodeSessionInfo? {
         let targetProfile = workspace.effectiveConductorProfileID()
-        let profileHistory = workspace.allHistory.filter { info in
+        let profileHistory = workspace.resources.sessionHistory.allHistory.filter { info in
             PCodeProfileStore.shared.profile(forProject: info.normalizedProjectPath).id == targetProfile
         }
         if let exact = profileHistory.first(where: { $0.id == selector }) {
