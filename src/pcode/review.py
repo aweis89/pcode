@@ -14,7 +14,14 @@ from pathlib import Path
 
 from pcode import deliveries
 from pcode.board_evidence import Evidence, evidence
-from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified, completion_reason
+from pcode.board_git import (
+    _Blocked,
+    _Checks,
+    _LandedGate,
+    _Pending,
+    _Unverified,
+    completion_reason,
+)
 from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
 from pcode.review_local import LocalDelivery, base_oid, origin_id, resolve_change
 from pcode.review_policy import mode_for
@@ -188,7 +195,13 @@ def _inspect_landed(
         unverified = exc
     if policy["review"] == "automatic" and policy.get("requirement") == "merged":
         origin = origin_id(checks, policy)
-        if reason := checks.session_landed(sid, session, policy):
+        try:
+            reason = checks.session_landed(sid, session, policy)
+        except _LandedGate as exc:
+            if isinstance(exc.__cause__, _Pending):
+                raise _Pending(str(exc)) from exc
+            raise
+        if reason:
             return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
     if projection is None:
         assert unverified is not None

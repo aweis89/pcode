@@ -606,64 +606,91 @@ class _Checks:
             raise _LandedGate(f"Merged into {branch}; {exc}") from exc
         return f"Merged into {branch}"
 
-    def _branch_landings(self, name: str, base: str, since: float) -> list[tuple[int, str]]:
-        """When the baseline's own reflog says it merged branch `name`, newest first."""
+    def _branch_landings(self, name: str, base: str, since: float) -> list[tuple[int, str, str]]:
+        """When the baseline's own reflog says it merged branch `name`: (time, old, new)."""
         log = self.git("log", "-g", "-4096", "--date=unix", "--format=%H%x00%gd%x00%gs", base, "--")
+        rows = [line.split("\0", 2) for line in log.splitlines()]
         found = []
-        for line in log.splitlines():
-            oid, selector, action = line.split("\0", 2)
+        for (new, selector, action), (old, _, _) in zip(rows, rows[1:]):
             when = re.search(r"@\{(\d+)\}$", selector)
             # Git keeps whole seconds; session times are finer.
             if when and int(when[1]) >= int(since) and action.startswith(f"merge {name}: "):
-                found.append((int(when[1]), oid))
+                found.append((int(when[1]), old, new))
         return found
+
+    def _landed_paths(self, old: str, new: str) -> set[str]:
+        """Files the commits a merge brought in changed themselves.
+
+        A merge commit among them counts only for what differs from every parent:
+        the rest is the other branch's work.
+        """
+        names = ("--name-only", "--no-renames", "--diff-merges=combined", "-z", "--format=")
+        return set(self.git("log", *names, f"{old}..{new}", "--").split("\0")) - {""}
+
+    def _ignored(self, paths: set[str]) -> set[str]:
+        """Those of `paths` Git ignores: scratch files that no delivery could include."""
+        if not paths:
+            return set()
+        try:
+            # Unusual names come back quoted, so they never match and still count.
+            quiet = ("-c", "core.quotepath=false")
+            return paths & set(self.git(*quiet, "check-ignore", "--", *sorted(paths)).splitlines())
+        except _Blocked:
+            return set()  # Git exits 1 when it ignores none of them.
 
     def session_landed(
         self, session_id: str, session: Evidence, policy: dict[str, object]
     ) -> str | None:
-        """Whether the baseline merged the session's own branch after its last edit.
+        """Whether the baseline merged the session's own branch after its last change.
 
         For when individual commits can't be attributed: made quietly, by a
         worker, or in a worktree since removed. The branch is named after the
         session, so the baseline's record of merging it needs no attribution.
-        Anything still outstanding (a dirty checkout, a branch or HEAD past the
-        merge, a recorded commit that isn't there) leaves the work unproven.
+        The merges must cover every edited file, and anything outstanding (a dirty
+        checkout, a branch or HEAD past the merge, a recorded commit that isn't
+        there) leaves the work unproven, as does anything that can't be checked.
         """
         if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]+)?", session_id) or not session.turns:
             return None
-        self.clean_others(session.others)
+        try:
+            found = self._session_landings(session_id, session, policy)
+        except _Blocked:
+            return None
+        return self._landed_gates(*found, policy) if found else None
+
+    def _session_landings(
+        self, session_id: str, session: Evidence, policy: dict[str, object]
+    ) -> tuple[str, list[str], str] | None:
         name = f"pcode-{session_id[:8]}"
         branch = self.baseline(str(policy.get("baseline", "auto")), session.workspace)
         landings = self._branch_landings(name, f"refs/heads/{branch}", session.turns[0][0])
-        if not landings:
+        changed = session.changed_at
+        if not landings or (session.paths and changed is None):
             return None
-        if session.paths and (session.edited_at is None or landings[0][0] + 1 <= session.edited_at):
+        if changed is not None and landings[0][0] + 1 <= changed:
             return None
-        commits = [oid for _, oid in landings] + session.commits
-        commits += self.integrated(session.integrations)
+        missing = set(session.paths) - set(session.withdrawn)
+        for _, old, new in landings:
+            missing -= self._landed_paths(old, new)
+        if missing - self._ignored(missing):
+            return None
+        self.clean_others(session.others)
+        commits = [new for _, _, new in landings] + session.commits
+        commits += [head for _, head in session.integrations]
         if left := self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{name}"):
             commits.append(left)
         if session.workspace.exists():
             top = ("rev-parse", "--show-toplevel")
             shared = self.git(*top, cwd=session.workspace) == self.git(*top)
             # Other sessions' edits in the shared checkout say nothing about this one.
-            if not shared or session.paths:
-                if self.git(
-                    "--literal-pathspecs",
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=all",
-                    "--",
-                    *(session.paths if shared else ()),
-                    cwd=session.workspace,
-                ):
-                    raise _Blocked("Uncommitted changes remain in the workspace")
+            scope = session.paths if shared else []
+            status = ("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all")
+            if (scope or not shared) and self.git(*status, "--", *scope, cwd=session.workspace):
+                return None
             if not shared:
                 commits.append(self.git("rev-parse", "HEAD", cwd=session.workspace))
         tip = self.git("rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
-        if not self.contains(tip, commits):
-            return None
-        return self._landed_gates(tip, commits, branch, policy)
+        return (tip, commits, branch) if self.contains(tip, commits) else None
 
     def check(
         self,

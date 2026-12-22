@@ -2247,6 +2247,7 @@ class SessionHost:
         """
         jobs = getattr(self.controller.runtime, "jobs", None)
         (job_registry() if jobs is None else jobs).session = self.entry.session_id
+        self.publish_commands()
 
     # The entry other terminals read
 
@@ -2263,8 +2264,11 @@ class SessionHost:
     def publish_commands(self) -> None:
         """Publish how many of the session's own commands run, for lists of sessions."""
         jobs = getattr(self.controller.runtime, "jobs", None)
-        # An adopted job is some other session's (see `busy_with`).
-        own = 0 if jobs is None else sum(not job.adopted for job in jobs.running())
+        # Not an adopted job, nor one from before a `/new` or `/resume` here.
+        sid = self.entry.session_id
+        own = 0
+        if jobs is not None:
+            own = sum(not job.adopted and job.session in ("", sid) for job in jobs.running())
         # The footer leaves out quick foreground waits; so does this.
         count = min(own, self.activity.job_count)
         if count != self.entry.running_commands and not self.stopped.is_set():

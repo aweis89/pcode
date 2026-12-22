@@ -873,16 +873,18 @@ def branch(repo, sessions, monkeypatch):
         base = Evidence(
             tree,
             [],
-            ["change", "scratch"],
+            ["change", "tmp/scratch"],
             False,
             "first",
             unscoped=True,
             turns=((NOW - 5.0, NOW + 60.0),),
-            edited_at=NOW + 0.7,
+            changed_at=NOW + 0.7,
         )
         sessions[SID] = replace(base, **changes)
 
     evidence()
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text("tmp/\n")
     return tree, make, land, work, evidence
 
 
@@ -912,11 +914,11 @@ def test_a_branch_merge_does_not_cover_work_outside_it(repo, branch, case):
     make("change")
     land("--ff-only")
     if case == "edited later":
-        evidence(edited_at=NOW + 11.0)
+        evidence(changed_at=NOW + 11.0)
     elif case == "unknown edit time":
-        evidence(edited_at=float("inf"))
+        evidence(changed_at=float("inf"))
     elif case == "earlier turn":
-        evidence(turns=((NOW + 20.0, NOW + 60.0),), edited_at=NOW + 5.0)
+        evidence(turns=((NOW + 20.0, NOW + 60.0),), changed_at=NOW + 5.0)
     elif case == "commit left":
         make("more", NOW + 20)
     else:
@@ -924,6 +926,31 @@ def test_a_branch_merge_does_not_cover_work_outside_it(repo, branch, case):
         evidence(commits=[git(tree, "rev-parse", "HEAD")])
         git(tree, "reset", "--hard", "HEAD~1")
     assert work() != "done"
+
+
+@pytest.mark.parametrize("case", ["edit", "other worktree", "commit"])
+def test_work_discarded_with_its_worktree_is_not_done(repo, branch, case):
+    tree, make, land, work, evidence = branch
+    make("change")
+    if case == "edit":
+        evidence(paths=["change", "never-committed"])
+    elif case == "other worktree":
+        gone = str(repo / ".worktrees" / "gone")
+        evidence(paths=["change", "sibling"], others=((gone, ("sibling",)),))
+    land("--ff-only")
+    if case == "commit":
+        make("more", NOW + 20)
+        evidence(paths=[], changed_at=NOW + 20.0)
+    git(repo, "worktree", "remove", "--force", str(tree))
+    git(repo, "branch", "-D", "pcode-0123abcd")
+    assert work() != "done"
+
+
+def test_unverifiable_repositories_do_not_turn_quiet_sessions_into_requests(repo, branch):
+    evidence = branch[-1]
+    evidence(paths=[], changed_at=None)
+    for policy in (AUTO, AUTO | {"baseline": "missing"}):
+        assert review.perform(repo, policy, "probe", SID)["status"] == "manual"
 
 
 def test_a_merged_branch_with_a_dirty_worktree_is_not_done(repo, branch):

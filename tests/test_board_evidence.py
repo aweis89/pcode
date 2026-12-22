@@ -74,7 +74,13 @@ def test_removed_worktree(project, legacy):
         project=None if legacy else str(project),
     )
     assert evidence(project, "session") == Evidence(
-        workspace, ["1234567", "abcdef12"], ["src/b", "src/a"], False, "last", True
+        workspace,
+        ["1234567", "abcdef12"],
+        ["src/b", "src/a"],
+        False,
+        "last",
+        True,
+        changed_at=float("inf"),
     )
 
 
@@ -275,7 +281,14 @@ def test_last_edit_time_restarts_with_each_delivered_change(project):
 
     save(project, *turn(edit(5), edit(3)), *turn(edit(9, "/elsewhere"), run="second"))
     first = evidence(project, "session")
-    assert first.edited_at == 1797760805.0  # The edit outside the workspace isn't its work.
-    assert evidence(project, "session", since="first").edited_at is None
+    assert first.changed_at == 1797760805.0  # The edit outside the workspace isn't its work.
+    assert evidence(project, "session", since="first").changed_at is None
     save(project, *turn(edit(5), dict(kind="EditCompleted", path="b.py")))
-    assert evidence(project, "session").edited_at == float("inf")
+    assert evidence(project, "session").changed_at == float("inf")
+
+
+def test_a_commit_command_counts_as_a_change_from_when_it_starts(project):
+    start = dict(kind="ToolStarted", name="shell", command="git commit -qm x && git push")
+    wait = start | dict(name="wait_for_job", time="2026-12-20T11:00:00+00:00")
+    save(project, *turn(start | dict(time="2026-12-20T10:00:00+00:00"), wait))
+    assert evidence(project, "session").changed_at == 1797760800.0
