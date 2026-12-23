@@ -667,7 +667,8 @@ struct PCodeTranscriptFolding {
         /// Open because the reader opened it, not a live edit that opened itself.
         func isOpenedByReader(_ rawID: String) -> Bool {
             guard isRawItemExpanded(rawID) else { return false }
-            if let index = context.indexByID[rawID], case .diff = context.rows[index].payload {
+            if let index = context.indexByID[rawID], context.rows.indices.contains(index),
+               case .diff = context.rows[index].payload {
                 return readerToggledDiffIDs.contains(rawID)
             }
             return true

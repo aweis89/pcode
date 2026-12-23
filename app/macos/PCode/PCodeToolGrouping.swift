@@ -2007,7 +2007,7 @@ extension PCodeToolGrouper {
     /// heading (or a marker inside an expanded rollup) only grows the stretch downward, so
     /// visible prose below never moves upward. Folding a section does shorten the stretch,
     /// so the document names in `listedSectionIDs` the sections that stay a list for now
-    /// (`PCodeTranscriptDocumentView.holdCommandSectionFolds`).
+    /// (`PCodeTranscriptFolding.projectHoldingCommandSections`).
     static func sectionStretches(
         items: [PCodeTranscriptItem],
         rawItems: [PCodeTranscriptItem] = [],
