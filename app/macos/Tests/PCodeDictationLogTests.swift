@@ -119,12 +119,41 @@ struct PCodeDictationLogTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let log = PCodeDictationLog(directory: folder, isEnabled: { true })
         let (one, other) = (Target(), Target())
-        log.landed(entry("fix the flaky test"), recording: .init(), in: one)
-        log.sent("fix the flaky test", from: other)
-        log.sent("What time is it over there?", from: one)  // the draft was cleared first
-        log.sent("fix the flaky test", from: one)
+        log.landed(entry("fix the build"), recording: .init(), in: one)
+        log.sent("fix the build", from: other)
+        log.sent("What is the weather?", from: one)  // nearly all of it was replaced
+        log.sent("fix the build", from: one)
         await log.flush()
         #expect(try entries(folder).map(\.sent) == [nil])
+
+        // Cleared, then something similar typed.
+        log.landed(entry("why is the build slow"), recording: .init(), in: one)
+        log.draftEmptied(one)
+        log.sent("why is the test failing", from: one)
+        await log.flush()
+        #expect(try entries(folder).map(\.sent) == [nil, nil])
+
+        // Moved to another project's composer, then sent there.
+        log.landed(entry("open a pull request"), recording: .init(), in: one)
+        log.moved(from: one, to: other)
+        log.draftEmptied(one)
+        log.sent("open a pull request", from: other)
+        await log.flush()
+        #expect(try entries(folder).compactMap(\.sent) == ["open a pull request"])
+        #expect(!PCodeDictationLog.isPart("%", of: "anything"))
+    }
+
+    @Test func aFailedSaveStaysReported() async throws {
+        let folder = folder()
+        try Data().write(to: folder)  // a file where the folder should be
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = PCodeDictationLog(directory: folder, isEnabled: { true })
+        log.landed(entry("fix the build"), recording: .init(), in: Target())
+        log.refresh()
+        await log.flush()
+        for _ in 0..<100 where log.problem == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(log.problem != nil)
     }
 
     @Test func deletingAllStaysDeleted() async throws {

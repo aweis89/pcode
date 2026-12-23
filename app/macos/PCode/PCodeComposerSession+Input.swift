@@ -109,6 +109,9 @@ extension PCodeComposerSession {
         let selection = textView.selectedRange()
         destination.replaceText(with: textView.string)
         destination.editor.textView.setSelectedRange(selection)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { PCodeDictationLog.shared.moved(from: self, to: destination) }
+        }
         clearDraft()
     }
 

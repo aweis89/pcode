@@ -414,6 +414,7 @@ final class PCodeDictation: ObservableObject {
     /// Every change to a composer's draft. While dictating, an edit dictation didn't make
     /// ends it; afterwards, a fix to the dictated text may become an offer to remember it.
     func draftChanged(in session: PCodeComposerSession, text: String, programmatic: Bool) {
+        if text.isEmpty { PCodeDictationLog.shared.draftEmptied(session) }
         if isActive(for: session) {
             if !programmatic { draftEdited(in: session) }
             return

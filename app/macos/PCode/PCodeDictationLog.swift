@@ -75,6 +75,7 @@ final class PCodeDictationLog: ObservableObject {
         var entry: Entry
     }
 
+    private var expiry: Timer?
     /// Landed but not sent yet.
     private var pending: [Pending] = []
 
@@ -112,7 +113,7 @@ final class PCodeDictationLog: ObservableObject {
         guard isEnabled() else { return }
         pending.removeAll { $0.target == nil }
         pending.append(Pending(target: target, entry: entry))
-        write {
+        write(reportsProblem: true) {
             try FileManager.default.createDirectory(
                 at: $0, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var folder = $0
@@ -142,12 +143,23 @@ final class PCodeDictationLog: ObservableObject {
         }
     }
 
-    /// Whether enough of a dictation is in what was sent (a third of its words) for one to
-    /// have come from the other. Otherwise the user cleared the draft and wrote something else.
+    /// `target`'s draft was emptied without being sent: what comes next is another message.
+    /// (⌘Z can bring the words back, but a missing `sent` is better than a wrong one.)
+    func draftEmptied(_ target: any PCodeDictationTarget) {
+        pending.removeAll { $0.target === target || $0.target == nil }
+    }
+
+    /// The draft moved to another composer.
+    func moved(from old: any PCodeDictationTarget, to new: any PCodeDictationTarget) {
+        for index in pending.indices where pending[index].target === old { pending[index].target = new }
+    }
+
+    /// Whether at least half of a dictation's words are in what was sent. Fewer, and the user
+    /// more likely replaced them with something else than corrected them.
     nonisolated static func isPart(_ dictated: String, of sent: String) -> Bool {
         let words = Set(PCodeSpeechGuard.tokens(dictated).map(\.key).filter { !$0.isEmpty })
         let kept = words.intersection(PCodeSpeechGuard.tokens(sent).map(\.key))
-        return kept.count * 3 >= words.count
+        return !words.isEmpty && kept.count * 2 >= words.count
     }
 
     /// Deletes every saved dictation.
@@ -158,8 +170,20 @@ final class PCodeDictationLog: ObservableObject {
         }
     }
 
-    /// Drops expired entries and counts the rest. Runs even with the log off, so turning it
+    /// Clears out expired entries now and twice a day, even with the log off, so turning it
     /// off doesn't keep old recordings for ever.
+    func startExpiry() {
+        refresh()
+        guard expiry == nil else { return }
+        let timer = Timer(timeInterval: 12 * 3600, repeats: true) { _ in
+            MainActor.assumeIsolated { PCodeDictationLog.shared.refresh() }
+        }
+        timer.tolerance = 3600
+        RunLoop.main.add(timer, forMode: .common)
+        expiry = timer
+    }
+
+    /// Drops expired entries and counts the rest.
     func refresh() {
         write { Self.prune($0) }
     }
@@ -169,7 +193,8 @@ final class PCodeDictationLog: ObservableObject {
         await withCheckedContinuation { done in queue.async { done.resume() } }
     }
 
-    private func write(_ work: @escaping @Sendable (URL) throws -> Void) {
+    /// Only saving a dictation reports a problem or clears the last one.
+    private func write(reportsProblem: Bool = false, _ work: @escaping @Sendable (URL) throws -> Void) {
         let directory = directory
         queue.async {
             var problem: String?
@@ -179,7 +204,7 @@ final class PCodeDictationLog: ObservableObject {
                 count: files.filter { $0.url.pathExtension == "json" }.count, bytes: files.reduce(0) { $0 + $1.bytes })
             DispatchQueue.main.async { [weak self] in
                 self?.usage = usage
-                self?.problem = problem
+                if reportsProblem { self?.problem = problem }
             }
         }
     }

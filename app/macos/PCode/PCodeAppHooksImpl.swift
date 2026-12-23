@@ -14,7 +14,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             PCodeSystemURLHandler.shared.install()
             PCodeGlobalHotkeys.shared.start()
             PCodeDictationHoldKeyMonitor.shared.start()
-            PCodeDictationLog.shared.refresh()
+            PCodeDictationLog.shared.startExpiry()
             PCodeVirtualDisplayProvider.install()
         }
     }
