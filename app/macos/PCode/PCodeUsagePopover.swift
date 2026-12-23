@@ -214,26 +214,40 @@ struct PCodeTitleBarUsageButton: View {
 }
 
 /// The drawer hangs from the title bar into the trailing margin beside the transcript
-/// column, narrow enough to leave open: only prose that overhangs the column runs under it.
+/// column, growing with that margin but never filling it, so it can stay open: only rows
+/// that overhang the column run under it.
 enum PCodeUsagePanelLayout {
     struct Placement: Equatable {
         let width: CGFloat
         let maxBodyHeight: CGFloat
+        /// How much larger than at `minWidth` the text and bars are drawn.
+        let scale: CGFloat
     }
 
-    static let idealWidth: CGFloat = 104
+    static let minWidth: CGFloat = 104
+    static let maxWidth: CGFloat = 260
+    static let maxScale: CGFloat = 1.4
+    /// How much of the margin the panel takes; the rest keeps it clear of the text.
+    static let marginFraction: CGFloat = 0.85
     static let bottomInset: CGFloat = 14
     /// The meter list's own vertical padding.
     static let chromeHeight: CGFloat = 14
     static let minBodyHeight: CGFloat = 60
 
-    static func resolve(detailSize: CGSize) -> Placement {
+    /// The empty space right of a `proseWidth` column centered in a `columnWidth` session.
+    static func margin(columnWidth: CGFloat, proseWidth: CGFloat) -> CGFloat {
+        max(0, (columnWidth - proseWidth) / 2)
+    }
+
+    static func resolve(detailSize: CGSize, margin: CGFloat) -> Placement {
         let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
         let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
-        let width = totalWidth > 0 ? min(totalWidth, idealWidth) : idealWidth
+        let fitted = min(maxWidth, max(minWidth, (margin * marginFraction).rounded(.down)))
+        let width = totalWidth > 0 ? min(totalWidth, fitted) : minWidth
+        let growth = max(0, width - minWidth) / (maxWidth - minWidth)
         let effectiveHeight = totalHeight > 0 ? totalHeight : 600
         let maxBodyHeight = max(minBodyHeight, effectiveHeight - bottomInset - chromeHeight)
-        return Placement(width: width, maxBodyHeight: maxBodyHeight)
+        return Placement(width: width, maxBodyHeight: maxBodyHeight, scale: 1 + growth * (maxScale - 1))
     }
 }
 
@@ -242,8 +256,7 @@ struct PCodeUsageCard: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let directory: String
-    var width: CGFloat = PCodeUsagePanelLayout.idealWidth
-    var maxBodyHeight: CGFloat? = nil
+    let placement: PCodeUsagePanelLayout.Placement
     let dismiss: () -> Void
 
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -255,8 +268,7 @@ struct PCodeUsageCard: View {
             usageStore: usageStore,
             activeModel: activeModel,
             directory: directory,
-            width: width,
-            maxBodyHeight: maxBodyHeight,
+            placement: placement,
             dismiss: dismiss)
         let style = PCodeCardStyle.current(ghostty.config)
         let palette = style.palette
@@ -307,9 +319,10 @@ struct PCodeUsagePopoverView: View {
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     let activeModel: String
     let directory: String
-    var width: CGFloat = PCodeUsagePanelLayout.idealWidth
-    var maxBodyHeight: CGFloat? = nil
+    let placement: PCodeUsagePanelLayout.Placement
     let dismiss: () -> Void
+
+    private var scale: CGFloat { placement.scale }
 
     @State private var clock = Date()
     @State private var isHovered = false
@@ -372,10 +385,10 @@ struct PCodeUsagePopoverView: View {
     }
 
     var body: some View {
-        let list = VStack(alignment: .leading, spacing: 7) {
+        let list = VStack(alignment: .leading, spacing: 7 * scale) {
             if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
                 Label(profile.name, systemImage: pinnedProfile == nil ? "person.crop.circle" : "pin.fill")
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 9 * scale, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
@@ -394,20 +407,14 @@ struct PCodeUsagePopoverView: View {
                 providerSection(provider)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 8 * scale)
         .padding(.vertical, 7)
-        .frame(width: width, alignment: .leading)
+        .frame(width: placement.width, alignment: .leading)
 
-        Group {
-            if let maxBodyHeight {
-                ScrollView(.vertical) { list }
-                    .scrollIndicators(.never)
-                    .frame(maxHeight: maxBodyHeight)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                list
-            }
-        }
+        ScrollView(.vertical) { list }
+            .scrollIndicators(.never)
+            .frame(maxHeight: placement.maxBodyHeight)
+            .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .topTrailing) {
             // Faded rather than removed, so VoiceOver can still reach it.
             closeButton
@@ -476,7 +483,7 @@ struct PCodeUsagePopoverView: View {
 
     private func caption(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 9.5))
+            .font(.system(size: 9.5 * scale))
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -490,7 +497,7 @@ struct PCodeUsagePopoverView: View {
         let error = error(provider)
         if let usage = bucket.usageByProvider[provider] {
             ForEach(plans(for: provider, usage: usage)) { plan in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 4 * scale) {
                     planHeader(plan.title, isActive: plan.isActive, isLoading: isLoading,
                                error: error, email: bucket.emailByProvider[provider] ?? usage.displayEmail)
                     if plan.windows.isEmpty {
@@ -515,11 +522,11 @@ struct PCodeUsagePopoverView: View {
     {
         HStack(spacing: 4) {
             if isActive {
-                Circle().fill(Color.accentColor).frame(width: 4.5, height: 4.5)
+                Circle().fill(Color.accentColor).frame(width: 4.5 * scale, height: 4.5 * scale)
                     .accessibilityLabel("Active")
             }
             Text(title)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 9.5 * scale, weight: .semibold))
                 .foregroundStyle(isActive ? Color.primary.opacity(0.85) : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -527,7 +534,7 @@ struct PCodeUsagePopoverView: View {
                 ProgressView().controlSize(.mini).scaleEffect(0.5).frame(width: 8, height: 8)
             } else if let error {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 8))
+                    .font(.system(size: 8 * scale))
                     .foregroundStyle(.secondary)
                     .help("Refresh failed: \(error)")
             }
@@ -542,7 +549,7 @@ struct PCodeUsagePopoverView: View {
         let value = Text(window.titleBarValue(verbose: false))
             .fontWeight(.semibold)
             .foregroundStyle(warning ?? .primary)
-        return VStack(alignment: .leading, spacing: 2.5) {
+        return VStack(alignment: .leading, spacing: 2.5 * scale) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) {
                     label
@@ -559,12 +566,12 @@ struct PCodeUsagePopoverView: View {
                 }
                 value
             }
-            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+            .font(.system(size: 9.5 * scale, weight: .medium).monospacedDigit())
             .lineLimit(1)
-            UsageTrack(window: window, now: clock).frame(height: 3)
+            UsageTrack(window: window, now: clock).frame(height: 3 * scale)
         }
         .opacity(stale ? 0.65 : 1)
-        // On the whole row: the 3pt bar alone is too thin a hover target.
+        // On the whole row: the thin bar alone is too thin a hover target.
         .contentShape(Rectangle())
         .help(tooltip)
         .accessibilityElement(children: .ignore)

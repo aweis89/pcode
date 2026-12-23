@@ -185,12 +185,16 @@ struct PCodeSidebarView: View {
             if workspace.sessionSearch.isActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else if !browserSidebarActive {
-                sessionList
-                if workspace.sidebarGroupMode == .todo, !workspace.unreadFilterOn {
-                    doneFooter
-                } else if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
-                    PCodeArchivedSessionsFooter(count: workspace.resources.sessionHistory.archivedHistory.count) {
-                        workspace.presentArchivedSessions()
+                PCodeSidebarFooterLayout {
+                    sessionList
+                    VStack(spacing: 0) {
+                        if workspace.sidebarGroupMode == .todo, !workspace.unreadFilterOn {
+                            doneFooter
+                        } else if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
+                            PCodeArchivedSessionsFooter(count: workspace.resources.sessionHistory.archivedHistory.count) {
+                                workspace.presentArchivedSessions()
+                            }
+                        }
                     }
                 }
             }
@@ -388,8 +392,7 @@ struct PCodeSidebarView: View {
         let done = workspace.flatSidebarSections().filter { $0.kind == .done }
         let archived = workspace.resources.sessionHistory.archivedHistory.count
         return PCodeDoneFooter(
-            count: (done.first?.liveCount ?? 0) + workspace.olderSidebarCount,
-            listedRows: min(done.first?.entries.count ?? 0, workspace.sidebarHistoryLimit)
+            count: (done.first?.liveCount ?? 0) + workspace.olderSidebarCount
         ) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
@@ -788,12 +791,37 @@ private struct PCodeSidebarHistoryButton: View {
     }
 }
 
+/// The session list with a footer pinned below it. The footer grows with its content into
+/// all the room the list leaves empty; when both overflow, each keeps half and scrolls.
+struct PCodeSidebarFooterLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideals = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
+        return proposal.replacingUnspecifiedDimensions(by: CGSize(
+            width: ideals.map(\.width).max() ?? 0, height: ideals.map(\.height).reduce(0, +)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let (list, footer) = (subviews[0], subviews[1])
+        // A scroll view offered no height answers with its content's.
+        let unbounded = ProposedViewSize(width: bounds.width, height: nil)
+        let half = bounds.height / 2
+        var footerHeight = footer.sizeThatFits(unbounded).height
+        if footerHeight > half {
+            footerHeight = min(footerHeight, bounds.height - min(list.sizeThatFits(unbounded).height, half))
+        }
+        let listHeight = bounds.height - footerHeight
+        list.place(at: bounds.origin, proposal: .init(width: bounds.width, height: listHeight))
+        footer.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + listHeight),
+            proposal: .init(width: bounds.width, height: footerHeight))
+    }
+}
+
 /// The To Do view's Done section, pinned below the list so finished sessions leave it.
-/// Opened, it takes up to half the sidebar and scrolls by itself.
+/// Opened, it scrolls by itself in the room `PCodeSidebarFooterLayout` gives it.
 private struct PCodeDoneFooter<Content: View>: View {
     let count: Int
-    /// How many rows `content` lists, so a short list takes only the room it needs.
-    let listedRows: Int
     @ViewBuilder var content: () -> Content
     @AppStorage("PCodeSidebarDoneCollapsed") private var collapsed = true
     @State private var hovering = false
@@ -823,7 +851,6 @@ private struct PCodeDoneFooter<Content: View>: View {
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         if !collapsed {
             ScrollView(.vertical) { content() }
-                .frame(maxHeight: CGFloat(listedRows) * 46 + 64)
         }
     }
 }

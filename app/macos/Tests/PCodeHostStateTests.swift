@@ -1002,16 +1002,31 @@ struct PCodeHostStateTests {
         #expect(reloaded.popoverProviders == ["claude", "antigravity"])
     }
 
-    @Test func usageDrawerKeepsNarrowWidth() {
-        for width: CGFloat in [0, -1, 600, 1600] {
-            let size = CGSize(width: width, height: 600)
-            let drawer = PCodeUsagePanelLayout.resolve(detailSize: size)
-            #expect(drawer.width == PCodeUsagePanelLayout.idealWidth)
-            #expect(drawer.maxBodyHeight == 600 - PCodeUsagePanelLayout.bottomInset - PCodeUsagePanelLayout.chromeHeight)
-        }
-        let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 80, height: 70))
+    @Test func usageDrawerGrowsWithTheMargin() {
+        typealias Layout = PCodeUsagePanelLayout
+        let size = CGSize(width: 1600, height: 600)
+        #expect(Layout.margin(columnWidth: 1100, proseWidth: 700) == 200)
+        #expect(Layout.margin(columnWidth: 600, proseWidth: 700) == 0)
+
+        let tight = Layout.resolve(detailSize: size, margin: 40)
+        #expect(tight.width == Layout.minWidth)
+        #expect(tight.scale == 1)
+        #expect(tight.maxBodyHeight == 600 - Layout.bottomInset - Layout.chromeHeight)
+
+        let roomy = Layout.resolve(detailSize: size, margin: 200)
+        #expect(roomy.width == 170)
+        #expect(roomy.scale > 1 && roomy.scale < Layout.maxScale)
+
+        let wide = Layout.resolve(detailSize: size, margin: 900)
+        #expect(wide.width == Layout.maxWidth)
+        #expect(abs(wide.scale - Layout.maxScale) < 0.001)
+
+        // Before the first layout, and in a tiny window.
+        #expect(Layout.resolve(detailSize: .zero, margin: 0).width == Layout.minWidth)
+        let small = Layout.resolve(detailSize: CGSize(width: 80, height: 70), margin: 0)
         #expect(small.width == 80)
-        #expect(small.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
+        #expect(small.scale == 1)
+        #expect(small.maxBodyHeight == Layout.minBodyHeight)
     }
 
     @Test @MainActor func usageDrawerRefreshesPinnedProfileWithoutSwitchingTitleBar() {

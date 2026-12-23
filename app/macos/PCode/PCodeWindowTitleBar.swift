@@ -831,6 +831,7 @@ struct PCodeLabellingTitleBar<Zones: View>: View {
 struct PCodeUsageCardHost: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
+    @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pane: PCodeSessionPane?
     let detailSize: CGSize
@@ -872,13 +873,17 @@ struct PCodeUsageCardHost: View {
                             showingFullWidthOverlay: showingFullWidthOverlay
                         )
                     } else if !(conductorVisible || showingFullWidthOverlay) {
-                        let placement = PCodeUsagePanelLayout.resolve(detailSize: detailSize)
+                        // No transcript here, but the panel keeps the size it has beside one.
+                        let placement = PCodeUsagePanelLayout.resolve(
+                            detailSize: detailSize,
+                            margin: PCodeUsagePanelLayout.margin(
+                                columnWidth: detailSize.width,
+                                proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose))
                         PCodeUsageCard(
                             usageStore: workspace.usageStore,
                             activeModel: "",
                             directory: NSHomeDirectory(),
-                            width: placement.width,
-                            maxBodyHeight: placement.maxBodyHeight,
+                            placement: placement,
                             dismiss: { workspace.usagePopoverShown = false })
                             .transition(Self.transition(reduceMotion: reduceMotion))
                     }
@@ -905,6 +910,7 @@ private struct PCodeActivePaneUsageCard: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject private var typography = PCodeTypography.shared
     let detailSize: CGSize
     let conductorVisible: Bool
     let showingFullWidthOverlay: Bool
@@ -936,6 +942,21 @@ private struct PCodeActivePaneUsageCard: View {
         return reserve > 0 ? reserve + PCodeChromeStyle.panelOuterInset : 0
     }
 
+    /// The empty space beside the transcript the panel hangs over: the rightmost session's.
+    private func margin(inspectorReserve: CGFloat) -> CGFloat {
+        // Beside another Space the panel may hang over that one, which has no margin to fill.
+        guard !workspace.spaceLayout.isSplit else { return 0 }
+        let outerInset = PCodeChromeStyle.panelOuterInset
+        let available = detailSize.width - max(inspectorReserve, outerInset)
+        let columnWidth = workspace.sessionSplit.isSplit
+            ? workspace.sessionColumnLayout(in: available).width : available
+        let margin = PCodeUsagePanelLayout.margin(
+            columnWidth: columnWidth,
+            proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose)
+        // Without an Inspector the panel also covers the window's own trailing inset.
+        return inspectorReserve > 0 ? margin : margin + outerInset
+    }
+
     /// A right-side panel over the panel's spot (an overlaid or expanded Inspector, `/btw`,
     /// Conductor, or a full-width Browser or Board): the panel steps aside rather than block
     /// its header, and comes back when that panel closes, without being turned off.
@@ -954,13 +975,13 @@ private struct PCodeActivePaneUsageCard: View {
         let covered = covered(inspectorReserve: reserve)
         ZStack(alignment: .topTrailing) {
             if !covered {
-                let layout = PCodeUsagePanelLayout.resolve(detailSize: detailSize)
+                let placement = PCodeUsagePanelLayout.resolve(
+                    detailSize: detailSize, margin: margin(inspectorReserve: reserve))
                 PCodeUsageCard(
                     usageStore: workspace.usageStore,
                     activeModel: pane.modelName,
                     directory: pane.projectPath,
-                    width: layout.width,
-                    maxBodyHeight: layout.maxBodyHeight,
+                    placement: placement,
                     dismiss: { workspace.usagePopoverShown = false })
                     .padding(.trailing, reserve)
                     .transition(PCodeUsageCardHost.transition(reduceMotion: reduceMotion))

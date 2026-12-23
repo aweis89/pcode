@@ -97,7 +97,7 @@ Use the filter button (three shrinking lines) beside the options button to show 
 
 - **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
-- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. This also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens into whatever room the list above leaves free. Marking a session done also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days with **Move to Done After** in the options menu.
 
