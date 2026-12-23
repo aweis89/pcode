@@ -55,8 +55,11 @@ class CommandJobs:
             self.view.note("\n".join(lines))
 
     def stop_waiting(self) -> None:
-        """Ctrl+C: its thread cannot be stopped, but the session goes on without it."""
-        self.running = False
+        """Ctrl+C: its thread cannot be stopped, but the session goes on without it,
+        and the live row is whatever starts next's. What it reports still shows."""
+        if self.running:
+            self.running = False
+            self.activity.finish_prompt("cancelled")
 
     async def perform(self) -> None:
         assert self.requested is not None
@@ -78,8 +81,9 @@ class CommandJobs:
         else:
             self._report(lines)
         finally:
-            self.activity.finish_prompt(state)
-            self.running = False
+            if self.running:
+                self.activity.finish_prompt(state)
+                self.running = False
             self.controller.refresh_busy()
             self.view.redraw()
 

@@ -956,10 +956,6 @@ async def test_ctrl_c_while_a_command_runs_drops_what_waited_and_the_next_messag
         assert CLEARED.format(1) in stage.told()
 
 
-@bug(
-    "A slow command that ends finishes the live row and sets busy from the queue alone, "
-    "though a turn has both by then."
-)
 @scenario
 async def test_a_slow_commands_end_leaves_the_turn_that_started_since_busy(monkeypatch):
     """Ctrl+C gives up waiting for `/usage`, whose thread goes on, and a message is sent."""
