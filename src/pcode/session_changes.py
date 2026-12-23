@@ -32,6 +32,8 @@ from pcode.sessions import read_info, session_root
 
 FILE = "changes.json"
 REFRESH_SECONDS = 20.0
+# A commit made during a turn is saved this soon.
+HEAD_SECONDS = 2.0
 GIT_SECONDS = 30.0
 # Removing a worktree waits this long for its last record.
 REMOVAL_SECONDS = 5.0
@@ -104,9 +106,16 @@ async def following(directory: Path | None, workspace: Path):
         return
 
     async def refresh():
+        log = await asyncio.to_thread(_head_log, workspace)
+        seen, recorded = _changed_at(log), time.monotonic()
         while True:
-            await asyncio.sleep(REFRESH_SECONDS)
+            await asyncio.sleep(HEAD_SECONDS)
+            # Read before recording, so a commit made meanwhile counts as new.
+            latest = _changed_at(log)
+            if latest == seen and time.monotonic() - recorded < REFRESH_SECONDS:
+                continue
             await asyncio.to_thread(record, directory, workspace)
+            seen, recorded = latest, time.monotonic()
 
     task = asyncio.create_task(refresh())
     try:
@@ -114,6 +123,22 @@ async def following(directory: Path | None, workspace: Path):
     finally:
         task.cancel()
         record_in_background(directory, workspace)
+
+
+def _head_log(top: Path) -> Path | None:
+    """Git's log of what `top` had checked out, which each commit there adds to."""
+    try:
+        path = _git(top, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+    except OSError, subprocess.SubprocessError:
+        return None
+    return Path(os.fsdecode(path).rstrip("\n"))
+
+
+def _changed_at(path: Path | None) -> int:
+    try:
+        return path.stat().st_mtime_ns if path else 0
+    except OSError:
+        return 0
 
 
 def _git(cwd: Path, *args: str, input: bytes | None = None, check: bool = True) -> bytes:
@@ -219,11 +244,9 @@ def _own_commits(top: Path, since: str, known: list[str], landed: set[str]) -> l
     squash merge leaves the commits themselves behind.
     """
     start = datetime.fromisoformat(since).timestamp()
-    log = Path(
-        _git(top, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD").decode().strip()
-    )
+    log = _head_log(top)
     made = []
-    for line in log.read_text("utf-8", "replace").splitlines() if log.is_file() else ():
+    for line in log.read_text("utf-8", "replace").splitlines() if log and log.is_file() else ():
         meta, _, action = line.partition("\t")
         fields = meta.split()
         # `old new Name <email> seconds zone`; Git's time has whole seconds only.

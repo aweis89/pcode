@@ -143,6 +143,72 @@ struct PCodeRecordedChangesTests {
         }
     }
 
+    @MainActor @Test func aMergeMadeElsewhereShowsDuringTheTurnAndTheNextEditTakesItAway() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        try repo.commit("a.txt", "a\n")
+        try repo.git("checkout", "-q", "-b", "topic")
+        try repo.commit("mine.txt", "mine\n")
+        func check(hasCommits: Bool = true, edit: Double = 1) -> PCodeWorkWatch.MergeCheck {
+            PCodeWorkWatch.MergeCheck(
+                directory: repo.url.path, paths: [repo.url.path + "/mine.txt"], base: nil, pullRequestMerged: false,
+                isRunning: true, lastEdit: Date(timeIntervalSince1970: edit), hasCommits: hasCommits)
+        }
+        let watch = PCodeWorkWatch()
+        let following = Task { await watch.followMergeState(check()) }
+        try await Task.sleep(for: .seconds(2))
+        #expect(watch.mergeState == nil)  // Not merged, which a running turn doesn't say.
+
+        try repo.git("branch", "-f", "master", "topic")
+        // Well before the minute after which it would look anyway.
+        let deadline = Date().addingTimeInterval(25)
+        while watch.mergeState == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(watch.mergeState == .merged(base: "master", pushed: nil))
+        following.cancel()
+        await following.value
+
+        try repo.write("mine.txt", "again\n")
+        let edited = Task { await watch.followMergeState(check(edit: 2)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(watch.mergeState == nil)
+        edited.cancel()
+        await edited.value
+
+        // Edited and put back: in master, but nothing was merged.
+        try repo.git("checkout", "-q", "mine.txt")
+        await watch.followMergeState(check(hasCommits: false, edit: 3))
+        #expect(watch.mergeState == nil)
+    }
+
+    @MainActor @Test func onlyFinishedWorkIsSaidDuringATurn() {
+        for state in [PCodeMergeState.uncommitted(base: "m"), .unmerged(base: "m"), .merged(base: "m", pushed: false)] {
+            #expect(PCodeWorkWatch.shown(state, isRunning: true) == nil)
+            #expect(PCodeWorkWatch.shown(state, isRunning: false) == state)
+        }
+        #expect(PCodeWorkWatch.shown(.merged(base: "m", pushed: true), isRunning: true) != nil)
+    }
+
+    @MainActor @Test func onlyTheSessionsBranchesStartACheck() {
+        let old = ["refs/heads/m": "1", "refs/heads/topic": "1", "refs/heads/other": "1"]
+        func moved(_ ref: String) -> Bool {
+            PCodeWorkWatch.moved(
+                from: old, to: old.merging([ref: "2"]) { $1 }, base: "m", branch: "refs/heads/topic")
+        }
+        #expect(moved("refs/heads/m") && moved("refs/remotes/origin/m") && moved("refs/heads/topic"))
+        #expect(!moved("refs/heads/other"))
+    }
+
+    @MainActor @Test func oneWatcherChecksAPaneAtATime() {
+        let watch = PCodeWorkWatch(), title = UUID(), peek = UUID()
+        watch.lead(title)
+        watch.lead(peek)
+        watch.stopLeading(peek)
+        #expect(watch.leader == title)
+        watch.stopLeading(title)
+        watch.lead(peek)
+        #expect(watch.leader == peek)
+    }
+
     private func record(in repo: Repo, commits: [String], files: [[String: Any]]) throws -> PCodeRecordedChanges {
         let json: [String: Any] = [
             "version": 1, "root": repo.url.path, "main": repo.url.path, "base": "master", "head": "",

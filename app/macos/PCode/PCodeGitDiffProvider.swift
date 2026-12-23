@@ -394,28 +394,6 @@ struct PCodeGitDiffResult: Equatable, Sendable {
     )
 }
 
-/// Where a session's changed files stand relative to the branch they are meant for: the one
-/// its pull request targets, else the one its worktree was made from, else the repository's
-/// default (`origin/HEAD`, else `main` or `master`). Observed Git state, never the agent's claim.
-enum PCodeMergeState: Equatable, Sendable {
-    /// Some changed file still differs from `HEAD` (or is untracked).
-    case uncommitted(base: String)
-    /// Committed, but `HEAD` is not in that branch.
-    case unmerged(base: String)
-    /// `HEAD` is in that branch, or the branch has the same content for these files (a
-    /// squash merge). `pushed` is whether `origin/<base>` has it, nil when there is no such branch.
-    case merged(base: String, pushed: Bool?)
-
-    /// Orders states so the one furthest from merged wins across repositories.
-    var distanceFromMerged: Int {
-        switch self {
-        case .uncommitted: return 3
-        case .unmerged: return 2
-        case .merged(_, let pushed): return pushed == false ? 1 : 0
-        }
-    }
-}
-
 /// Async git diff provider that executes `/usr/bin/git` off the main thread with task cancellation
 /// and non-blocking stdout/stderr pipes.
 struct PCodeGitDiffProvider: Sendable {
@@ -917,6 +895,30 @@ struct PCodeGitDiffProvider: Sendable {
         let lines = output.stdoutString.split(separator: "\n").map(String.init)
         guard lines.count == 4, lines[0] != lines[1], lines[3].hasPrefix("refs/heads/") else { return nil }
         return lines[3] + " " + lines[2]
+    }
+
+    /// The Git directory a repository's worktrees share, with its branches.
+    func commonDirectory(of directory: String) async -> String? {
+        guard isExistingDirectory(directory),
+              let output = try? await runGit(
+                ["rev-parse", "--path-format=absolute", "--git-common-dir"], in: directory),
+              output.status == 0 else { return nil }
+        let path = output.stdoutString.trimmingCharacters(in: .newlines)
+        return path.isEmpty ? nil : path
+    }
+
+    /// The commit each local and `origin` branch is on, by full ref name.
+    func branchTips(in directory: String) async -> [String: String]? {
+        guard isExistingDirectory(directory),
+              let output = try? await runGit(
+                ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes/origin"],
+                in: directory),
+              output.status == 0 else { return nil }
+        let pairs = output.stdoutString.split(separator: "\n").compactMap { line -> (String, String)? in
+            let fields = line.split(separator: " ")
+            return fields.count == 2 ? (String(fields[0]), String(fields[1])) : nil
+        }
+        return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
     }
 
     private func hasHeadCommit(in repoRoot: String) async throws -> Bool {
