@@ -530,7 +530,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             inspectorState.close()
         }
         showActivityForReveal()
-        agentsStore.overview.open(callID: callID)
+        let unfoldFinished = callID.flatMap { agentsStore.agent(for: $0)?.isActive == false } ?? false
+        agentsStore.overview.open(callID: callID, unfoldFinished: unfoldFinished)
     }
 
     @MainActor

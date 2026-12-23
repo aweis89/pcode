@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The grid owns identity and sizing. Focusing a card only changes its frame, so its
-/// scroll position, transcript subscription and draft can all stay in place.
+/// The grid owns identity and sizing so a card's scroll position, transcript subscription
+/// and draft stay in place as the team changes.
 struct PCodeAgentOverviewCard: View {
     /// Below this width, switch from the single-line header to a compact two-line header.
     static let wideHeaderThreshold: CGFloat = 390
@@ -11,15 +11,12 @@ struct PCodeAgentOverviewCard: View {
     let agent: PCodeInspectorAgentItem
     let agentsStore: PCodeInspectorAgentsStore
     let actions: PCodeInspectorActions
-    let focused: Bool
-    let canFocus: Bool
     /// `nil` when folding does not apply; `true` collapses a finished card to its header bar.
     var folded: Bool? = nil
     var toggleFold: (() -> Void)? = nil
     let theme: PCodeTranscriptTheme
     let sessionDirectory: String?
     let showTranscript: () -> Void
-    let toggleFocus: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var showActivity = false
@@ -138,7 +135,7 @@ struct PCodeAgentOverviewCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 5)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { if canFocus || focused { toggleFocus() } }
+                .onTapGesture(count: 2) { showTranscript() }
                 .accessibilityElement(children: .combine)
             }
 
@@ -153,10 +150,6 @@ struct PCodeAgentOverviewCard: View {
                     systemImage: folded ? "chevron.down" : "chevron.up",
                     label: folded ? "Expand worker card" : "Collapse worker card",
                     action: toggleFold)
-            }
-            if canFocus || focused {
-                PCodeInspectorIconButton(systemImage: focused ? "square.grid.2x2" : "viewfinder",
-                                         label: focused ? "Show all workers" : "Focus worker", action: toggleFocus)
             }
             PCodeInspectorIconButton(systemImage: "arrow.up.right.square",
                                      label: "Open full worker transcript", action: showTranscript)
@@ -176,7 +169,7 @@ struct PCodeAgentOverviewCard: View {
         if isFolded {
             view.onTapGesture { toggleFold?() }
         } else {
-            view.onTapGesture(count: 2) { if canFocus || focused { toggleFocus() } }
+            view.onTapGesture(count: 2) { showTranscript() }
         }
     }
 
