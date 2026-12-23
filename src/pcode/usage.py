@@ -734,6 +734,7 @@ def codex_usage_summary() -> dict:
 async def _fetch_codex() -> dict:
     from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 
+    from pcode.accounts import has_default_credential
     from pcode.codex_login import credential_source
 
     # The same route Codex model requests take: PCODE_LLM_PROXY when set.
@@ -741,6 +742,8 @@ async def _fetch_codex() -> dict:
     options = {"proxy": proxy, "trust_env": False} if proxy else {}
     async with httpx2.AsyncClient(timeout=TIMEOUT, **options) as client:
         source = credential_source()
+        if source is None and not has_default_credential("openai-codex"):
+            raise UsageUnavailable("No Codex login; run /login openai-codex.")
         # Attaches the provider's auth to `client`; without a pcode login it
         # reads the Codex CLI's auth.json read-only.
         if source is not None:

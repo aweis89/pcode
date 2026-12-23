@@ -837,6 +837,20 @@ struct PCodeHostStateTests {
         #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
     }
 
+    /// direnv writes its colored status before the CLI's error. Only the error counts, so a
+    /// signed-out provider is recognized and left out of the usage popover.
+    @Test @MainActor func cliErrorSkipsDirenvStatusLines() {
+        func message(_ stderr: String) -> String? {
+            PCodeCLIOutput(stdout: "", stderr: stderr, status: 1).errorMessage
+        }
+        let direnv = "\u{1B}[0mdirenv: loading ~/work/.envrc\u{1B}[0m\n\u{1B}[0mdirenv: export +TOKEN\u{1B}[0m\n"
+        let signedOut = message(direnv + "No Codex login; run /login openai-codex.\n")
+        #expect(signedOut == "No Codex login; run /login openai-codex.")
+        #expect(PCodeUsageStore.isLoggedOutError(signedOut))
+        #expect(message("\u{1B}[31mdirenv: error .envrc is blocked.\u{1B}[0m\n") == "direnv: error .envrc is blocked.")
+        #expect(message("\u{1B}[0m\n") == nil)
+    }
+
     @Test func monthlySpendWindowDecodesFormatsAndCalculatesPace() throws {
         // 2027-01-01T00:00:00Z (Dec 31 5:00pm in UTC-7).
         let jan1UTC = Date(timeIntervalSince1970: 1_798_761_600)

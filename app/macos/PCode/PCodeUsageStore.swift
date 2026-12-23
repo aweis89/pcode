@@ -1876,10 +1876,10 @@ final class PCodeUsageStore: ObservableObject {
                 completion(.success(decoded))
                 return
             }
-            let errText = String(data: result.stderr, encoding: .utf8)?
-                .split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .first(where: { !$0.isEmpty })
+            let errText = PCodeCLIOutput(
+                stdout: "",
+                stderr: String(decoding: result.stderr, as: UTF8.self),
+                status: result.exitCode).errorMessage
             let failureEmail = (try? JSONDecoder().decode(PCodeProviderUsage.self, from: result.stdout))?.displayEmail
             completion(.failure(errText, email: failureEmail))
         }
