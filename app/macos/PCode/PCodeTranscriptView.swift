@@ -2939,8 +2939,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             indexDisplayItem(item, at: targetIdx)
             layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         } else {
+            let selectionEndpoints = textSelection.endpoints(in: items)
             items.insert(item, at: targetIdx)
             rebuildItemIndexMap()
+            restoreSelection(selectionEndpoints)
             layoutEngine.insert(at: targetIdx, id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         }
         syncStackedToolSpacing(around: targetIdx)
@@ -3041,8 +3043,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         rebuildItemIndexMap()
         find.contentDidChange()
-        textSelection.restore(
-            selectionEndpoints, rowCount: items.count, rowIndex: { itemIndexByID[$0] }, textLength: copyTextLength(at:))
+        restoreSelection(selectionEndpoints)
         compensateScroll(for: change, anchor: anchor, pinnedTailTop: pinnedTailTop)
 
         trackChangedRows(change.newRows, revealNewIDs: revealNewIDs)
@@ -3218,6 +3219,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     // MARK: Applying a projection's change
+
+    /// Put the selection back on its text once `items` and `itemIndexByID` have changed.
+    private func restoreSelection(_ endpoints: PCodeTranscriptSelection.Endpoints?) {
+        textSelection.restore(
+            endpoints, rowCount: items.count, rowIndex: { itemIndexByID[$0] }, textLength: copyTextLength(at:))
+    }
 
     /// Drop everything cached or mounted for the rows a change replaces. A row that stays in
     /// the changed range keeps its view, which updates in place when it next mounts.
@@ -3758,12 +3765,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             recycle(oldView)
         }
         appliedStates.removeValue(forKey: id)
+        let selectionEndpoints = textSelection.endpoints(in: items)
         items.remove(at: idx)
         rebuildItemIndexMap()
         layoutEngine.remove(at: idx)
         syncStackedToolSpacing(around: idx)
         find.contentDidChange()
-        textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
+        restoreSelection(selectionEndpoints)
         runningToolIDs.remove(id)
         mountViews(in: pcodeClipViewportRect)
         syncLiveRunningTimer()

@@ -166,8 +166,10 @@ struct PCodeTranscriptSelectionTests {
 
     // MARK: Rows changing under a selection
 
-    @Test @MainActor func theSelectionStaysOnItsTextWhenRowsAboveComeAndGo() throws {
-        let fixture = Fixture()
+    /// Without tool grouping rows are inserted and removed directly, not by projecting again.
+    @Test(arguments: [true, false]) @MainActor
+    func theSelectionStaysOnItsTextWhenRowsAboveComeAndGo(grouped: Bool) throws {
+        let fixture = Fixture(grouped: grouped)
         try fixture.find("two", 4, 3)
         #expect(fixture.doc.selectedPlainText() == "two")
 
@@ -184,8 +186,8 @@ struct PCodeTranscriptSelectionTests {
     }
 
     @Test @MainActor func theSelectionGoesWithARowAtEitherEnd() throws {
-        for id in ["one", "three"] {
-            let fixture = Fixture()
+        for (id, grouped) in [("one", true), ("three", true), ("one", false), ("three", false)] {
+            let fixture = Fixture(grouped: grouped)
             try fixture.drag(from: fixture.point("one", 4), to: fixture.point("three", 3))
             fixture.doc.removeItem(id: id)
             #expect(fixture.doc.selectedPlainText() == "")
