@@ -23,7 +23,11 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import ModelContextWindowExceededError, ModelHTTPError
+from pydantic_ai.exceptions import (
+    FallbackExceptionGroup,
+    ModelContextWindowExceededError,
+    ModelHTTPError,
+)
 from pydantic_ai.messages import (
     BinaryContent,
     CapabilityEvent,
@@ -116,15 +120,21 @@ def unsendable(raw: bytes) -> str | None:
     return None
 
 
+def _serving(model: str | Model) -> str | Model:
+    """The model behind any wrappers and failover chain: metadata is kept by instance."""
+    from pcode.fallback_chains import FailoverModel
+
+    while isinstance(model, (WrapperModel, FailoverModel)):
+        model = model.wrapped if isinstance(model, WrapperModel) else model.active_model
+    return model
+
+
 def image_support(model: str | Model) -> bool | None:
     """Whether the model takes images, or None when nothing says."""
     setting = os.environ.get("PCODE_IMAGE_INPUT", "").strip().lower()
     if setting in ("on", "off"):
         return setting == "on"
-    if not isinstance(model, str):
-        from pcode.fallback_chains import unwrap_failover
-
-        model = unwrap_failover(model)
+    model = _serving(model)
     kinds = model_metadata.model_inputs(model)
     if kinds:
         return "image" in kinds
@@ -251,11 +261,8 @@ def _identity(item) -> str:
 
 
 def _model_key(model: str | Model) -> str:
-    if isinstance(model, str):
-        return model
-    from pcode.fallback_chains import unwrap_failover
-
-    return unwrap_failover(model).model_id
+    model = _serving(model)
+    return model if isinstance(model, str) else model.model_id
 
 
 def degrade_images(messages: list, model: str | Model) -> list:
@@ -312,20 +319,30 @@ class ImagesRefusedEvent(CapabilityEvent, namespace="pcode_images", name="refuse
     text: str
 
 
-def _over_images(error: ModelHTTPError, model: Model) -> bool:
+# How servers whose adapter has no `ModelContextWindowExceededError` word an overflow.
+OVERFLOWS = ("too long", "context length", "context window", "context size", "maximum context")
+
+
+def _over_images(error: Exception, model: Model) -> bool:
     """Whether leaving the images out may get the request in `error` accepted.
 
     A model known to take images must say the image is the problem. Any other one
     may word it without the word ("content must be a string"), so there every
     malformed-request answer counts; if images were not it, the resend fails too.
     """
-    status = error.status_code
-    if isinstance(error, ModelContextWindowExceededError) or status in (401, 402, 403, 408, 429):
+    if not isinstance(error, ModelHTTPError) or isinstance(error, ModelContextWindowExceededError):
         return False
-    named = "image" in str(error.body).lower()
-    if "image" in model_metadata.model_inputs(model):
+    status, body = error.status_code, str(error.body).lower()
+    if status in (401, 402, 403, 408, 429):
+        return False
+    if status == 413:  # The request is too big, and images are most of it.
+        return True
+    named = "image" in body
+    if "image" in model_metadata.model_inputs(_serving(model)):
         return named and status < 500
-    return status in (400, 415, 422) or (named and status <= 500)
+    if named:
+        return status <= 500
+    return status in (400, 415, 422) and not any(words in body for words in OVERFLOWS)
 
 
 def _suspects(messages: list) -> list:
@@ -356,19 +373,30 @@ class _ResendWithoutImages(WrapperModel):
             try:
                 answer = await send(messages)
                 break
-            except ModelHTTPError as error:
+            except (ModelHTTPError, FallbackExceptionGroup) as error:
+                # A chain tries every model before it gives up, then raises them all.
+                errors = getattr(error, "exceptions", [error])
+                rejection = next((e for e in errors if _over_images(e, self.wrapped)), None)
                 suspects = _suspects(messages)
-                if not suspects or not _over_images(error, self.wrapped):
+                if not suspects or rejection is None:
                     raise
-                reason = reason or error
+                reason = reason or rejection
                 left_out += suspects
                 messages = _with_notes(messages, {id(i): _note(i, REFUSED) for i in suspects})
         if reason is not None:
             # Only now is it known that the images were the problem.
-            _refused.setdefault(_model_key(self.wrapped), set()).update(map(_identity, left_out))
+            for key in self._keys():
+                _refused.setdefault(key, set()).update(map(_identity, left_out))
             if run_context is not None:
                 await self._report(run_context, len(left_out), reason)
         return answer
+
+    def _keys(self) -> set[str]:
+        """The models that refused: every one of a failover chain, else the one wrapped."""
+        model = self.wrapped
+        while isinstance(model, WrapperModel):
+            model = model.wrapped
+        return {_model_key(candidate) for candidate in getattr(model, "models", [model])}
 
     async def _report(self, run_context, count: int, error: ModelHTTPError) -> None:
         what, them = ("an image", "it") if count == 1 else (f"{count} images", "them")

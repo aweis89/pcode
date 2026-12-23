@@ -478,6 +478,10 @@ def test_a_rejection_that_was_not_about_the_images_is_not_blamed_on_them(monkeyp
         (False, 400, "tools.0: invalid schema", True),
         (False, 404, "No endpoints found that support image input", True),
         (False, 404, "no such model", False),
+        (True, 413, "Request Entity Too Large", True),
+        (False, 413, "Request Entity Too Large", True),
+        # An overflow is compaction's to fix, not the picture's fault.
+        (False, 400, "Input is too long for requested model", False),
         # Signing in, waiting or retrying fixes these, whatever they mention.
         (False, 401, "image", False),
         (False, 429, "too many images", False),
@@ -495,3 +499,50 @@ def test_which_rejections_are_worth_a_resend(monkeypatch, sees, status, body, re
         with pytest.raises(ModelHTTPError):
             provider.run(["look", picture(1)])
     assert len(provider.sent) == 1 + resent
+
+
+def test_a_chain_whose_every_model_refuses_recovers_and_remembers_each(monkeypatch):
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.fallback_chains import FailoverModel
+
+    known(monkeypatch)
+    provider = Provider(monkeypatch)
+    chain = FailoverModel.from_models(
+        "chain:x",
+        [
+            (f"function:{n}", FunctionModel(stream_function=provider.stream, model_name=n))
+            for n in "ab"
+        ],
+    )
+
+    async def main(prompt, history=()):
+        agent = Agent(chain, capabilities=[images.ImageGate()])
+        async with agent.run_stream_events(prompt, message_history=list(history)) as events:
+            async for event in events:
+                if isinstance(event, AgentRunResultEvent):
+                    return event.result
+
+    result = asyncio.run(main(["look", picture(1)]))
+    assert [len(sent) for sent in provider.sent] == [1, 1, 0]
+    assert set(images._refused) == {"function:a", "function:b"}
+    asyncio.run(main("and now?", result.all_messages()))
+    assert provider.sent[3:] == [[]]
+
+
+def test_a_wrapped_model_keeps_its_own_metadata(monkeypatch):
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    class KeepWarm(WrapperModel):
+        """As `/btw` and the CLI models are wrapped, inside this gate's own wrapper."""
+
+    model = TestModel()
+    monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+    monkeypatch.setattr(
+        model_metadata, "model_inputs", lambda m: ("text", "image") if m is model else ()
+    )
+    assert images.image_support(KeepWarm(KeepWarm(model))) is True
+    unrelated = ModelHTTPError(400, "test", {"message": "bad tool schema"})
+    assert not images._over_images(unrelated, KeepWarm(model))
+    assert images._model_key(KeepWarm(model)) == images._model_key(model)
