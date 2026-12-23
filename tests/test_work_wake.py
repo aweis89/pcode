@@ -341,7 +341,9 @@ def test_guarded_check_cannot_survive_restart_or_cancellation(project, monkeypat
                 release.set()
             else:
                 await until(lambda: "hang check-in" in script.gates)
-                assert not controller._never_recorded(controller.live_message)
+                assert (
+                    controller._active_node() != controller.live_message[3]
+                )  # Its turn is recorded.
                 controller.submit("user follow-up", "queue")
                 if action == "restart":
                     await request_host(host.entry, "restart", True)

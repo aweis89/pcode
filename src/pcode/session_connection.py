@@ -389,6 +389,31 @@ class SessionConnection:
         elif self.hosted and self.exit in (None, Exit.APP_RESTART) and not self.runtime.lost:
             self.stop_host("")
 
+    def left_behind(self) -> str:
+        """After exiting from a host: what became of the session, and how to get back to it."""
+        runtime = self.runtime
+        resume = f"Continue with: pcode --continue {runtime.session_id}"
+        if self.exit is Exit.STOP_HOST:
+            return "Stopped the session host." + (f" {resume}" if runtime.session_id else "")
+        if self.exit is Exit.ENDED:
+            return resume if runtime.session_id else ""
+        if self.state is State.REPLACING:
+            # By the successor's ID, once the old host has said it; else the session's.
+            successor = self.controller.successor
+            how = f"--attach {successor or runtime.id}"
+            if not successor and runtime.session_id:
+                how = f"--continue {runtime.session_id}"
+            return (
+                f"Session host {runtime.id} is restarting, and its session keeps running in "
+                f"the background. Reattach: pcode {how}"
+            )
+        if runtime.lost:
+            return f"The session host {runtime.id} had exited."
+        return (
+            f"Session {runtime.id} keeps running in the background. "
+            f"Reattach: pcode --attach {runtime.id}"
+        )
+
     def session_ended(self) -> None:
         """The host: a command from this terminal ended the session, so the host is stopping."""
         if self.exit is not Exit.STOP_HOST:

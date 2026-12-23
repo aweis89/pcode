@@ -946,8 +946,7 @@ class SessionController:
         # Cleared while the session moves to another process (`settle_for_handoff`):
         # queued prompts wait there instead of starting a turn here.
         self.handoff_idle = asyncio.Event()
-        # A turn was stopped for that move, and whoever has the session next is
-        # to continue it. Ctrl+C meanwhile means not to (`cancel`).
+        # A turn stopped for that move is to continue there, unless `cancel` comes.
         self.handoff_interrupted = False
         # Set while `consume` is between messages: the last turn has settled,
         # its `after_turn` included.
@@ -2057,7 +2056,6 @@ class SessionController:
         text: str,
         mode: str,
         *,
-        first: bool = False,
         owner: MessageOwner | None = None,
         source: str = "",
     ) -> None:
@@ -2068,7 +2066,6 @@ class SessionController:
         in turn, never as steering: its result rides the next request rather
         than being spliced into a running one. `owner` hears when it starts
         (for steering, when it joins a running turn), or that it was dropped.
-        `first` puts it ahead of what waits already.
         """
         if (
             self.conductor_mode
@@ -2093,7 +2090,7 @@ class SessionController:
             self.set_cancel_policy("detach")
             if not self.live_task.cancelling():
                 self.live_task.cancel()
-        self.prompts.put(text, mode, first=first, owner=owner, source=source)
+        self.prompts.put(text, mode, owner=owner, source=source)
         # Set immediately so Enter + Ctrl+C in one input batch cancels the
         # pending request rather than clearing the user's draft.
         self.activity.busy = True
@@ -2240,8 +2237,7 @@ class SessionController:
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
-        # Cleared here, once: the turn, failing as it stops, must not drop what
-        # is sent meanwhile too.
+        # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
         self.interrupt_pending = self.turn_running()
         self.handoff_interrupted = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
@@ -2438,7 +2434,7 @@ class SessionController:
         if live is not None and isinstance(live[2], GuardedMessageOwner):
             # Neither replay nor automatic /continue carries the guard to another host.
             self.handoff_interrupted = False
-        elif live is not None and self.handoff_interrupted and self._never_recorded(live):
+        elif live is not None and self.handoff_interrupted and self._active_node() == live[3]:
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
             text, mode, _owner, _active, source = live
@@ -2461,10 +2457,6 @@ class SessionController:
 
     def _active_node(self) -> str | None:
         return getattr(getattr(self.runtime, "tree", None), "active", None)
-
-    def _never_recorded(self, live: tuple) -> bool:
-        """Whether the message `live` describes stopped before its turn reached the journal."""
-        return self._active_node() == live[3]
 
     def resume_here(self) -> None:
         """A move `settle_for_handoff` prepared did not happen: carry on in this process."""

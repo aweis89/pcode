@@ -84,7 +84,6 @@ from pcode.runtime import (
     ToolSummary,
 )
 from pcode.session_connection import (
-    Exit,
     Previous,
     SessionConnection,
     State,
@@ -2521,32 +2520,8 @@ class PreviewApp:
 
     def print_resume_hint(self) -> None:
         if self.hosted:
-            runtime = self.runtime
-            if self.connection.exit is Exit.STOP_HOST:
-                line = "Stopped the session host."
-                if runtime.session_id:
-                    line += f" Continue with: pcode --continue {runtime.session_id}"
-            elif self.connection.exit is Exit.ENDED:
-                if not runtime.session_id:
-                    return
-                line = f"Continue with: pcode --continue {runtime.session_id}"
-            elif self.connection.state is State.REPLACING:
-                # Its ID, once the old host has said which; the session's finds it too.
-                how = f"--attach {self.controller.successor or runtime.id}"
-                if not self.controller.successor and runtime.session_id:
-                    how = f"--continue {runtime.session_id}"
-                line = (
-                    f"Session host {runtime.id} is restarting, and its session keeps running in "
-                    f"the background. Reattach: pcode {how}"
-                )
-            elif runtime.lost:
-                line = f"The session host {runtime.id} had exited."
-            else:
-                line = (
-                    f"Session {runtime.id} keeps running in the background. "
-                    f"Reattach: pcode --attach {runtime.id}"
-                )
-            self.transcript.console.print(line, markup=False)
+            if line := self.connection.left_behind():
+                self.transcript.console.print(line, markup=False)
             return
         saved = getattr(self.runtime, "session", None)
         if saved is None:
