@@ -282,7 +282,7 @@ def test_guard_at_actual_dequeue_and_per_message_completion(project, monkeypatch
                 elif scenario == "updated":
                     work.complete(sid, item.id, "Already handled")
                 elif scenario == "handoff":
-                    assert not host.controller.take_typed()
+                    assert not host.controller.queue.take_typed()
                 else:
                     submit("hang user turn", "queue")
 
