@@ -298,7 +298,8 @@ private struct PCodeComposerStyleThumbnail: View {
                 controls
                 if style.buttonsJoinToolbar { send }
             }
-            .padding(.horizontal, 8)
+            .padding(.leading, 8)
+            .padding(.trailing, style == .slim ? 4 : 8)
             .padding(.top, style == .classic ? 5 : 0)
             .padding(.bottom, style == .classic ? 4 : (style == .studio ? 6 : 0))
             .overlay(alignment: .bottom) {
