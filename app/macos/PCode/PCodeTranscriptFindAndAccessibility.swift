@@ -345,7 +345,7 @@ extension PCodeTranscriptDocumentView {
         case .prompt(let label, _, _):
             if let card = item.eventCard {
                 let state = eventIsExpanded(item) ? "expanded" : "collapsed"
-                return (.group, "Event", "\(card.title) \(card.target) (\(state))", true)
+                return (.group, "Event", "\(card.title) \(card.target)\(card.spokenOutcome) (\(state))", true)
             }
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)
         case .prose:

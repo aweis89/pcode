@@ -21,6 +21,7 @@ from pcode.aside import SideTarget, prompt_target
 from pcode.commands import SlashCompleter
 from pcode.fallback_chains import (
     ChainCycleError,
+    FailoverCandidate,
     FailoverModel,
     chains_path,
     expand_failover_plan,
@@ -700,6 +701,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
 
     from pcode import images, model_metadata
     from pcode.cache_settings import ANTHROPIC_CACHE_SETTINGS, ProviderCacheSettings
+    from pcode.prompt_images import Attached
 
     class FakeAnthropicModel(FunctionModel):
         @property
@@ -751,7 +753,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
         runtime = AgentRuntime(Agent(failover))
         warnings: list[str] = []
         runtime.warning_notice = warnings.append
-        runtime._report_images(SimpleNamespace(names=["shot.png"], problems=[]), failover)
+        runtime._report_images(Attached("look", names=["shot.png"]), failover)
         assert warnings == []
     finally:
         model_metadata.catalog.public = orig_public
@@ -1879,6 +1881,75 @@ def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_mode
     resolved_a = [s for s in a_statuses if not (s.status == "running" and s.workspace is None)]
     assert resolved_a
     assert all(s.model == "claude:claude-opus-5-5" for s in resolved_a)
+
+
+def test_a_side_question_holds_its_backup_after_the_turn_that_shared_it_ends():
+    """Leaving a model closes its HTTP client once nothing else holds it.
+
+    The turn enters the agent for the chain's first model only, then switches to
+    the backup; a `/btw` already using that backup must keep it open itself.
+    """
+    turn_done = None
+    side_on_backup = None
+    holders = []
+
+    class Backup(FunctionModel):
+        held = 0
+
+        async def __aenter__(self):
+            self.held += 1
+            return await super().__aenter__()
+
+        async def __aexit__(self, *args):
+            self.held -= 1
+            return await super().__aexit__(*args)
+
+    async def primary_stream(messages, _info):
+        if "SIDE_QUESTION" not in str(messages):
+            await side_on_backup.wait()
+        raise _five_hour_limit()
+        yield
+
+    async def backup_stream(messages, _info):
+        if "SIDE_QUESTION" in str(messages):
+            side_on_backup.set()
+            await turn_done.wait()
+            holders.append(backup.held)
+            yield "side answer"
+        else:
+            yield "turn answer"
+
+    primary = FunctionModel(stream_function=primary_stream)
+    backup = Backup(stream_function=backup_stream)
+    specs = ("openai:primary", "openai:backup")
+    chain = FailoverModel(
+        "chain:pair",
+        [FailoverCandidate(spec, group=group) for group, spec in enumerate(specs)],
+        [primary, backup],
+        prebound_models={0: primary, 1: backup},
+        candidate_settings={0: None, 1: None},
+    )
+    runtime = AgentRuntime(Agent(chain))
+
+    async def run():
+        nonlocal turn_done, side_on_backup
+        turn_done, side_on_backup = asyncio.Event(), asyncio.Event()
+
+        async def turn():
+            events = [event async for event in runtime.stream("go")]
+            turn_done.set()
+            return events
+
+        running = asyncio.create_task(turn())
+        await asyncio.sleep(0.05)  # The turn enters the agent first.
+        reply = await runtime.aside("SIDE_QUESTION")
+        return await running, reply
+
+    events, reply = asyncio.run(asyncio.wait_for(run(), 20))
+    assert any(isinstance(e, Message) and "turn answer" in str(e) for e in events)
+    assert "side answer" in str(reply.answer)
+    assert holders == [1]
+    assert backup.held == 0
 
 
 def test_failover_model_match_candidate_longest_prefix_and_no_prebound():

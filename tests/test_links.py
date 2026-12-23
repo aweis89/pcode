@@ -280,10 +280,7 @@ def test_links_command_requests_picker_and_notes_when_empty():
         runtime = AgentRuntime(Agent("test"))
         output = StringIO()
         app = PreviewApp(runtime=runtime, console=Console(file=output))
-        assert app.registry.dispatch("/links")
-        assert app.links_requested
-        await app.choose_link(output=None, session=None)
-        assert not app.links_requested
+        await app.run_command("/links", idle=True, tag=None)
         assert "No links" in output.getvalue()
 
     asyncio.run(run())
@@ -435,7 +432,7 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
     monkeypatch.setenv("VISUAL", "nvim")
     ran_editor = []
     ran_opener = []
-    monkeypatch.setattr("pcode.app.subprocess.run", lambda cmd, **kw: ran_editor.append(cmd))
+    monkeypatch.setattr("pcode.popups.subprocess.run", lambda cmd, **kw: ran_editor.append(cmd))
     monkeypatch.setattr("pcode.links.open_link", lambda url: ran_opener.append(url))
 
     async def run():
@@ -454,24 +451,25 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
         app = PreviewApp(runtime=runtime, console=Console(file=output))
 
         @asynccontextmanager
-        async def fake_popup(_output, _session, **options):
+        async def fake_popup(**options):
             popups.append(options)
             if native and options.get("pick"):
 
                 @asynccontextmanager
                 async def full_screen():
                     popups.append("full screen")
-                    yield PopupSurface(None, _session.app.output)
+                    yield PopupSurface(None, fake_session.app.output)
 
                 native_picker = SimpleNamespace(hang_up=lambda: popups.append("hung up"))
                 yield PopupSurface(
                     None, None, overlay=True, native=native_picker, full_screen=full_screen
                 )
             else:
-                yield PopupSurface(None, _session.app.output)
+                yield PopupSurface(None, fake_session.app.output)
 
-        monkeypatch.setattr(app, "popup", fake_popup)
+        monkeypatch.setattr(app.popups, "open", fake_popup)
         fake_session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
+        app.prompt_session = fake_session
 
         picked = iter([f"{text_file.as_uri()}#L2", image_file.as_uri()])
 
@@ -480,8 +478,8 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
 
         monkeypatch.setattr("pcode.links_ui.pick_link", fake_pick)
 
-        await app.choose_link(output=None, session=fake_session)
-        await app.choose_link(output=None, session=fake_session)
+        await app.conversation_pickers.choose_link()
+        await app.conversation_pickers.choose_link()
 
     popups: list[dict] = []
     asyncio.run(run())

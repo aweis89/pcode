@@ -718,6 +718,7 @@ struct PCodeMarkdownReaderView: View {
     var pathBaseDirectories: [String] = []
     var previewsAnswerImages = false
 
+    @State private var imagePreviews = PCodeMarkdownImage.Previews()
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
     /// `blockSpacing` for each of `cachedBlocks`: it parses heading blocks, so keep it out of `body`.
@@ -925,21 +926,25 @@ struct PCodeMarkdownReaderView: View {
             typography: typography,
             theme: theme
         )
-        PCodeTextKit2ProseView(
-            attributedText: nsAttr,
-            isDark: isDark,
-            pathBaseDirectories: pathBaseDirectories,
-            onOpenURL: handleLinkURL
-        )
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if previewsAnswerImages, markdown.contains("![") {
-            let files = PCodeMarkdownImage.files(in: nsAttr, directory: pathBaseDirectories.first)
-            ForEach(files.indices, id: \.self) { index in
-                PCodeAnswerImage(file: files[index])
-                    .id(files[index])
-                    .frame(height: PCodeMarkdownImageButton.height)
+        let images = previewsAnswerImages && markdown.contains("![")
+            ? imagePreviews(
+                PCodeMarkdownImage.files(in: nsAttr, directory: pathBaseDirectories.first), row: markdown)
+            : []
+        VStack(alignment: .leading, spacing: PCodeMarkdownImage.gap) {
+            if !PCodeMarkdownImage.replacesText(nsAttr, with: images) {
+                PCodeTextKit2ProseView(
+                    attributedText: nsAttr,
+                    isDark: isDark,
+                    pathBaseDirectories: pathBaseDirectories,
+                    onOpenURL: handleLinkURL
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(images.indices, id: \.self) { index in
+                PCodeAnswerImage(preview: images[index]).id(images[index])
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

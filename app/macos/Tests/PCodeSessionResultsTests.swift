@@ -213,6 +213,30 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.build(tree: tree).latest?.markdown == "All done.")
     }
 
+    @Test func aMessageSentToTheUserIsAnEarlierReplyAndTheRecapLeads() throws {
+        let long = String(repeating: "The cache is keyed by hash. ", count: 40)
+        let tree = Self.tree([
+            ["kind": "turn_started", "run_id": "t1", "parent_id": NSNull(), "prompt": "Do it"],
+            ["kind": "Message", "run_id": "t1", "markdown": long, "phase": "to_user"],
+            ["kind": "ResponseEnd", "run_id": "t1", "tool_calls": 2],
+            ["kind": "ToolStarted", "run_id": "t1", "call_id": "c1", "name": "shell"],
+            ["kind": "steering", "run_id": "t1", "prompt": "Why a hash?"],
+            ["kind": "Message", "run_id": "t1", "markdown": "Let me check."],
+            ["kind": "ResponseEnd", "run_id": "t1", "tool_calls": 1],
+            ["kind": "ToolStarted", "run_id": "t1", "call_id": "c2", "name": "grep"],
+            ["kind": "Message", "run_id": "t1", "markdown": "To share it.", "phase": "to_user"],
+            ["kind": "ResponseEnd", "run_id": "t1", "tool_calls": 1],
+            ["kind": "Message", "run_id": "t1", "markdown": "All done."],
+            ["kind": "ResponseEnd", "run_id": "t1", "tool_calls": 0],
+            ["kind": "turn_completed", "run_id": "t1"],
+        ])
+        let latest = try #require(PCodeSessionResults.build(tree: tree).latest)
+        #expect(latest.markdown == "All done.")
+        #expect(latest.fuller == nil)
+        #expect(latest.earlierReplies.map(\.markdown) == [long, "Let me check.", "To share it."])
+        #expect(latest.earlierReplies.map(\.question) == [nil, "Why a hash?", "Why a hash?"])
+    }
+
     @Test func aMessageFollowedByToolCallsIsNotAnAnswer() {
         // The transcript shows that message as a note and gives the turn no answer row.
         let tree = Self.tree(

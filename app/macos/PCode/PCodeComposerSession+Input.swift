@@ -204,6 +204,10 @@ extension PCodeComposerSession {
 
     func insertPasted(_ pasted: [PCodePastedImage.Pasted]) {
         guard let textView, insertPasted(pasted, into: textView) else { return }
+        // Not in `insertPasted(_:into:)`: `/btw` sends only the path.
+        if state.imageInput == false, pasted.contains(where: { $0.unsendable == nil && $0.isImage }) {
+            showToast("\(state.model) does not accept images. Switch models before sending to have it seen.", seconds: 5)
+        }
         focus()
     }
 

@@ -174,7 +174,8 @@ struct PCodeClosedSessionComposerTray: View {
                         isFallback: isFallback,
                         showsChevron: true,
                         isDark: theme.isDark,
-                        aboveEditor: true
+                        aboveEditor: true,
+                        showsLogo: layout.showsLogo
                     )
                     .frame(
                         maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil,

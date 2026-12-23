@@ -28,6 +28,12 @@ enum PCodePastedImage {
         let savedPath: URL?
         /// Why the image cannot be sent, if so; pcode warns and inserts nothing then.
         let unsendable: String?
+
+        /// False for a dropped file the prompt only names (`pcode.images.IMAGE_SUFFIXES`).
+        var isImage: Bool {
+            let path = reference.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).lowercased()
+            return [".png", ".jpg", ".jpeg", ".gif", ".webp"].contains { path.hasSuffix($0) }
+        }
     }
 
     static var pastesDirectory: URL {

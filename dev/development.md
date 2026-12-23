@@ -94,6 +94,12 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
 - `src/pcode/inspection.py`: bounded inspection projection and lazy journal index.
 - `src/pcode/inspector_ui.py`: alternate-screen tool selection, filters, and scrollable details.
 - `src/pcode/app.py`: CLI and asynchronous composition.
+  A command's handler is synchronous: it names the one step `run_command` awaits
+  after it with `run_next`. The terminal's collaborators own their state: `popups.py`
+  (`Popups`: one popup at a time, and which ones a newer one superseded),
+  `conversation_pickers.py` (`/tools`, `/diffs`, `/links`, `/copy`, `/tree`, `/jobs`,
+  `/agents`) and `session_pickers.py` (`/resume`, `/todo`, `/status`, `/config`,
+  the model picker). They ask for the controller each time, as `/attach` swaps it.
 
 prompt_toolkit owns the activity panels, menus, and editor in the normal screen.
 `TerminalOutput` batches writes through `in_terminal()` at up to 30 updates per

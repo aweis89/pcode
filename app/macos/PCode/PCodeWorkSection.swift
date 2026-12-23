@@ -100,7 +100,7 @@ extension PCodeToolGrouper.Projection {
             var end = noteEnd
             while end < items.count, Self.belongsToSection(items[end]) { end += 1 }
             index = end
-            let isReply = awaitingReply
+            let isReply = awaitingReply || PCodeNarration.isToUser(messageID: key)
             awaitingReply = false
 
             let id = PCodeWorkSection.id(forFirstRowID: items[start].id)

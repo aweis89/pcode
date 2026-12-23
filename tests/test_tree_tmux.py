@@ -25,17 +25,21 @@ async def prepare():
         _ = [event async for event in runtime.stream(prompt)]
 asyncio.run(prepare())
 
-class App(PreviewApp):
-    async def choose_tree(self, output, session):
-        session.default_buffer.text = "draft survives cancellation"
-        self.transcript.user("Transcript restored after popup")
-        await output.flush()
-        # Simulate a terminal losing normal-screen contents during a handoff.
-        session.app.output.write_raw("\x1b[H\x1b[2J")
-        session.app.output.flush()
-        await super().choose_tree(output, session)
+app = PreviewApp(runtime=runtime, model="test")
+choose_tree = app.conversation_pickers.choose_tree
 
-App(runtime=runtime, model="test").run()
+async def prepared():
+    session = app.prompt_session
+    session.default_buffer.text = "draft survives cancellation"
+    app.transcript.user("Transcript restored after popup")
+    await app.output.flush()
+    # Simulate a terminal losing normal-screen contents during a handoff.
+    session.app.output.write_raw("\x1b[H\x1b[2J")
+    session.app.output.flush()
+    await choose_tree()
+
+app.conversation_pickers.choose_tree = prepared
+app.run()
 """
 
 

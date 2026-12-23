@@ -117,7 +117,7 @@ from pcode.runtime import (
 from pcode.sessions import SavedSession, SessionError, SessionInfo
 from pcode.shell_mode import ShellRun, reduce_result, shell_exchange
 from pcode.shell_tools import JobShell
-from pcode.steering import STEERING_REMINDER, Steering
+from pcode.steering import SIDE_STEERING_REMINDER, STEERING_REMINDER, Steering
 from pcode.stream_events import EventTranslator, refusal_text
 from pcode.token_accounting import TokenAccounting, TokenTotals
 from pcode.tool_display import label, target
@@ -731,6 +731,8 @@ class AgentRuntime:
         answer quotes it at that point. What is left when the run ends was
         never sent.
         """
+        from pydantic_ai.models import Model
+
         from pcode.aside import framed, framed_follow_up
         from pcode.aside_guard import SEND_TO_HOST_TOOL, AsideGuard
 
@@ -809,7 +811,7 @@ class AgentRuntime:
             # After the question's own, so a steer sent before the first
             # request still follows it.
             capabilities.append(
-                Steering(take_steers, lambda: bool(steers), reminder=STEERING_REMINDER)
+                Steering(take_steers, lambda: bool(steers), reminder=SIDE_STEERING_REMINDER)
             )
         conversation_id = self._model_conversation(model, "btw")
         other: dict = {}
@@ -825,9 +827,13 @@ class AgentRuntime:
             conversation_id = after.conversation_id
         try:
             with override:
+                # Hold the model itself too: a turn already in this agent may have
+                # entered it for one model of a chain, so the others would close
+                # under this run when the turn that switched to them ends.
+                held = model.model if model is not None else agent.model
                 async with (
                     agent,
-                    model.model if model is not None else nullcontext(),
+                    held if isinstance(held, Model) else nullcontext(),
                     worker_toolsets([self.mcp.live()]),
                     enabled_servers(self.mcp.servers, self.mcp.unavailable),
                     agent.run_stream_events(
@@ -2115,6 +2121,11 @@ class AgentRuntime:
         if prompt is None:
             return None
         attached = await asyncio.to_thread(attach, prompt, self._workspace_dir())
+        if attached.names:
+            from pcode.model_metadata import refresh_context
+
+            # The account's own answer decides what `_report_images` says.
+            await refresh_context(model)
         # A retried attempt that sends the prompt again reads its images again,
         # but the user heard about them the first time.
         if prompt not in self._images_reported:
@@ -2123,21 +2134,11 @@ class AgentRuntime:
         return attached.content
 
     def _report_images(self, attached, model) -> None:
-        from pcode.fallback_chains import unwrap_failover
-        from pcode.images import image_support
-
-        model = unwrap_failover(model)
-        if attached.names:
-            count = len(attached.names)
-            self.notice(f"Attached {count} image{'s' * (count != 1)}: {', '.join(attached.names)}")
-            if image_support(model) is not True:
-                name = model if isinstance(model, str) else model.model_id
-                self.warning_notice(
-                    f"{name} may not see images, so it gets a note in their place. "
-                    "The conversation keeps them for a model that can."
-                )
-        for problem in attached.problems:
-            self.warning_notice(f"Image not attached: {problem}.")
+        note, warnings = attached.report(model)
+        if note:
+            self.notice(note)
+        for warning in warnings:
+            self.warning_notice(warning)
 
     @asynccontextmanager
     async def _following(self, agent: Agent):

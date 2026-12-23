@@ -1475,12 +1475,10 @@ def test_switch_says_what_it_cannot_switch_to(host_dir):
     app = PreviewApp(model="function:script", console=Console(file=output, width=140))
     with pytest.raises(ValueError, match="No previous session"):
         app.switch("-")
-    app.switch("zzzz")
-    asyncio.run(app.switch_session(None, None))
+    asyncio.run(app.run_command("/attach zzzz", idle=True, tag=None))
     assert "No running session host matches 'zzzz'" in output.getvalue()
     app.previous_host = "gone1234"
-    app.switch("-")
-    asyncio.run(app.switch_session(None, None))
+    asyncio.run(app.run_command("/attach -", idle=True, tag=None))
     assert "The previous session (gone1234) is no longer running" in output.getvalue()
     # Knowing its conversation, the terminal carries that on instead.
     opened = []
@@ -1490,8 +1488,7 @@ def test_switch_says_what_it_cannot_switch_to(host_dir):
 
     app.open_saved_session = open_saved
     app.previous_session = "sess-1"
-    app.switch("-")
-    asyncio.run(app.switch_session(None, None))
+    asyncio.run(app.run_command("/attach -", idle=True, tag=None))
     assert opened == ["sess-1"]
 
 
@@ -2079,7 +2076,7 @@ def test_the_app_restart_signal_exits_past_an_open_popup(tmp_path, host_dir):
         opened = asyncio.Event()
 
         async def hold_a_popup():
-            async with app.popup(app.output, app.prompt_session):
+            async with app.popups.open():
                 opened.set()
                 await asyncio.Event().wait()
 
@@ -3126,7 +3123,7 @@ def test_switch_resumes_or_forgets_a_stopped_session(host_dir, monkeypatch, acti
             return Picked("stop0000", "x" if action == "stop" else None)
 
     @asynccontextmanager
-    async def popup(output, session, **options):
+    async def popup(**options):
         assert options["pick"]
         yield Surface()
 
@@ -3135,11 +3132,10 @@ def test_switch_resumes_or_forgets_a_stopped_session(host_dir, monkeypatch, acti
     async def open_saved(identity, active_id):
         opened.append(identity)
 
-    monkeypatch.setattr(app, "popup", popup)
+    monkeypatch.setattr(app.popups, "open", popup)
     monkeypatch.setattr(app, "open_saved_session", open_saved)
-    asyncio.run(
-        app.switch_session(None, SimpleNamespace(app=SimpleNamespace(output=None, style=None)))
-    )
+    app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=None, style=None))
+    asyncio.run(app.switch_session())
     assert shown == ["stop0000"]
     assert opened == (["sess-1"] if action == "attach" else [])
     assert list_stopped() == []
@@ -3418,7 +3414,7 @@ def test_restart_all_restarts_other_stale_hosts_then_this_one(tmp_path, host_dir
 
         app.restart_host = restart_host
         app.restart("all")
-        assert app.restart_all_requested
+        assert app.next_step.func == app.restart_stale_hosts
         await app.restart_stale_hosts()
         # Current hosts are left alone; this terminal's own host goes last, the usual way.
         assert restarted == ["othr0001"] and own == [True]
@@ -4166,6 +4162,14 @@ def test_host_buffer_mid_stream_catch_up_and_reset(streaming_host):
         ThinkingDelta("abc"),
         TextDelta("hi!"),
         Message("hi!"),
+    ]
+    # A blank text part has no `Message` to end it; what follows keeps its own label.
+    host.view.turn_event(TextDelta(""))
+    host.view.turn_event(TextDelta("for ", "to_user"))
+    host.view.turn_event(TextDelta("you", "to_user"))
+    assert [args[0] for _, args, _ in host.buffer][-2:] == [
+        TextDelta(""),
+        TextDelta("for you", "to_user"),
     ]
     host.view.turn_event(TextDelta("discard"))
     host.view.turn_event(TextDelta(" me"))

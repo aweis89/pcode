@@ -51,6 +51,7 @@ from pcode.cache_warnings import CacheBustEvent
 from pcode.diagnostics import quota_exhausted, transient
 from pcode.error_report import error_message
 from pcode.filesystem import FileChangeEvent
+from pcode.images import ImagesRefusedEvent
 from pcode.inspection import capture
 from pcode.jobs import registry
 from pcode.models import OWN_LOOP_PROVIDERS, runs_own_loop
@@ -590,6 +591,9 @@ async def stream_child_activity(_ctx, events):
             continue
         if isinstance(event, CacheBustEvent):
             await parent.emit(CacheBustEvent(text=f"Sub-agent: {event.text}"))
+            continue
+        if isinstance(event, ImagesRefusedEvent):
+            await parent.emit(ImagesRefusedEvent(text=f"Sub-agent: {event.text}"))
             continue
         if isinstance(event, PlanSnapshot):
             # Its own planning announces the plan; the store stays private to it.

@@ -458,7 +458,13 @@ class ContextCatalog:
             try:
                 # The SDK client carries the real base URL, proxy, credential
                 # rotation and 401 replay. No parallel auth implementation here.
-                async with asyncio.timeout(REQUEST_TIMEOUT), model:
+                # Borrow it, never `async with model`: a delegated run uses its
+                # model without entering it, so this exit would be the last one
+                # and close the client just before that run's request. The hook
+                # is what such a run uses to replace a closed client (private;
+                # covered by lifecycle regression tests).
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    model._refresh_http_client()
                     client = provider.client
                     options = {"max_retries": 0, "timeout": REQUEST_TIMEOUT}
                     if provider.name == "openai-codex":

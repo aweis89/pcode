@@ -101,7 +101,7 @@ struct PCodeTranscriptHeightEstimator {
             let lines = Self.wrappedLineCount(of: markdown, charsPerLine: charsPerLine(), cap: 40)
             let images = PCodeTranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions)
             return CGFloat(lines) * typography.lineHeight() + PCodeProseRowView.textInsetY * 2
-                + CGFloat(images) * PCodeMarkdownImageButton.slotHeight
+                + CGFloat(images) * PCodeMarkdownImage.estimatedHeight
         case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)

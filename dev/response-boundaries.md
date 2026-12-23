@@ -30,8 +30,9 @@ run, from the `after_model_request` hook (`pcode.response_boundary`):
 - `state` is `complete` unless the provider paused or cut the response short.
 
 `Message` also carries `phase` when the provider labels its text. OpenAI's
-Responses API marks each message `commentary` or `final_answer`; everywhere
-else it is `""`.
+Responses API marks each message `commentary` or `final_answer`. Text sent with
+the `message_user` tool is `to_user`: it is meant for the user even though its
+response always has `tool_calls` above 0. Everywhere else it is `""`.
 
 ## Reading it
 

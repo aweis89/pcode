@@ -41,6 +41,16 @@ enum PCodeNarration {
         itemIDPrefix + messageID
     }
 
+    /// In the ID of a message sent with `message_user`, so every row of it says so.
+    static let toUserMarker = "-told-"
+
+    /// Whether the model sent this message to the user on purpose. It is never a note on the
+    /// way into a tool call: it stays in full wherever the turn goes next.
+    static func isToUser(messageID: String) -> Bool { messageID.contains(toUserMarker) }
+
+    /// The same, of a `Message` or `TextDelta` as the host sends and journals it.
+    static func isToUser(record: [String: Any]) -> Bool { record["phase"] as? String == "to_user" }
+
     /// The message a row belongs to, or nil for rows that are not assistant Markdown.
     ///
     /// A message's rows share an id prefix and differ in the last component:
@@ -135,7 +145,7 @@ enum PCodeNarration {
             index = end
             let repliesToSteering = awaitingSteeringReply
             awaitingSteeringReply = false
-            guard toolAfter[end - 1], !repliesToSteering else {
+            guard toolAfter[end - 1], !repliesToSteering, !isToUser(messageID: key) else {
                 out.append(contentsOf: rows)
                 continue
             }

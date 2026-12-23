@@ -1744,10 +1744,10 @@ def thinking_settings(model: str, resolved, mode: str) -> dict:
     `claude:` is left on summaries on purpose. Its CLI rejects
     `--thinking-display updates`, and sends `updates` itself only on some
     logins (not a subscription's). `CLAUDE_CODE_EXTRA_BODY` plus
-    `ANTHROPIC_BETAS` can force it, and the server accepts that, but under
-    the CLI's harness Opus 5.5 writes its progress notes as ordinary text:
-    forcing `updates` only hid the reasoning, and left the row empty
-    (checked live, CLI 2.1.283).
+    `ANTHROPIC_BETAS` can force it, and the server accepts that, but forcing
+    `updates` hid the reasoning and left the row empty (checked live, CLI
+    2.1.283). Short notes come back as text there; longer ones are summarized
+    into thinking, which is why `message_user` exists (`pcode.user_messages`).
     """
     if mode not in ("activity-panel", "scrollback"):
         return {}

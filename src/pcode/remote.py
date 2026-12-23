@@ -711,6 +711,9 @@ class RemoteController:
     def context_label(self) -> str:
         return self.state.get("context", "")
 
+    def image_input(self) -> bool | None:
+        return self.state.get("image_input")
+
     def session_title(self) -> str:
         return self.state.get("session_title") or ""
 

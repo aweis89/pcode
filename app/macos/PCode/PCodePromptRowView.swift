@@ -354,7 +354,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         let style: PCodePromptStyle = event == nil ? style : .bar
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
-        eventTint = event.map { $0.tint ?? theme.accent }
+        eventTint = event.flatMap { $0.neutral ? nil : $0.tint ?? theme.accent }
         eventDisclosure.isHidden = event == nil
         eventAction.isHidden = true
         textView.isHidden = false
@@ -444,7 +444,6 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
 
         case .bar where event != nil:
             let card = event!
-            let tint = card.tint ?? theme.accent
             let header: CGFloat = 32
             let hasBody = card.expanded && card.source != "event_group"
             let bodyWidth = max(1, width - 30)
@@ -454,7 +453,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             textView.frame = CGRect(x: 15, y: header, width: bodyWidth, height: bodyHeight)
             promptHeight = header + (hasBody ? bodyHeight + 10 : 0)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
-            accentBar.isHidden = false
+            accentBar.isHidden = card.neutral
             accentBar.frame = CGRect(x: 0, y: 4, width: 3, height: promptHeight - 8)
             let target = card.target.isEmpty ? "" : " · " + card.target
             let title = card.title + target
@@ -467,8 +466,8 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             }
             eventDisclosure.attributedTitle = label
             eventDisclosure.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)
-            eventDisclosure.contentTintColor = tint
-            eventDisclosure.toolTip = card.expanded ? "Collapse \(title)" : "Expand \(title)"
+            eventDisclosure.contentTintColor = eventTint ?? theme.secondaryForeground
+            eventDisclosure.toolTip = (card.expanded ? "Collapse " : "Expand ") + title + card.spokenOutcome
             eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
             eventAction.attributedTitle = NSAttributedString(string: card.action + " ›", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: theme.accent])

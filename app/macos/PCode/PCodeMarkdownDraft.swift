@@ -40,6 +40,9 @@ enum PCodeMarkdownDraft {
             let indent = content - lineStart
             let line = source[content..<end]
             guard !startsOtherBlock(line) else { break }
+            // In a paragraph, an image on a line of its own settles as a row of its own.
+            guard list != nil || line.first != "!" || (line.count > 1 && line.dropFirst().first != "[")
+            else { break }
 
             if let marker = listMarker(line) {
                 let contentIndent = marker.contentStart - lineStart
@@ -80,7 +83,7 @@ enum PCodeMarkdownDraft {
     /// ends in a character that could still turn out to be markup.
     static func pausedPrefix(of tail: String) -> String? {
         let lastLine = tail.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
-        guard let last = lastLine.last, last.isLetter || last.isNumber || ".,:;!?…)'\"’”*`".contains(last),
+        guard let last = lastLine.last, !"_~[]<>\\|-+=#&".contains(last),
               // "2" or "12." may be about to become a list marker.
               !lastLine.allSatisfy({ $0.isWhitespace || $0.isNumber || $0 == "." || $0 == ")" }),
               // Stars after a space are about to open something.

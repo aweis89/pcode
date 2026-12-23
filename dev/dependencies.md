@@ -646,7 +646,10 @@ comes from Models.dev `modalities.input` (listed for all 8,831 models in the fee
 checked 2026-10-17, 5,396 of them with `image`), Codex's `input_modalities` and
 Anthropic's `capabilities.image_input.supported`. When the profile flags ship,
 let `image_support` read them first and keep the catalog for what a profile does
-not say.
+not say. A model nothing lists (all of Bedrock, Snowflake and Heroku, whose names
+differ from the feed's) is sent images, and `ImageGate`'s model wrapper resends
+without them if the provider answers with a 4xx. That relies on adapters raising
+before `request_stream` yields, which they do by reading the first event early.
 
 `read_file`: Harness 0.56 and 0.57 answer every file the null-byte check calls
 binary with `[Binary file: N bytes…]`. pydantic-ai#9596 (merged 2026-10-16, after

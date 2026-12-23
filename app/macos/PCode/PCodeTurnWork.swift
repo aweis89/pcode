@@ -179,7 +179,7 @@ extension PCodeToolGrouper.Projection {
             } else if let key = PCodeNarration.messageID(for: item) {
                 if awaitingReply { steeringReply = key }
                 awaitingReply = false
-                stays = key == steeringReply || key == fuller
+                stays = key == steeringReply || key == fuller || PCodeNarration.isToUser(messageID: key)
             } else {
                 stays = Self.staysOutOfFolds(item)
                 if stays, case .prompt = item.payload { awaitingReply = true }
@@ -255,7 +255,7 @@ extension PCodeNarration {
         return start
     }
 
-    /// A job or an agent reporting that all went well, not someone asking for something.
+    /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.
     static func isRoutineEvent(_ item: PCodeTranscriptItem) -> Bool {
         item.promptSource == "event_group" || item.eventCard?.quiet == true
     }
@@ -280,13 +280,17 @@ extension PCodeNarration {
             let item = items[scan]
             if let key = messageID(for: item) {
                 let start = messageStart(key, endingAt: scan, in: items)
-                found.append((key, start, fullMarkdown(of: items[start...scan]).utf8.count))
+                // One sent on purpose stands in full by itself; the last word leads.
+                if !isToUser(messageID: key) {
+                    found.append((key, start, fullMarkdown(of: items[start...scan]).utf8.count))
+                }
                 scan = start - 1
                 continue
             }
             switch item.payload {
             case .thinking, .note, .continuation(.background): break
-            case .prompt where isRoutineEvent(item): break
+            // A reply to a non-zero exit may be news ("CI failed"), however short.
+            case .prompt where isRoutineEvent(item) && item.eventCard?.nonZeroExits == 0: break
             // A job's completion notice, not a call the model made.
             case .tool where !isToolLike(item): break
             default:
