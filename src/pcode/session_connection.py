@@ -11,14 +11,15 @@ a turn never runs in two processes, nor an interrupted one in none.
 
 The state (`State`) is one value, and legal changes are few:
 
-    CONNECTING  -> HOSTED                    the first host answered (or, failing, HERE)
+    CONNECTING  -> HOSTED                    the first host answered (or, failing, LOST)
     HERE        -> MOVING -> HANDED_OVER -> HOSTED      /detach; a failed move goes back
     HERE        -> HOSTED                    another session is shown instead
     HOSTED      -> REPLACING -> HOSTED       /restart; one refused changes nothing
     HOSTED      -> LOST -> HOSTED            the host went away; another is shown
 
-Only the steps in between are stored (`_transit`). HERE, HOSTED and LOST are read
-from the controller, which already knows: stored beside it, they could disagree.
+Only the steps in between are stored (`_transit`), and LOST when no host ever
+answered. HERE, HOSTED and a host's going away are read from the controller, which
+already knows: stored beside it, they could disagree.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ class State(Enum):
     HOSTED = auto()
     # That host is being replaced, so its going away is expected.
     REPLACING = auto()
-    # Nobody this terminal can reach: its host went away.
+    # Nobody this terminal can reach: its host went away, or never answered.
     LOST = auto()
 
 
@@ -144,7 +145,7 @@ class SessionConnection:
         self._prompt = prompt
         # The conversation itself, with the terminal as its view.
         self.controller = SessionController(terminal.view, activity, runtime)
-        # The step between two settled states, if one is under way.
+        # The step between two settled states, if one is under way (see `state`).
         self._transit: State | None = None
         self.exit: Exit | None = None
         # One change of process at a time, starting a host included. Not `/attach`'s
@@ -241,9 +242,10 @@ class SessionConnection:
         # A host's terminal runs its own commands itself, even before the
         # host answers; in-process they keep their place in the session's queue.
         hold = self._hold_typed()
-        if (self.hosted or hold) and runs_in_terminal(text):
+        lost = self.state is State.LOST  # Nothing here takes commands off a queue either.
+        if (self.hosted or hold or lost) and runs_in_terminal(text):
             self.run_in_terminal(text, tag)
-        elif self.state is State.LOST:
+        elif lost:
             self._not_sent([text])
         elif hold:
             self._waiting.append(("command", text, tag))
@@ -298,8 +300,9 @@ class SessionConnection:
         self._transit = State.CONNECTING
 
     def not_attached(self) -> None:
-        self._transit = None
-        self._waiting.clear()
+        """It never answered: until another session is shown there is none."""
+        self._transit = State.LOST
+        self._release_typed()
 
     # Commands
 

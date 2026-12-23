@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pcode.session_connection import Previous
+from pcode.session_connection import Previous, State
 from pcode.ui import Activity
 
 if TYPE_CHECKING:
@@ -185,7 +185,7 @@ class SessionHosts:
         elif running:
             # Shown where it runs: resuming the saved session would continue a copy.
             await self._attach(running[0])
-        elif self.connection.hosted:
+        elif self.connection.hosted or self.connection.state is State.LOST:
             await self._start_host(resume=identity)
         else:
             # In this process, where stopping half way would leave it neither session.

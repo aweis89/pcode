@@ -1545,8 +1545,10 @@ def test_the_prompt_for_a_background_session_that_never_starts_is_not_lost(play)
     play(scenario)
 
 
-@bug("exiting while a /new PROMPT host starts leaves that host up, never given its prompt")
-@pytest.mark.parametrize("how", ["quit", "app restart"])
+PROMPTLESS = "exiting while a /new PROMPT host starts leaves that host up, never given its prompt"
+
+
+@pytest.mark.parametrize("how", [pytest.param("quit", marks=bug(PROMPTLESS)), "app restart"])
 def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play, how):
     async def scenario(stage):
         app = await stage.open()
@@ -1639,18 +1641,26 @@ def test_attaching_elsewhere_before_the_first_host_answers_waits_for_it(play):
     play(scenario)
 
 
-@bug("what was typed before a host that never answers is dropped without a word")
 def test_what_is_typed_before_a_host_that_never_answers_is_not_lost(play):
     async def scenario(stage):
         hold = stage.hold_step("connect")
         hold.error = HostError("it never answered")
-        await stage.open(on=A)
+        app = await stage.open(on=A)
         await stage.moving(hold)
         await stage.type("typed early")
         hold.go()
         await stage.seen("it never answered")
         await stage.settled()
         assert len(stage.fate("typed early")) == 1 or "queued message" in stage.shown()
+        # Nor is anything sent since, and another session can still be shown.
+        await stage.type("typed after")
+        await stage.settled()
+        assert stage.fate("typed after") == ["shown"] and not app.activity.busy
+        await stage.host(B)
+        await stage.type(f"/attach {B}")
+        await stage.seen(f"Switched to session {B}")
+        await stage.say("typed for the second")
+        assert stage.asked() == {B: ["typed for the second"]}
 
     play(scenario)
 
