@@ -1523,7 +1523,20 @@ class PreviewApp:
         for name, value in welcome["activity"].items():
             controller.apply_field(name, value)
         self.commands_changed()
-        journal = controller.runtime.session
+        try:
+            self._draw_settled(controller.runtime.session, welcome, note, preserve_welcome)
+        finally:
+            # Whatever could not be drawn, what the host does next is.
+            await controller.start(welcome)
+            if controller.startup_pending:
+                self.activity.begin_startup("Starting agent")
+            elif self.activity.startup_label:
+                self.activity.finish_startup(ok=controller.startup_error is None)
+            self.watch_hosts()
+            self.redraw()
+
+    def _draw_settled(self, journal, welcome: dict, note: str, preserve_welcome: bool) -> None:
+        """The conversation up to the running turn, under `note`."""
         end = welcome["settled_end"] if welcome["settled_end"] is not None else 0
         if preserve_welcome and (journal is None or not journal.transcript_records(end)):
             # Brand-new hosted session: keep the welcome banner in scrollback
@@ -1537,13 +1550,6 @@ class PreviewApp:
         else:
             with self.transcript.restore():
                 self.transcript.retained_note(note)
-        await controller.start(welcome)
-        if controller.startup_pending:
-            self.activity.begin_startup("Starting agent")
-        elif self.activity.startup_label:
-            self.activity.finish_startup(ok=controller.startup_error is None)
-        self.watch_hosts()
-        self.redraw()
 
     def session_ended(self) -> None:
         self.connection.session_ended()

@@ -1479,7 +1479,6 @@ def test_a_host_that_goes_before_it_is_shown_is_said_to_have_gone(play, command)
     play(scenario)
 
 
-@bug("a replay that fails while switching leaves the terminal deaf to the host it shows")
 def test_a_switch_whose_replay_fails_still_shows_what_the_host_does_next(play):
     async def scenario(stage):
         await stage.host(A)
