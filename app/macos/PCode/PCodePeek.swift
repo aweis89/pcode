@@ -1895,7 +1895,8 @@ final class PCodePeekController: ObservableObject {
                     return
                 }
             }
-            self.dismiss(restoreFocus: !self.placement.isBeside)
+            // An Inspector beside the drawer can be in use by now; leave its focus alone.
+            self.dismiss(restoreFocus: self.placement.drawerWidth == nil)
         }
         closeWork = work
         scheduleAfter(delay, work)
@@ -2006,8 +2007,9 @@ final class PCodePeekController: ObservableObject {
 /// A session preview in a drawer out of the sidebar: beside the active conversation when it
 /// fits, otherwise over its leading edge. The drawer lies on the conversation's own panel,
 /// shorter than it, so it never reads as a second column of the split. Without a sidebar to
-/// come out of (session search, a hidden sidebar), and for board tasks, it is a floating card
-/// centered over the conversation, clear of a split Inspector. A session's card has a
+/// come out of (session search, a hidden sidebar), for board tasks, and while another panel
+/// already floats over the conversation, it is a floating card centered over it, clear of a
+/// split Inspector. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
