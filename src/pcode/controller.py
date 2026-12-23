@@ -1883,8 +1883,8 @@ class SessionController:
         """Drop every waiting message and slash command, saying what went."""
         commands = self.queue.drop_commands()
         # Not the move a terminal queued by itself: nobody typed that one.
-        typed = [command.text for command in commands if command.tag is not HANDOFF_TAG]
-        tell_dropped(typed, warning=self.view.warning, note=self.view.note)
+        if typed := [command.text for command in commands if command.tag is not HANDOFF_TAG]:
+            tell_dropped(typed, warning=self.view.warning, note=self.view.note)
         self._drop_messages()
         if self._pane_hold is not None:
             self._pane_hold.release()  # As for a running command: it may be stuck.
