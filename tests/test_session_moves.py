@@ -346,7 +346,7 @@ class Stage:
                 host=on if isinstance(on, HostLaunch) else HostLaunch(on),
                 console=Console(file=self.output, color_system=None, width=160),
             )
-        self.app.send_mode = "queue"
+        self.app.typed.send_mode = "queue"
         self.leaving = asyncio.create_task(self.app.run_async())
         app = self.app
         await self.until(

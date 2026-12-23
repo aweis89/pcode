@@ -8,7 +8,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Awaitable, Callable
 from contextlib import (
     ExitStack,
@@ -28,7 +27,6 @@ from rich.text import Text
 from pcode import glyphs, terminal_color
 from pcode.app_restart import AppRestart
 from pcode.app_spawn import SPAWN_MODES
-from pcode.appearance import AppearanceWatch
 from pcode.cli import ask, restore_stdin
 from pcode.commands import Command, CommandRegistry, DeferredDescriptions
 from pcode.completion import SHELLS as COMPLETION_SHELLS
@@ -50,7 +48,7 @@ from pcode.controller import (
 from pcode.conversation_pickers import ConversationPickers
 from pcode.drafts import Drafts, default_dir
 from pcode.error_report import error_message, workspace_gone
-from pcode.kitty_spinner import KittySpinners
+from pcode.host_watch import HostWatch
 from pcode.library_log import install as install_library_log
 from pcode.popups import Popups, PopupSuperseded
 from pcode.preferences import (
@@ -67,7 +65,6 @@ from pcode.preferences import (
     canonical,
     hints_preference,
     load_preferences,
-    overlay_popups,
     parse_height,
     preference_count,
     save_preferences,
@@ -91,18 +88,18 @@ from pcode.session_connection import (
 )
 from pcode.session_hosts import SessionHosts, stopped_session
 from pcode.session_pickers import SessionActions, SessionPickers
-from pcode.shell_mode import shell_command
+from pcode.side_threads import SideThreads
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
-from pcode.terminal_notify import Reconcilable, Reconciler, TabProgress, TabTitle
+from pcode.terminal_chrome import TerminalChrome
 from pcode.theme import (
     THEMES,
     ambiguous_wide,
-    kitty_graphics_supported,
     replay_pending_input,
     take_initial_cursor_row,
     terminal_background,
 )
 from pcode.tool_display import plain, recorded_exit_code
+from pcode.typed_input import TypedInput
 from pcode.ui import (
     WATCHED_PREFIX,
     Activity,
@@ -142,13 +139,6 @@ def location_label(workspace: Path, branch: str) -> str:
 BRANCH_POLL_SECONDS = 30
 """Safety net for a checkout made outside this session; turns refresh it directly."""
 
-# Queue modes for a turn a session host started without this terminal asking:
-# another terminal's, steering that arrived too late, or the one running at
-# attach. "follow-quiet" is one whose prompt is already in scrollback.
-
-HOST_POLL_SECONDS = 2
-"""How often an attached terminal looks at the other hosts, for the footer and notices."""
-
 
 def restore_signal_handler(loop, signum: int, previous) -> None:
     """Undo `loop.add_signal_handler(signum, ...)`, putting `previous` back.
@@ -184,6 +174,41 @@ def _controller_attribute(name: str) -> property:
     )
 
 
+def start_below(app, row: int) -> None:
+    """Have the editor's first frame begin at `row`, under what is on screen already."""
+    if not app.output.responds_to_cpr:
+        return
+    total_rows = app.output.get_size().rows
+    if total_rows > 0:
+        app.renderer._min_available_height = max(0, total_rows - min(total_rows, row) + 1)
+
+
+def activity_from_preferences() -> Activity:
+    """The live panel, as the saved settings have it."""
+    return Activity(
+        show_activity=load_preferences().get("show_activity", "on") == "on",
+        show_tasks=load_preferences().get("show_tasks", "on") == "on",
+        autohide_tasks=load_preferences().get("autohide_tasks", SETTINGS["autohide_tasks"].default)
+        == "on",
+        attach_tasks=load_preferences().get("attach_tasks", SETTINGS["attach_tasks"].default)
+        == "on",
+        attach_activity=load_preferences().get(
+            "attach_activity", SETTINGS["attach_activity"].default
+        )
+        == "on",
+        task_style=load_preferences().get("task_style", SETTINGS["task_style"].default),
+        frame_style=load_preferences().get("frame_style", SETTINGS["frame_style"].default),
+        tool_glyphs=load_preferences().get("tool_glyphs", SETTINGS["tool_glyphs"].default),
+        tool_max_rows=tool_rows_preference(),
+        tool_linger_seconds=preference_count("tool_linger_seconds"),
+        tasks_max_height=parse_height(load_preferences().get("tasks_max_height")),
+        tasks_min_rows=preference_count("tasks_min_rows"),
+        tasks_min_columns=preference_count("tasks_min_columns"),
+        show_hints=hints_preference(),
+        thinking_mode=thinking_mode_preference(),
+    )
+
+
 class PreviewApp:
     def __init__(
         self,
@@ -204,30 +229,7 @@ class PreviewApp:
         host=None,
     ) -> None:
         terminal_color.configure(load_preferences().get("color_depth"))
-        self.activity = Activity(
-            show_activity=load_preferences().get("show_activity", "on") == "on",
-            show_tasks=load_preferences().get("show_tasks", "on") == "on",
-            autohide_tasks=load_preferences().get(
-                "autohide_tasks", SETTINGS["autohide_tasks"].default
-            )
-            == "on",
-            attach_tasks=load_preferences().get("attach_tasks", SETTINGS["attach_tasks"].default)
-            == "on",
-            attach_activity=load_preferences().get(
-                "attach_activity", SETTINGS["attach_activity"].default
-            )
-            == "on",
-            task_style=load_preferences().get("task_style", SETTINGS["task_style"].default),
-            frame_style=load_preferences().get("frame_style", SETTINGS["frame_style"].default),
-            tool_glyphs=load_preferences().get("tool_glyphs", SETTINGS["tool_glyphs"].default),
-            tool_max_rows=tool_rows_preference(),
-            tool_linger_seconds=preference_count("tool_linger_seconds"),
-            tasks_max_height=parse_height(load_preferences().get("tasks_max_height")),
-            tasks_min_rows=preference_count("tasks_min_rows"),
-            tasks_min_columns=preference_count("tasks_min_columns"),
-            show_hints=hints_preference(),
-            thinking_mode=thinking_mode_preference(),
-        )
+        self.activity = activity_from_preferences()
         self.preview = PreviewRuntime()
         # Where turns stream, and the editor; set once the prompt exists.
         self.output: TerminalOutput | None = None
@@ -245,7 +247,7 @@ class PreviewApp:
             self.transcript,
             output=lambda: self.output,
             prompt=lambda: self.prompt_session,
-            appearance=lambda: self._appearance,
+            appearance=lambda: self.chrome.appearance,
             follow_appearance=self.follow_appearance,
         )
         # Which process runs the session, and the controller this terminal shows.
@@ -260,16 +262,15 @@ class PreviewApp:
                 redraw=self.redraw,
                 run_next=self.run_next,
                 sandbox_enabled=self._sandbox_enabled,
-                watch_hosts=self.watch_hosts,
+                watch_hosts=lambda: self.host_watch.start(),
                 offer_draft=self.offer_fork_draft,
             ),
             runtime=runtime or self.preview,
         )
+        self.host_watch = HostWatch(self.connection)
+        self.chrome = TerminalChrome(self.transcript, self.activity, self.connection)
         self.controller.task_id = task_id
         self.controller.session_effort = session_effort or None
-        self.send_mode = load_preferences().get("send_mode", "steering")
-        # Ctrl+S picks a mode for the next prompt only; the saved default stands.
-        self.send_mode_once: str | None = None
         self.model = model
         self.controller.rate_limit_fallback_from = (
             saved_session.info.rate_limit_fallback_from
@@ -304,23 +305,10 @@ class PreviewApp:
         self._host_launch = host
         self._needs_runtime = bool(model and runtime is None and host is None)
         self._startup_pending = self._needs_runtime or resume or host is not None
-        # Other running hosts, for the footer; refreshed while attached to one.
-        self.hosts: list = []
-        self._host_watch: Callable[[], None] | None = None
-        self._host_watch_task = None
         # What the running command's handler asked `run_command` to await (`run_next`).
         self.next_step: partial | None = None
-        # The editor's Enter, for commands that send as if typed.
-        self._submit_typed: Callable[[str], None] | None = None
         # How this terminal came to show its host ("Switched to session …").
         self._attach_note: str | None = None
-        # Writes an escape to the terminal emulator (desktop notifications).
-        self._emulator: Callable[[str], None] | None = None
-        # The tab's progress bar, while this terminal runs its prompt.
-        self._progress: TabProgress | None = None
-        self._reconciler: Reconciler | None = None
-        self._appearance: AppearanceWatch | None = None
-        self._kitty_spinners: KittySpinners | None = None
         agent = getattr(self.runtime, "agent", None)
         if agent is not None and model:
             apply_effort(agent, model, self.controller.effort_for(model))
@@ -334,6 +322,24 @@ class PreviewApp:
                 glyphs.wanted_nerd(glyph_setting, ascii_on=ascii_wanted or glyphs.active())
             )
         self.running = True
+        self.registry = CommandRegistry()
+        self.side_threads = SideThreads(
+            self.transcript,
+            self.activity,
+            self.popups,
+            self.connection,
+            self.registry,
+            prompt=lambda: self.prompt_session,
+            redraw=self.redraw,
+        )
+        self.typed = TypedInput(
+            self.transcript,
+            self.popups,
+            self.connection,
+            self.side_threads,
+            prompt=lambda: self.prompt_session,
+            cancel=self.cancel,
+        )
         self.session_hosts = SessionHosts(
             self.transcript,
             self.activity,
@@ -362,266 +368,43 @@ class PreviewApp:
                 check_leaving=self.connection.check_leaving,
                 open_saved_session=self.session_hosts.open_saved_session,
                 start_host_session=self.session_hosts.start_host_session,
-                submit=lambda text: self.connection.submit(text, self.send_mode),
+                submit=lambda text: self.connection.submit(text, self.typed.send_mode),
                 apply_config=self.apply_config,
             ),
         )
-        # The viewer follows answers that settle while it is open, so auto-open
-        # has nothing to do then.
-        self.aside_view_open = False
-        # `popup_view` as `drawer_host` last read it, and when.
-        self._drawer_pref = False
-        self._drawer_pref_at = float("-inf")
         self._mcp_prompts: dict[str, asyncio.Task] = {}
-        # `/merge` and `/summarize` sent from a /btw thread in the drawer, while they run.
-        self._btw_tasks: set[asyncio.Task] = set()
-        # The stamp (`Popups.stamp`) an auto-open `/btw` was queued with. That viewer
-        # opens on the answer, not the editor, since it can land mid-keystroke.
-        # Matched by stamp rather than order: a queued command can be
-        # dropped (Ctrl+C) or superseded without ever reaching `read_asides`.
-        # Counted too: a thread opened in the drawer shows no popup, so the
-        # stamp stays put, and once its auto-opens are spent a `/btw`
-        # typed with that same stamp is the reader's own.
-        self._auto_open_stamp: int | None = None
-        self._auto_opens_pending = 0
-        self.registry = CommandRegistry()
-        self._session_commands: set[str] = set()
+        self._mirrored: set[str] = set()
         for command in (
-            Command(
-                "/help",
-                "List commands and keyboard shortcuts",
-                self.help,
-                aliases=("/commands",),
-                group="App",
+            *self._app_commands(),
+            *self._inspect_commands(),
+            *self._commands_of_session(
+                "/btw",
+                "/agents",
+                "/model",
+                "/chain",
+                "/effort",
+                "/persistent",
+                "/advisor",
+                "/mcp",
+                "/env",
+                "/login",
+                "/logout",
+                "/accounts",
+                "/extensions",
+                "/subagents",
+                "/reload",
+                "/new",
+                "/delete",
             ),
-            Command(
-                "/config",
-                "Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY",
-                self.config,
-                free_arguments=True,
-                argument_provider=config_arguments,
-                argument_descriptions=DeferredDescriptions(config_argument_descriptions),
-                group="App",
+            *self._session_commands(),
+            *self._commands_of_session(
+                "/compact",
+                "/autocompact",
+                "/jobs",
+                "/continue",
+                "/worktree",
             ),
-            Command(
-                "/bind",
-                "List, set, or reset prompt keybindings; bind KEY /command [args]",
-                self.bind,
-                free_arguments=True,
-                argument_completer=self.complete_bind,
-                group="App",
-            ),
-            Command(
-                "/unbind",
-                "Disable a prompt binding; /bind reset KEY restores its default",
-                self.unbind,
-                free_arguments=True,
-                group="App",
-            ),
-            Command("/quit", "Exit pcode", self.quit, aliases=("/exit",), group="App"),
-            Command(
-                "/status",
-                "Show model, workspace, session, and context usage",
-                self.status,
-                group="Inspect",
-            ),
-            Command(
-                "/tools",
-                "Browse tool calls and results; 'failed' or 'edits' narrows them",
-                self.tools,
-                ("failed", "edits"),
-                group="Inspect",
-            ),
-            Command(
-                "/diffs",
-                "Git diff of this worktree's branch, or of files edited this session",
-                self.diffs,
-                group="Inspect",
-            ),
-            Command(
-                "/links",
-                "Pick a URL from this conversation and open it in the browser",
-                self.links,
-                group="Inspect",
-            ),
-            Command(
-                "/copy",
-                "Choose a response to copy, or a quote or code block from it",
-                self.copy,
-                group="Inspect",
-            ),
-            Command(
-                "/paste-image",
-                "Save the clipboard's image and add its path to the prompt",
-                self.paste_image,
-                group="Inspect",
-            ),
-            Command(
-                "/tree",
-                "Browse the conversation tree and fork from any point",
-                self.select_tree,
-                group="Inspect",
-            ),
-            self.controller.registry.find("/btw"),
-            self.controller.registry.find("/agents"),
-            self.controller.registry.find("/model"),
-            self.controller.registry.find("/chain"),
-            self.controller.registry.find("/effort"),
-            self.controller.registry.find("/persistent"),
-            self.controller.registry.find("/advisor"),
-            self.controller.registry.find("/mcp"),
-            self.controller.registry.find("/env"),
-            self.controller.registry.find("/login"),
-            self.controller.registry.find("/logout"),
-            self.controller.registry.find("/accounts"),
-            self.controller.registry.find("/extensions"),
-            self.controller.registry.find("/subagents"),
-            self.controller.registry.find("/reload"),
-            self.controller.registry.find("/new"),
-            self.controller.registry.find("/delete"),
-            Command(
-                "/resume",
-                "Browse and search saved sessions to resume",
-                self.select_session,
-                group="Session",
-            ),
-            Command(
-                "/todo",
-                "Add a backlog task, or browse the task board: start, open, edit, finish",
-                self.todo,
-                free_arguments=True,
-                group="Session",
-            ),
-            self.controller.registry.find("/rename"),
-            Command(
-                "/attach",
-                "Show a running session here, leaving this one running if it is in a "
-                "host: HOST | - (the previous one); bare lists them",
-                self.switch,
-                aliases=("/switch",),
-                free_arguments=True,
-                group="Session",
-            ),
-            Command(
-                "/fork",
-                "Copy this conversation into a background session in its own worktree; "
-                "with PROMPT it works on that and this terminal stays here",
-                self.fork,
-                free_arguments=True,
-                group="Session",
-            ),
-            Command(
-                "/restart",
-                "Restart this background session's host on the pcode installed now, "
-                "continuing a running turn; all: every host on older code",
-                self.restart,
-                arguments=("all",),
-                group="Session",
-            ),
-            Command(
-                "/stop",
-                "End this background session's host and quit, as any exit does",
-                self.connection.stop_host,
-                group="Session",
-            ),
-            Command(
-                "/detach",
-                "Quit, leaving this session's background host running; "
-                "a session running here moves into a host instead",
-                self.connection.detach,
-                group="Session",
-            ),
-            self.controller.registry.find("/compact"),
-            self.controller.registry.find("/autocompact"),
-            self.controller.registry.find("/jobs"),
-            self.controller.registry.find("/continue"),
-            self.controller.registry.find("/worktree"),
-            Command(
-                "/show-activity",
-                "Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles",
-                self.show_activity,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-tasks",
-                "Task list in the activity panel: on / off; bare toggles",
-                self.show_tasks,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/autohide-tasks",
-                "Hide the task list when a turn ends: on / off; bare toggles",
-                self.autohide_tasks,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-thinking",
-                "Where thinking shows: off / activity-panel / scrollback; bare cycles",
-                self.show_thinking,
-                THINKING_MODES,
-                # The handler also takes the values' old names.
-                free_arguments=True,
-                group="Display",
-            ),
-            Command(
-                "/show-edits",
-                "Edit diffs and previews in scrollback: on / off; bare toggles",
-                self.show_edits,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-commands",
-                "Where shell command output shows: off / activity-panel / scrollback; bare cycles",
-                self.show_commands,
-                COMMAND_MODES,
-                # The handler also takes the values' old names.
-                free_arguments=True,
-                group="Display",
-            ),
-            Command(
-                "/group-tools",
-                "Fold runs of tool calls into one scrollback line: on / off; bare toggles",
-                self.group_tools,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/expand-command",
-                "Show the running command whole in the activity panel: on / off; bare toggles",
-                self.expand_command,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/theme",
-                "Set the palette: dark / light / auto; bare toggles dark/light",
-                self.theme,
-                THEMES,
-                group="Display",
-            ),
-            Command(
-                "/syntax",
-                "Set the code, menu and prompt style for the active palette",
-                self.syntax,
-                SYNTAX_THEMES,
-                group="Display",
-            ),
-            Command(
-                "/theme-preview",
-                "Sample output plus every syntax style and how to select one",
-                self.theme_preview,
-                group="Display",
-            ),
-            Command(
-                "/redraw",
-                "Rebuild scrollback at the current width and display settings",
-                lambda _: self.transcript.regenerate(),
-                group="Display",
-            ),
+            *self._display_commands(),
         ):
             self.registry.register(command)
         # Skills (and, once the runtime exists, extension commands) come after.
@@ -704,13 +487,17 @@ class PreviewApp:
     def commands_changed(self) -> None:
         """Mirror the session's commands (skills and extensions come and go) in the editor's."""
         owned = self.controller.registry
-        for name in self._session_commands - {command.name for command in owned.commands}:
+        for name in self._mirrored - {command.name for command in owned.commands}:
             self.registry.unregister(name)
         for command in owned.commands:
             if self.registry.find(command.name) is not command:
                 self.registry.replace(command)
         self.registry.target_completer = owned.target_completer
-        self._session_commands = {command.name for command in owned.commands}
+        self._mirrored = {command.name for command in owned.commands}
+
+    def _commands_of_session(self, *names: str) -> list[Command]:
+        """The session's own commands, which `/help` lists among the terminal's."""
+        return [self.controller.registry.find(name) for name in names]
 
     def conversation_reset(self, title: str) -> None:
         """A new conversation: clear the screen and the live panel, and say so."""
@@ -750,27 +537,13 @@ class PreviewApp:
         self.activity.plan = tree.nodes[tree.active].plan if tree.active else []
 
     def aside_changed(self, aside) -> None:
-        # The footer counts side questions, and an open viewer follows the
-        # answer as it streams, so both only need to know that something moved.
-        self.redraw()
-        # A question that stopped may have been all that kept this session here.
-        self.connection.queue_idle_move()
+        self.side_threads.changed(aside)
 
     def aside_answered(self, aside) -> None:
-        """Open a settled side answer when that is the preference."""
-        # Queued as a command rather than opened here: the command consumer owns
-        # the terminal, so the viewer waits for whatever popup or command is
-        # already using it instead of racing it.
-        if self.auto_open_asides():
-            stamp = self.popups.stamp()
-            if self._auto_open_stamp != stamp:
-                self._auto_open_stamp = stamp
-                self._auto_opens_pending = 0
-            self._auto_opens_pending += 1
-            self.controller.command("/btw", stamp)
-        self.redraw()
-        # Queued behind the viewer: it moves once that closes.
-        self.connection.queue_idle_move()
+        self.side_threads.answered(aside)
+
+    async def read_asides(self, thread: str | None = None):
+        return await self.side_threads.read(thread)
 
     def redraw(self) -> None:
         if self.output is not None:
@@ -790,12 +563,10 @@ class PreviewApp:
         self.activity.cache_note = ""
         if echo:
             self.output.begin_turn(text, source=source)
-        if self._progress is not None:
-            self._progress.turn_started()
+        self.chrome.progress.turn_started()
 
     def turn_event(self, event) -> None:
-        if self._progress is not None:
-            self._progress.turn_event()
+        self.chrome.progress.turn_event()
         present_stream_event(
             event,
             output=self.output,
@@ -808,8 +579,7 @@ class PreviewApp:
         # Separate abandoned partial text/thinking from the next attempt.
         self.output.finish_thinking(complete=True)
         self.output.finish()
-        if self._progress is not None:
-            self._progress.turn_retry()
+        self.chrome.progress.turn_retry()
         self.activity.plan_preview = None
         self.activity.edit_previews.clear()
         self.transcript.note(text)
@@ -820,12 +590,10 @@ class PreviewApp:
 
         Cheap: an item whose state has not changed writes nothing.
         """
-        if self._reconciler is not None:
-            self._reconciler.tick()
+        self.chrome.reconciler.tick()
 
     def turn_ended(self) -> None:
-        if self._progress is not None:
-            self._progress.turn_ended()
+        self.chrome.progress.turn_ended()
         # A first turn names the session; /rename and /resume are turns too.
         self.reconcile_terminal()
         self.activity.edit_previews.clear()
@@ -965,6 +733,42 @@ class PreviewApp:
     async def workspace_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "detached": True, "error": "Workspace control requires Pcode.app."}
 
+    def _app_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/help",
+                "List commands and keyboard shortcuts",
+                self.help,
+                aliases=("/commands",),
+                group="App",
+            ),
+            Command(
+                "/config",
+                "Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY",
+                self.config,
+                free_arguments=True,
+                argument_provider=config_arguments,
+                argument_descriptions=DeferredDescriptions(config_argument_descriptions),
+                group="App",
+            ),
+            Command(
+                "/bind",
+                "List, set, or reset prompt keybindings; bind KEY /command [args]",
+                self.bind,
+                free_arguments=True,
+                argument_completer=self.complete_bind,
+                group="App",
+            ),
+            Command(
+                "/unbind",
+                "Disable a prompt binding; /bind reset KEY restores its default",
+                self.unbind,
+                free_arguments=True,
+                group="App",
+            ),
+            Command("/quit", "Exit pcode", self.quit, aliases=("/exit",), group="App"),
+        )
+
     def prompt_bindings(self):
         bindings = getattr(self.prompt_session, "command_bindings", None)
         if bindings is None:
@@ -1029,6 +833,96 @@ class PreviewApp:
         if len(edits) >= 2 and edits[0] in ("set", "unset") and edits[1] in IMMEDIATE_SETTINGS:
             result = result.replace("Applies on next launch.", "Layout settings apply immediately.")
         return result
+
+    def _display_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/show-activity",
+                "Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles",
+                self.show_activity,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-tasks",
+                "Task list in the activity panel: on / off; bare toggles",
+                self.show_tasks,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/autohide-tasks",
+                "Hide the task list when a turn ends: on / off; bare toggles",
+                self.autohide_tasks,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-thinking",
+                "Where thinking shows: off / activity-panel / scrollback; bare cycles",
+                self.show_thinking,
+                THINKING_MODES,
+                # The handler also takes the values' old names.
+                free_arguments=True,
+                group="Display",
+            ),
+            Command(
+                "/show-edits",
+                "Edit diffs and previews in scrollback: on / off; bare toggles",
+                self.show_edits,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-commands",
+                "Where shell command output shows: off / activity-panel / scrollback; bare cycles",
+                self.show_commands,
+                COMMAND_MODES,
+                # The handler also takes the values' old names.
+                free_arguments=True,
+                group="Display",
+            ),
+            Command(
+                "/group-tools",
+                "Fold runs of tool calls into one scrollback line: on / off; bare toggles",
+                self.group_tools,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/expand-command",
+                "Show the running command whole in the activity panel: on / off; bare toggles",
+                self.expand_command,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/theme",
+                "Set the palette: dark / light / auto; bare toggles dark/light",
+                self.theme,
+                THEMES,
+                group="Display",
+            ),
+            Command(
+                "/syntax",
+                "Set the code, menu and prompt style for the active palette",
+                self.syntax,
+                SYNTAX_THEMES,
+                group="Display",
+            ),
+            Command(
+                "/theme-preview",
+                "Sample output plus every syntax style and how to select one",
+                self.theme_preview,
+                group="Display",
+            ),
+            Command(
+                "/redraw",
+                "Rebuild scrollback at the current width and display settings",
+                lambda _: self.transcript.regenerate(),
+                group="Display",
+            ),
+        )
 
     def set_show_activity(self, shown: bool) -> None:
         self.activity.show_activity = shown
@@ -1214,18 +1108,6 @@ class PreviewApp:
 
         return not is_folder_trusted(self.workspace)
 
-    @property
-    def next_send_mode(self) -> str:
-        """The mode the next prompt sends with: a send-mode shortcut pick, else the default."""
-        return self.send_mode_once or self.send_mode
-
-    def cycle_send_mode(self) -> None:
-        """Cycle the mode for the next send only; the saved default is untouched."""
-        from pcode.preferences import SEND_MODES
-
-        mode = SEND_MODES[(SEND_MODES.index(self.next_send_mode) + 1) % len(SEND_MODES)]
-        self.send_mode_once = None if mode == self.send_mode else mode
-
     def set_show_commands(self, mode: str) -> None:
         mirrored = self.transcript.command_scrollback
         self.transcript.command_mode = mode
@@ -1270,6 +1152,53 @@ class PreviewApp:
             update_preferences({}, remove=keys)
         except OSError, ValueError:
             self.transcript.warning("Could not update defaults; this change applies only here.")
+
+    def _inspect_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/status",
+                "Show model, workspace, session, and context usage",
+                self.status,
+                group="Inspect",
+            ),
+            Command(
+                "/tools",
+                "Browse tool calls and results; 'failed' or 'edits' narrows them",
+                self.tools,
+                ("failed", "edits"),
+                group="Inspect",
+            ),
+            Command(
+                "/diffs",
+                "Git diff of this worktree's branch, or of files edited this session",
+                self.diffs,
+                group="Inspect",
+            ),
+            Command(
+                "/links",
+                "Pick a URL from this conversation and open it in the browser",
+                self.links,
+                group="Inspect",
+            ),
+            Command(
+                "/copy",
+                "Choose a response to copy, or a quote or code block from it",
+                self.copy,
+                group="Inspect",
+            ),
+            Command(
+                "/paste-image",
+                "Save the clipboard's image and add its path to the prompt",
+                self.paste_image,
+                group="Inspect",
+            ),
+            Command(
+                "/tree",
+                "Browse the conversation tree and fork from any point",
+                self.select_tree,
+                group="Inspect",
+            ),
+        )
 
     def tools(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.inspect_tools, argument)
@@ -1358,9 +1287,9 @@ class PreviewApp:
             message = theme
         if theme == "auto":
             message += f" ({self.transcript.resolved_theme})"
-            if self._appearance is not None:
+            if self.chrome.appearance is not None:
                 # The detected value may be stale; the answer repaints if it differs.
-                self._appearance.refresh()
+                self.chrome.appearance.refresh()
         self.transcript.flash(f"Theme: {message}.")
         self.transcript.regenerate()
 
@@ -1373,8 +1302,9 @@ class PreviewApp:
         one; the OSC 11 answer records a matching theme, so this asks once.
         """
         reported = terminal_background()
-        if self._appearance is not None and (reported is None or reported[1] != detected):
-            self._appearance.refresh()
+        appearance = self.chrome.appearance
+        if appearance is not None and (reported is None or reported[1] != detected):
+            appearance.refresh()
         if detected != self.transcript.detected_theme:
             self.transcript.detected_theme = detected
             if self.transcript.theme == "auto":
@@ -1405,6 +1335,62 @@ class PreviewApp:
             return
         for label, value in self.controller.overview.rows():
             self.transcript.note(f"{label}: {value}")
+
+    def _session_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/resume",
+                "Browse and search saved sessions to resume",
+                self.select_session,
+                group="Session",
+            ),
+            Command(
+                "/todo",
+                "Add a backlog task, or browse the task board: start, open, edit, finish",
+                self.todo,
+                free_arguments=True,
+                group="Session",
+            ),
+            self.controller.registry.find("/rename"),
+            Command(
+                "/attach",
+                "Show a running session here, leaving this one running if it is in a "
+                "host: HOST | - (the previous one); bare lists them",
+                self.switch,
+                aliases=("/switch",),
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
+                "/fork",
+                "Copy this conversation into a background session in its own worktree; "
+                "with PROMPT it works on that and this terminal stays here",
+                self.fork,
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
+                "/restart",
+                "Restart this background session's host on the pcode installed now, "
+                "continuing a running turn; all: every host on older code",
+                self.restart,
+                arguments=("all",),
+                group="Session",
+            ),
+            Command(
+                "/stop",
+                "End this background session's host and quit, as any exit does",
+                self.connection.stop_host,
+                group="Session",
+            ),
+            Command(
+                "/detach",
+                "Quit, leaving this session's background host running; "
+                "a session running here moves into a host instead",
+                self.connection.detach,
+                group="Session",
+            ),
+        )
 
     def select_session(self, argument: str) -> None:
         self.run_next(self.session_pickers.choose_session)
@@ -1475,23 +1461,6 @@ class PreviewApp:
         session.default_buffer.cursor_position = len(draft)
         return True
 
-    def background_finished(self, entry) -> None:
-        """A turn ended in another session: say so on the desktop.
-
-        Nothing is written to this transcript: another session's turn is not
-        this conversation. Every finished turn is announced, watched or not,
-        and once per turn however many terminals notice it.
-        """
-        from pcode.host_protocol import claim
-        from pcode.terminal_notify import notification
-
-        what = {"failed": "failed", "cancelled": "was cancelled"}.get(entry.outcome, "finished")
-        title = plain(entry.label(), 60)
-        if self._emulator is None:
-            return
-        if claim(f"{entry.id}-{entry.turns}"):
-            self._emulator(notification(f"pcode: {title} — {what}"))
-
     def restart(self, argument: str) -> None:
         if argument == "all":
             self.run_next(self.session_hosts.restart_stale_hosts)
@@ -1520,8 +1489,7 @@ class PreviewApp:
             note += f" · {FORK_DRAFT_NOTE}"
         self._attach_note = note
         self.activity.reset()
-        if self._progress is not None:
-            self._progress.switched()
+        self.chrome.progress.switched()
         self.reconcile_terminal()
         self.conversation_pickers.forget_changes()
         for name, value in welcome["activity"].items():
@@ -1536,7 +1504,7 @@ class PreviewApp:
                 self.activity.begin_startup("Starting agent")
             elif self.activity.startup_label:
                 self.activity.finish_startup(ok=controller.startup_error is None)
-            self.watch_hosts()
+            self.host_watch.start()
             self.redraw()
 
     def _draw_settled(self, journal, welcome: dict, note: str, preserve_welcome: bool) -> None:
@@ -1558,273 +1526,8 @@ class PreviewApp:
     def session_ended(self) -> None:
         self.connection.session_ended()
 
-    def watch_hosts(self) -> None:
-        """Look at the other hosts from now on, for the footer and notices."""
-        if self._host_watch is not None:
-            self._host_watch()
-
     def select_tree(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.choose_tree)
-
-    def auto_open_asides(self) -> bool:
-        """Whether a settled side answer should open the viewer by itself."""
-        from pcode.btw_view import current
-
-        if self.aside_view_open or current(self.activity) or self._thread_takes_draft():
-            return False
-        default = SETTINGS["btw_auto_open"].default
-        return load_preferences().get("btw_auto_open", default) == "on"
-
-    async def read_asides(self, thread: str | None = None):
-        """The side-answer viewer; returns a thread to bring into the conversation, if any.
-
-        With a drawer (`btw_drawer`) it opens the thread there, for the main
-        editor to reply to, and returns at once: the view keeps a thread itself
-        (`keep_thread`), so no command waits on it. Asked for with several
-        threads, a bare `/btw` lets the reader pick which; a newly asked `/btw`
-        passes `thread` and opens straight onto it. Ctrl+Q already goes straight
-        back to the last one.
-        """
-        from pcode.btw_view import current, open_thread
-
-        latest = self.asides.latest()
-        auto = (
-            thread is None
-            and self._auto_opens_pending > 0
-            and self.popups.running_command_sent_at(self._auto_open_stamp)
-        )
-        if auto:
-            self._auto_opens_pending -= 1
-        if self.btw_drawer():
-            if thread is not None:
-                open_thread(self.activity, thread)
-                self.redraw()
-                return None
-            if latest is None:  # The command said so already.
-                return None
-            # Queued when the answer arrived: since then the reader may have
-            # opened a thread and be mid-reply, which this must not take over.
-            if auto and (current(self.activity) or self._thread_takes_draft()):
-                return None
-            chosen = latest.thread
-            if not auto and len(self.asides.threads()) > 1:
-                browser, _ = await self._browse_asides(selected=latest.id, pick=True)
-                chosen = browser.picked if browser else None
-                if chosen is None:
-                    return None
-            open_thread(self.activity, chosen)
-            self.redraw()
-            return None
-        if thread is not None and self.prompt_session is None:
-            return None
-        selected = None
-        if thread is not None:
-            asked = self.asides.thread(thread)
-            selected = asked[-1].id if asked else None
-        if selected is None and latest is not None:
-            selected = latest.id
-        _, request = await self._browse_asides(
-            ask=self.controller.side_questions.follow_up,
-            check_bridge=self.controller.side_questions.check_bridge,
-            selected=selected,
-            edit=not auto,
-        )
-        return request
-
-    async def _browse_asides(self, **options):
-        """Run the side-answer viewer: it and what it returned, or Nones if superseded."""
-        from pcode.aside_ui import AsideBrowser
-
-        session = self.prompt_session
-        self.aside_view_open = True
-        try:
-            async with self.popups.open(title="Side threads") as surface:
-                browser = AsideBrowser(
-                    self.asides,
-                    stop=self.controller.side_questions.cancel,
-                    rich_theme=self.transcript.rich_theme,
-                    code_theme=self.transcript.code_theme,
-                    color_system=self.transcript.console.color_system,
-                    input=surface.input,
-                    output=surface.output,
-                    style=session.app.style,
-                    handoff=self.popups.appearance_paused,
-                    **options,
-                )
-                return browser, await browser.run()
-        except PopupSuperseded:
-            return None, None
-        finally:
-            self.aside_view_open = False
-
-    # --- The /btw thread in the drawer, replied to from the editor (`pcode.btw_view`) ---
-
-    def btw_drawer(self) -> bool:
-        """Whether /btw threads open in a drawer, where the main editor replies to them.
-
-        Without one (`drawer_host`), the popup viewer shows them.
-        """
-        return self.transcript.console.is_terminal and self.drawer_host() is not None
-
-    def drawer_host(self) -> str | None:
-        """The session host a drawer beside the terminal reads threads from (`pcode.drawer`).
-
-        Only for a terminal that answered the drawer probe, while `popup_view`
-        is not `popup`, and
-        a session host whose socket that terminal can find; else None. Asked
-        every frame, so the setting is read again at most once a second.
-        """
-        from pcode import drawer, theme
-        from pcode.host_protocol import host_dir
-
-        if not theme.drawer_supported():
-            return None
-        now = time.monotonic()
-        if now - self._drawer_pref_at > 1.0:
-            self._drawer_pref_at = now
-            self._drawer_pref = overlay_popups()
-        runtime = getattr(self.controller, "runtime", None)
-        if not (self._drawer_pref and getattr(runtime, "remote", False)):
-            return None
-        if not drawer.reachable(host_dir()) or not drawer.valid_host(runtime.id):
-            return None
-        return runtime.id
-
-    def _thread_takes_draft(self) -> bool:
-        """Whether opening a thread now would take a draft meant for the conversation.
-
-        An answer that opens by itself must not: Enter would then send the
-        draft to the thread instead.
-        """
-        session = self.prompt_session
-        draft = session.default_buffer.text.strip() if session is not None else ""
-        return bool(draft) and self.btw_drawer()
-
-    def btw_key(self) -> None:
-        """Ctrl+Q: toggle between the conversation and the thread last shown.
-
-        Without a drawer it is a bare /btw: the viewer.
-        """
-        from pcode.btw_view import current, open_thread, reopen_thread
-
-        activity = self.activity
-        if current(activity):
-            self.close_btw()
-        elif not self.btw_drawer():
-            self._submit_typed("/btw")
-        elif (thread := reopen_thread(activity)) is None:
-            self.transcript.flash("No side questions yet. Ask one with /btw QUESTION.")
-        else:
-            open_thread(activity, thread)
-
-    def btw_next(self) -> None:
-        """Ctrl+\\: show the next older thread in place of this one, wrapping to the newest."""
-        from pcode.btw_view import next_thread, open_thread
-
-        thread = next_thread(self.activity)
-        if thread is None:
-            self.transcript.flash("This is the only side thread.")
-        else:
-            open_thread(self.activity, thread)
-
-    def asides_seen(self, identities: list[str]) -> None:
-        """The thread view showed these answers; a session host hears so (`asides_read`)."""
-        seen = getattr(self.controller, "asides_seen", None)
-        if seen is not None:
-            seen(identities)
-
-    def btw_thread(self) -> list:
-        """The open /btw thread, which the editor, /copy and /links then go to."""
-        from pcode.btw_view import current
-
-        return current(self.activity)
-
-    def close_btw(self) -> None:
-        from pcode.btw_view import close
-
-        close(self.activity)
-        self.redraw()
-
-    def btw_submit(self, text: str) -> bool | None:
-        """Send `text` to the open /btw thread.
-
-        None leaves it to the conversation: commands other than the thread's
-        own, and anything typed while no thread is open. Those close the
-        thread first, as their output goes to the conversation; /copy and
-        /links read the thread, and /btw asks beside it, so they stay.
-        True keeps the draft, refused with the reason shown.
-        """
-        from pcode.btw_view import current
-
-        if not current(self.activity):
-            return None
-        parts = text.split(maxsplit=1)
-        if not parts:
-            return None
-        name = parts[0]
-        argument = parts[1] if len(parts) > 1 else ""
-        if shell_command(text) is not None:
-            # A `!command` runs in the shell, as ever.
-            self.close_btw()
-            return None
-        thread = current(self.activity)[0].thread
-        # `/etc/hosts …` is a path, so a question, as in the popup's editor.
-        if not text.startswith("/") or "/" in name[1:]:
-            steers = self.controller.side_questions.asides.running_in(thread) is not None
-            try:
-                self.controller.side_questions.follow_up(thread, text)
-            except ValueError as error:
-                self.transcript.flash(str(error))
-                return True
-            if steers:
-                self.transcript.flash("Steering the side answer.")
-            return False
-        if name == "/close":
-            self.close_btw()
-            return False
-        if name == "/stop":
-            if not self.controller.side_questions.cancel() and not self.hosted:
-                self.transcript.flash("No side question is running.")
-            return False
-        if name in ("/merge", "/summarize"):
-            action = "merge" if name == "/merge" else "summary"
-            try:
-                self.controller.side_questions.check_bridge(thread, action)
-            except ValueError as error:
-                self.transcript.flash(str(error))
-                return True
-
-            async def keep() -> None:
-                try:
-                    await self.controller.side_questions.keep_thread(
-                        thread, action, argument.strip()
-                    )
-                except ValueError as error:
-                    if self.activity.btw_thread is not None:
-                        self.transcript.flash(str(error))
-                    self.transcript.warning(str(error))
-                    return
-                except Exception as error:
-                    message = error_message(error, unexpected=f"{name} failed")
-                    if self.activity.btw_thread is not None:
-                        self.transcript.flash(message)
-                    self.transcript.error(message)
-                    return
-                if self.activity.btw_thread == thread:
-                    self.close_btw()
-
-            task = asyncio.create_task(keep())
-            self._btw_tasks.add(task)
-            task.add_done_callback(self._btw_tasks.discard)
-            return False
-        if name not in ("/copy", "/links", "/btw", "/side"):
-            # Unknown slash commands (like a mistyped /summarize) stay in the
-            # thread with the draft intact instead of closing the drawer.
-            if self.registry.find(name) is None:
-                self.transcript.flash(f"Unknown command: {name}")
-                return True
-            self.close_btw()
-        return None
 
     def agents(self, argument: str) -> None:
         if not self.activity.workers.items:
@@ -1922,6 +1625,8 @@ class PreviewApp:
         return self.branch != previous
 
     def toolbar(self):
+        from pcode.btw_view import current
+
         width = get_app().output.get_size().columns
         location = plain(location_label(self.workspace, self.branch), limit=None)
         model = self.model if self.model else "preview"
@@ -1936,7 +1641,7 @@ class PreviewApp:
                 model += f" until {deadline}"
         # Read left to right and cut from the right: the path leads, then send
         # mode and live activity, then metadata, with the help hint last.
-        btw = self.btw_thread()
+        btw = current(self.activity)
         btw_model_override = False
         if btw:
             newest = btw[-1]
@@ -1948,8 +1653,8 @@ class PreviewApp:
                 btw_model_override = True
             segments = [("btw", "btw reply")]
         else:
-            once = " (once)" if self.send_mode_once else ""
-            segments = [("mode", f"{self.next_send_mode}{once}")]
+            once = " (once)" if self.typed.send_mode_once else ""
+            segments = [("mode", f"{self.typed.next_send_mode}{once}")]
         if self._sandbox_enabled():
             segments.extend([("sep", " · "), ("activity", "sandbox")])
         if mcp_count := self._mcp_enabled_count():
@@ -2124,6 +1829,14 @@ class PreviewApp:
             restore_signal_handler(loop, signal.SIGUSR2, previous)
 
     async def _run_editor(self) -> None:
+        """Build the editor, run the session behind it, and close all of it however it ends.
+
+        The order is a contract (`tests/test_editor_lifecycle.py`). Typing can begin
+        the moment the editor runs, so what takes it is in place before; the session
+        starts only then, and nothing drawn needs it. On the way out each part is
+        closed while what it writes to still works: the host connection after the
+        exit is settled on it, the output last.
+        """
         # This frontend owns the terminal; suppress the framework's unsolicited banner.
         os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
         # A brand-new session shows the welcome banner; attaching to an existing
@@ -2139,235 +1852,99 @@ class PreviewApp:
         if self._host_launch:
             self.connection.expect_host()
 
-        async def refresh_metadata():
-            refresh = getattr(self.runtime, "refresh_context", None)
-            if refresh is not None:
-                try:
-                    await refresh()
-                except Exception:
-                    # Optional metadata must not take down a usable editor.
-                    pass
-                finally:
-                    session.app.invalidate()
-
-        async def initialize_host():
-            try:
-                await connect_host()
-            finally:
-                self.connection.started.set()
-
-        async def connect_host():
-            async with self.connection.lock:
-                await connect_first_host()
-
-        async def connect_first_host():
-            launch, self._host_launch = self._host_launch, None
-            try:
-                controller, welcome = await self.session_hosts.connect_or_respawn(launch)
-            except Exception as error:
-                self._startup_error = error
-                self._startup_pending = False
-                self.activity.finish_startup(ok=False)
-                self.transcript.error(error_message(error), title="Session host failed")
-                self.connection.not_attached()
-                session.app.invalidate()
-                return
-            note = f"Attached to session host {controller.id}"
-            await self.connection.adopt_controller(
-                controller, welcome, note, preserve_welcome=fresh_launch
-            )
-
-        async def initialize():
-            # Replaying is a journal read of a few milliseconds, while the
-            # provider stack below takes a second or two to import. Draw the
-            # conversation first: waiting for a backend you have not used yet
-            # to see what was already said is a wait for nothing.
-            controller = self.controller
-            replayed = self.resuming and self._saved_session is not None
-            if replayed:
-                resumed = self._saved_session
-                # Offered once; the replay's note mentions it only if it went in.
-                if not self.offer_fork_draft(resumed.fork_draft):
-                    resumed.fork_draft = ""
-                self.replay(resumed)
-                resumed.fork_draft = ""
-                controller.conversation_shown = True
-            try:
-                await self._initialize_runtime()
-                controller.show_startup_context()
-                controller.warn_without_credentials()
-                saved = getattr(self.runtime, "session", None)
-                if self.model and saved:
-                    self.transcript.retained_note(f"Saving session: {saved.info.id}")
-                if self.resuming and not replayed:
-                    self.replay()
-            except Exception as error:
-                self._startup_error = error
-                self.transcript.error(error_message(error), title="Agent startup failed")
-                controller.clear_queue()
-                self.activity.busy = False
-            else:
-                session.app.create_background_task(refresh_metadata())
-                session.app.create_background_task(controller.warn_outdated())
-                controller.mcp_servers.start_defaults()
-            finally:
-                self._startup_pending = False
-                if self.activity.startup_label:
-                    self.activity.finish_startup(ok=self._startup_error is None)
-                controller.ready.set()
-                for command in controller.startup_commands:
-                    controller.commands.put_nowait(command)
-                controller.startup_commands.clear()
-                self.connection.started.set()
-                session.app.invalidate()
-
-        async def watch_hosts() -> None:
-            """Track other sessions for notifications, and say when one finishes."""
-            from pcode.host_protocol import HostWatchCache, list_hosts
-
-            cache: HostWatchCache = {}
-            # Finished-turn counts, not states: a turn shorter than the poll
-            # interval goes working-idle-working unseen but still counts.
-            turns: dict[str, int] = {}
-            while self.running:
-                entries = await asyncio.to_thread(list_hosts, watch_cache=cache)
-                current = self.runtime.id if self.hosted else None
-                for entry in entries:
-                    seen = turns.get(entry.id)
-                    if entry.id != current and seen is not None and entry.turns > seen:
-                        self.background_finished(entry)
-                turns = {entry.id: entry.turns for entry in entries}
-                others = [entry for entry in entries if entry.id != current]
-                key = [(e.id, e.state, e.unseen) for e in others]
-                if key != [(e.id, e.state, e.unseen) for e in self.hosts]:
-                    self.hosts = others
-                    session.app.invalidate()
-                await asyncio.sleep(HOST_POLL_SECONDS)
-
-        def start_host_watch() -> None:
-            # Only once a host is involved: a plain session never polls for them.
-            if self._host_watch_task is None:
-                self._host_watch_task = session.app.create_background_task(watch_hosts())
-
-        self._host_watch = start_host_watch
-
-        def emulator(sequence: str) -> None:
-            from pcode.terminal_notify import send
-
-            if load_preferences().get("desktop_notifications", "on") == "on":
-                send(session.app.output, sequence)
-
-        self._emulator = emulator
-
-        local: asyncio.Queue = asyncio.Queue()
-
-        async def run_local_commands():
-            """In a hosted session, the terminal's own commands run here, not in the host."""
-            while True:
-                text, tag = await local.get()
-                try:
-                    await self.run_command(text, idle=True, tag=tag)
-                except Exception as error:
-                    self.transcript.error(error_message(error, unexpected=f"{text} failed"))
-                await self.after_command()
-
-        def run_in_terminal(text, tag):
-            local.put_nowait((text, tag))
-
-        self.connection.run_in_terminal = run_in_terminal
-
-        # The unanswered cancel the "has not stopped" warning was shown for.
-        warned_cancel: float | None = None
-
-        def cancel():
-            """Ctrl+C. Before the host answers, it drops what was typed ahead for it."""
-            nonlocal warned_cancel
-            if not self.connection.typed_ahead:
-                sent = self.controller.cancel_sent if self.connection.host_unresponsive() else None
-                if sent is not None and sent != warned_cancel:
-                    warned_cancel = sent
-                    self.transcript.warning(
-                        f"The session host {self.runtime.id} has not stopped. "
-                        "Ctrl+D detaches this terminal and leaves it running."
-                    )
-            self.cancel()
-
-        def busy_exit():
-            """Ctrl+D while busy: cancels, or leaves a host that ignored the last cancel."""
-            if self.connection.typed_ahead or not self.connection.host_unresponsive():
-                cancel()
-                return
-            self.connection.detach("")
-            session.app.exit()
-
-        def submit(text, *, mode_override: str | None = None):
-            text = text.strip()
-            # Ctrl+Enter interrupts the conversation's turn: never a thread's reply.
-            if text and mode_override is None and (kept := self.btw_submit(text)) is not None:
-                return kept
-            if text and mode_override is not None:
-                self.close_btw()
-            connecting = self.connection.state is State.CONNECTING
-            ready = getattr(self.controller, "ready", None)
-            if (connecting or (ready and not ready.is_set())) and text in {"/quit", "/exit"}:
-                # Do not strand exit behind a command waiting for initialization.
-                self.running = False
-                session.app.exit()
-                return
-            if text.startswith("/"):
-                self.connection.command(text, self.popups.stamp())
-                return
-            if shell_command(text) is not None:
-                mode = "shell"
-            elif text:
-                # One send consumes a Ctrl+S pick; the saved default returns.
-                mode = mode_override or self.next_send_mode
-                self.send_mode_once = None
-            else:
-                return
-            self.connection.submit(text, mode)
-
-        self._submit_typed = submit
+        commands: asyncio.Queue = asyncio.Queue()
+        self.connection.run_in_terminal = lambda text, tag: commands.put_nowait((text, tag))
         drafts = Drafts(default_dir())
-        self._kitty_spinners = KittySpinners.from_preferences(
-            load_preferences(),
-            supported=self.transcript.console.is_terminal and kitty_graphics_supported(),
-        )
+        session = self._create_prompt(drafts)
+        output = self._show_in(session)
+        self.host_watch.open(session.app)
+        self.chrome.open(session.app)
+        stalls = self._stall_watch()
+
+        def start() -> None:
+            run = session.app.create_background_task
+            restore_stdin()
+            replay_pending_input(session.app, self.follow_appearance)
+            if initial_row is not None:
+                start_below(session.app, initial_row + welcome_rows)
+            if stalls is not None:
+                run(stalls.heartbeat())
+            run(self._watch_branch())
+            run(output.run())
+            run(self._run_terminal_commands(commands))
+            run(drafts.run())
+            self.chrome.run(session.app)
+            self._start_session(fresh_launch=fresh_launch)
+            if self.initial_prompt:
+                # Queued like a typed message: it waits for the backend the same
+                # way, and Ctrl+C clears it the same way.
+                self.typed.submit(self.initial_prompt)
+            self.app_restart.editor_started()
+
+        try:
+            await session.app.run_async(pre_run=start)
+            # Before `leave_controller` closes the connection the stop goes out on.
+            self.connection.stop_host_on_exit()
+        finally:
+            # Whatever is still unsent, without waiting for the next save.
+            drafts.save()
+            if stalls is not None:
+                stalls.stop()
+            self.chrome.close(session.app)
+            await self.connection.leave_controller(self.controller, flush=True)
+            if (thread_view := getattr(session, "btw_view", None)) is not None:
+                # Close any open thread, and with it the drawer.
+                self.side_threads.close()
+                thread_view.sync()
+                # The editor no longer renders, so a drawer's close goes out now.
+                output.app.output.flush()
+            await output.flush(drain=True)
+            self.transcript.output = None
+        self.print_resume_hint()
+
+    # What the editor is made of
+
+    def _create_prompt(self, drafts: Drafts):
+        """The editor's session, with what each of its keys does."""
+        typed = self.typed
         session = create_prompt(
             self.registry,
             activity=self.activity,
             transcript=self.transcript,
             workspace=lambda: self.workspace,
-            on_submit=submit,
-            on_interrupt_submit=lambda text: submit(text, mode_override="interrupt"),
-            on_command=submit,
-            on_cancel=cancel,
-            on_busy_exit=busy_exit,
+            on_submit=typed.submit,
+            on_interrupt_submit=typed.interrupt,
+            on_command=typed.submit,
+            on_cancel=typed.cancel,
+            on_busy_exit=typed.busy_exit,
             on_panel=self.set_show_activity,
             on_thinking=self.show_thinking,
             on_commands=lambda: self.show_commands(""),
             on_effort=self.adjust_effort,
-            on_send_mode=self.cycle_send_mode,
-            on_model=lambda: submit("/model"),
-            on_previous_session=lambda: submit("/attach -"),
-            on_copy_response=lambda: submit("/copy"),
-            on_paste_image=lambda: submit("/paste-image"),
-            on_btw=self.btw_key,
-            on_btw_next=self.btw_next,
-            on_btw_close=self.close_btw,
+            on_send_mode=typed.cycle_send_mode,
+            on_model=lambda: typed.submit("/model"),
+            on_previous_session=lambda: typed.submit("/attach -"),
+            on_copy_response=lambda: typed.submit("/copy"),
+            on_paste_image=lambda: typed.submit("/paste-image"),
+            on_btw=self.side_threads.toggle,
+            on_btw_next=self.side_threads.show_next,
+            on_btw_close=self.side_threads.close,
             bottom_toolbar=self.toolbar,
             # Whichever controller is on screen: /attach replaces it.
             session_title=lambda: self.controller.session_title(),
             session_tips=lambda: self.controller.capability_tips(),
             drafts=drafts,
-            kitty_spinners=self._kitty_spinners,
+            kitty_spinners=self.chrome.load_spinners(),
             vi_mode=load_preferences().get("editing_mode", "emacs") == "vi",
         )
         # A thread shown in the drawer is read: a host's other terminals stop calling it ready.
-        thread_view = getattr(session, "btw_view", None)
-        if thread_view is not None:
-            thread_view.on_read = self.asides_seen
-            thread_view.drawer_host = self.drawer_host
+        if (thread_view := getattr(session, "btw_view", None)) is not None:
+            thread_view.on_read = self.side_threads.seen
+            thread_view.drawer_host = self.side_threads.drawer_host
+        return session
+
+    def _show_in(self, session) -> TerminalOutput:
+        """Draw the transcript and the turns above this editor from now on."""
         output = TerminalOutput(
             self.transcript.console,
             session.app,
@@ -2382,140 +1959,150 @@ class PreviewApp:
                 self.activity.task_style, self.activity.frame_style
             )
         )
+        return output
+
+    def _stall_watch(self):
+        """A log of the event loop's stalls, when the `stall_log` setting asks for one."""
+        if load_preferences().get("stall_log", SETTINGS["stall_log"].default) != "on":
+            return None
+        from pcode.stall_log import StallWatch
+
+        # Read from the watcher thread: plain attribute reads only.
+        return StallWatch(
+            context=lambda: {"busy": self.activity.busy, "status": self.activity.status}
+        )
+
+    async def _watch_branch(self) -> None:
+        """Keep the footer's branch current without a Git process every 2 s.
+
+        A branch moves because the session moved it, so the turn boundary
+        (`after_turn`) is the moment that matters and this loop only has to notice
+        a checkout made in another terminal. Polling faster ran `git` ~1800
+        times an hour and repainted the whole layout each time, for a value
+        that changes once a session.
+        """
+        while True:
+            if await asyncio.to_thread(self.refresh_branch):
+                self.prompt_session.app.invalidate()
+            await asyncio.sleep(BRANCH_POLL_SECONDS)
+
+    async def _run_terminal_commands(self, commands: asyncio.Queue) -> None:
+        """In a hosted session, the terminal's own commands run here, not in the host."""
+        while True:
+            text, tag = await commands.get()
+            try:
+                await self.run_command(text, idle=True, tag=tag)
+            except Exception as error:
+                self.transcript.error(error_message(error, unexpected=f"{text} failed"))
+            await self.after_command()
+
+    # The session behind it
+
+    def _start_session(self, *, fresh_launch: bool) -> None:
+        """Connect to the session's host, or run the session here."""
+        run = self.prompt_session.app.create_background_task
+        if self.connection.state is State.CONNECTING:
+            label = (
+                "Resuming session"
+                if self.resuming
+                else "Starting session"
+                if self._host_launch and self._host_launch.process
+                else "Connecting to session"
+            )
+            self.activity.begin_startup(label)
+            run(self._connect_first_host(preserve_welcome=fresh_launch))
+            return
+        if self._startup_pending:
+            self.activity.begin_startup("Resuming session" if self.resuming else "Starting pcode")
+        elif fresh_launch and self.transcript.console.is_terminal:
+            # Preview mode has no backend wait: run just the brief settle sweep.
+            self.activity.finish_startup(ok=True)
+        self.connection.run_controller(self.controller)
+        run(self._initialize())
+
+    async def _connect_first_host(self, *, preserve_welcome: bool) -> None:
         try:
-            terminal = session.app.output.fileno()
-        except NotImplementedError, OSError, ValueError:
-            terminal = None
-        if terminal is not None:
-            mode = load_preferences().get("terminal_progress", "auto")
-            self._progress = TabProgress(self.activity, terminal, mode)
-            # Any key here means the failed turn's red bar has been seen.
-            session.app.key_processor.before_key_press += self._progress.key_pressed
-            title_mode = load_preferences().get(
-                "terminal_title", SETTINGS["terminal_title"].default
-            )
-            # Whichever controller is on screen: /attach replaces it.
-            from pcode import drawer, theme
-
-            items: list[Reconcilable] = []
-            tab_title = TabTitle(lambda: self.controller.session_title(), terminal, title_mode)
-            if tab_title.enabled:
-                items.append(tab_title)
-            # Over ssh the session is the remote machine's: a restored local pane can't reopen it.
-            if theme.drawer_supported() and not os.environ.get("SSH_CONNECTION"):
-                items.append(drawer.PaneSession(self.connection.active_session_id, terminal))
-                items.append(drawer.PaneHost(self.connection.active_host_id, terminal))
-            self._reconciler = Reconciler(items)
-            self._appearance = AppearanceWatch(
-                terminal, active=lambda: self.transcript.theme == "auto"
-            )
-
-        async def watch_branch():
-            """Keep the footer's branch current without a Git process every 2 s.
-
-            A branch moves because the session moved it, so the turn boundary
-            below is the moment that matters and this loop only has to notice a
-            checkout made in another terminal. Polling faster ran `git` ~1800
-            times an hour and repainted the whole layout each time, for a value
-            that changes once a session.
-            """
-            while True:
-                if await asyncio.to_thread(self.refresh_branch):
-                    session.app.invalidate()
-                await asyncio.sleep(BRANCH_POLL_SECONDS)
-
-        stalls = None
-        if load_preferences().get("stall_log", SETTINGS["stall_log"].default) == "on":
-            from pcode.stall_log import StallWatch
-
-            # Read from the watcher thread: plain attribute reads only.
-            stalls = StallWatch(
-                context=lambda: {"busy": self.activity.busy, "status": self.activity.status}
-            )
-
-        def start():
-            restore_stdin()
-            replay_pending_input(session.app, self.follow_appearance)
-            if initial_row is not None and session.app.output.responds_to_cpr:
-                total_rows = session.app.output.get_size().rows
-                if total_rows > 0:
-                    row = min(total_rows, initial_row + welcome_rows)
-                    session.app.renderer._min_available_height = max(0, total_rows - row + 1)
-            if stalls is not None:
-                session.app.create_background_task(stalls.heartbeat())
-            session.app.create_background_task(watch_branch())
-            session.app.create_background_task(output.run())
-            session.app.create_background_task(run_local_commands())
-            session.app.create_background_task(drafts.run())
-            if self._progress is not None:
-                session.app.create_background_task(self._progress.run())
-            if self._reconciler is not None:
-                session.app.create_background_task(self._reconciler.run())
-            if self._appearance is not None:
-                session.app.create_background_task(self._appearance.run())
-            if self.connection.state is State.CONNECTING:
-                label = (
-                    "Resuming session"
-                    if self.resuming
-                    else "Starting session"
-                    if self._host_launch and self._host_launch.process
-                    else "Connecting to session"
+            async with self.connection.lock:
+                launch, self._host_launch = self._host_launch, None
+                try:
+                    controller, welcome = await self.session_hosts.connect_or_respawn(launch)
+                except Exception as error:
+                    self._startup_error = error
+                    self._startup_pending = False
+                    self.activity.finish_startup(ok=False)
+                    self.transcript.error(error_message(error), title="Session host failed")
+                    self.connection.not_attached()
+                    self.prompt_session.app.invalidate()
+                    return
+                await self.connection.adopt_controller(
+                    controller,
+                    welcome,
+                    f"Attached to session host {controller.id}",
+                    preserve_welcome=preserve_welcome,
                 )
-                self.activity.begin_startup(label)
-                session.app.create_background_task(initialize_host())
-            else:
-                if self._startup_pending:
-                    self.activity.begin_startup(
-                        "Resuming session" if self.resuming else "Starting pcode"
-                    )
-                elif fresh_launch and self.transcript.console.is_terminal:
-                    # Preview mode has no backend wait: run just the brief settle sweep.
-                    self.activity.finish_startup(ok=True)
-                self.connection.run_controller(self.controller)
-                session.app.create_background_task(initialize())
-            if self.initial_prompt:
-                # Queued like a typed message: it waits for the backend the same
-                # way, and Ctrl+C clears it the same way.
-                submit(self.initial_prompt)
-            self.app_restart.editor_started()
-
-        try:
-            await session.app.run_async(pre_run=start)
-            # Before `leave_controller` closes the connection the stop goes out on.
-            self.connection.stop_host_on_exit()
         finally:
-            # Whatever is still unsent, without waiting for the next save.
-            drafts.save()
-            if stalls is not None:
-                stalls.stop()
-            if self._progress is not None:
-                self._progress.close()
-                self._progress = None
-            if self._reconciler is not None:
-                self._reconciler.close()
-                self._reconciler = None
-            if self._appearance is not None:
-                self._appearance.close()
-                self._appearance = None
-            if self._kitty_spinners is not None:
-                self._kitty_spinners.close(session.app.output.write_raw, session.app.output.flush)
-                self._kitty_spinners = None
-            await self.connection.leave_controller(self.controller, flush=True)
-            if thread_view is not None:
-                # Close any open thread, and with it the drawer.
-                self.close_btw()
-                thread_view.sync()
-                # The editor no longer renders, so a drawer's close goes out now.
-                output.app.output.flush()
-            await output.flush(drain=True)
-            self.transcript.output = None
-        self.print_resume_hint()
+            self.connection.started.set()
+
+    async def _initialize(self) -> None:
+        """Bring up the agent behind the session here, then let what was typed through."""
+        # Replaying is a journal read of a few milliseconds, while the
+        # provider stack below takes a second or two to import. Draw the
+        # conversation first: waiting for a backend you have not used yet
+        # to see what was already said is a wait for nothing.
+        app = self.prompt_session.app
+        controller = self.controller
+        replayed = self.resuming and self._saved_session is not None
+        if replayed:
+            resumed = self._saved_session
+            # Offered once; the replay's note mentions it only if it went in.
+            if not self.offer_fork_draft(resumed.fork_draft):
+                resumed.fork_draft = ""
+            self.replay(resumed)
+            resumed.fork_draft = ""
+            controller.conversation_shown = True
+        try:
+            await self._initialize_runtime()
+            controller.show_startup_context()
+            controller.warn_without_credentials()
+            saved = getattr(self.runtime, "session", None)
+            if self.model and saved:
+                self.transcript.retained_note(f"Saving session: {saved.info.id}")
+            if self.resuming and not replayed:
+                self.replay()
+        except Exception as error:
+            self._startup_error = error
+            self.transcript.error(error_message(error), title="Agent startup failed")
+            controller.clear_queue()
+            self.activity.busy = False
+        else:
+            app.create_background_task(self._refresh_metadata())
+            app.create_background_task(controller.warn_outdated())
+            controller.mcp_servers.start_defaults()
+        finally:
+            self._startup_pending = False
+            if self.activity.startup_label:
+                self.activity.finish_startup(ok=self._startup_error is None)
+            controller.ready.set()
+            for command in controller.startup_commands:
+                controller.commands.put_nowait(command)
+            controller.startup_commands.clear()
+            self.connection.started.set()
+            app.invalidate()
+
+    async def _refresh_metadata(self) -> None:
+        refresh = getattr(self.runtime, "refresh_context", None)
+        if refresh is not None:
+            try:
+                await refresh()
+            except Exception:
+                # Optional metadata must not take down a usable editor.
+                pass
+            finally:
+                self.prompt_session.app.invalidate()
 
     def cancel(self) -> None:
         """Ctrl+C, for whichever controller this terminal is showing now."""
-        # It drops queued commands, auto-open `/btw`s among them: left counted,
-        # one would swallow the next `/btw` typed with the same stamp.
-        self._auto_opens_pending = 0
+        self.side_threads.forget_auto_opens()
         self.connection.cancel()
 
     def print_resume_hint(self) -> None:

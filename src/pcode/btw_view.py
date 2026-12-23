@@ -22,7 +22,7 @@ from pcode.terminal_text import safe_text
 
 Entry = tuple[tuple, str, bool]
 
-# What the editor takes as the shown thread's own commands (`PreviewApp.btw_submit`),
+# What the editor takes as the shown thread's own commands (`SideThreads.submit`),
 # offered first by the prompt's completion while a thread is shown.
 THREAD_COMMANDS = (
     ("/merge", "Merge this thread into the conversation"),

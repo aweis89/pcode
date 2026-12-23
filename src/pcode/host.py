@@ -1023,7 +1023,7 @@ class HostView:
         from pcode.rpc import RemoteError
 
         # The tag goes along: the command has finished by the time the viewer
-        # opens, and the terminal needs it to tell an auto-open (see `PreviewApp.read_asides`).
+        # opens, and the terminal needs it to tell an auto-open (see `SideThreads.read`).
         args = (tag, thread) if thread is not None else (tag,)
         try:
             request = await client.peer.request("read_asides", *args)

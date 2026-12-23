@@ -1,6 +1,6 @@
 """The /btw thread mode over a real terminal: the editor replies to a thread in the drawer.
 
-tmux has no drawer, so the script stands one in (`PreviewApp.drawer_host`);
+tmux has no drawer, so the script stands one in (`SideThreads.drawer_host`);
 the drawer's own APCs reach tmux, which drops them.
 """
 
@@ -21,8 +21,9 @@ pcode.delta.find_delta = lambda: None
 from pcode.app import PreviewApp
 from pcode.aside import Aside, SideReply
 from pcode.runtime import EditPreview, Message
+from pcode.side_threads import SideThreads
 
-PreviewApp.drawer_host = lambda self: "0123abcd"  # A drawer shows threads.
+SideThreads.drawer_host = lambda self: "0123abcd"  # A drawer shows threads.
 
 class Runtime:
     session = None

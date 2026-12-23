@@ -468,7 +468,7 @@ Peek's scroll shield, hidden-pane presizing and the in-place surface relaunch:
 The `/btw` drawer in native panes: `read_asides` (bare `/btw`) and a fresh
 answer (when the composer is empty) open the newest thread; Ctrl+\ steps
 threads; Escape closes. While it shows a thread, Enter follows up, and
-`/merge`, `/summarize`, `/close` and `/stop` act on it, as `btw_submit` does.
+`/merge`, `/summarize`, `/close` and `/stop` act on it, as `SideThreads.submit` does.
 
 Still not native, or not verified natively:
 

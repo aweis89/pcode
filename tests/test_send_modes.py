@@ -75,7 +75,7 @@ def test_busy_send_modes(mode, editing_mode):
 
         runtime = Runtime()
         app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
-        app.send_mode = mode
+        app.typed.send_mode = mode
         with create_pipe_input() as pipe:
             session = None
 
@@ -105,9 +105,9 @@ def test_busy_send_modes(mode, editing_mode):
                         # Hosted, the queue reaches the terminal a moment after the input.
                         await wait(lambda: app.activity.queue_rows(3) == rows)
                         # Changing the selected mode must not relabel pending input.
-                        app.send_mode = "interrupt"
+                        app.typed.send_mode = "interrupt"
                         assert app.activity.queue_rows(3) == rows
-                        app.send_mode = mode
+                        app.typed.send_mode = mode
                         # Steering ends a foreground shell wait so the message
                         # reaches the model now; queue mode leaves it alone.
                         released = runtime.jobs.release_generation
@@ -123,9 +123,9 @@ def test_busy_send_modes(mode, editing_mode):
                     expected = {"steering": "queue", "queue": "interrupt", "interrupt": "steering"}[
                         mode
                     ]
-                    await wait(lambda: app.next_send_mode == expected)
+                    await wait(lambda: app.typed.next_send_mode == expected)
                     # The pick applies to the next send only and is not saved.
-                    assert app.send_mode == mode
+                    assert app.typed.send_mode == mode
                     assert load_preferences().get("send_mode") == saved_send_mode
                     assert session.default_buffer.text == "draft"
                     pipe.send_text("\x03\x04")
@@ -161,7 +161,7 @@ def test_ctrl_s_mode_applies_to_one_send_only():
                 yield Message("done")
 
         app = PreviewApp(model="test:local", runtime=Runtime(), console=Console(file=StringIO()))
-        app.send_mode = "steering"
+        app.typed.send_mode = "steering"
         with create_pipe_input() as pipe:
             session = None
 
@@ -182,11 +182,11 @@ def test_ctrl_s_mode_applies_to_one_send_only():
                     pipe.send_text("first\r")
                     await asyncio.wait_for(started.wait(), 5)
                     pipe.send_text("\x13\x13")
-                    await wait(lambda: app.next_send_mode == "interrupt")
+                    await wait(lambda: app.typed.next_send_mode == "interrupt")
                     pipe.send_text("second\r")
                     await wait(lambda: cancelled == ["first"])
-                    assert app.next_send_mode == "steering"
-                    assert app.send_mode_once is None
+                    assert app.typed.next_send_mode == "steering"
+                    assert app.typed.send_mode_once is None
                     # Idle again, so Ctrl+D exits rather than cancelling.
                     await wait(lambda: not app.activity.busy)
                     pipe.send_text("\x03\x04")

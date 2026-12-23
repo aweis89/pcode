@@ -22,23 +22,24 @@ from pcode.btw_view import (
     position,
     reopen_thread,
 )
+from pcode.side_threads import SideThreads
 from pcode.ui import Activity, CursorSafeOutput, Handoff, TerminalOutput, Transcript
 
 HOST = "0123abcd"
 
 
 # Kept before the autouse stand-in replaces it, for the test of the real one.
-REAL_DRAWER_HOST = PreviewApp.drawer_host
+REAL_DRAWER_HOST = SideThreads.drawer_host
 
 
 @pytest.fixture(autouse=True)
 def drawer(monkeypatch):
-    """A drawer to show threads in (`PreviewApp.drawer_host`): thread mode."""
-    monkeypatch.setattr(PreviewApp, "drawer_host", lambda self: HOST)
+    """A drawer to show threads in (`SideThreads.drawer_host`): thread mode."""
+    monkeypatch.setattr(SideThreads, "drawer_host", lambda self: HOST)
 
 
 def no_drawer(monkeypatch) -> None:
-    monkeypatch.setattr(PreviewApp, "drawer_host", lambda self: None)
+    monkeypatch.setattr(SideThreads, "drawer_host", lambda self: None)
 
 
 def answered(question: str, answer: str, thread: str = "") -> Aside:
@@ -190,7 +191,7 @@ def test_bare_btw_picks_among_several_threads(monkeypatch, choose):
     assert asyncio.run(app.read_asides()) is None
     assert opened == [(second.id, True)]
     assert app.activity.btw_thread == (first.thread if choose else None)
-    assert not app.aside_view_open
+    assert not app.side_threads.viewer_open
 
 
 @pytest.mark.parametrize(("keys", "picks"), [("\x1b[A\r", 0), ("\x11", None)])
@@ -218,9 +219,9 @@ def test_the_picker_starts_on_the_list_and_enter_picks_the_selection(keys, picks
 
 def queue_auto_open(app, generation: int = 3) -> None:
     """An auto-open `/btw` queued in `generation` and now running (`aside_answered`)."""
-    app._auto_open_stamp = generation
+    app.side_threads._auto_open_stamp = generation
     app.popups.command_started(generation)
-    app._auto_opens_pending += 1
+    app.side_threads._auto_opens_pending += 1
 
 
 def test_an_answer_that_opens_by_itself_never_takes_a_thread_or_a_draft():
@@ -228,18 +229,18 @@ def test_an_answer_that_opens_by_itself_never_takes_a_thread_or_a_draft():
     first, second = app.controller.side_questions.asides.items
     queue_auto_open(app)
     open_thread(app.activity, first.thread)
-    assert not app.auto_open_asides()
+    assert not app.side_threads.opens_by_itself()
     asyncio.run(app.read_asides())
     assert app.activity.btw_thread == first.thread
     # Mid-sentence to the conversation, opening a thread would send it there.
     close(app.activity)
     app.prompt_session = SimpleNamespace(default_buffer=SimpleNamespace(text="half a messa"))
-    assert not app.auto_open_asides()
+    assert not app.side_threads.opens_by_itself()
     queue_auto_open(app)
     asyncio.run(app.read_asides())
     assert app.activity.btw_thread is None
     app.prompt_session.default_buffer.text = ""
-    assert app.auto_open_asides()
+    assert app.side_threads.opens_by_itself()
     queue_auto_open(app)
     asyncio.run(app.read_asides())
     assert app.activity.btw_thread == second.thread
@@ -278,42 +279,42 @@ def test_auto_opens_are_counted_per_generation_and_ctrl_c_forgets_them(monkeypat
     queued = []
     app.controller.command = lambda text, tag: queued.append((text, tag))
     app.controller.cancel = lambda: None
-    monkeypatch.setattr(app, "auto_open_asides", lambda: True)
+    monkeypatch.setattr(app.side_threads, "opens_by_itself", lambda: True)
     _, second = app.controller.side_questions.asides.items
     app.aside_answered(second)
     app.aside_answered(second)
-    assert queued == [("/btw", 0), ("/btw", 0)] and app._auto_opens_pending == 2
+    assert queued == [("/btw", 0), ("/btw", 0)] and app.side_threads._auto_opens_pending == 2
     # A popup shown since starts the count again in the new generation.
     app.popups._generation = 1
     app.aside_answered(second)
-    assert app._auto_open_stamp == 1 and app._auto_opens_pending == 1
+    assert app.side_threads._auto_open_stamp == 1 and app.side_threads._auto_opens_pending == 1
     # Ctrl+C drops the queued auto-open; the next typed /btw is the reader's.
     app.cancel()
-    assert app._auto_opens_pending == 0
+    assert app.side_threads._auto_opens_pending == 0
 
 
 def test_ctrl_q_toggles_and_ctrl_backslash_moves_between_threads():
     app, _ = seeded_app()
     first, second = app.controller.side_questions.asides.items
-    app.btw_key()
+    app.side_threads.toggle()
     assert app.activity.btw_thread == second.thread
-    app.btw_key()
+    app.side_threads.toggle()
     assert app.activity.btw_thread is None  # Straight back to the conversation.
-    app.btw_key()
+    app.side_threads.toggle()
     assert app.activity.btw_thread == second.thread
-    app.btw_next()
+    app.side_threads.show_next()
     assert app.activity.btw_thread == first.thread
-    app.btw_next()
+    app.side_threads.show_next()
     assert app.activity.btw_thread == second.thread  # Wrapped to the newest.
-    app.btw_next()
-    app.btw_key()
+    app.side_threads.show_next()
+    app.side_threads.toggle()
     assert app.activity.btw_thread is None
-    app.btw_key()
+    app.side_threads.toggle()
     assert app.activity.btw_thread == first.thread  # The thread last shown.
-    app.close_btw()
+    app.side_threads.close()
     assert app.activity.btw_thread is None
     app.controller.side_questions.asides.items.clear()
-    app.btw_key()
+    app.side_threads.toggle()
     assert app.activity.btw_thread is None
 
 
@@ -321,31 +322,31 @@ def test_the_editor_replies_to_the_open_thread():
     app, asked = seeded_app()
     second = app.controller.side_questions.asides.items[-1]
     # With the conversation shown, the editor is the conversation's.
-    assert app.btw_submit("hello") is None
+    assert app.side_threads.submit("hello") is None
     open_thread(app.activity, second.thread)
-    assert app.btw_submit("and then?") is False
+    assert app.side_threads.submit("and then?") is False
     assert asked == [(second.thread, "and then?")]
     # A refused reply keeps the draft.
     second.status = "running"
-    assert app.btw_submit("too soon") is True
+    assert app.side_threads.submit("too soon") is True
     second.status = "answered"
     # /copy and /links read the thread, and /btw asks beside it: it stays.
     for command in ("/copy", "/links", "/btw why?"):
-        assert app.btw_submit(command) is None
+        assert app.side_threads.submit(command) is None
         assert app.activity.btw_thread == second.thread
     # The conversation's own commands close it, as their output goes there.
-    assert app.btw_submit("/help") is None
+    assert app.side_threads.submit("/help") is None
     assert app.activity.btw_thread is None
     # Unknown slash commands (e.g. a mistyped /summarize) stay in the thread
     # with the draft intact so the typo can be fixed in place.
     open_thread(app.activity, second.thread)
-    assert app.btw_submit("") is None
-    assert app.btw_submit("   ") is None
+    assert app.side_threads.submit("") is None
+    assert app.side_threads.submit("   ") is None
     for unknown in ("/summerize", "/summerize\nkeep decisions", "/"):
-        assert app.btw_submit(unknown) is True
+        assert app.side_threads.submit(unknown) is True
         assert app.activity.btw_thread == second.thread
     assert "Unknown command: /summerize" in app.transcript.console.file.getvalue()
-    assert app.btw_submit("/close") is False
+    assert app.side_threads.submit("/close") is False
     assert app.activity.btw_thread is None
 
 
@@ -362,11 +363,11 @@ def test_merge_from_the_thread_keeps_it_and_goes_back():
     async def run():
         open_thread(app.activity, second.thread)
         app.activity.busy = True
-        assert app.btw_submit("/merge") is True  # Refused mid-turn, draft kept.
+        assert app.side_threads.submit("/merge") is True  # Refused mid-turn, draft kept.
         app.activity.busy = False
         # A preview has no tree to keep it in; pretend it does.
         app.controller.side_questions.check_bridge = lambda thread, action="merge": second
-        assert app.btw_submit("/summarize\nkeep decisions") is False
+        assert app.side_threads.submit("/summarize\nkeep decisions") is False
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert kept == [(second.thread, "summary", "keep decisions")]
@@ -381,7 +382,7 @@ def test_merge_from_the_thread_keeps_it_and_goes_back():
 
         app.controller.side_questions.keep_thread = fail_keep
         open_thread(app.activity, second.thread)
-        assert app.btw_submit("/summarize") is False
+        assert app.side_threads.submit("/summarize") is False
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert app.activity.btw_thread == second.thread
@@ -450,10 +451,10 @@ def test_paths_are_questions_and_shell_commands_go_back_to_the_conversation():
     second = app.controller.side_questions.asides.items[-1]
     open_thread(app.activity, second.thread)
     # A path is a question, not a command.
-    assert app.btw_submit("/etc/hosts has what?") is False
+    assert app.side_threads.submit("/etc/hosts has what?") is False
     assert asked == [(second.thread, "/etc/hosts has what?")]
     # A `!command` still runs in the shell, its output in the conversation.
-    assert app.btw_submit("!ls") is None
+    assert app.side_threads.submit("!ls") is None
     assert app.activity.btw_thread is None
 
 
@@ -461,8 +462,8 @@ def test_the_shortcut_opens_the_viewer_without_a_drawer(monkeypatch):
     no_drawer(monkeypatch)
     app, _ = seeded_app()
     sent = []
-    app._submit_typed = sent.append
-    app.btw_key()
+    app.connection.command = lambda text, tag: sent.append(text)
+    app.side_threads.toggle()
     assert sent == ["/btw"]
     assert app.activity.btw_thread is None
 
@@ -568,7 +569,7 @@ def test_the_drawer_is_there_only_with_overlay_popups_and_a_host(monkeypatch):
 
     # The real `drawer_host`, not the autouse stand-in. Not `monkeypatch.undo()`:
     # that would also undo conftest's isolation and save to the user's own preferences.
-    monkeypatch.setattr(PreviewApp, "drawer_host", REAL_DRAWER_HOST)
+    monkeypatch.setattr(SideThreads, "drawer_host", REAL_DRAWER_HOST)
     app, _ = seeded_app()
     app.controller.runtime = SimpleNamespace(remote=True, id=HOST)
     supported = True
@@ -576,19 +577,21 @@ def test_the_drawer_is_there_only_with_overlay_popups_and_a_host(monkeypatch):
     monkeypatch.setattr(drawer, "reachable", lambda directory: True)
     monkeypatch.setattr(drawer, "valid_host", lambda identity: True)
     # The default, `auto`, opens the drawer wherever the terminal answered the probe.
-    assert app.drawer_host() == HOST and app.btw_drawer()
+    assert app.side_threads.drawer_host() == HOST and app.side_threads.has_drawer()
     supported = False
-    assert app.drawer_host() is None
+    assert app.side_threads.drawer_host() is None
     supported = True
     for view, expected in (("overlay", HOST), ("popup", None)):
         save_preferences(popup_view=view)
-        app._drawer_pref_at = float("-inf")  # The setting is read again at most once a second.
-        assert app.drawer_host() == expected
-    assert not app.btw_drawer()
+        app.side_threads._drawer_pref_at = float(
+            "-inf"
+        )  # The setting is read again at most once a second.
+        assert app.side_threads.drawer_host() == expected
+    assert not app.side_threads.has_drawer()
     # Ctrl+Q is then a bare /btw: the viewer.
     sent = []
-    app._submit_typed = sent.append
-    app.btw_key()
+    app.connection.command = lambda text, tag: sent.append(text)
+    app.side_threads.toggle()
     assert sent == ["/btw"]
 
 

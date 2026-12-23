@@ -163,7 +163,7 @@ class AsideBrowser:
     answer. Leave it off for a viewer that opens by itself: it could arrive
     mid-keystroke at the main prompt, and Enter would send what was typed.
 
-    With `pick`, for a drawer (`PreviewApp.btw_drawer`), the viewer only
+    With `pick`, for a drawer (`SideThreads.has_drawer`), the viewer only
     chooses a thread: it opens on the list, and Enter closes it with the
     selected thread in `picked`, for the app to open in the drawer, where the
     main editor replies to it.

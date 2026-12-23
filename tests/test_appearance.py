@@ -125,7 +125,7 @@ def test_macos_reader_reads_a_value(monkeypatch):
 def test_theme_auto_asks_the_terminal_again():
     app = PreviewApp(theme="dark", console=Console(file=StringIO()))
     asked = []
-    app._appearance = type("Watch", (), {"refresh": lambda self: asked.append(1)})()
+    app.chrome.appearance = type("Watch", (), {"refresh": lambda self: asked.append(1)})()
     app.handle("/theme light")
     assert asked == []
     app.handle("/theme auto")
@@ -154,7 +154,7 @@ def test_a_flip_without_a_color_asks_for_the_background_once(monkeypatch):
     app = PreviewApp(theme="auto", console=Console(file=StringIO()))
     app.transcript.detected_theme = "dark"
     asked = []
-    app._appearance = type("Watch", (), {"refresh": lambda self: asked.append(1)})()
+    app.chrome.appearance = type("Watch", (), {"refresh": lambda self: asked.append(1)})()
     monkeypatch.setattr(theme, "_background", ("#1e1e1e", "dark"))
     # A mode 2031 report: light now, but the recorded color is still dark's.
     app.follow_appearance("light")

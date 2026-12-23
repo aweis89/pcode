@@ -337,7 +337,7 @@ def test_continue_uses_send_pipeline_and_original_prompt_spinner(following):
         runtime = AgentRuntime(Agent(FunctionModel(stream_function=model)))
         app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
 
-        app.send_mode = "queue"
+        app.typed.send_mode = "queue"
 
         async def wait(predicate):
             async with asyncio.timeout(5):

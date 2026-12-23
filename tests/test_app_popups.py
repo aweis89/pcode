@@ -568,7 +568,7 @@ def test_taking_a_task_sends_its_prompt_here(board):
     board.picks.append("take")
     submit = board.app.controller.submit = Mock()
     bind = board.app.controller.bind_task = Mock()
-    board.app.send_mode = "queue"
+    board.app.typed.send_mode = "queue"
     run(board.app, "/todo")
     bind.assert_called_once_with(board.task.id)
     submit.assert_called_once_with("Ship it", "queue")
