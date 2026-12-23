@@ -946,6 +946,9 @@ class SessionController:
         # Cleared while the session moves to another process (`settle_for_handoff`):
         # queued prompts wait there instead of starting a turn here.
         self.handoff_idle = asyncio.Event()
+        # A turn was stopped for that move, and whoever has the session next is
+        # to continue it.
+        self.handoff_interrupted = False
         # Set while `consume` is between messages: the last turn has settled,
         # its `after_turn` included.
         self.turn_idle = asyncio.Event()
@@ -2391,21 +2394,21 @@ class SessionController:
         work and a sign-in don't move, so they stop. Queued messages and
         commands stay queued, and `handoff_idle` holds them back from starting
         here, for the caller to take (`take_typed`) or, should the move fail,
-        to release with `resume_here`.
+        to release with `resume_here`, also after an error here.
         """
         self.handoff_idle.clear()
+        self.handoff_interrupted = False
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
         if self.turn_running() and not self.turn_compaction_idle.is_set():
             self.view.note("Waiting for the turn's compaction to finish before moving.")
             await self.turn_compaction_idle.wait()
-        interrupted = False
         live = None
         if self.turn_running():
             live = self.live_message
             # A `!command`, or Antigravity's own wake-up, has no request to continue.
-            interrupted = self.live_mode not in ("shell", "provider_wake")
+            self.handoff_interrupted = self.live_mode not in ("shell", "provider_wake")
             # The queue stays: a failed turn would otherwise clear it (`turn_ended`).
             self.interrupt_pending = True
             # As Ctrl+C: a command the turn waits on stops with it, so the
@@ -2420,8 +2423,8 @@ class SessionController:
         await self.turn_idle.wait()
         if live is not None and isinstance(live[2], GuardedMessageOwner):
             # Neither replay nor automatic /continue carries the guard to another host.
-            interrupted = False
-        elif live is not None and self._never_recorded(live):
+            self.handoff_interrupted = False
+        elif live is not None and self.handoff_interrupted and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
             text, mode, _owner, _active, source = live
@@ -2432,7 +2435,7 @@ class SessionController:
                 # and where the message runs next nobody answers it.
                 self.prompts.put(text, mode, first=True, source=source)
                 self.activity.busy = True
-                interrupted = False
+                self.handoff_interrupted = False
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
@@ -2440,7 +2443,7 @@ class SessionController:
         for task in work:
             task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
-        return interrupted
+        return self.handoff_interrupted
 
     def _active_node(self) -> str | None:
         return getattr(getattr(self.runtime, "tree", None), "active", None)
@@ -2449,9 +2452,10 @@ class SessionController:
         """Whether the message `live` describes stopped before its turn reached the journal."""
         return self._active_node() == live[3]
 
-    def resume_here(self, interrupted: bool) -> None:
+    def resume_here(self) -> None:
         """A move `settle_for_handoff` prepared did not happen: carry on in this process."""
         self.handoff_idle.set()
+        interrupted, self.handoff_interrupted = self.handoff_interrupted, False
         if interrupted:
             self.continue_interrupted()
 

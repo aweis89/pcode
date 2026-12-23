@@ -2310,7 +2310,7 @@ def test_commands_wait_while_the_session_moves_and_go_with_it(tmp_path, host_dir
             controller.command("/effort high")
             await asyncio.sleep(0.05)
             assert not controller.command_idle.is_set()
-            controller.resume_here(False)
+            controller.resume_here()
             await until(lambda: controller.command_idle.is_set() and not controller.held_commands)
             assert controller.commands.empty()
         finally:

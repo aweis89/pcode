@@ -926,7 +926,6 @@ def test_ctrl_c_during_a_move_stops_the_turn_too(play):
     play(scenario)
 
 
-@bug("an error while stopping the turn for a move leaves the session held: nothing runs again")
 def test_a_move_that_fails_to_stop_the_turn_carries_on_here(play):
     async def scenario(stage):
         app = await stage.open()

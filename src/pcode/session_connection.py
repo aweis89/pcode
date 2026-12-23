@@ -480,20 +480,16 @@ class SessionConnection:
             raise ValueError(NOTHING_TO_MOVE)
         self._transit = State.MOVING
         try:
-            interrupted = await self.controller.settle_for_handoff()
-        except BaseException:
-            self._transit = None
-            raise
-        try:
-            await self._hand_to_host(interrupted)
+            await self.controller.settle_for_handoff()
+            await self._hand_to_host()
         except BaseException:
             if self.state is State.MOVING:
                 self._transit = None
                 if resume_on_failure:
-                    self.controller.resume_here(interrupted)
+                    self.controller.resume_here()
             raise
 
-    async def _hand_to_host(self, interrupted: bool) -> None:
+    async def _hand_to_host(self) -> None:
         from filelock import Timeout
 
         from pcode.remote import HostError, spawn_host_async, wait_for_host
@@ -565,6 +561,7 @@ class SessionConnection:
         # meanwhile waits for `controller.start`. Only commands this terminal
         # runs itself wait for the end: `/detach` or `/attach` means the session
         # in its host, which is not shown until then.
+        interrupted = previous.handoff_interrupted
         if interrupted:
             controller.continue_interrupted()
         commands: list[str] = []
