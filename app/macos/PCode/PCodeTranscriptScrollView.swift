@@ -30,14 +30,15 @@ struct PCodeTranscriptLatestButton: View {
 /// current one after the SwiftUI update, never a previous mount's queued visibility.
 private let pcodeTranscriptLatestChanged = PassthroughSubject<ObjectIdentifier, Never>()
 
-/// Whether `pane`'s transcript has scrolled away from its live end.
+/// Whether `pane`'s transcript has scrolled away from its live end, or another of its states.
 struct PCodeTranscriptLatestReader<Content: View>: View {
     let pane: PCodeSessionPane
+    var reads: KeyPath<PCodeTranscriptScrollView, Bool> = \.showsLatest
     @ViewBuilder let content: (Bool) -> Content
     @State private var visible = false
 
     private func refresh() {
-        visible = pane.transcriptScrollView?.showsLatest == true
+        visible = pane.transcriptScrollView?[keyPath: reads] == true
     }
 
     var body: some View {
@@ -498,6 +499,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     var showsLatest: Bool { isContentVisible && jumpToBottomWanted && transcriptDocumentView.turnPhaseView != nil }
 
+    /// Something wide is drawn over the bottom of the left margin.
+    var isMarginCovered: Bool { transcriptDocumentView.isMarginCovered }
+
     private func notifyLatestChanged() {
         guard let pane = turnPane, pane.transcriptScrollView === self else { return }
         pcodeTranscriptLatestChanged.send(ObjectIdentifier(pane))
@@ -615,6 +619,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         transcriptDocumentView.onReturnToPreviousVisibilityChanged = { [weak self] visible in
             self?.returnToPreviousButton.isHidden = !visible
         }
+        transcriptDocumentView.onMarginCoveredChanged = { [weak self] in self?.notifyLatestChanged() }
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
             self.jumpToBottomWanted = visible

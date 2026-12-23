@@ -313,7 +313,6 @@ struct PCodeSessionResultsTests {
         #expect(empty.isEmpty)
         #expect(empty.work == nil)
         #expect(empty.latest == nil)
-        #expect(empty.completedSteps.isEmpty && empty.remainingSteps.isEmpty)
 
         // A session whose work is only "the agent ran": no work card.
         let session = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "")
@@ -723,20 +722,78 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.shellSteps("a 'b c' > out.txt 2>&1 | d").map(\.words) == [["a", "b c"], ["d"]])
     }
 
-    @Test func thePlanSplitsIntoCompletedAndRemaining() {
-        func step(_ id: String, _ status: String) -> PCodePlanItem {
-            PCodePlanItem(id: id, content: "Step \(id)", status: status, activeForm: "", size: nil)
+    private static func glance(
+        _ pr: (state: PCodeBranchPR.State, checks: String)? = nil, merge: PCodeMergeState? = nil,
+        lines: Bool = true
+    ) -> PCodeWorkGlance? {
+        var work = PCodeSessionResults.Work()
+        if let pr {
+            work.pullRequest = PCodeSessionResults.PullRequest(
+                number: 412, title: "Tidy", url: nil, status: nil, state: pr.state,
+                checksLabel: pr.checks, reviewLabel: "")
         }
-        let results = PCodeSessionResults.build(
-            tree: PCodeConversationTree(),
-            plan: [
-                step("1", "completed"), step("2", "in_progress"), step("3", "pending"),
-                step("4", "blocked"), step("5", "cancelled"), step("6", "completed"),
-            ])
-        #expect(results.completedSteps.map(\.id) == ["1", "6"])
-        #expect(results.remainingSteps.map(\.id) == ["2", "3", "4"])
-        #expect(results.cancelledStepCount == 1)
-        #expect(!results.isEmpty)
+        if lines {
+            work.changes = PCodeSessionResults.LocalChanges(fileCount: 4, added: 120, removed: 38, mergeState: merge)
+        }
+        return PCodeWorkGlance(work: work)
+    }
+
+    @Test func theGlanceSaysWhereTheChangesStand() {
+        #expect(PCodeWorkGlance(work: nil) == nil)
+        #expect(Self.glance(lines: false) == nil)
+        // While it works there are only the counts.
+        let live = Self.glance()
+        #expect(live?.lines == .init(files: 4, added: 120, removed: 38))
+        #expect(live?.status == nil)
+
+        #expect(Self.glance(merge: .merged(base: "main", pushed: true))?.status?.text == "Merged")
+        #expect(Self.glance(merge: .merged(base: "main", pushed: false))?.status?.text == "Not pushed")
+        #expect(Self.glance(merge: .uncommitted(base: "main"))?.status?.tone == .attention)
+
+        // A pull request speaks for the changes in it.
+        let merged = Self.glance((.merged, "Checks failed"), merge: .unmerged(base: "main"))
+        #expect(merged?.status?.text == "#412 Merged")
+        #expect(merged?.status?.tone == .good)
+        #expect(Self.glance((.open, "Checks passed"))?.status?.tone == .good)
+        #expect(Self.glance((.open, "Checks pending"))?.status?.tone == .neutral)
+        #expect(Self.glance((.open, "Checks: SUCCESS · Actions: FAILURE"))?.status?.tone == .bad)
+        #expect(Self.glance((.open, "No checks reported"))?.status?.text == "#412 Open")
+    }
+
+    @Test func theGlanceTakesTheMarginOnlyWhereItFits() {
+        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 24) == nil)
+        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 142) == 96)
+        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 141) == nil)
+        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 600) == PCodeWorkStatusLayout.maxWidth)
+    }
+
+    @Test @MainActor func onlyAnOpenPullRequestCarriesOverToTheNextCommit() throws {
+        func entry(_ state: PCodeBranchPR.State) -> PCodeBranchPRs.Entry {
+            PCodeBranchPRs.Entry(
+                checkout: "refs/heads/topic 1",
+                pr: PCodeBranchPR(
+                    number: 7, title: "T", url: "", state: state, isDraft: false, branch: "topic", base: "main",
+                    checks: "SUCCESS", reviews: "APPROVED"),
+                checkedAt: Date(), attemptedAt: Date())
+        }
+        func carried(_ state: PCodeBranchPR.State, to new: String) -> PCodeBranchPRs.Entry? {
+            PCodeWorkWatch.carriedOver(entry(state), from: "refs/heads/topic 1", to: new)
+        }
+        let open = try #require(carried(.open, to: "refs/heads/topic 2"))
+        #expect(open.pr?.number == 7)
+        // Not with what was said of the commit before.
+        #expect(open.pr?.checks == "" && open.pr?.reviews == "")
+        #expect(carried(.open, to: "refs/heads/other 2") == nil)
+        #expect(carried(.merged, to: "refs/heads/topic 2") == nil)
+    }
+
+    @Test func theLiveLineNamesTheStepInFlight() {
+        func step(_ status: String) -> PCodePlanItem {
+            PCodePlanItem(id: status, content: "Fix it", status: status, activeForm: "Fixing it", size: nil)
+        }
+        #expect(PCodePlanProgress.liveLabel([step("completed"), step("in_progress")]) == "· Fixing it · 1/2")
+        #expect(PCodePlanProgress.liveLabel([step("completed"), step("pending")]) == nil)
+        #expect(PCodePlanProgress.liveLabel([]) == nil)
     }
 
     @Test func journalTimesParseWithMicroseconds() {

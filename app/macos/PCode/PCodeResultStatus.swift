@@ -107,7 +107,7 @@ struct PCodeResultStatusLine: View {
         case .good: return .green
         case .neutral: return .secondary
         case .attention: return .orange
-        case .merged: return .purple
+        case .merged: return .green
         }
     }
 }

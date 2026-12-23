@@ -22,7 +22,6 @@ struct PCodeTrackedWorkTests {
         #expect(results.trackedWork.map(\.id) == ["done3"])
         #expect(results.hasOutcome)
         #expect(!results.isEmpty)
-        #expect(!results.hasPlan)
     }
 
     @Test func sharedSnapshotAndInboxDecisions() throws {

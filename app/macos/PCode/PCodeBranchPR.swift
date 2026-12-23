@@ -52,8 +52,10 @@ struct PCodeBranchPRError: LocalizedError {
 
         func isDue(checkout: String, now: Date = Date()) -> Bool {
             guard self.checkout == checkout else { return true }
-            // An open PR can change any minute. The rest rarely do without a new commit.
-            return now.timeIntervalSince(attemptedAt) >= (pr?.state == .open ? 60 : 300)
+            // An open PR can change any minute, and one can be opened for a commit already
+            // pushed. A finished one rarely changes without a new commit.
+            let settled = pr?.state == .merged || pr?.state == .closed
+            return now.timeIntervalSince(attemptedAt) >= (settled ? 300 : 60)
         }
     }
 

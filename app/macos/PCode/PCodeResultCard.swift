@@ -2,9 +2,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-// A session's result (`dev/session-display.md`): the question and final answer, the plan,
-// and the session's work. One card, drawn in two places: under the last answer of the
-// transcript (without the answer, which is the row above it) and in Peek (with it).
+// A session's result (`dev/session-display.md`): the question and final answer, and the
+// session's work. Peek draws all of it, the margin status opens the work
+// (`PCodeWorkStatus.swift`), and the transcript shows only what needs following up.
 
 enum PCodeSessionResultPlacement {
     /// Only the session's own interactive pane carries the inline result and the pane
@@ -34,11 +34,18 @@ struct PCodeResultCardActions {
 /// state and reads no store, so the transcript footer, a live Peek and a closed-session
 /// Peek all draw the same thing.
 struct PCodeResultCard: View {
+    enum Scope {
+        /// Peek: the question, the answer and the work.
+        case full
+        /// The session's changes and tracked work, from the margin status.
+        case work
+        /// Under the transcript's answer: `PCodeSessionResults.followUps`.
+        case followUps
+    }
+
     @Environment(\.openURL) private var openURL
     let results: PCodeSessionResults
-    /// Lead with the question and the final answer. Off under the transcript, where the
-    /// answer is the row just above.
-    let showsAnswer: Bool
+    let scope: Scope
     let theme: PCodeTranscriptTheme
     let directory: String
     var actions = PCodeResultCardActions()
@@ -48,16 +55,18 @@ struct PCodeResultCard: View {
     var lead: AnyView?
 
     @ObservedObject private var typography = PCodeTypography.shared
-    @State private var changedFilesExpanded = false
+    /// Nil until the reader says: open where the card was opened to see them.
+    @State private var changedFilesChoice: Bool?
     @State private var copied = false
     @State private var refreshing = false
     @State private var refreshError: String?
 
     private var isDark: Bool { theme.isDark }
+    private var changedFilesExpanded: Bool { changedFilesChoice ?? (scope == .work) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if showsAnswer {
+            if scope == .full {
                 let facts = results.statusFacts(attention: attention)
                 if !facts.isEmpty { PCodeResultStatusLine(facts: facts, isDark: isDark) }
                 lead
@@ -68,14 +77,15 @@ struct PCodeResultCard: View {
                     answerSection(latest, isLatest: results.pending == nil)
                 }
             }
-            if !results.trackedWork.isEmpty {
-                workItemsSection(results.trackedWork)
-            }
-            if let work = results.work {
+            let items = scope == .followUps ? results.followUps : results.trackedWork
+            if scope == .work, let work = results.work {
                 sessionWorkSection(work)
             }
-            if results.hasPlan {
-                planSection
+            if !items.isEmpty {
+                workItemsSection(items)
+            }
+            if scope == .full, let work = results.work {
+                sessionWorkSection(work)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -494,7 +504,7 @@ struct PCodeResultCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
-                    changedFilesExpanded.toggle()
+                    changedFilesChoice = !changedFilesExpanded
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.right")
@@ -593,7 +603,7 @@ struct PCodeResultCard: View {
     /// stands, if there is one.
     @ViewBuilder private func pullRequestChip(_ pr: PCodeSessionResults.PullRequest) -> some View {
         switch (pr.state, pr.status) {
-        case (.merged, _): chip("Merged", systemImage: "arrow.triangle.merge", tint: .purple)
+        case (.merged, _): chip("Merged", systemImage: "arrow.triangle.merge", tint: .green)
         case (.closed, _): chip("Closed", systemImage: "xmark.circle", tint: .red)
         case (_, let status?): statusChip(status)
         case (.open, nil) where pr.isDraft: chip("Draft", systemImage: "pencil.circle", tint: .secondary)
@@ -612,39 +622,6 @@ struct PCodeResultCard: View {
         .frame(height: 18)
         .background(Capsule().fill(tint.opacity(isDark ? 0.18 : 0.12)))
         .fixedSize()
-    }
-
-    // MARK: Plan
-
-    private var planSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("Plan", detail: "as reported by the model, not verified")
-            card {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !results.remainingSteps.isEmpty {
-                        planGroup("Remaining", items: results.remainingSteps)
-                    }
-                    if !results.completedSteps.isEmpty {
-                        planGroup("Done", items: results.completedSteps)
-                    }
-                    if results.cancelledStepCount > 0 {
-                        Text("\(results.cancelledStepCount) step\(results.cancelledStepCount == 1 ? "" : "s") cancelled")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-        }
-    }
-
-    private func planGroup(_ title: String, items: [PCodePlanItem]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(title) · \(items.count)")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            PCodePlanStepRows(items: items, lineLimit: 2)
-                .environment(\.pcodePlanTurnRunning, results.pending == .working)
-        }
     }
 
     // MARK: Time
@@ -704,39 +681,37 @@ struct PCodeResultMarkdown: View, Equatable {
 
 // MARK: - A pane's result
 
-/// The result of an open session, built from the pane's own stores. `showsAnswer` is off
-/// for the transcript footer and on for Peek.
+/// The result of an open session, built from the pane's own stores.
 struct PCodePaneResultView: View {
     @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var session: PCodeComposerSession
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var watch: PCodeWorkWatch
     @ObservedObject var treeStore: PCodeConversationTreeStore
     @ObservedObject var changesStore: PCodeSessionChangesStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
-    let showsAnswer: Bool
+    let scope: PCodeResultCard.Scope
     let theme: PCodeTranscriptTheme
     var canOpenInspector = true
+    /// The reader opened something elsewhere (a file, the review): a popover steps aside.
+    var onLeave: (() -> Void)?
     /// Peek: leave the result and read the transcript.
     var onShowTranscript: (() -> Void)?
     /// Peek's own rows above the answer.
     let lead: AnyView?
-    @State private var mergeState: PCodeMergeState?
-    @State private var branchPR: PCodeBranchPRs.Entry?
-    /// The commit checked out in the session's own worktree.
-    @State private var head: String?
 
     init(
-        pane: PCodeSessionPane, session: PCodeComposerSession, workspace: PCodeWorkspace,
-        showsAnswer: Bool, theme: PCodeTranscriptTheme, canOpenInspector: Bool = true,
-        onShowTranscript: (() -> Void)? = nil, lead: AnyView? = nil
+        pane: PCodeSessionPane, workspace: PCodeWorkspace,
+        scope: PCodeResultCard.Scope, theme: PCodeTranscriptTheme, canOpenInspector: Bool = true,
+        onLeave: (() -> Void)? = nil, onShowTranscript: (() -> Void)? = nil, lead: AnyView? = nil
     ) {
         self.pane = pane
-        self.session = session
         self.workspace = workspace
+        self.watch = pane.workWatch
+        self.onLeave = onLeave
         self.treeStore = pane.treeStore
         self.changesStore = pane.changesStore
         self.commandsStore = pane.commandsStore
-        self.showsAnswer = showsAnswer
+        self.scope = scope
         self.theme = theme
         self.canOpenInspector = canOpenInspector
         self.onShowTranscript = onShowTranscript
@@ -753,121 +728,45 @@ struct PCodePaneResultView: View {
         let review = item?.snapshot
         return PCodeSessionResults.build(
             tree: treeStore.tree,
-            plan: session.state.plan,
             isRunning: pane.isTurnInFlight,
             review: review,
             reviewCheckedAt: item?.checkedAt,
             reviewable: review?.showsChange ?? false,
-            branchPR: branchPR?.pr,
-            branchPRCheckedAt: branchPR?.checkedAt,
-            head: head,
+            branchPR: watch.branchPR?.pr,
+            branchPRCheckedAt: watch.branchPR?.checkedAt,
+            head: watch.head,
             changes: changesStore.sessionFiles,
-            mergeState: mergeState,
+            mergeState: watch.mergeState,
             commands: commandsStore.commands,
             trackedWork: sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
     }
 
-    /// Where the session runs, which can be a worktree of the folder the pane was opened in.
-    private var directory: String { changesStore.sessionDirectory ?? pane.directory }
-
-    /// What the merge state depends on. Rechecked when the files or the turn change, and
-    /// every minute in between, since a merge can happen outside the session.
-    private struct MergeCheck: Hashable {
-        let directory: String
-        let paths: [String]
-        let base: String?
-        let pullRequestMerged: Bool
-        let isRunning: Bool
-    }
-
-    private var mergeCheck: MergeCheck {
-        let paths = changesStore.sessionFiles.map { file -> String in
-            if let absolute = file.absolutePath { return absolute }
-            return file.path.hasPrefix("/") ? file.path : (directory as NSString).appendingPathComponent(file.path)
-        }
-        let pr = PCodeSessionResults.pullRequest(
-            review: reviewItem?.snapshot, branchPR: branchPR?.pr, head: head)?.pr
-        return MergeCheck(
-            directory: directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
-            pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight)
-    }
-
-    private func watchMergeState(_ check: MergeCheck) async {
-        guard !check.isRunning, !check.paths.isEmpty else { return }
-        let provider = PCodeGitDiffProvider()
-        while !Task.isCancelled {
-            let state = await provider.mergeState(
-                in: check.directory, absolutePaths: check.paths, base: check.base,
-                pullRequestMerged: check.pullRequestMerged)
-            guard !Task.isCancelled else { return }
-            if state != mergeState { mergeState = state }
-            try? await Task.sleep(for: .seconds(60))
-        }
-    }
-
-    private struct PRCheck: Hashable {
-        let project: String
-        let directory: String
-        let isRunning: Bool
-    }
-
-    private var prCheck: PRCheck {
-        PRCheck(project: workspace.projectPath(for: pane), directory: directory, isRunning: pane.isTurnInFlight)
-    }
-
-    /// Follow the branch's pull request whatever the plan or the Board says, since someone
-    /// can merge it at any time. Git is asked often, as the answer must never outlive the
-    /// commit it was about; GitHub only when due, and not while the app is in the background.
-    private func watchBranchPR(_ check: PRCheck) async {
-        guard !check.isRunning, !check.project.isEmpty else { return }
-        let provider = PCodeGitDiffProvider()
-        while !Task.isCancelled {
-            let checkout = await provider.worktreeCheckout(in: check.directory)
-            guard !Task.isCancelled else { return }
-            showBranchPR(check, checkout)
-            if let checkout, NSApp.isActive {
-                await PCodeBranchPRs.shared.refreshIfDue(
-                    project: check.project, directory: check.directory, checkout: checkout)
-                guard !Task.isCancelled else { return }
-                showBranchPR(check, checkout)
-            }
-            try? await Task.sleep(for: .seconds(10))
-        }
-    }
-
-    private func showBranchPR(_ check: PRCheck, _ checkout: String?) {
-        let entry = checkout.flatMap { PCodeBranchPRs.shared.entry(for: check.directory, checkout: $0) }
-        if entry != branchPR { branchPR = entry }
-        let commit = checkout?.split(separator: " ").last.map(String.init)
-        if commit != head { head = commit }
-    }
-
-    private func refreshBranchPR(_ check: PRCheck) async throws {
-        guard let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: check.directory) else { return }
-        defer { showBranchPR(check, checkout) }
-        try await PCodeBranchPRs.shared.refresh(
-            project: check.project, directory: check.directory, checkout: checkout)
-    }
+    private var directory: String { pane.workDirectory }
 
     private var actions: PCodeResultCardActions {
         var actions = PCodeResultCardActions()
         actions.openFileLink = { [weak pane] path, line, endLine in
+            onLeave?()
             pane?.openFileInInspector(path: path, line: line, endLine: endLine)
         }
         if let sessionID = pane.sessionID {
-            actions.openReview = { [weak workspace] in workspace?.showReview(sessionID: sessionID) }
+            actions.openReview = { [weak workspace] in
+                onLeave?()
+                workspace?.showReview(sessionID: sessionID)
+            }
         }
         let item = reviewItem
-        let check = branchPR?.pr == nil ? nil : prCheck
+        let check = watch.branchPR?.pr == nil ? nil : PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
         if item != nil || check != nil {
             actions.refreshReview = { [weak workspace] in
-                if let check { try await refreshBranchPR(check) }
+                if let check { try await watch.refreshPullRequest(check) }
                 if let item { try await workspace?.refreshReview(item) }
             }
         }
         if canOpenInspector {
             actions.openChanges = { [weak pane] filePath in
                 guard let pane else { return }
+                onLeave?()
                 pane.flushDeferredInspectorEvents()
                 if let filePath {
                     pane.inspectorState.openChanges(filePath: filePath, scope: .session)
@@ -876,7 +775,7 @@ struct PCodePaneResultView: View {
                 }
             }
         }
-        guard showsAnswer else { return actions }
+        guard scope == .full else { return actions }
         actions.showInTranscript = { [weak pane] answer in
             onShowTranscript?()
             pane?.revealTurn(answer.transcriptTurnID)
@@ -912,23 +811,20 @@ struct PCodePaneResultView: View {
     }
 
     var body: some View {
-        // Under the transcript the result belongs to a finished turn: while one runs, the
-        // plan card and the status strip say what is happening, and nothing is built here.
-        let results = showsAnswer || !pane.isTurnInFlight ? results : nil
+        // Follow-ups belong to a finished turn: nothing is built under a running one.
+        let results = scope == .followUps && pane.isTurnInFlight ? nil : results
         return Group {
-            if let results, showsAnswer || results.hasOutcome {
+            if let results, scope != .followUps || !results.followUps.isEmpty {
                 PCodeResultCard(
-                    results: results, showsAnswer: showsAnswer, theme: theme,
+                    results: results, scope: scope, theme: theme,
                     directory: directory, actions: actions,
-                    attention: showsAnswer
+                    attention: scope == .full
                         ? pane.sessionID.flatMap { workspace.resources.attention.event(for: $0) } : nil,
                     lead: lead)
             }
         }
         // The transcript footer has its own hosting view, outside the pane's environment.
         .pcodeWebLinks(.session(pane))
-        .task(id: mergeCheck) { await watchMergeState(mergeCheck) }
-        .task(id: prCheck) { await watchBranchPR(prCheck) }
         .onAppear { pane.flushDeferredInspectorEvents() }
         .onChange(of: pane.sessionID) { _, _ in pane.flushDeferredInspectorEvents() }
         .onReceive(pane.deferredInspectorEventsBuffered) {
@@ -991,7 +887,6 @@ struct PCodePeekResultScroll<Content: View>: View {
 /// Peek of an open session: its result, from the pane's stores.
 struct PCodePeekResultView: View {
     let pane: PCodeSessionPane
-    let session: PCodeComposerSession
     let workspace: PCodeWorkspace
     let theme: PCodeTranscriptTheme
     let onShowTranscript: () -> Void
@@ -999,54 +894,10 @@ struct PCodePeekResultView: View {
     var body: some View {
         PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
             PCodePaneResultView(
-                pane: pane, session: session, workspace: workspace, showsAnswer: true,
+                pane: pane, workspace: workspace, scope: .full,
                 theme: theme, canOpenInspector: false, onShowTranscript: onShowTranscript,
                 lead: AnyView(PCodePaneEarlierQuestions(pane: pane, treeStore: pane.treeStore, theme: theme)))
         }
-    }
-}
-
-/// Fixed height so inspecting a long prompt never reflows the answer below it.
-struct PCodeAnswerHeading: View {
-    static let height: CGFloat = 56
-    let prompt: String
-    let elapsed: String?
-    let theme: PCodeTranscriptTheme
-    @State private var showingPrompt = false
-
-    var body: some View {
-        let accent = Color(nsColor: theme.accent)
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 7) {
-                Image(systemName: "sparkle")
-                Text("Answer").fontWeight(.semibold)
-                Rectangle().fill(accent.opacity(0.32)).frame(height: 1)
-                if let elapsed {
-                    Text(elapsed).monospacedDigit().foregroundStyle(Color(nsColor: theme.secondaryForeground))
-                }
-            }
-            .foregroundStyle(accent)
-            Button { showingPrompt.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.bubble")
-                    Text(verbatim: PCodeConversationTurnNode.singleLineExcerpt(prompt, limit: 300)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }
-                .foregroundStyle(Color(nsColor: theme.secondaryForeground))
-            }
-            .buttonStyle(.plain)
-            .help("Show full prompt")
-            .popover(isPresented: $showingPrompt) {
-                ScrollView {
-                    Text(verbatim: prompt).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(width: 420).frame(maxHeight: 320)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .font(.system(size: 12))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 
@@ -1067,8 +918,7 @@ enum PCodeTranscriptResultFooter {
             // turn starts) reports a height of zero and gives its room back.
             VStack(spacing: 0) {
                 PCodePaneResultView(
-                    pane: pane, session: pane.composer, workspace: workspace,
-                    showsAnswer: false, theme: theme)
+                    pane: pane, workspace: workspace, scope: .followUps, theme: theme)
             }
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)

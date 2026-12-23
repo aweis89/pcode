@@ -184,7 +184,6 @@ struct PCodeClosedPeekResultView: View {
         let item = workspace.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
             tree: digest.tree,
-            plan: digest.plan,
             review: item?.snapshot,
             reviewCheckedAt: item?.checkedAt,
             head: head,
@@ -195,7 +194,7 @@ struct PCodeClosedPeekResultView: View {
         }
         return PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
             PCodeResultCard(
-                results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions,
+                results: results, scope: .full, theme: theme, directory: directory, actions: actions,
                 attention: workspace.resources.attention.event(for: sessionID),
                 lead: AnyView(PCodeEarlierQuestionsView(
                     questions: PCodeSessionResults.earlierQuestions(in: digest.tree),

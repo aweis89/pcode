@@ -179,6 +179,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Per-session right-hand Inspector state and live stores.
     let inspectorState: PCodeInspectorState
     let changesStore: PCodeSessionChangesStore
+    /// Where this session's changes stand, as Git and GitHub have it.
+    let workWatch = PCodeWorkWatch()
     let filesStore: PCodeInspectorFilesStore
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore

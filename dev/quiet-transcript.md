@@ -51,7 +51,7 @@ Key files:
 - **Find** searches displayed rows, so finished turns unfold while the Find bar is up (`isFinding`).
 - **Elapsed time** is measured live, and comes from the journal's record times on replay (`PCodeJournalTurnClock`, `.turnElapsed`).
 
-`fullerReply` also places the Answer heading and Peek's opening scroll position (`leadingAnswerStart`). It uses Results' size rule (`PCodeSessionResults.isFuller`), which `pcode.copy_ui.fuller_block` repeats for the terminal's `/copy`. The live answer hold still follows the last message.
+`fullerReply` also places the line above an answer whose work is left open and Peek's opening scroll position (`leadingAnswerStart`). It uses Results' size rule (`PCodeSessionResults.isFuller`), which `pcode.copy_ui.fuller_block` repeats for the terminal's `/copy`. The live answer hold still follows the last message.
 
 ## Rules and exceptions
 

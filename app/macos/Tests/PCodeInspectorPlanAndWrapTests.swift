@@ -146,8 +146,6 @@ struct PCodeInspectorPlanAndWrapTests {
     @Test func floatingCardStepsAsideForTheInlinePlan() {
         #expect(PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: true, inlineVisible: false))
         #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: true, inlineVisible: true))
-        #expect(!PCodePlanPlacement.showsFloatingCard(
-            pinned: true, cardFits: true, hasPlan: true, inlineVisible: false, resultShowsPlan: true))
         #expect(!PCodePlanPlacement.showsFloatingCard(pinned: false, cardFits: true, hasPlan: true, inlineVisible: false))
         #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: false, hasPlan: true, inlineVisible: false))
         #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: false, inlineVisible: false))

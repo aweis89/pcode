@@ -7,21 +7,24 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 
 *A finished turn in the native transcript: full-bleed prompt band, inline thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
 
-## The result at the end
+## The answer and what changed
 
-A session has one view. While a turn runs you watch the transcript. When it finishes, the session's **result** appears under the final answer, so the outcome is the first thing you see and the history is a scroll up. Opening an idle session lands in the same place.
+A session has one view. While a turn runs you watch the transcript, and the line at its end names the plan step in progress. When the turn finishes, its work folds into one **Worked for** row and the answer stands right under your prompt. Opening an idle session lands in the same place.
 
-The result holds only what came out of the session:
+**Changes** stay in the left margin the whole time: files changed, lines added and removed, and where they stand. The counts grow as the agent edits, so you can watch the work build up without leaving the conversation. When the turn ends, the status says whether the changes are uncommitted, merged or in a pull request. In a narrow pane the same status moves to the row of controls by the editor.
 
+Click it for the details:
+
+- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
 - **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
-- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and an expandable list of changed files that opens in [Files](files.md). This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
-- **Plan** shows the steps left and the steps done, as the model reported them.
 
-Commands don't appear in a result on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
+A work item appears under the answer by itself only when it asks you something or one of its checks failed.
 
-The result never repeats what is already on screen. Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
+Commands don't appear there on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
-If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the result. A long answer still opens at its first line, with the result below it, and a long result opens at its top rather than its end. The result goes away when the next turn starts and returns when it ends.
+Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
+
+If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the end of the answer. A long answer opens at its first line.
 
 ## Native rendering, smooth reveal, and layout stability
 

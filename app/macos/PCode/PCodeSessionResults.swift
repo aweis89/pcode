@@ -1,8 +1,8 @@
 import Foundation
 
-/// A session's result (`dev/session-display.md`): what needs the user, the final answer, the
-/// plan, and the session's work. A value built from stores the rest of the app already keeps:
-/// the conversation tree, the plan, the review item, the attention flag, sub-agents, changes
+/// A session's result (`dev/session-display.md`): what needs the user, the final answer
+/// and the session's work. A value built from stores the rest of the app already keeps:
+/// the conversation tree, the review item, the attention flag, sub-agents, changes
 /// and tracked work. No command shows unless the agent attached it to a work item as a check.
 /// It holds no state of its own, and reads no AppKit, so it can be built and checked without a window.
 struct PCodeSessionResults: Equatable {
@@ -226,16 +226,20 @@ struct PCodeSessionResults: Equatable {
     /// What the user asked after the request `latest` replies to, oldest first: requests that
     /// ended without an answer. Empty while a turn runs.
     var unanswered: [Question] = []
-    /// Plan steps the model marked completed. Its claim, not verified state.
-    var completedSteps: [PCodePlanItem] = []
-    /// Plan steps not yet done: pending, in progress or blocked.
-    var remainingSteps: [PCodePlanItem] = []
-    var cancelledStepCount = 0
 
-    var hasPlan: Bool { !completedSteps.isEmpty || !remainingSteps.isEmpty }
+    /// Something came out of the session besides the answer: changes or tracked outcomes.
+    var hasOutcome: Bool { work != nil || !trackedWork.isEmpty }
 
-    /// Something to show under the answer: session work, tracked outcomes or a plan.
-    var hasOutcome: Bool { work != nil || !trackedWork.isEmpty || hasPlan }
+    /// Tracked work the reader shouldn't have to go looking for: it asks something, or a check
+    /// its agent named failed.
+    var followUps: [PCodeTrackedWorkItem] {
+        trackedWork.filter { item in
+            item.needsInput || checks(for: item).contains {
+                if case .failed = $0.observed { return true }
+                return false
+            }
+        }
+    }
 
     var isEmpty: Bool {
         latest == nil && pending == nil && !hasOutcome
@@ -263,7 +267,6 @@ struct PCodeSessionResults: Equatable {
     ///     (`PCodeGitDiffProvider.mergeState`).
     static func build(
         tree: PCodeConversationTree,
-        plan: [PCodePlanItem] = [],
         isRunning: Bool = false,
         review: PCodeWorkSnapshot? = nil,
         reviewCheckedAt: Date? = nil,
@@ -290,14 +293,6 @@ struct PCodeSessionResults: Equatable {
             changes: changes, mergeState: mergeState)
         results.checks = checks(for: trackedWork, commands: commands)
         results.commandsLoaded = commands != nil
-
-        for step in plan {
-            switch PCodePlanProgress.Status(step.status) {
-            case .completed: results.completedSteps.append(step)
-            case .cancelled: results.cancelledStepCount += 1
-            case .pending, .inProgress, .blocked: results.remainingSteps.append(step)
-            }
-        }
         return results
     }
 
@@ -635,7 +630,7 @@ struct PCodeSessionResults: Equatable {
         return nil
     }
 
-    private static func work(
+    static func work(
         review: PCodeWorkSnapshot?,
         reviewCheckedAt: Date?,
         reviewable: Bool,

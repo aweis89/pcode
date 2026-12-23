@@ -332,22 +332,6 @@ import Testing
         #expect(doc.indexOfItem(id: "call-j2") != nil)
     }
 
-    @Test @MainActor func theHeadingTimesTheTurnThatWroteTheAnswer() throws {
-        let (scroll, doc) = Self.document()
-        defer { withExtendedLifetime(scroll) {} }
-        doc.installResultFooter(NSView())
-        doc.beginStreamingTurn(prompt: "Main task")
-        doc.appendCompleteMessage(id: "long", markdown: Self.writeUp)
-        doc.finishStreamingTurn(status: .complete)
-        doc.noteTurnElapsed(300)
-        doc.beginStreamingTurn(prompt: "[j1] make → exit 0 after 2s. Read it.", promptSource: "job")
-        doc.appendCompleteMessage(id: "short", markdown: "Nothing to change.")
-        doc.finishStreamingTurn(status: .complete)
-        let heading = try #require(doc.answerHeading)
-        #expect(heading.rootView.prompt == "Main task")
-        #expect(heading.rootView.elapsed == "5m")
-    }
-
     @Test func journalTimesNameTheTurnsLength() {
         func record(_ kind: String, _ time: String, _ extra: [String: Any] = [:]) -> [String: Any] {
             ["kind": kind, "time": "2026-12-22T\(time).5+00:00", "run_id": "r1"].merging(extra) { $1 }

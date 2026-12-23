@@ -121,16 +121,15 @@ enum PCodePlanPlacement {
         }
     }
 
-    /// Whether the composer's gutter card draws: pinned, with room, not already inline in
-    /// the inspector, and not while the session's result is showing the same steps.
+    /// Whether the composer's gutter card draws: pinned, with room, and not already
+    /// inline in the inspector.
     static func showsFloatingCard(
         pinned: Bool,
         cardFits: Bool,
         hasPlan: Bool,
-        inlineVisible: Bool,
-        resultShowsPlan: Bool = false
+        inlineVisible: Bool
     ) -> Bool {
-        pinned && cardFits && hasPlan && !inlineVisible && !resultShowsPlan
+        pinned && cardFits && hasPlan && !inlineVisible
     }
 }
 

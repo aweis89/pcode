@@ -47,6 +47,12 @@ enum PCodePlanProgress {
         return text.isEmpty ? nil : text
     }
 
+    /// The step in flight and the count, for the line that follows a running turn. Nil between
+    /// steps, when the strip's meter already has the count.
+    static func liveLabel(_ items: [PCodePlanItem]) -> String? {
+        current(items).map { "· \($0) · \(countLabel(items))" }
+    }
+
     /// The steps a plan step can be in; an unknown status reads as not started.
     enum Status: String, Equatable, Sendable {
         case pending

@@ -45,27 +45,6 @@ struct PCodeTranscriptLayoutEngine {
         self.totalHeight = roundToPixel(topPadding + bottomPadding)
     }
 
-    // Keep the gap separate from row spacing: grouping can replace the preceding row.
-    private var headerRowID: String?
-    private var headerHeight: CGFloat = 0
-
-    private func inset(_ id: String) -> CGFloat { id == headerRowID ? headerHeight : 0 }
-
-    mutating func setAnswerHeader(before index: Int?, height: CGFloat) {
-        let id = index.map { entries[$0].id }
-        guard id != headerRowID || height != headerHeight else { return }
-        if let headerRowID, let old = entries.lastIndex(where: { $0.id == headerRowID }) {
-            for i in old..<entries.count { entries[i].yOffset -= headerHeight }
-            totalHeight -= headerHeight
-        }
-        headerRowID = id
-        headerHeight = height
-        if let index {
-            for i in index..<entries.count { entries[i].yOffset += height }
-            totalHeight += height
-        }
-    }
-
     /// Change the space kept below the last row (the result footer lives there), moving
     /// `totalHeight` with it. No row moves.
     mutating func setBottomPadding(_ padding: CGFloat) {
@@ -83,7 +62,6 @@ struct PCodeTranscriptLayoutEngine {
     }
 
     mutating func reset(items: [(id: String, estimatedHeight: CGFloat, spacingAfter: CGFloat)]) {
-        headerRowID = nil
         entries.removeAll(keepingCapacity: true)
         var y = roundToPixel(topPadding)
         for item in items {
@@ -110,13 +88,12 @@ struct PCodeTranscriptLayoutEngine {
         measured: Bool = true,
         minHeight: CGFloat = 0
     ) -> Int {
-        var y: CGFloat
+        let y: CGFloat
         if let last = entries.last {
             y = last.yOffset + last.height + last.spacingAfter
         } else {
             y = roundToPixel(topPadding)
         }
-        y += inset(id)
         let h = roundToPixel(max(0, height))
         let spacing = roundToPixel(max(0, spacingAfter))
         entries.append(Entry(
@@ -177,11 +154,10 @@ struct PCodeTranscriptLayoutEngine {
         let old = entries[index]
         let newHeight = height.map { roundToPixel(max(0, $0)) } ?? old.height
         let newSpacing = roundToPixel(max(0, spacingAfter))
-        let leadingChange = inset(id) - inset(old.id)
-        let delta = (newHeight + newSpacing) - (old.height + old.spacingAfter) + leadingChange
+        let delta = (newHeight + newSpacing) - (old.height + old.spacingAfter)
         entries[index] = Entry(
             id: id,
-            yOffset: old.yOffset + leadingChange,
+            yOffset: old.yOffset,
             height: newHeight,
             spacingAfter: newSpacing,
             isMeasured: measured,
@@ -214,10 +190,10 @@ struct PCodeTranscriptLayoutEngine {
             return append(
                 id: id, height: height, spacingAfter: spacingAfter, measured: measured, minHeight: minHeight)
         }
-        let y = entries[clampedIndex].yOffset - inset(entries[clampedIndex].id) + inset(id)
+        let y = entries[clampedIndex].yOffset
         let h = roundToPixel(max(0, height))
         let spacing = roundToPixel(max(0, spacingAfter))
-        let delta = h + spacing + inset(id)
+        let delta = h + spacing
         entries.insert(
             Entry(
                 id: id,
@@ -239,7 +215,7 @@ struct PCodeTranscriptLayoutEngine {
     mutating func remove(at index: Int) {
         guard entries.indices.contains(index) else { return }
         let removed = entries.remove(at: index)
-        let delta = removed.height + removed.spacingAfter + inset(removed.id)
+        let delta = removed.height + removed.spacingAfter
         if index < entries.count {
             for i in index..<entries.count {
                 entries[i].yOffset -= delta
