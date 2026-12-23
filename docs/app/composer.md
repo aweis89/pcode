@@ -59,7 +59,7 @@ This works in the main composer, Peek and Conductor. `/btw` has them too, except
 
 | Mode | What happens when you send mid-turn |
 | --- | --- |
-| `steering` (default) | Delivers your message on the next model request after in-flight tools finish. If the agent is blocked waiting on a shell command, the wait ends and hands the model a background job handle so it sees your steering right away. |
+| `steering` (default) | Delivers your message on the next model request after in-flight tools finish. If the agent is blocked waiting on a shell command, the wait ends and hands the model a background job handle so it sees your steering right away. A wait on another session ends the same way, and that session keeps working. |
 | `queue` | Waits for the current turn to finish, then runs your messages as follow-up turns in order. |
 | `interrupt` | Cancels the current turn, clears pending messages, and sends right away. Any running shell command stays alive as a background job. |
 
@@ -131,11 +131,17 @@ While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancel
 
 To speak a command, start an empty prompt with "slash" and its name: "slash by the way, why is the build slow" becomes `/btw why is the build slow?`, and "slash compact" becomes `/compact`. Nothing runs until you press Return (`⌘Return` finishes and runs it in one go). If you meant the words themselves, `⌘Z` brings them back.
 
-Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("Chesmoe" becomes "chezmoi"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
+Speech is transcribed on your Mac, and audio isn't saved unless you [keep your dictations](#keeping-your-dictations). With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("Gosti" becomes "Ghostty"), corrects words that came out misspelled ("gidelines" becomes "guidelines"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and it leaves real words alone unless they sound like a listed name.
 
 Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
 
 To add names ahead of time, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
+
+### Keeping your dictations
+
+If dictation keeps getting something wrong, you can save what happened and look back at it. Turn on **Settings → Speech → Keep my dictations** (it's off by default). From then on each dictation is saved with its recording, what was heard, what cleanup suggested, what was kept, and the message you sent after your own edits. Dictations you cancel aren't saved.
+
+The files stay on your Mac in `~/.local/state/pcode/dictation`, readable only by you and left out of Time Machine backups: a `.wav` you can play, and a `.json` with the text. Pcode never sends them anywhere. Each one is deleted after 90 days, or sooner once they pass 1 GB in total. The same settings section shows how much is saved, opens the folder, and has **Delete All**. Turning the setting off stops saving but keeps what's there until it expires or you delete it.
 
 ### Dictating with the Gemini app
 

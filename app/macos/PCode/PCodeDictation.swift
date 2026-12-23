@@ -62,13 +62,15 @@ struct PCodeSpeechEvents {
     let listening: @MainActor (Bool) -> Void
     let text: @MainActor (_ finalized: String, _ volatile: String) -> Void
     let level: @Sendable (Float) -> Void
+    /// The audio as the recogniser gets it, off the main thread. Nil unless it is being kept.
+    let audio: (@Sendable (AVAudioPCMBuffer) -> Void)?
     /// The audio route changed and the microphone stopped.
     let interrupted: @MainActor () -> Void
 }
 
 @MainActor
 final class PCodeDictation: ObservableObject {
-    static let shared = PCodeDictation()
+    static let shared = PCodeDictation(log: .shared)
 
     enum Phase: Equatable {
         case idle
@@ -100,6 +102,9 @@ final class PCodeDictation: ObservableObject {
     private weak var session: (any PCodeDictationTarget)?
     private var transaction: PCodeDictationTransaction?
     private var engine: (any PCodeSpeechTranscribing)?
+    /// Where dictations are kept when the user asked for that.
+    private let log: PCodeDictationLog?
+    private var recording: PCodeDictationRecording?
     private let makeEngine: @MainActor (PCodeSpeechEvents) -> (any PCodeSpeechTranscribing)?
     private var startTask: Task<Void, Never>?
     private var generation = 0
@@ -134,10 +139,11 @@ final class PCodeDictation: ObservableObject {
     /// The engine hasn't finished starting.
     private var starting = false
 
-    init(makeEngine: @escaping @MainActor (PCodeSpeechEvents) -> (any PCodeSpeechTranscribing)? = { events in
+    init(log: PCodeDictationLog? = nil, makeEngine: @escaping @MainActor (PCodeSpeechEvents) -> (any PCodeSpeechTranscribing)? = { events in
         if #available(macOS 26.0, *) { return PCodeSpeechEngine(events: events) }
         return nil
     }) {
+        self.log = log
         self.makeEngine = makeEngine
     }
 
@@ -209,6 +215,8 @@ final class PCodeDictation: ObservableObject {
         if let pressed { watchForRelease(of: pressed) }
 
         let meter = meter
+        let recording = log?.recording()
+        self.recording = recording
         let events = PCodeSpeechEvents(
             listening: { [weak self] on in
                 guard let self, self.generation == generation else { return }
@@ -231,6 +239,7 @@ final class PCodeDictation: ObservableObject {
             level: { level in
                 DispatchQueue.main.async { meter.push(level) }
             },
+            audio: recording.map { recording in { recording.append($0) } },
             interrupted: { [weak self] in
                 // The microphone changed (a headset plugged in): land what was heard.
                 guard let self, self.generation == generation else { return }
@@ -274,6 +283,7 @@ final class PCodeDictation: ObservableObject {
         let deadline = starting ? Self.startingFinishDeadline : Self.finishDeadline
         let generation = generation
         let session = session
+        let startedAt = startedAt ?? Date()
         Task { [weak self] in
             let final = await PCodeDeadline.run(seconds: deadline) { await engine.finish() }
             // An empty or late answer never discards words the user watched appear.
@@ -281,19 +291,23 @@ final class PCodeDictation: ObservableObject {
             if final == nil { await engine.cancel() }
             guard let self, self.generation == generation else { return }
             if raw.isEmpty { raw = self.heard.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let heard = raw
             let prefs = PCodeSpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
             raw = PCodeSpeechCorrections.apply(raw, prefs.corrections)
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
+            var suggested: String?
             if !raw.isEmpty, prefs.cleanup, PCodeSpeechCleanup.isAvailable {
                 self.phase = .polishing
                 let terms = prefs.terms()
                 // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
                 let names = terms.filter { !PCodeSpeechPreferences.isOrdinary($0) }
                 if let cleaned = await PCodeSpeechCleanup.clean(
-                    raw, terms: terms, names: names, corrections: prefs.corrections) {
-                    text = cleaned
+                    raw, terms: terms, names: names, unknown: PCodeSpeechPreferences.unknownWords(in: raw),
+                    corrections: prefs.corrections) {
+                    text = cleaned.kept
+                    suggested = cleaned.suggested
                 }
                 guard self.generation == generation else { return }
             }
@@ -305,7 +319,15 @@ final class PCodeDictation: ObservableObject {
             }
             let landed = self.transaction?.commit(text, as: command) ?? false
             let body = self.transaction?.landedBody
+            let recording = self.recording
             self.end(restoring: false)
+            if landed, !text.isEmpty, let recording, let session {
+                self.log?.landed(
+                    PCodeDictationLog.Entry(
+                        id: PCodeDictationLog.newID(at: startedAt), at: startedAt, heard: heard, corrected: raw,
+                        suggested: suggested, kept: text, command: command),
+                    recording: recording, in: session)
+            }
             // Corrections are learned in composers; the panel's text is sent straight away.
             if landed, !send, command == nil, let body, let composer = session as? PCodeComposerSession {
                 self.watchForCorrections(in: composer, dictated: body)
@@ -339,6 +361,7 @@ final class PCodeDictation: ObservableObject {
         transaction?.close()
         transaction = nil
         engine = nil
+        recording = nil
         starting = false
         heard = ""
         phase = .idle
@@ -391,6 +414,7 @@ final class PCodeDictation: ObservableObject {
     /// Every change to a composer's draft. While dictating, an edit dictation didn't make
     /// ends it; afterwards, a fix to the dictated text may become an offer to remember it.
     func draftChanged(in session: PCodeComposerSession, text: String, programmatic: Bool) {
+        if text.isEmpty { PCodeDictationLog.shared.draftEmptied(session) }
         if isActive(for: session) {
             if !programmatic { draftEdited(in: session) }
             return

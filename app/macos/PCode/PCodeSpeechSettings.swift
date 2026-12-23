@@ -13,6 +13,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         static let customTerms = "PCodeSpeechCustomTerms"
         static let corrections = "PCodeSpeechCorrections"
         static let waveformStyle = "PCodeSpeechWaveformStyle"
+        static let keepDictations = "PCodeSpeechKeepDictations"
     }
 
     private let defaults: UserDefaults
@@ -30,6 +31,9 @@ final class PCodeSpeechPreferences: ObservableObject {
         didSet { defaults.set(waveformStyle.rawValue, forKey: Key.waveformStyle) }
     }
 
+    /// Save each dictation with its audio (`PCodeDictationLog`). Off unless the user asks.
+    @Published var keepDictations: Bool { didSet { defaults.set(keepDictations, forKey: Key.keepDictations) } }
+
     /// Fixes learned from the user correcting dictated text (`PCodeSpeechCorrection`).
     @Published private(set) var corrections: [PCodeSpeechCorrection] {
         didSet { defaults.set(try? JSONEncoder().encode(corrections), forKey: Key.corrections) }
@@ -42,6 +46,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         useBuiltInTerms = defaults.object(forKey: Key.builtInTerms) as? Bool ?? true
         customTerms = defaults.stringArray(forKey: Key.customTerms) ?? []
         waveformStyle = defaults.string(forKey: Key.waveformStyle).flatMap(PCodeDictationWaveformStyle.init) ?? .bars
+        keepDictations = defaults.object(forKey: Key.keepDictations) as? Bool ?? false
         corrections = defaults.data(forKey: Key.corrections)
             .flatMap { try? JSONDecoder().decode([PCodeSpeechCorrection].self, from: $0) } ?? []
     }
@@ -60,13 +65,38 @@ final class PCodeSpeechPreferences: ObservableObject {
 
     /// Whether every heard word is an ordinary dictionary word, so the fix must be
     /// contextual (`PCodeSpeechCorrection.contextual`). Main thread: it asks the spell checker.
-    static func isOrdinary(_ heard: String) -> Bool {
-        let checker = NSSpellChecker.shared
-        return heard.split(separator: " ").allSatisfy { word in
+    static func isOrdinary(_ heard: String, locale: Locale = .current) -> Bool {
+        heard.replacingOccurrences(of: "’", with: "'").split(separator: " ").allSatisfy { word in
             let letters = String(word.filter { $0.isLetter || $0 == "'" || $0 == "-" })
             guard letters.count > 1 else { return true }
-            return checker.checkSpelling(of: letters, startingAt: 0).location == NSNotFound
+            return isWord(letters, locale: locale)
         }
+    }
+
+    /// Left to guess the language, the spell checker takes "gosti" for a word of another one,
+    /// so English is asked for by name. A name is only a word with its capital ("Monday",
+    /// "Paul"), and an acronym always counts: the checker knows few of them ("AWS").
+    /// Other languages keep the guess.
+    private static func isWord(_ word: String, locale: Locale) -> Bool {
+        let checker = NSSpellChecker.shared
+        guard locale.language.languageCode == .english else {
+            return checker.checkSpelling(of: word, startingAt: 0).location == NSNotFound
+        }
+        if word == word.uppercased() { return true }
+        return [word.lowercased(), word.capitalized].contains {
+            checker.checkSpelling(
+                of: $0, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil
+            ).location == NSNotFound
+        }
+    }
+
+    /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd",
+    /// "and/or" and other tokens that aren't plain letters. Main thread.
+    static func unknownWords(in heard: String, locale: Locale = .current) -> Set<String> {
+        Set(PCodeSpeechGuard.tokens(heard).filter {
+            $0.text.trimmingCharacters(in: .punctuationCharacters).allSatisfy { $0.isLetter || "'’".contains($0) }
+                && !isOrdinary($0.text, locale: locale)
+        }.map(\.key))
     }
 
     /// Adds `term` unless it is blank or already listed (case-insensitively). True when added.
@@ -120,8 +150,8 @@ struct PCodeSpeechSettingsPane: View {
                     PCodeSettingLabel(
                         "Fix names and filler words",
                         detail: PCodeSpeechCleanup.isAvailable
-                            ? "Apple Intelligence tidies each dictation on this Mac. It can only respell terms, "
-                                + "spoken symbols and repeats; it never adds words you didn't say."
+                            ? "Apple Intelligence tidies each dictation on this Mac. It fixes misheard names and "
+                                + "misspellings, spoken symbols and repeats, and leaves the rest as you said it."
                             : "Needs Apple Intelligence turned on in System Settings.")
                 }
                 .disabled(!prefs.enabled || !PCodeDictation.isSupported)
@@ -136,8 +166,8 @@ struct PCodeSpeechSettingsPane: View {
             } header: {
                 Text("Dictation")
             } footer: {
-                Text("Speech is transcribed on this Mac and audio is never saved. What you send still goes to "
-                    + "your model as usual.")
+                Text("Speech is transcribed on this Mac, and audio isn't saved unless you turn on Keep my dictations. "
+                    + "What you send still goes to your model as usual.")
                     .settingsFooter()
             }
 
@@ -220,6 +250,8 @@ struct PCodeSpeechSettingsPane: View {
                     .settingsFooter()
             }
             .disabled(!prefs.enabled || !PCodeDictation.isSupported)
+
+            PCodeDictationLogSettings()
         }
         .formStyle(.grouped)
     }
@@ -234,5 +266,52 @@ struct PCodeSpeechSettingsPane: View {
 
     private func addTerm() {
         if prefs.addTerm(newTerm) { newTerm = "" }
+    }
+}
+
+/// Settings › Speech › Dictation log: keep recordings or not, and the way to delete them.
+/// Deleting works with dictation off too.
+private struct PCodeDictationLogSettings: View {
+    @ObservedObject private var prefs = PCodeSpeechPreferences.shared
+    @ObservedObject private var log = PCodeDictationLog.shared
+    @State private var confirmsDelete = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $prefs.keepDictations) {
+                PCodeSettingLabel(
+                    "Keep my dictations",
+                    detail: "Saves each recording with what was heard, how it was cleaned up and the message you sent.")
+            }
+            .settingsAnchor("speech.keepDictations")
+            HStack {
+                Text(summary).foregroundStyle(.secondary)
+                Spacer()
+                Button("Show in Finder") { NSWorkspace.shared.open(log.directory) }
+                Button("Delete All…") { confirmsDelete = true }
+            }
+            .disabled(log.usage.bytes == 0)
+            if let problem = log.problem {
+                Text("The last dictation couldn't be saved: \(problem)").foregroundStyle(.red)
+            }
+        } header: {
+            Text("Dictation log")
+        } footer: {
+            Text("For tracing mistakes and trying fixes against your own voice. Stays on this Mac, and Pcode never "
+                + "sends it anywhere. Entries are deleted after 90 days, or sooner past 1 GB.")
+                .settingsFooter()
+        }
+        .onAppear { log.refresh() }
+        .confirmationDialog("Delete all saved dictations?", isPresented: $confirmsDelete) {
+            Button("Delete All", role: .destructive) { log.deleteAll() }
+        } message: {
+            Text("The recordings and their text are deleted. Sent messages and learned corrections are kept.")
+        }
+    }
+
+    private var summary: String {
+        guard log.usage.bytes > 0 else { return "Nothing saved" }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(log.usage.bytes), countStyle: .file)
+        return "\(log.usage.count) saved, \(size)"
     }
 }

@@ -5,6 +5,12 @@ import Foundation
 /// image paste and drop (`PCodePastedImage`), the `/` and `@` menu
 /// (`PCodeComposerCompletion`), and the `@` file picker (`PCodePicker`).
 extension PCodeComposerSession {
+    /// The dictation log keeps what became of dictated words.
+    func noteDictationSent(_ text: String) {
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { PCodeDictationLog.shared.sent(text, from: self) }
+    }
+
     /// Hook the text view up once, when it is made.
     func wireInput(_ textView: PCodeComposerTextView) {
         textView.isMenuOpen = { [weak self] in self?.completion.isOpen ?? false }
@@ -103,6 +109,9 @@ extension PCodeComposerSession {
         let selection = textView.selectedRange()
         destination.replaceText(with: textView.string)
         destination.editor.textView.setSelectedRange(selection)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { PCodeDictationLog.shared.moved(from: self, to: destination) }
+        }
         clearDraft()
     }
 
