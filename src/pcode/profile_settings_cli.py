@@ -206,6 +206,10 @@ def fallback_catalog(resolved: ResolvedProfile) -> int:
     from pcode.teams import list_teams
 
     providers = active_providers(None)
+    if "grok" in providers:
+        from pcode import grok_models
+
+        grok_models.refresh()
     catalog = model_catalog(providers, None)
     # Put the newest version of each family first while still letting search
     # match older snapshots or aliases.

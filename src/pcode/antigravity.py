@@ -310,7 +310,11 @@ def cached_default_thought_level(model_name: str, system: str = SYSTEM) -> str |
 
 
 def _remember_models(result: dict, system: str = SYSTEM) -> None:
-    names = _offered(result)
+    remember_model_names(_offered(result), system)
+
+
+def remember_model_names(names: list[str], system: str = SYSTEM) -> None:
+    """Cache the model IDs an agent offers, for `cached_models`."""
     if not names or list(cached_models(system)) == names:
         return
     path = models_cache(system)

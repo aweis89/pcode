@@ -406,6 +406,10 @@ class Logins:
         except Exception:
             self.view.error("Grok Build sign-in failed. No credential details were logged.")
             return False
+        from pcode import grok_models
+
+        # The account may have changed, and with it the models it offers.
+        await asyncio.to_thread(grok_models.refresh, force=True)
         from pcode.antigravity import AcpModel
         from pcode.fallback_chains import FailoverModel
 
