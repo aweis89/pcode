@@ -1425,7 +1425,7 @@ struct PCodeTranscriptTests {
         #expect(scrollView.transcriptDocumentView.layoutEngine.totalHeight > 120)
 
         scrollView.transcriptDocumentView.selectAll(nil)
-        #expect(scrollView.transcriptDocumentView.selection != nil)
+        #expect(scrollView.transcriptDocumentView.textSelection.selection != nil)
         let copied = scrollView.transcriptDocumentView.selectedPlainText()
         // Contiguous chunks of the same code block join with single newline, not blank line.
         #expect(copied.contains("row_200\nrow_201"))
@@ -1512,7 +1512,7 @@ struct PCodeTranscriptTests {
         #expect(targetRange.location != NSNotFound)
 
         // Simulate user dragging a selection inside settled block 1 and scrolling up
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: proseIdx, utf16Offset: targetRange.location),
             focus: .init(itemIndex: proseIdx, utf16Offset: NSMaxRange(targetRange))))
         #expect(doc.selectedPlainText() == "settled paragraph")
@@ -2635,14 +2635,14 @@ struct PCodeTranscriptTests {
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
 
         // Single-item selection.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 0, utf16Offset: 11)))
         #expect(doc.accessibilitySelectedText() == "world")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 5))
 
         // Cross-item selection.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 1, utf16Offset: 6)))
         // The range length always matches the selected text's UTF-16 length.
@@ -2650,14 +2650,14 @@ struct PCodeTranscriptTests {
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 13))
 
         // A collapsed selection (what mouseDown sets) reads as empty.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 3),
             focus: .init(itemIndex: 0, utf16Offset: 3)))
         #expect(doc.accessibilitySelectedText() == "")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
 
         // Cleared selection resets back to empty string and zero range.
-        doc.setSelection(nil)
+        doc.textSelection.select(nil)
         #expect(doc.accessibilitySelectedText() == "")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
     }
@@ -2988,7 +2988,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
@@ -3002,7 +3002,7 @@ struct PCodeTranscriptTests {
         let rendered = doc.plainTextForCopy(at: 1) as NSString
         let range = rendered.range(of: "paragraph with bold")
         #expect(range.location != NSNotFound)
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 1, utf16Offset: range.location),
             focus: .init(itemIndex: 1, utf16Offset: NSMaxRange(range))))
         doc.keyDown(with: commandKey("c", keyCode: 8))
@@ -3027,7 +3027,7 @@ struct PCodeTranscriptTests {
         doc.foldsSections = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = "Intro **paragraph**.\n\n```swift\nlet x = 42\n```\n\n- one\n- two\n"
         doc.beginStreamingTurn(prompt: "Explain")
@@ -3241,7 +3241,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = """
         Here's what you can send:
@@ -3344,7 +3344,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = "Only **paragraph**.\n"
         doc.beginStreamingTurn(prompt: "Explain")
@@ -4623,7 +4623,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected prose item")
             return
         }
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: proseIdxBefore, utf16Offset: 0),
             focus: .init(itemIndex: proseIdxBefore, utf16Offset: 5)))
         #expect(doc.selectedPlainText() == "Final")
@@ -7217,7 +7217,7 @@ struct PCodeTranscriptTests {
         try sendMouse(.leftMouseDragged, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
         try sendMouse(.leftMouseUp, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
         #expect(doc.isItemExpanded(id: "call-1"))
-        #expect(doc.selection == nil)
+        #expect(doc.textSelection.selection == nil)
     }
 
     @Test @MainActor func headerDragSelectsTextWithoutToggling() throws {
@@ -7231,7 +7231,7 @@ struct PCodeTranscriptTests {
         try sendMouse(.leftMouseDragged, at: end, to: button, in: window)
         try sendMouse(.leftMouseUp, at: end, to: button, in: window)
         #expect(!doc.isItemExpanded(id: "call-1"))
-        let selection = try #require(doc.selection)
+        let selection = try #require(doc.textSelection.selection)
         #expect(!selection.isEmpty)
     }
 

@@ -70,6 +70,60 @@ struct PCodeTranscriptSelection: Equatable {
         }
         return out
     }
+
+    /// Every row from start to end, or nil without rows. `textLength` is a row's UTF-16 length.
+    static func all(rowCount: Int, textLength: (Int) -> Int) -> Self? {
+        guard rowCount > 0 else { return nil }
+        return Self(
+            anchor: .init(itemIndex: 0, utf16Offset: 0),
+            focus: .init(itemIndex: rowCount - 1, utf16Offset: textLength(rowCount - 1)))
+    }
+
+    /// The selection kept inside the rows there are, or nil without rows. It may come out empty.
+    func clamped(rowCount: Int, textLength: (Int) -> Int) -> Self? {
+        guard rowCount > 0 else { return nil }
+        func clamp(_ position: Position) -> Position {
+            let last = rowCount - 1
+            if position.itemIndex > last {
+                return .init(itemIndex: last, utf16Offset: textLength(last))
+            }
+            return .init(
+                itemIndex: position.itemIndex,
+                utf16Offset: min(max(0, position.utf16Offset), textLength(position.itemIndex)))
+        }
+        return Self(anchor: clamp(anchor), focus: clamp(focus))
+    }
+
+    /// A selection's ends by stable row ID, so it never jumps onto the wrong rows when some
+    /// are inserted or removed above it.
+    struct Endpoints: Equatable {
+        let anchorID: String
+        let anchorOffset: Int
+        let focusID: String
+        let focusOffset: Int
+
+        /// Nil when either end is outside `items`.
+        init?(of selection: PCodeTranscriptSelection, in items: [PCodeTranscriptItem]) {
+            guard items.indices.contains(selection.anchor.itemIndex),
+                  items.indices.contains(selection.focus.itemIndex)
+            else { return nil }
+            anchorID = items[selection.anchor.itemIndex].id
+            anchorOffset = selection.anchor.utf16Offset
+            focusID = items[selection.focus.itemIndex].id
+            focusOffset = selection.focus.utf16Offset
+        }
+
+        /// The selection between the same ends in the rows as they are now, or nil if either
+        /// row is gone. It may come out empty.
+        func selection(rowIndex: (String) -> Int?, textLength: (Int) -> Int) -> PCodeTranscriptSelection? {
+            guard let anchorIndex = rowIndex(anchorID), let focusIndex = rowIndex(focusID) else { return nil }
+            func position(_ index: Int, _ offset: Int) -> Position {
+                .init(itemIndex: index, utf16Offset: min(max(0, offset), textLength(index)))
+            }
+            return PCodeTranscriptSelection(
+                anchor: position(anchorIndex, anchorOffset), focus: position(focusIndex, focusOffset))
+        }
+    }
 }
 
 /// What copying puts on the clipboard, assembled from transcript items.

@@ -585,7 +585,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         textFinder.client = transcriptDocumentView
         textFinder.findBarContainer = self
         textFinder.isIncrementalSearchingEnabled = true
-        transcriptDocumentView.textFinder = textFinder
+        transcriptDocumentView.find.attach(textFinder)
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)
@@ -922,7 +922,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// elsewhere (the composer): typing after selecting moves the keyboard there and
     /// leaves the highlight, which must stay copyable. The composer's own selection wins.
     func copiesSelectionForComposer(firstResponder: NSResponder?) -> Bool {
-        guard transcriptDocumentView.selection.map({ !$0.isEmpty }) ?? false else { return false }
+        guard transcriptDocumentView.textSelection.hasSelectedText else { return false }
         if let view = firstResponder as? NSView, view === self || view.isDescendant(of: self) {
             // The document view copies from its own `keyDown`.
             return false
