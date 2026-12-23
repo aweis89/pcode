@@ -569,7 +569,12 @@ class _Client:
         if mode == "shell" and remote_profile.active() is not None:
             # A `!command` runs outside the sandbox; an unattended host takes none,
             # whoever connects (its own model's commands cannot connect at all).
-            raise PermissionError("Shell mode is off in a remote session.")
+            # Said here, as nobody waits for the error; and the state, unchanged so
+            # not sent by itself, or the terminal would go on reading as busy.
+            refusal = "Shell mode is off in a remote session."
+            self.peer.notify("warning", f"Not run: {refusal}")
+            self.peer.notify("state", {"busy": self.host.activity.busy})
+            raise PermissionError(refusal)
         self.host.touch(self)
         self.host.controller.submit(text, mode)
 
