@@ -127,7 +127,7 @@ def test_a_claude_model_answers_from_a_process_it_does_not_keep(monkeypatch):
 def saved_app(tmp_path, *, prompt="Fix the parser", reply="Patched parser.py"):
     root = tmp_path / "sessions"
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-    app.model = "test:local"
+    app.controller.session_model.start_on("test:local")
     app.runtime = AgentRuntime(Agent("test"), None)
     saved = SavedSession.create("test:local", tmp_path, root)
     saved.append("turn_started", prompt=prompt)
@@ -266,7 +266,7 @@ def conversation_app(tmp_path, stream):
     """A saved session with one exchange, on a model that answers with `stream`."""
     root = tmp_path / "sessions"
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-    app.model = "test:local"
+    app.controller.session_model.start_on("test:local")
     app.runtime = AgentRuntime(Agent(FunctionModel(stream_function=stream)))
     saved = SavedSession.create("test:local", tmp_path, root)
     saved.save_info()

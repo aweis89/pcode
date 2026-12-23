@@ -84,7 +84,7 @@ async def _running_host(
         unseen=True,
     )
     host = SessionHost(entry, directory=directory)
-    host.controller.model = "test:fake"
+    host.controller.session_model.start_on("test:fake")
     host.controller.workspace = workspace
     host.controller.runtime = runtime
     host.controller.startup_pending = startup_pending
@@ -238,8 +238,8 @@ def test_host_ask_aside_waits_for_startup_and_supports_model_override(tmp_path):
                     assert target.effort == "low"
                     return {"model": SimpleNamespace(model=override_model, settings=None)}
 
-                host.controller.check_effort = lambda target: None
-                host.controller.target_options = fake_target_options
+                host.controller.effort.check = lambda target: None
+                host.controller.session_model.target_options = fake_target_options
 
                 task = asyncio.create_task(
                     request_host(entry, "ask_aside", "Booted yet?", "custom:fast+low")
@@ -1027,7 +1027,7 @@ def test_normal_project_session_start_session_defaults_to_current_project(tmp_pa
                     state="idle",
                 )
                 host = SessionHost(entry, directory=hosts_dir)
-                host.controller.model = kwargs["model"]
+                host.controller.session_model.start_on(kwargs["model"])
                 host.controller.workspace = kwargs["workspace"]
                 host.controller.session_dir = sessions_dir
                 host.controller.runtime = AgentRuntime(agent)
@@ -1115,7 +1115,7 @@ def test_normal_project_session_start_session_from_linked_worktree_uses_main_rep
                     state="idle",
                 )
                 host = SessionHost(entry, directory=hosts_dir)
-                host.controller.model = kwargs["model"]
+                host.controller.session_model.start_on(kwargs["model"])
                 host.controller.workspace = kwargs["workspace"]
                 host.controller.session_dir = sessions_dir
                 host.controller.runtime = AgentRuntime(agent)
@@ -1193,7 +1193,7 @@ def test_ask_host_headless_aside_refuses_recursive_conductor_calls(tmp_path):
                 state="idle",
             )
             host = SessionHost(entry, directory=directory)
-            host.controller.model = "test"
+            host.controller.session_model.start_on("test")
             host.controller.runtime = AgentRuntime(agent)
             result = await host.ask_aside("Check the status")
             assert result["answer"] == "done without recursion"
@@ -1238,7 +1238,7 @@ def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp
                 state="idle",
             )
             host = SessionHost(entry, directory=directory)
-            host.controller.model = "test"
+            host.controller.session_model.start_on("test")
             host.controller.runtime = AgentRuntime(agent)
             await host.serve()
             host.start()

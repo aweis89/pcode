@@ -23,7 +23,7 @@ def controller():
     view = SimpleNamespace(after_turn=AsyncMock())
     controller = SessionController(view, Activity(), SimpleNamespace())
     controller.conductor_mode = True
-    controller.model = "test"
+    controller.session_model.start_on("test")
     controller.run_turn = AsyncMock(return_value=True)
     controller.ready.set()
 

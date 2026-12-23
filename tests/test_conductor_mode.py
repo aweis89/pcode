@@ -330,7 +330,7 @@ def test_conductor_model_and_effort_preferences_stay_independent(
     view = _DummyView()
     controller = SessionController(view, Activity())
     controller.conductor_mode = True
-    controller.model = "antigravity:gemini-4-neon"
+    controller.session_model.start_on("antigravity:gemini-4-neon")
     controller.runtime = SimpleNamespace(
         agent=SimpleNamespace(model=TestModel(), model_settings={}),
     )
@@ -343,18 +343,18 @@ def test_conductor_model_and_effort_preferences_stay_independent(
 
     # Saving effort in Conductor writes conductor_effort, never overwriting regular effort.
     monkeypatch.setattr(
-        "pcode.controller.effort_setting",
+        "pcode.session_effort.effort_setting",
         lambda model, resolved=None: "antigravity_effort",
     )
     monkeypatch.setattr(
         "pcode.preferences.effort_setting",
         lambda model, resolved=None: "antigravity_effort",
     )
-    controller.effort("high")
+    controller.effort.set("high")
     prefs_after = load_preferences()
     assert prefs_after["effort"] == "low"
     assert prefs_after["conductor_effort"] == "high"
-    assert controller.effort_for("antigravity:gemini-4-neon") == "high"
+    assert controller.effort.for_model("antigravity:gemini-4-neon") == "high"
 
 
 @pytest.mark.anyio
@@ -1180,11 +1180,11 @@ async def test_start_session_model_effort_overrides_wait_and_open_pane(
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
             host.controller.task_id = kwargs.get("task_id")
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             host.controller.runtime = AgentRuntime(
                 agent,
                 session_factory=lambda: host.controller._create_session(kwargs["model"]),
@@ -1358,11 +1358,11 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
             host.controller.task_id = kwargs.get("task_id")
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             if fail_startup:
                 host.controller.startup_error = RuntimeError("bad api key")
             else:
@@ -1535,10 +1535,10 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = sessions_dir
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             host.controller.runtime = AgentRuntime(agent)
             active_hosts.append(host)
 

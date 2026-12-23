@@ -351,7 +351,7 @@ def test_advisor_off_save_in_profile_shadows_global_advisor_without_changing_def
 
     controller = SessionController(view=Mock(), activity=Mock())
     controller.workspace = work_dir
-    controller.model = "google-cloud:gemini-4-neon"
+    controller.session_model.start_on("google-cloud:gemini-4-neon")
     controller.advisor = AdvisorChoice(name="anthropic:claude-fable-5-2", chosen=False)
     asyncio.run(controller.set_advisor("off --save"))
 

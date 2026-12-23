@@ -233,7 +233,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
     save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
     async def run():
-        await app.switch_model("team:duo")
+        await app.controller.session_model.switch("team:duo")
         assert app.model == "anthropic:claude-opus-4-6"
         assert app.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
         assert runtime.team == app.team
@@ -259,7 +259,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
         assert state["teams"] == [state["team"]]
 
         # Switching to the same lead as a plain model clears the team.
-        await app.switch_model("anthropic:claude-opus-4-6")
+        await app.controller.session_model.switch("anthropic:claude-opus-4-6")
         assert app.model == "anthropic:claude-opus-4-6"
         assert app.team is None
         assert runtime.team is None
@@ -276,35 +276,39 @@ def test_team_slash_command_lifecycle_and_live_edit(tmp_path, monkeypatch):
     monkeypatch.setattr("pcode.agent.create_agent", lambda *args, **kwargs: Agent("test"))
 
     async def run():
-        await app.controller.manage_teams("list")
+        await app.controller.model_commands.teams("list")
         assert "No model teams configured" in buffer.getvalue()
 
-        await app.controller.manage_teams("add duo anthropic:claude-opus-4-6 openai:gpt-5.4")
-        await app.controller.manage_teams("use duo")
+        await app.controller.model_commands.teams(
+            "add duo anthropic:claude-opus-4-6 openai:gpt-5.4"
+        )
+        await app.controller.model_commands.teams("use duo")
         assert app.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
         assert app.model == "anthropic:claude-opus-4-6"
 
         buffer.truncate(0)
         buffer.seek(0)
-        await app.controller.manage_teams("")
+        await app.controller.model_commands.teams("")
         listed = buffer.getvalue()
         assert "team:duo: anthropic:claude-opus-4-6 -> openai:gpt-5.4" in listed
         assert "(active)" in listed
 
         # Editing the active team applies immediately to this session.
-        await app.controller.manage_teams("add duo anthropic:claude-opus-4-6 openai:gpt-5-mini")
+        await app.controller.model_commands.teams(
+            "add duo anthropic:claude-opus-4-6 openai:gpt-5-mini"
+        )
         assert app.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5-mini")
         assert runtime.team == app.team
 
         # Removing the active team leaves this session on it until switched.
         buffer.truncate(0)
         buffer.seek(0)
-        await app.controller.manage_teams("remove duo")
+        await app.controller.model_commands.teams("remove duo")
         assert "keeps it until you pick another model" in buffer.getvalue()
         assert app.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5-mini")
 
         # `/team off` drops the team and keeps its lead.
-        await app.controller.manage_teams("off")
+        await app.controller.model_commands.teams("off")
         assert app.team is None
         assert app.model == "anthropic:claude-opus-4-6"
         assert runtime.team is None
@@ -322,23 +326,23 @@ def test_completions_order_and_single_model_filtering(tmp_path, monkeypatch):
     suggestions = app.controller.model_suggestions()
     assert suggestions.index("team:duo") < suggestions.index("chain:work")
 
-    model_comps = [c.text for c in app.controller.model_command_completions("")]
+    model_comps = [c.text for c in app.controller.model_completions.model_command_completions("")]
     assert model_comps.index("team:duo") < model_comps.index("chain:work")
 
     # Single-model completers exclude teams.
     for comps in (
         list(app.controller.advisor_completions("")),
-        list(app.controller.model_list_completions("")),
+        list(app.controller.model_completions.model_list_completions("")),
         list(app.controller.aside_completions("$")),
-        list(app.controller.chain_completions("add c ")),
-        list(app.controller.team_completions("add t ")),
+        list(app.controller.model_completions.chain_completions("add c ")),
+        list(app.controller.model_completions.team_completions("add t ")),
     ):
         assert all(not c.text.startswith(TEAM_PREFIX) and "$team:" not in c.text for c in comps)
 
     # /team completions suggest team names for use/show/remove and models+chains for add.
-    use_names = [c.text for c in app.controller.team_completions("use ")]
+    use_names = [c.text for c in app.controller.model_completions.team_completions("use ")]
     assert use_names == ["duo"]
-    add_models = [c.text for c in app.controller.team_completions("add newteam ")]
+    add_models = [c.text for c in app.controller.model_completions.team_completions("add newteam ")]
     assert "chain:work" in add_models
 
 
@@ -354,7 +358,7 @@ def test_startup_flag_saved_default_and_missing_saved_team(tmp_path, monkeypatch
 
     # 1. `-m team:duo` expands to lead and sets team.
     app1, _ = _make_app(tmp_path, monkeypatch, model="team:duo")
-    app1.controller._adopt_startup_team()
+    app1.controller.session_model.expand_team()
     assert app1.model == "anthropic:claude-opus-4-6"
     assert app1.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
@@ -362,20 +366,20 @@ def test_startup_flag_saved_default_and_missing_saved_team(tmp_path, monkeypatch
     save_preferences(model="anthropic:claude-opus-4-6", team="duo")
     assert default_startup_model() == "team:duo"
     app2, _ = _make_app(tmp_path, monkeypatch, model=default_startup_model())
-    app2.controller._adopt_startup_team()
+    app2.controller.session_model.expand_team()
     assert app2.model == "anthropic:claude-opus-4-6"
     assert app2.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
     # 2b. Explicit plain `-m <lead>` does NOT re-enable the saved default team.
     app_plain, _ = _make_app(tmp_path, monkeypatch, model="anthropic:claude-opus-4-6")
-    app_plain.controller._adopt_startup_team()
+    app_plain.controller.session_model.expand_team()
     assert app_plain.model == "anthropic:claude-opus-4-6"
     assert app_plain.team is None
 
     # 3. Saved team deleted: falls back to plain saved model, warns once, clears `team`.
     remove_team("duo")
     app3, buf3 = _make_app(tmp_path, monkeypatch, model=default_startup_model())
-    app3.controller._adopt_startup_team()
+    app3.controller.session_model.expand_team()
     assert app3.model == "anthropic:claude-opus-4-6"
     assert app3.team is None
     assert "no longer exists" in buf3.getvalue()
@@ -403,7 +407,7 @@ def test_resume_restores_saved_team_even_after_team_removed(tmp_path, monkeypatc
     save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
     async def run():
-        await app.switch_model("team:duo")
+        await app.controller.session_model.switch("team:duo")
         info = read_info(saved.directory)
         assert info.team == {
             "name": "duo",
@@ -423,7 +427,7 @@ def test_resume_restores_saved_team_even_after_team_removed(tmp_path, monkeypatc
             saved_session=reopened,
             resume=True,
         )
-        app2.controller._adopt_startup_team()
+        app2.controller.session_model.expand_team()
         assert app2.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
         reopened.close()
 
@@ -693,7 +697,9 @@ def test_tui_footer_and_remote_controller_surface_team(tmp_path, monkeypatch):
     from pcode.remote import COMPLETERS, RemoteController
 
     app, _ = _make_app(tmp_path, monkeypatch, model="anthropic:claude-opus-4-6")
-    app.controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
+    app.controller.session_model.set_team(
+        Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
+    )
     monkeypatch.setattr(
         "pcode.app.get_app",
         lambda: SimpleNamespace(
@@ -756,15 +762,16 @@ def test_review_fixes_layer_precedence_conductor_validation_and_empty_use(tmp_pa
     app, _ = _make_app(tmp_path, monkeypatch, model="openai:gpt-5")
     app.controller.conductor_mode = True
     assert all(
-        not c.text.startswith(TEAM_PREFIX) for c in app.controller.model_command_completions("")
+        not c.text.startswith(TEAM_PREFIX)
+        for c in app.controller.model_completions.model_command_completions("")
     )
     with pytest.raises(ValueError, match="Conductor uses a single model"):
-        asyncio.run(app.controller.activate_model("team:duo"))
-    app.controller.model = "team:duo"
+        asyncio.run(app.controller.session_model.activate("team:duo"))
+    app.controller.session_model.start_on("team:duo")
     with pytest.raises(ValueError, match="Conductor uses a single model"):
-        app.controller._adopt_startup_team()
+        app.controller.session_model.expand_team()
 
     # 4. `/team use team:` rejects empty team name before reaching create_agent.
     app_normal, _ = _make_app(tmp_path, monkeypatch, model="openai:gpt-5")
     with pytest.raises(ValueError):
-        asyncio.run(app_normal.controller.manage_teams("use team:"))
+        asyncio.run(app_normal.controller.model_commands.teams("use team:"))

@@ -394,14 +394,14 @@ def test_confirming_an_adopted_backup_makes_it_the_choice(session):
 def test_side_runs_follow_a_pending_failover_and_the_agent_after_it(session):
     async def work():
         save_model_effort(CODEX, "high")
-        assert await session.controller.target_options(SideTarget()) == {}
+        assert await session.controller.session_model.target_options(SideTarget()) == {}
         turn = await session.start_failover()
-        await session.controller.target_options(SideTarget())
-        await session.controller.target_options(SideTarget("", "low"))
-        await session.controller.target_options(SideTarget(GEMINI))
+        await session.controller.session_model.target_options(SideTarget())
+        await session.controller.session_model.target_options(SideTarget("", "low"))
+        await session.controller.session_model.target_options(SideTarget(GEMINI))
         assert session.side_asked == [(CODEX, "high"), (CODEX, "low"), (GEMINI, "")]
         await session.finish(turn)
-        assert await session.controller.target_options(SideTarget()) == {}
+        assert await session.controller.session_model.target_options(SideTarget()) == {}
 
     session.run(work)
 
@@ -504,13 +504,13 @@ def test_a_tasks_effort_ends_with_a_switch_but_not_with_a_failed_one(tmp_path, m
         with pytest.raises(ValueError, match="no agent"):
             await session.command(f"/model {CODEX}")
         assert session.state["effort"] == "xhigh"
-        assert session.controller.restart_effort() == "xhigh"
+        assert session.controller.effort.restart_level == "xhigh"
         session.broken.clear()
         await session.command(f"/model {CODEX}")
         assert session.state["effort"] == "default"
         await session.command(f"/model {CLAUDE}")
         assert session.state["effort"] == "default"
-        assert session.controller.restart_effort() is None
+        assert session.controller.effort.restart_level is None
 
     session.run(work)
 
@@ -547,10 +547,10 @@ def test_persistent_mode_waits_for_a_pending_failover(tmp_path, monkeypatch):
         await session.finish(turn)
         await session.command("/persistent on")
         assert session.state["effort"] == "persistent"
-        assert session.controller.restart_effort() == "default"
+        assert session.controller.effort.restart_level == "default"
         await session.command("/new")
         assert session.state["effort"] == "default"
-        assert session.controller.restart_effort() is None
+        assert session.controller.effort.restart_level is None
 
     session.run(work)
 
@@ -592,7 +592,8 @@ def test_of_two_racing_switches_the_last_built_wins_everywhere(session, last):
     async def work():
         builds = {spec: session.hold_build(spec) for spec in (CODEX, GEMINI)}
         picks = {
-            spec: asyncio.create_task(session.controller.switch_model(spec)) for spec in builds
+            spec: asyncio.create_task(session.controller.session_model.switch(spec))
+            for spec in builds
         }
         for entered, _release in builds.values():
             await entered.wait()

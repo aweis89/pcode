@@ -128,7 +128,7 @@ def test_a_terminal_completes_btw_models_from_a_host_that_predates_completer_nam
     )
     unknown = _proxy({"name": "/x", "description": "", "completer": "subagents"}, controller)
     assert old.argument_completer == controller.aside_completions
-    assert new.argument_completer == controller.model_list_completions
+    assert new.argument_completer == controller.model_completions.model_list_completions
     assert unknown.argument_completer is None
 
 

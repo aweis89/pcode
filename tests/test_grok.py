@@ -283,7 +283,7 @@ def test_the_picker_offers_every_account_model_before_any_session(
 
     monkeypatch.setattr(app.controller.view, "choose_model", choose)
     assert model_catalog({"grok"}) == ["grok:grok-4.7"]
-    asyncio.run(app.controller.pick_model("grok:grok-4.7"))
+    asyncio.run(app.controller.model_commands.pick("grok:grok-4.7"))
     assert {f"grok:{name}" for name in OFFERED} <= set(shown)
     assert not fake_grok("session/new")
 
