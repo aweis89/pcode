@@ -173,18 +173,32 @@ struct PCodeClosedPeekResultView: View {
     let sessionID: String
     let digest: PCodePeekDigest
     let directory: String
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject private var taskBoard: PCodeTaskBoardStore
+    @ObservedObject private var attentionStore: PCodeSessionAttentionStore
     let theme: PCodeTranscriptTheme
     let onShowTranscript: () -> Void
+
+    init(
+        sessionID: String, digest: PCodePeekDigest, directory: String, workspace: PCodeWorkspace,
+        theme: PCodeTranscriptTheme, onShowTranscript: @escaping () -> Void
+    ) {
+        self.sessionID = sessionID
+        self.digest = digest
+        self.directory = directory
+        taskBoard = workspace.resources.taskBoard
+        attentionStore = workspace.resources.attention
+        self.theme = theme
+        self.onShowTranscript = onShowTranscript
+    }
 
     var body: some View {
         let results = PCodeSessionResults.build(
             tree: digest.tree,
-            trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
+            trackedWork: taskBoard.trackedWork(for: sessionID))
         return PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
             PCodeResultCard(
                 results: results, scope: .full, theme: theme, directory: directory,
-                attention: workspace.resources.attention.event(for: sessionID),
+                attention: attentionStore.event(for: sessionID),
                 lead: AnyView(PCodeEarlierQuestionsView(
                     questions: PCodeSessionResults.earlierQuestions(in: digest.tree),
                     theme: theme, directory: directory

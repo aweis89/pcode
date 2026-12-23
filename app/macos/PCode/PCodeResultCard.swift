@@ -689,7 +689,9 @@ struct PCodeResultMarkdown: View, Equatable {
 /// The result of an open session, built from the pane's own stores.
 struct PCodePaneResultView: View {
     @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The review item, tracked work, attention and the saved session's project.
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     @ObservedObject var watch: PCodeWorkWatch
     @ObservedObject var treeStore: PCodeConversationTreeStore
     @ObservedObject var changesStore: PCodeSessionChangesStore
@@ -711,6 +713,7 @@ struct PCodePaneResultView: View {
     ) {
         self.pane = pane
         self.workspace = workspace
+        resources = workspace.resources
         self.watch = pane.workWatch
         self.onLeave = onLeave
         self.treeStore = pane.treeStore
@@ -724,7 +727,7 @@ struct PCodePaneResultView: View {
     }
 
     private var reviewItem: PCodeReviewItem? {
-        pane.sessionID.flatMap { workspace.reviewItems[$0] }
+        pane.sessionID.flatMap { resources.reviewItems[$0] }
     }
 
     var results: PCodeSessionResults {
@@ -743,7 +746,7 @@ struct PCodePaneResultView: View {
             changes: changesStore.sessionFiles,
             mergeState: watch.mergeState,
             commands: commandsStore.commands,
-            trackedWork: sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
+            trackedWork: sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [])
     }
 
     private var directory: String { pane.workDirectory }
@@ -824,7 +827,7 @@ struct PCodePaneResultView: View {
                     results: results, scope: scope, theme: theme,
                     directory: directory, actions: actions,
                     attention: scope == .full
-                        ? pane.sessionID.flatMap { workspace.resources.attention.event(for: $0) } : nil,
+                        ? pane.sessionID.flatMap { resources.attention.event(for: $0) } : nil,
                     lead: lead)
             }
         }
