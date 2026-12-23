@@ -1,0 +1,40 @@
+name: macos
+
+# The fast suite on macOS. Separate from ci because hosted macOS runners are
+# scarce: jobs queue for 10+ minutes and GitHub cancels some it never finds a
+# runner for, which would hold up or fail an otherwise finished ci run.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per branch. On master the current run finishes, and of the
+# commits pushed meanwhile only the newest is tested: GitHub keeps one pending
+# run per group and cancels the older ones. Cancelling the current run too
+# would mean a busy master never gets a result.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (macos-latest, py${{ matrix.python }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with ci.yml.
+        python: ["3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Config, not GIT_AUTHOR_* env vars; ci.yml says why.
+      - run: git config --global user.name ci && git config --global user.email ci@example.com
+      - run: uv run --locked pytest -n auto
