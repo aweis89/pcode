@@ -291,7 +291,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
 /// Framing for prompt rows (`PCodePromptRowView`).
 enum PCodePromptStyle: String, CaseIterable, Identifiable {
-    /// Right-aligned, content-hugging soft borderless pill.
+    /// Right-aligned, content-hugging soft pill with a hairline edge.
     case rightPill
     /// Left-aligned, content-hugging soft borderless wash.
     case leftWash
@@ -303,7 +303,7 @@ enum PCodePromptStyle: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// Used until the user picks a style from the transcript menu.
-    static let defaultStyle: PCodePromptStyle = .band
+    static let defaultStyle: PCodePromptStyle = .rightPill
 
     var title: String {
         switch self {
