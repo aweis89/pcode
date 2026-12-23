@@ -375,6 +375,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
     var pathLinkBaseDirectories: [String] { pathLinkBaseDirectoriesProvider?() ?? [] }
+    private let imagePreviews = PCodeMarkdownImage.Previews()
     /// Whether a task ID written in the transcript names a task on the session's project
     /// board; with none, task IDs stay plain text.
     var taskLinkExists: ((_ taskID: String) -> Bool)?
@@ -3380,7 +3381,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func resumeFollowingIfHeldAnswerBecameNarration() {
         guard let scrollView = enclosingScrollView,
               following.resumeFromHeldAnswer(
-                  isPaneActive: isPaneActive, stillAnswers: { PCodeNarration.latestAnswerStart(in: items) != nil })
+                  isPaneActive: isPaneActive,
+                  // A message sent to the user is never narration, whatever follows it.
+                  stillAnswers: {
+                      PCodeNarration.isToUser(messageID: $0) || PCodeNarration.latestAnswerStart(in: items) != nil
+                  })
         else { return }
         guard following.mode == .pinnedToBottom else {
             // A background pane stays paused; returning to it dwells, then glides down.
@@ -5258,8 +5263,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 : nil
             let files = markdown.contains("![")
                 ? PCodeMarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : []
-            let measuring = attributedCache.isMeasuringOffscreen
-            let height = view.configure(
+            return view.configure(
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
                 showCopyButton: showCopyButton,
@@ -5268,9 +5272,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
-                imageFiles: measuring ? [] : files)
-            // Offscreen measurements need the same space but must not enqueue file reads.
-            return measuring ? height + CGFloat(files.count) * PCodeMarkdownImageButton.slotHeight : height
+                images: imagePreviews(files, row: item.id),
+                // Offscreen measurements need the same space but must not decode anything.
+                showsImages: !attributedCache.isMeasuringOffscreen)
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = textSelection.pasteboard

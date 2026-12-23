@@ -4764,7 +4764,7 @@ struct PCodeTranscriptTests {
         func messages(_ journal: [String]) -> [String] {
             let data = Data((journal.joined(separator: "\n") + "\n").utf8)
             return PCodeLiveTranscriptController.settledEvents(inJournal: data).events.compactMap {
-                if case .message(let markdown) = $0 { return markdown }
+                if case .message(let markdown, _) = $0 { return markdown }
                 return nil
             }
         }

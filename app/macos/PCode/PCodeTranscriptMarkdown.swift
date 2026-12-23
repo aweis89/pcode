@@ -265,6 +265,11 @@ enum PCodeTranscriptMarkdown {
                 var splitter = NestedCodeSplitter(lines: lines, referenceDefinitions: refDefs)
                 splitter.split(child)
                 blocks.append(contentsOf: splitter.blocks)
+            } else if let paragraph = child as? Paragraph,
+                      let pieces = PCodeMarkdownImage.pieces(
+                          of: paragraph, lines: lines, referenceDefinitions: refDefs)
+            {
+                blocks += pieces.map { .prose(markdown: $0, referenceDefinitions: refDefs) }
             } else {
                 let slice = sourceSlice(for: child, in: lines) ?? child.format()
                 if !slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1970,14 +1975,14 @@ private struct ProseAttributedRenderer: MarkupWalker {
             let start = result.length
             // A relative reference is still useful in a surface with no session directory.
             let relative = !path.hasPrefix("/") && !path.hasPrefix("~/")
-            appendInlineText(alt.isEmpty ? path : (relative ? "[\(alt)] \(path)" : "[\(alt)]"))
+            appendInlineText(alt.isEmpty ? path : (relative ? "\(alt) (\(path))" : alt))
             result.addAttribute(PCodeMarkdownImage.pathKey, value: path,
                                 range: NSRange(location: start, length: result.length - start))
         } else if linkDepth == 0, let url = URL(string: source),
                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
             // Remote images are links, never requests. A wrapping link takes precedence.
             activeLinkURL = url
-            appendInlineText(alt.isEmpty ? source : "[\(alt)]")
+            appendInlineText(alt.isEmpty ? source : alt)
             activeLinkURL = nil
         } else {
             appendInlineText(alt.isEmpty ? "[image]" : "[\(alt)]")

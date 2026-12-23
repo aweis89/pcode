@@ -12,6 +12,8 @@ struct PCodeTurnReply: Equatable, Sendable {
     var question: String? = nil
     /// Who sent that message (its journal `source`): empty for the user.
     var questionSource = ""
+    /// Sent with `message_user`: meant for the user, whatever the model did next.
+    var toUser = false
 }
 
 /// One node in a session's conversation tree, reconstructed directly from `transcript.jsonl`
@@ -70,6 +72,10 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     }
     private var openQuestionText: String?
     private var openQuestionSource = ""
+    /// The mid-turn messages since the last `message_user`, which can answer them after a
+    /// lookup, long after `openQuestion` has closed.
+    private var askedText: String?
+    private var askedSource = ""
 
     /// Whether the session went on by itself here: a job or a worker reported back.
     var isAutomatic: Bool { startedByJob || continuationKind == .background }
@@ -77,7 +83,14 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     /// not a report that came in on its own, nor another wording of an answer already given.
     var drivesRequest: Bool { !isAutomatic && continuationKind != .regenerate }
 
-    mutating func noteMessage(_ markdown: String, at: Date?) {
+    mutating func noteMessage(_ markdown: String, at: Date?, toUser: Bool = false) {
+        if toUser {
+            replies.append(PCodeTurnReply(
+                markdown: markdown, at: at, question: askedText, questionSource: askedSource, toUser: true))
+            (askedText, askedSource) = (nil, "")
+            openQuestion = nil
+            return
+        }
         if let question = openQuestion {
             // The transcript's rule too (`PCodeNarration.project`): text right after a steering
             // message answers it, whatever the model does next.
@@ -95,11 +108,17 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
         openQuestion = openQuestion.map {
             ($0.text + "\n\n" + text, $0.source == source ? source : "")
         } ?? (text, source)
+        askedSource = askedText == nil || askedSource == source ? source : ""
+        askedText = askedText.map { $0 + "\n\n" + text } ?? text
     }
 
     /// See `dev/response-boundaries.md`: no calls to run means the model stopped here.
     mutating func noteResponseEnd(toolCalls: Int) {
-        if toolCalls == 0 { replies += openReplies }
+        if toolCalls == 0 {
+            replies += openReplies
+            // The model stopped, so what was asked has had its reply.
+            (askedText, askedSource) = (nil, "")
+        }
         openReplies = []
     }
 
@@ -506,7 +525,8 @@ struct PCodeConversationTree: Equatable, Sendable {
                     }
                     if !trimmed.isEmpty {
                         node.toolAfterResponse = false
-                        node.noteMessage(markdown, at: Self.journalTime(record))
+                        node.noteMessage(
+                            markdown, at: Self.journalTime(record), toUser: PCodeNarration.isToUser(record: record))
                     }
                 }
             case "ResponseEnd":
@@ -1231,7 +1251,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                             continuation: continuation,
                             source: source)
                         currentID = id
-                    case .message(let markdown):
+                    case .message(let markdown, _):
                         if let currentID {
                             fallback.updateLiveTurn(id: currentID, response: markdown)
                         }
@@ -1287,7 +1307,7 @@ final class PCodeConversationTreeStore: ObservableObject {
             tree = next
             notifyTreeStateChanged()
 
-        case .message(let markdown):
+        case .message(let markdown, _):
             guard let id = activeLiveTurnID ?? tree.activeID else { return }
             var next = tree
             next.updateLiveTurn(id: id, response: markdown)

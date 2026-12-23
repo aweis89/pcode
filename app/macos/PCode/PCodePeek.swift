@@ -709,14 +709,14 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 /// One ordered block inside a turn: assistant markdown or a tool summary.
 enum PCodePeekBlock: Identifiable {
     /// A whole assistant message, rendered as one `StructuredText` so selection spans its blocks.
-    case markdown(id: Int, text: String)
+    case markdown(id: Int, text: String, toUser: Bool = false)
     case tool(PCodePeekToolCall)
     /// A mid-turn steering message delivered during the turn.
     case steering(id: Int, text: String, source: String = "")
 
     var id: String {
         switch self {
-        case .markdown(let id, _): return "m:\(id)"
+        case .markdown(let id, _, _): return "m:\(id)"
         case .tool(let call): return "t:\(call.id)"
         case .steering(let id, _, _): return "s:\(id)"
         }
@@ -838,7 +838,7 @@ enum PCodeTranscriptLoader {
                 }
             case "Message":
                 if let markdown = record["markdown"] as? String, !markdown.isEmpty {
-                    turns[idx].blocks.append(.markdown(id: nextBlockID, text: markdown))
+                    turns[idx].blocks.append(.markdown(id: nextBlockID, text: markdown, toUser: PCodeNarration.isToUser(record: record)))
                     nextBlockID += 1
                 }
             case "WorkerStatus":

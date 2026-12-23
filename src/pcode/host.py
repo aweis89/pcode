@@ -2130,7 +2130,12 @@ class SessionHost:
         previous = self._calls[-1] if self._calls else None
         if method == "turn_event" and previous is not None and previous[0] == "turn_event":
             event, before = args[0], previous[1][0]
-            if (type(event) is type(before) and isinstance(event, DELTA_EVENTS)) or (
+            if (
+                type(event) is type(before)
+                and isinstance(event, DELTA_EVENTS)
+                # Text for the user stays apart from text a blank part left open.
+                and getattr(event, "phase", "") == getattr(before, "phase", "")
+            ) or (
                 type(event) is ChildText
                 and type(before) is ChildText
                 and not event.start

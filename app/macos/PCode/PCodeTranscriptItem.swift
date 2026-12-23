@@ -421,7 +421,8 @@ struct PCodeTranscriptItem: Identifiable, Equatable {
             let lastBlockIndex = turn.blocks.indices.last
             for (blockIdx, block) in turn.blocks.enumerated() {
                 switch block {
-                case .markdown(let blockID, let text):
+                case .markdown(let blockID, let text, let toUser):
+                    let messageID = "turn-\(turn.id)\(toUser ? PCodeNarration.toUserMarker : "-md-")\(blockID)"
                     let parsed = PCodeTranscriptMarkdown.parseBlocks(text)
                     var codeGroupCounter = 0
                     var activeCodeGroupID: String?
@@ -435,7 +436,7 @@ struct PCodeTranscriptItem: Identifiable, Equatable {
                         case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
                             activeCodeGroupID = nil
                             result.append(PCodeTranscriptItem(
-                                id: "turn-\(turn.id)-md-\(blockID)-\(subIdx)",
+                                id: "\(messageID)-\(subIdx)",
                                 payload: .prose(
                                     markdown: proseMD,
                                     referenceDefinitions: refDefs,
@@ -445,12 +446,12 @@ struct PCodeTranscriptItem: Identifiable, Equatable {
                                 spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(mdBlock)))
                         case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
                             if chunkIdx == 0 {
-                                activeCodeGroupID = "turn-\(turn.id)-md-\(blockID)-code-\(codeGroupCounter)"
+                                activeCodeGroupID = "\(messageID)-code-\(codeGroupCounter)"
                                 codeGroupCounter += 1
                             }
                             let isLastChunk = (chunkIdx == totalChunks - 1)
                             result.append(PCodeTranscriptItem(
-                                id: "turn-\(turn.id)-md-\(blockID)-\(subIdx)",
+                                id: "\(messageID)-\(subIdx)",
                                 payload: .codeBlock(
                                     language: lang,
                                     code: code,
@@ -462,7 +463,7 @@ struct PCodeTranscriptItem: Identifiable, Equatable {
                         case .table(let table):
                             activeCodeGroupID = nil
                             result.append(PCodeTranscriptItem(
-                                id: "turn-\(turn.id)-md-\(blockID)-\(subIdx)",
+                                id: "\(messageID)-\(subIdx)",
                                 payload: .table(table),
                                 spacingAfter: 10))
                         }
@@ -494,7 +495,7 @@ struct PCodeTranscriptItem: Identifiable, Equatable {
                         } else {
                             result[result.count - 1] = last.withSpacingAfter(4)
                             result.append(PCodeTranscriptItem(
-                                id: "turn-\(turn.id)-md-\(blockID)-actions",
+                                id: "\(messageID)-actions",
                                 payload: .answerActions(copyMarkdown: text),
                                 spacingAfter: 10))
                         }

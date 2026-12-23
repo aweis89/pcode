@@ -179,7 +179,7 @@ extension PCodeToolGrouper.Projection {
             } else if let key = PCodeNarration.messageID(for: item) {
                 if awaitingReply { steeringReply = key }
                 awaitingReply = false
-                stays = key == steeringReply || key == fuller
+                stays = key == steeringReply || key == fuller || PCodeNarration.isToUser(messageID: key)
             } else {
                 stays = Self.staysOutOfFolds(item)
                 if stays, case .prompt = item.payload { awaitingReply = true }
@@ -280,7 +280,10 @@ extension PCodeNarration {
             let item = items[scan]
             if let key = messageID(for: item) {
                 let start = messageStart(key, endingAt: scan, in: items)
-                found.append((key, start, fullMarkdown(of: items[start...scan]).utf8.count))
+                // One sent on purpose stands in full by itself; the last word leads.
+                if !isToUser(messageID: key) {
+                    found.append((key, start, fullMarkdown(of: items[start...scan]).utf8.count))
+                }
                 scan = start - 1
                 continue
             }
