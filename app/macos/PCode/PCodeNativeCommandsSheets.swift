@@ -59,7 +59,7 @@ enum PCodeNativeSheetPresenter {
                 onClose: { picker.cancel() }, rowText: PCodeNativePickerView.modelText,
                 accessory: AnyView(PCodeModelPickerTabs(picker: picker)),
                 footer: AnyView(PCodeModelPickerWorkersRow(picker: picker))
-            ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
+            ).modelPickerEffortChords(picker).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize
         }
         sheet.contentViewController = NSHostingController(rootView: content.pcodeGhostty(ghostty))

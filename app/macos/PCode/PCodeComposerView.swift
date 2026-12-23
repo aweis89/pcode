@@ -627,10 +627,6 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
             }
-            .onChange(of: session.effortPopoverShown) { _, shown in
-                syncPopoverCount()
-                if shown { onInteract?() }
-            }
             .onChange(of: sandboxPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
@@ -671,7 +667,6 @@ struct PCodeNativeSessionPaneContent: View {
             }
             .onChange(of: overviewHidesComposer) { _, hidden in
                 if hidden {
-                    session.effortPopoverShown = false
                     sandboxPopoverShown = false
                     session.dismissModelPopover()
                     session.dismissFilePicker()
@@ -687,8 +682,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private func syncPopoverCount() {
-        session.uiPopoverOpenCount = (session.effortPopoverShown ? 1 : 0)
-            + (sandboxPopoverShown ? 1 : 0)
+        session.uiPopoverOpenCount = (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
             + (planPopoverShown ? 1 : 0)
     }
@@ -753,7 +747,6 @@ struct PCodeNativeSessionPaneContent: View {
             switch pending {
             case .model: session.openModelPicker()
             case .file: session.openFilePicker()
-            case .effort: session.effortPopoverShown = true
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
             }

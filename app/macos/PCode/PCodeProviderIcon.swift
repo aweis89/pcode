@@ -44,7 +44,7 @@ struct PCodeProviderLogoView: View {
 }
 
 /// A model picker row's leading icon: the provider's logo, or a symbol of the same width
-/// for a team, a chain or a provider without one, so the names stay aligned.
+/// for a team, a chain, "Same as lead" or a provider without one, so the names stay aligned.
 struct PCodeModelRowIcon: View {
     let provider: String
 
@@ -66,6 +66,7 @@ struct PCodeModelRowIcon: View {
         switch provider {
         case "team": "person.2"
         case "chain": "link"
+        case PCodeModelPickerWorkers.sameID: "equal"
         default: "cpu"
         }
     }

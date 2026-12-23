@@ -250,12 +250,11 @@ final class PCodeComposerSession: ObservableObject {
     enum PendingPopover: Equatable {
         case model
         case file
-        case effort
         case sandbox
         case mcp
     }
     @Published var pendingPopover: PendingPopover?
-    /// Count of SwiftUI toolbar popovers (effort, sandbox, MCP) currently open on this composer.
+    /// Count of SwiftUI toolbar popovers (sandbox, MCP, plan) currently open on this composer.
     var uiPopoverOpenCount = 0
     /// Whether any composer popover, completion menu, or /btw drawer is open (blocks Peek Esc dismissal).
     var hasActivePopoverOrMenu: Bool {
@@ -381,8 +380,6 @@ final class PCodeComposerSession: ObservableObject {
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
     /// wherever the pane has room for the card, so it survives a narrow spell.
     @Published var planCardPinned = false
-    /// The same effort picker can anchor above the input or in the window title.
-    @Published var effortPopoverShown = false
     /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
     /// strip's plan meter does (only the pane knows whether the card fits).
     @Published var planToggleToken = 0
