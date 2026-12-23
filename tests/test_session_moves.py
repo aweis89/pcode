@@ -579,11 +579,6 @@ def play(tmp_path, monkeypatch, host_dir):
     return play
 
 
-def bug(reason: str):
-    """A real defect this file found: strict, so fixing it says to drop the mark."""
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-
-
 # The await points of a move into a host, in the order it reaches them.
 STEPS = ["stop naming", "spawn", "connect", "let go", "catch up"]
 # Who holds the session while a move waits there: nobody, for the moment between.
@@ -1004,7 +999,6 @@ def test_a_session_another_process_took_during_a_failed_move_says_so(play):
     play(scenario)
 
 
-@bug("a session taken before the host is spawned carries on here with no warning")
 def test_a_session_another_process_took_before_the_spawn_says_so(play):
     async def scenario(stage):
         await stage.open()

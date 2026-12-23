@@ -542,12 +542,11 @@ class SessionConnection:
         saved.close()
         wait = self.activity.begin_wait("Moving this session to a background host")
         process = None
-        let_go = False
+        # Else this process still holds it itself, and nobody took it meanwhile.
+        let_go = not saved.lock.is_locked
         try:
             if is_open(saved.directory):
-                # A lock is per thread: one taken on another thread is still held.
                 raise SessionError("This session's lock could not be handed to a host.")
-            let_go = True
             identity, process, log = await spawn_host_async(
                 model=previous.model,
                 workspace=previous.workspace,
