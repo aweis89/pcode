@@ -5222,7 +5222,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: width,
                 theme: theme,
                 selectedRange: localSel,
-                turnActions: actions)
+                turnActions: actions,
+                imageFiles: markdown.contains("![")
+                    ? PCodeMarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : [])
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = textSelection.pasteboard

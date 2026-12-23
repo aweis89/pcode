@@ -716,6 +716,7 @@ struct PCodeMarkdownReaderView: View {
     var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
     /// Directories that relative paths written as text resolve against, in order.
     var pathBaseDirectories: [String] = []
+    var previewsAnswerImages = false
 
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
@@ -931,6 +932,14 @@ struct PCodeMarkdownReaderView: View {
             onOpenURL: handleLinkURL
         )
         .frame(maxWidth: .infinity, alignment: .leading)
+        if previewsAnswerImages, markdown.contains("![") {
+            let files = PCodeMarkdownImage.files(in: nsAttr, directory: pathBaseDirectories.first)
+            ForEach(files.indices, id: \.self) { index in
+                PCodeAnswerImage(file: files[index])
+                    .id(files[index])
+                    .frame(height: PCodeMarkdownImageButton.height)
+            }
+        }
     }
 }
 

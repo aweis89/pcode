@@ -680,7 +680,8 @@ struct PCodeResultMarkdown: View, Equatable {
                 NSPasteboard.general.setString(code, forType: .string)
             },
             onOpenFileLink: { path, line, endLine in openFile(path, line, endLine) },
-            pathBaseDirectories: [directory])
+            pathBaseDirectories: [directory],
+            previewsAnswerImages: true)
     }
 }
 

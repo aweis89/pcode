@@ -1934,7 +1934,21 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitImage(_ image: Image) {
         let alt = image.plainText
-        appendInlineText(alt.isEmpty ? "[image]" : "[\(alt)]")
+        let source = image.source ?? ""
+        if let path = PCodeMarkdownImage.localPath(source) {
+            let start = result.length
+            appendInlineText(alt.isEmpty ? path : "[\(alt)]")
+            result.addAttribute(PCodeMarkdownImage.pathKey, value: path,
+                                range: NSRange(location: start, length: result.length - start))
+        } else if linkDepth == 0, let url = URL(string: source),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            // Remote images are links, never requests. A wrapping link takes precedence.
+            activeLinkURL = url
+            appendInlineText(alt.isEmpty ? source : "[\(alt)]")
+            activeLinkURL = nil
+        } else {
+            appendInlineText(alt.isEmpty ? "[image]" : "[\(alt)]")
+        }
     }
 
     private mutating func appendInlineText(_ string: String) {
