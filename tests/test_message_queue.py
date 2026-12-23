@@ -1,0 +1,1397 @@
+"""What becomes of a message: sent once, in order, or said to be dropped; and what Ctrl+C stops.
+
+The promises, whatever the session is doing when a message arrives:
+
+- every message reaches the model exactly once, or the user is told it was dropped,
+- messages keep the order they were sent in, within what their send mode means,
+- Ctrl+C stops what is running and drops what waits, and what is sent next still runs,
+- the session never reads as busy with nothing running, nor idle while something is.
+
+Each test drives a bare `SessionController` through a `Stage`: a scripted runtime that
+stops at named points of a turn (`hold`) until the test lets it go on. Nothing here
+sleeps to win a race. `Stage.close` checks the last promise after every test.
+
+What the tests read of the controller's private state is behind the helpers below, so
+moving that state elsewhere means editing them, not the tests.
+"""
+
+import asyncio
+import json
+import shlex
+import sys
+import threading
+from contextlib import asynccontextmanager
+
+import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+
+from pcode.commands import Command
+from pcode.controller import SessionController
+from pcode.jobs import JobRegistry
+from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
+from pcode.ui import Activity
+
+TIMEOUT = 10.0  # Only a failing test waits this long.
+MODES = ("steering", "queue", "interrupt")
+CONTINUE = "(continue)"  # What a turn that asks again from the checkpoint is sent.
+PROVIDER_WAKE = "(provider wake)"  # And one that only drains the provider's own updates.
+CLEARED = "Cleared {} queued message(s)."
+
+
+def bug(reason: str):
+    """A promise the controller breaks today. Strict, so the fix has to remove the mark."""
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+
+
+# --- The controller's private state ---
+
+
+def start_loops(controller) -> list[asyncio.Task]:
+    """The two loops that take messages and commands, as the terminal and a host run them."""
+    return [
+        asyncio.create_task(controller.consume()),
+        asyncio.create_task(controller.consume_commands()),
+    ]
+
+
+def finish_startup(controller, error: Exception | None = None) -> None:
+    """The agent is built, or failed to be: what `PreviewApp._initialize` does then."""
+    if error is not None:
+        controller.startup_error = error
+        controller.view.error(str(error), title="Agent startup failed")
+        controller.clear_queue()
+        controller.activity.busy = False
+    controller.ready.set()
+    for command in controller.startup_commands:
+        controller.commands.put_nowait(command)
+    controller.startup_commands.clear()
+
+
+def at_rest(controller) -> bool:
+    """Nothing runs, nothing waits, and nothing holds back what is sent next."""
+    gates = (controller.command_idle, controller.mcp_idle, controller.compact_idle)
+    return (
+        not controller.working()
+        and controller.turn_idle.is_set()
+        and all(gate.is_set() for gate in gates)
+        and controller.commands.empty()
+        and not controller.activity.queued_prompts
+    )
+
+
+def stop_session(controller) -> None:
+    """The session ends, as `/quit` and a stopping host end it."""
+    controller.running = False
+    controller.cancel_all()
+
+
+def reload_before_next_message(controller, reload) -> None:
+    """An extension asked for a reload while something other than a turn was running."""
+
+    async def reload_extensions():
+        controller.reload_pending = False
+        await reload()
+
+    controller.reload_extensions = reload_extensions
+    controller.reload_pending = True
+
+
+@asynccontextmanager
+async def side_thread_merge(controller, merging):
+    """A `/btw` thread being merged into the conversation, stopped at `merging`."""
+    side = controller.side_questions
+    side.check_bridge = lambda *_args: None
+    side.merge_thread = lambda _thread: merging.wait()
+    merge = asyncio.create_task(side.keep_thread("thread", "merge"))
+    yield
+    await merge
+
+
+async def poll_jobs(controller) -> None:
+    """One look at the shell jobs, which may start a turn for one that finished."""
+    watch = asyncio.create_task(controller.watch_jobs())
+    await asyncio.sleep(0)
+    watch.cancel()
+    await asyncio.gather(watch, return_exceptions=True)
+
+
+# --- The stage ---
+
+
+class Hold:
+    """A point the work stops at, once, until `go`."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+        self.released = asyncio.Event()
+
+    def go(self) -> None:
+        self.released.set()
+
+    async def wait(self) -> None:
+        self.reached.set()
+        await self.released.wait()
+
+    async def __aenter__(self) -> "Hold":
+        async with asyncio.timeout(TIMEOUT):
+            await self.reached.wait()
+        return self
+
+    async def __aexit__(self, *_error) -> None:
+        self.go()
+
+
+class View:
+    """Keeps what the session showed, in order; it paints nothing."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple]] = []
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return lambda *args, **kwargs: self.calls.append((name, args))
+
+    async def after_turn(self) -> None:
+        self.calls.append(("after_turn", ()))
+
+    async def after_command(self, tag=None) -> None:
+        self.calls.append(("after_command", (tag,)))
+
+    def shown(self, *names: str) -> list[str]:
+        return [str(args[0]) if args else name for name, args in self.calls if name in names]
+
+
+class Owner:
+    """A headless sender: told once that its message started, or that it never will."""
+
+    def __init__(self) -> None:
+        self.heard: list[str] = []
+
+    def started(self) -> None:
+        self.heard.append("started")
+
+    def dropped(self) -> None:
+        self.heard.append("dropped")
+
+
+class Servers:
+    """The runtime's MCP side: enabling a server waits at a hold, or fails."""
+
+    def __init__(self, runtime: "Runtime") -> None:
+        self.runtime = runtime
+        self.enabled: dict[str, object] = {}
+        self.error: Exception | None = None
+
+    async def enable(self, name: str, **_options) -> None:
+        await self.runtime.work(f"enabling {name}")
+        if self.error is not None:
+            raise self.error
+        self.enabled[name] = object()
+
+
+class Runtime:
+    """A model that makes two requests a turn with a tool between, and says what it was asked.
+
+    `starting`, `streaming`, `tool`, `answering`, `finishing`: the points of a turn, in
+    order. `failing` and `stopping` come as an error or a cancellation unwinds it.
+    """
+
+    session = None
+    recovery_blocked = ""
+
+    def __init__(self, stage: "Stage") -> None:
+        self.stage = stage
+        self.jobs = JobRegistry()
+        self.mcp = Servers(self)
+        # New user messages in each request, and the prompt each turn started with.
+        self.requests: list[list[str]] = []
+        self.turns: list[str] = []
+        self.stopped: list[str] = []
+        self.errors: dict[str, Exception] = {}
+        self.wakes = 0
+        self.live = 0
+        self.compacting = False
+
+    @property
+    def said(self) -> list[str]:
+        """Every message the model was sent, in order."""
+        return [text for request in self.requests for text in request]
+
+    async def work(self, point: str) -> None:
+        """Reach `point`, stopping there if the test holds it. Whatever runs is busy."""
+        self.stage.check_busy(point)
+        if (hold := self.stage.holds.pop(point, None)) is not None:
+            await hold.wait()
+            self.stage.check_busy(point)
+
+    def ask(self, *texts: str) -> None:
+        self.requests.append([*texts, *map(str, self.take_steering())])
+
+    def settle(self) -> None:
+        """The turn's request is over, however it ended."""
+
+    async def stream(self, text, *, provider_continuation=False, **_options):
+        text = PROVIDER_WAKE if provider_continuation else CONTINUE if text is None else text
+        if provider_continuation:
+            self.wakes = 0
+        self.live += 1
+        self.turns.append(text)
+        if self.live > 1 or self.compacting:
+            self.stage.broken.append(f"{text!r} started beside other work")
+        try:
+            await self.work(f"starting {text}")
+            self.ask(text)
+            yield TextDelta("Looking. ")
+            await self.work(f"streaming {text}")
+            yield ToolStarted("shell", "ls", "c1", command="ls")
+            await self.work(f"tool {text}")
+            yield ToolSummary("shell", "ls", call_id="c1", command="ls")
+            self.ask()
+            await self.work(f"answering {text}")
+            if (error := self.errors.pop(text, None)) is not None:
+                raise error
+            yield Message("Done.")
+            await self.work(f"finishing {text}")
+        except asyncio.CancelledError:
+            self.stopped.append(text)
+            await self.work(f"stopping {text}")
+            raise
+        except Exception:
+            await self.work(f"failing {text}")
+            raise
+        finally:
+            self.settle()
+            self.live -= 1
+
+    def resend_prompt(self) -> str:
+        return self.turns[-1]
+
+    def has_provider_wake(self) -> bool:
+        return self.wakes > 0
+
+    async def compact(self, _focus: str):
+        self.compacting = True
+        try:
+            await self.work("compacting")
+        except asyncio.CancelledError:
+            await self.work("stopping compaction")
+            raise
+        finally:
+            self.compacting = False
+        return self
+
+    def description(self) -> str:
+        """Of its own compaction's result."""
+        return "Compacted."
+
+
+class SteeredMidStep(Runtime):
+    """A provider that is told a message mid-step and shows it once the step ends.
+
+    Like Antigravity: `take_steering(defer_commit=True)` as the message arrives,
+    `commit_steering` at the next boundary, or as the stream closes early.
+    """
+
+    taken: list = []
+
+    async def work(self, point: str) -> None:
+        await super().work(point)
+        if point.startswith("streaming"):
+            self.taken = self.take_steering(defer_commit=True)
+            if self.taken:
+                self.requests.append(list(map(str, self.taken)))
+            await super().work(point.replace("streaming", "steered"))
+
+    def ask(self, *texts: str) -> None:
+        self.settle()
+        super().ask(*texts)
+
+    def settle(self) -> None:
+        taken, self.taken = self.taken, []
+        self.commit_steering(taken)
+
+
+class Stage:
+    """A session over a scripted runtime, and what a scenario does to it."""
+
+    def __init__(self, runtime=Runtime) -> None:
+        self.holds: dict[str, Hold] = {}
+        self.view = View()
+        self.activity = Activity()
+        self.model = runtime(self)
+        self.controller = SessionController(self.view, self.activity, self.model)
+        self.controller.model = "test:local"
+        self.controller.interactive = True
+        self.controller.closing = lambda: not self.controller.running
+        self.broken: list[str] = []  # Promises seen broken as the session ran.
+        self.loops: list[asyncio.Task] = []
+
+    # Acting
+
+    def hold(self, point: str) -> Hold:
+        hold = self.holds[point] = Hold()
+        return hold
+
+    def send(self, text: str, mode: str = "queue", owner: Owner | None = None) -> None:
+        self.controller.submit(text, mode, owner=owner)
+
+    def command(self, text: str) -> None:
+        self.controller.command(text)
+
+    def ctrl_c(self) -> None:
+        self.controller.cancel()
+
+    def handle(self, name: str, handler) -> None:
+        """Add a slash command of the test's own."""
+        self.controller.registry.register(Command(name, "For the test.", handler))
+
+    # Watching
+
+    def check_busy(self, point: str) -> None:
+        if not self.activity.busy:
+            self.broken.append(f"idle at {point!r}")
+
+    async def until(self, predicate, what: str = "") -> None:
+        try:
+            async with asyncio.timeout(TIMEOUT):
+                while not predicate():
+                    for loop in self.loops:
+                        if loop.done() and self.controller.running:
+                            loop.result()
+                    await asyncio.sleep(0.001)
+        except TimeoutError:
+            raise AssertionError(
+                f"never {what or 'happened'}: said {self.said}, waiting "
+                f"{self.activity.queued_prompts}, told {self.told()}"
+            ) from None
+
+    async def rest(self) -> None:
+        """Until nothing runs or waits, and stays so."""
+        await self.until(lambda: at_rest(self.controller), "came to rest")
+        await self.turn_over()
+        await self.until(lambda: at_rest(self.controller), "stayed at rest")
+
+    async def turn_over(self) -> None:
+        """Let everything that can go on without waiting do so."""
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    @property
+    def said(self) -> list[str]:
+        return self.model.said
+
+    def told(self) -> list[str]:
+        """What the user was told in so many words."""
+        return self.view.shown("note", "warning", "error", "cancelled")
+
+    async def close(self) -> None:
+        try:
+            if self.controller.running:
+                await self.rest()
+                assert not self.activity.busy, "busy with nothing running"
+                assert self.activity.prompt_state != "running", "a row left spinning"
+            assert self.broken == []
+        finally:
+            self.controller.running = False
+            for loop in self.loops:
+                loop.cancel()
+            await asyncio.gather(*self.loops, *self.controller.tasks(), return_exceptions=True)
+
+
+@asynccontextmanager
+async def staged(runtime=Runtime, *, ready: bool = True):
+    stage = Stage(runtime)
+    if ready:
+        stage.controller.ready.set()
+    stage.loops = start_loops(stage.controller)
+    try:
+        await stage.turn_over()  # The loops wait for something to do, as in an idle session.
+        yield stage
+    except BaseException:
+        stage.controller.running = False
+        for task in (*stage.loops, *stage.controller.tasks()):
+            task.cancel()
+        raise
+    await stage.close()
+
+
+@asynccontextmanager
+async def staged_command(stage):
+    """A command that holds the queue for as long as this lasts, without a busy session."""
+    running = Hold()
+
+    async def slow(_argument):
+        await running.wait()
+
+    stage.handle("/slow", slow)
+    stage.command("/slow")
+    async with running:
+        yield
+
+
+def scenario(test):
+    """Run an async test in a loop of its own."""
+    from functools import wraps
+
+    @wraps(test)
+    def run(*args, **kwargs):
+        asyncio.run(test(*args, **kwargs))
+
+    return run
+
+
+# --- Each send mode at each point of a turn ---
+
+QUEUED = [["first"], [], ["second"], []]
+BY_ITSELF = [["first"], ["second"], []]
+
+
+@pytest.mark.parametrize(
+    "mode, point, requests",
+    [
+        ("steering", "starting", [["first", "second"], []]),
+        ("steering", "streaming", [["first"], ["second"]]),
+        ("steering", "tool", [["first"], ["second"]]),
+        ("steering", "answering", QUEUED),
+        ("steering", "finishing", QUEUED),
+        ("queue", "starting", QUEUED),
+        ("queue", "streaming", QUEUED),
+        ("queue", "tool", QUEUED),
+        ("queue", "finishing", QUEUED),
+        ("interrupt", "starting", [["second"], []]),
+        ("interrupt", "streaming", BY_ITSELF),
+        ("interrupt", "tool", BY_ITSELF),
+        ("interrupt", "finishing", QUEUED),
+    ],
+)
+@scenario
+async def test_a_message_sent_at_any_point_of_a_turn_reaches_the_model_once(mode, point, requests):
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold(f"{point} first"):
+            stage.send("second", mode)
+        await stage.rest()
+        assert stage.model.requests == requests
+        assert stage.model.stopped == (["first"] if mode == "interrupt" else [])
+        assert stage.told() == (["cancelled"] if mode == "interrupt" else [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@scenario
+async def test_a_message_sent_before_its_turn_has_begun_runs_once(mode):
+    """In the same input batch as the one before it, with the session idle."""
+    async with staged() as stage:
+        stage.send("first")
+        stage.send("second", mode)
+        await stage.rest()
+        assert stage.said == ["first", "second"]
+        assert stage.told() == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@scenario
+async def test_a_message_sent_while_a_cancelled_turn_unwinds_runs_next(mode):
+    async with staged() as stage:
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            stage.ctrl_c()
+            async with stopping:
+                stage.send("second", mode)
+                assert stage.activity.queued_prompts == ["second"]
+        await stage.rest()
+        assert stage.model.turns == ["first", "second"]
+        assert stage.said == ["first", "second"]
+        assert stage.told() == ["cancelled"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@scenario
+async def test_a_message_sent_as_a_turn_fails_runs_or_is_said_to_be_dropped(mode):
+    """An interrupt redirects the model, so it outlives the failure; the rest depended on it."""
+    async with staged() as stage:
+        stage.model.errors["first"] = RuntimeError("provider down")
+        stage.send("first")
+        async with stage.hold("failing first"):
+            stage.send("second", mode)
+        await stage.rest()
+        if mode == "interrupt":
+            assert stage.said == ["first", "second"]
+        else:
+            assert stage.said == ["first"]
+            assert len(stage.view.shown("error")) == 1
+            assert stage.told()[-1] == CLEARED.format(1)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("provider down"),
+        ModelHTTPError(429, "test:local", {"error": {"message": "usage limit reached"}}),
+    ],
+    ids=["error", "limit"],
+)
+@scenario
+async def test_a_turn_that_fails_drops_what_waited_says_so_and_the_next_runs(error):
+    async with staged() as stage:
+        stage.model.errors["first"] = error
+        owners = [Owner(), Owner()]
+        stage.send("first")
+        async with stage.hold("answering first"):
+            stage.send("waits", "queue", owners[0])
+            stage.send("too late to steer", "steering", owners[1])
+        await stage.rest()
+        assert stage.said == ["first"]
+        assert CLEARED.format(2) in stage.told()
+        assert len(stage.view.shown("error")) == 1
+        assert [owner.heard for owner in owners] == [["dropped"], ["dropped"]]
+        stage.send("next")
+        await stage.rest()
+        assert stage.said == ["first", "next"]
+
+
+# --- Order ---
+
+
+@scenario
+async def test_steering_goes_ahead_of_what_is_queued_and_each_keeps_its_order():
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.send("queued 1", "queue")
+            stage.send("steer 1", "steering")
+            stage.send("queued 2", "queue")
+            stage.send("steer 2", "steering")
+            assert stage.activity.queued_prompts == ["queued 1", "steer 1", "queued 2", "steer 2"]
+        await stage.rest()
+        assert stage.model.turns == ["first", "queued 1", "queued 2"]
+        assert stage.said == ["first", "steer 1", "steer 2", "queued 1", "queued 2"]
+
+
+@scenario
+async def test_steering_too_late_for_its_turn_joins_the_next_one_queued():
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold("finishing first"):
+            stage.send("queued", "queue")
+            stage.send("steer", "steering")
+        await stage.rest()
+        assert stage.model.requests == [["first"], [], ["queued", "steer"], []]
+
+
+@scenario
+async def test_the_same_words_sent_twice_are_two_messages():
+    async with staged() as stage:
+        stage.send("go on")
+        async with stage.hold("tool go on"):
+            stage.send("go on", "queue")
+            stage.send("go on", "steering")
+            stage.send("go on", "steering")
+        await stage.rest()
+        assert stage.model.requests == [["go on"], ["go on", "go on"], ["go on"], []]
+
+
+# --- Interrupts ---
+
+
+@scenario
+async def test_an_interrupt_drops_what_waited_says_so_and_keeps_what_follows_it():
+    async with staged() as stage:
+        waiting, interrupt, after = Owner(), Owner(), Owner()
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.send("queued", "queue", waiting)
+            stage.send("steer", "steering")
+            stage.send("stop, do this", "interrupt", interrupt)
+            stage.send("then this", "queue", after)
+        await stage.rest()
+        assert stage.said == ["first", "stop, do this", "then this"]
+        assert stage.told() == [CLEARED.format(2), "cancelled"]
+        assert (waiting.heard, interrupt.heard, after.heard) == (
+            ["dropped"],
+            ["started"],
+            ["started"],
+        )
+
+
+@scenario
+async def test_the_second_of_two_interrupts_wins_and_the_first_is_said_to_be_dropped():
+    async with staged() as stage:
+        first, second = Owner(), Owner()
+        stage.send("working")
+        stopping = stage.hold("stopping working")
+        async with stage.hold("streaming working"):
+            stage.send("do this", "interrupt", first)
+            async with stopping:
+                stage.send("no, this", "interrupt", second)
+        await stage.rest()
+        assert stage.said == ["working", "no, this"]
+        assert stage.model.stopped == ["working"]
+        assert stage.told() == [CLEARED.format(1), "cancelled"]
+        assert (first.heard, second.heard) == (["dropped"], ["started"])
+
+
+@scenario
+async def test_ctrl_c_after_an_interrupt_stops_both():
+    async with staged() as stage:
+        stage.send("working")
+        stopping = stage.hold("stopping working")
+        async with stage.hold("streaming working"):
+            stage.send("do this", "interrupt")
+            async with stopping:
+                stage.ctrl_c()
+        await stage.rest()
+        assert stage.said == ["working"]
+        assert stage.told() == [CLEARED.format(1), "cancelled"]
+
+
+@scenario
+async def test_a_failure_after_an_interrupted_turn_still_drops_what_depended_on_it():
+    """Sparing the queue is for the turn that was interrupted, not for the ones after it."""
+    async with staged() as stage:
+        stage.model.errors["second"] = RuntimeError("provider down")
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.send("second", "interrupt")
+        async with stage.hold("answering second"):
+            stage.send("depends on second", "queue")
+        await stage.rest()
+        assert stage.said == ["first", "second"]
+        assert stage.told()[-1] == CLEARED.format(1)
+
+
+# --- `!commands` ---
+
+
+def shell(source: str) -> str:
+    return f"!{shlex.quote(sys.executable)} -c {shlex.quote(source)}"
+
+
+@scenario
+async def test_steering_sent_during_a_shell_command_waits_for_a_turn_of_its_own():
+    async with staged() as stage:
+        stage.send(shell("input()"), "shell")  # Ends by itself: stdin is empty.
+        stage.send("look at that", "steering")
+        await stage.rest()
+        assert stage.said == ["look at that"]
+
+
+@pytest.mark.parametrize("mode", ["interrupt", "ctrl_c"])
+@scenario
+async def test_a_shell_command_is_stopped_and_what_is_sent_next_runs(mode):
+    async with staged() as stage:
+        stage.send(shell("import time; print('up', flush=True); time.sleep(600)"), "shell")
+        await stage.until(lambda: stage.view.shown("turn_event"), "printed")
+        if mode == "ctrl_c":
+            stage.send("waits")
+            stage.ctrl_c()
+        stage.send("next", "interrupt" if mode == "interrupt" else "queue")
+        await stage.rest()
+        assert stage.said == ["next"]
+        cancelled = "Command cancelled; the model was not told about it."
+        dropped = [CLEARED.format(1)] if mode == "ctrl_c" else []
+        assert stage.told() == [*dropped, cancelled]
+
+
+@bug("A Ctrl+C as a `!command`'s result is recorded says nothing and leaves its row running.")
+@scenario
+async def test_ctrl_c_as_a_shell_commands_result_is_recorded_ends_its_row():
+    async with staged() as stage:
+        recording = Hold()
+
+        async def record_shell(_run):
+            await recording.wait()
+
+        stage.model.record_shell = record_shell
+        stage.send(shell("pass"), "shell")
+        async with recording:
+            stage.ctrl_c()
+            stage.send("next")
+        # What is sent next runs either way, and hides the row it left.
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert len(stage.view.shown("cancelled", "warning")) == 1
+
+
+# --- Ctrl+C ---
+
+
+@pytest.mark.parametrize("point", ["starting", "streaming", "tool", "finishing"])
+@scenario
+async def test_ctrl_c_stops_the_turn_drops_what_waits_and_no_more(point):
+    async with staged() as stage:
+        owner = Owner()
+        stage.send("first")
+        async with stage.hold(f"{point} first"):
+            stage.send("queued", "queue", owner)
+            stage.send("steer", "steering")
+            stage.ctrl_c()
+            stage.send("next")
+        await stage.rest()
+        assert stage.model.turns == ["first", "next"]
+        assert stage.model.stopped == ["first"]
+        assert stage.said[-1] == "next" and not {"queued", "steer"} & set(stage.said)
+        assert stage.told() == [CLEARED.format(2), "cancelled"]
+        assert owner.heard == ["dropped"]
+
+
+@scenario
+async def test_ctrl_c_before_the_turn_begins_drops_the_message_and_says_so():
+    async with staged() as stage:
+        stage.send("first")
+        stage.ctrl_c()
+        assert not stage.activity.busy
+        stage.send("next")
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert stage.told() == [CLEARED.format(1), "cancelled"]
+
+
+@scenario
+async def test_ctrl_c_twice_stops_one_turn_once():
+    async with staged() as stage:
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            stage.ctrl_c()
+            async with stopping:
+                stage.ctrl_c()
+        await stage.rest()
+        assert stage.model.stopped == ["first"]
+        assert stage.told() == ["cancelled"]
+
+
+@bug(
+    "Ctrl+C is not looked at after the reload: the message runs anyway, "
+    "with the session reading as idle."
+)
+@scenario
+async def test_ctrl_c_as_a_reload_holds_up_a_message_stops_it():
+    async with staged() as stage:
+        reload = Hold()
+        reload_before_next_message(stage.controller, reload.wait)
+        stage.send("first")
+        async with reload:
+            stage.ctrl_c()
+        await stage.rest()
+        assert stage.said == []
+
+
+# --- Steering a provider takes before it shows it ---
+
+
+@pytest.mark.parametrize("ending", ["done", "failed", "ctrl_c", "interrupt"])
+@scenario
+async def test_steering_taken_mid_step_is_shown_once_however_the_turn_ends(ending):
+    async with staged(SteeredMidStep) as stage:
+        if ending == "failed":
+            stage.model.errors["first"] = RuntimeError("provider down")
+        stage.send("first")
+        steered = stage.hold("steered first")
+        async with stage.hold("streaming first"):
+            stage.send("steer", "steering")
+        async with steered:
+            # The provider has it; the panel says it is not in the conversation yet.
+            assert stage.said == ["first", "steer"]
+            assert stage.activity.queued_prompts == ["steer"]
+            assert "steer" not in stage.view.shown("user")
+            if ending == "ctrl_c":
+                stage.ctrl_c()
+            elif ending == "interrupt":
+                stage.send("no, this", "interrupt")
+        await stage.rest()
+        after = ["no, this"] if ending == "interrupt" else []
+        assert stage.said == ["first", "steer", *after]
+        assert stage.view.shown("user") == ["steer"]
+        # It was sent, so nothing may call it dropped.
+        assert not any(line.startswith("Cleared") for line in stage.told())
+
+
+@bug(
+    "The late commit takes the new message off the panel by its words, "
+    "and the turn loop dies on the empty panel."
+)
+@scenario
+async def test_steering_repeated_after_ctrl_c_is_a_message_of_its_own():
+    async with staged(SteeredMidStep) as stage:
+        stage.send("first")
+        steered, stopping = stage.hold("steered first"), stage.hold("stopping first")
+        async with stage.hold("streaming first"):
+            stage.send("go on", "steering")
+        async with steered:
+            stage.ctrl_c()
+            async with stopping:
+                stage.send("go on", "steering")
+        await stage.rest()
+        assert stage.said == ["first", "go on", "go on"]
+
+
+@pytest.mark.parametrize("ending", ["failed", "ctrl_c"])
+@scenario
+async def test_steering_a_real_run_took_before_it_ended_stays_in_the_conversation_once(ending):
+    """The request that carried it never got an answer, and nobody typed it again."""
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import UserPromptPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    from pcode.live import AgentRuntime
+
+    requests = []
+    async with staged() as stage:
+
+        async def model(messages, _info):
+            requests.append(
+                [
+                    part.content
+                    for message in messages
+                    for part in message.parts
+                    if isinstance(part, UserPromptPart)
+                    and not part.content.startswith(("<", "[pcode]"))
+                ]
+            )
+            if len(requests) == 1:
+                yield {0: DeltaToolCall(name="look", json_args="{}")}
+                return
+            if len(requests) == 2:
+                await stage.model.work("unanswered")
+                raise ValueError("provider down")
+            yield "Done."
+
+        agent = Agent(FunctionModel(stream_function=model))
+
+        @agent.tool_plain
+        async def look() -> str:
+            await stage.model.work("looking")
+            return "seen"
+
+        stage.controller.runtime = AgentRuntime(agent)
+        stage.send("first")
+        unanswered = stage.hold("unanswered")
+        async with stage.hold("looking"):
+            stage.send("steer", "steering")
+        async with unanswered:
+            if ending == "ctrl_c":
+                stage.ctrl_c()
+        await stage.rest()
+        assert stage.view.shown("user") == ["steer"]
+        stage.command("/continue")
+        await stage.rest()
+        assert requests == [["first"], ["first", "steer"], ["first", "steer"]]
+
+
+# --- Slash commands holding the queue ---
+
+
+@pytest.mark.parametrize("ending", ["done", "refused", "crashed"])
+@scenario
+async def test_a_message_behind_a_command_waits_for_it_and_runs_however_it_ends(ending):
+    async with staged() as stage:
+        running = Hold()
+
+        async def slow(_argument):
+            await running.wait()
+            if ending != "done":
+                raise {"refused": ValueError, "crashed": RuntimeError}[ending]("no good")
+
+        stage.handle("/slow", slow)
+        stage.command("/slow")
+        stage.send("first")
+        async with running:
+            stage.send("second")
+            await stage.turn_over()
+            assert stage.said == []
+            assert stage.activity.busy
+        await stage.rest()
+        assert stage.said == ["first", "second"]
+        assert len(stage.view.shown("error")) == (ending != "done")
+
+
+@pytest.mark.parametrize("sent", ["idle", "as a turn ends"])
+@scenario
+async def test_ctrl_c_while_a_command_runs_drops_what_waited_and_the_next_message_runs(sent):
+    """An idle session has the message in hand already, held up by the command."""
+    async with staged() as stage:
+        running = Hold()
+
+        async def slow(_argument):
+            await running.wait()
+
+        stage.handle("/slow", slow)
+        before = []
+        if sent == "as a turn ends":
+            before = ["first"]
+            stage.send("first")
+            async with stage.hold("finishing first"):
+                stage.command("/slow")
+                await stage.turn_over()
+                stage.send("waits")
+            await stage.until(lambda: "after_turn" in stage.view.shown("after_turn"), "ended")
+        else:
+            stage.command("/slow")
+            stage.send("waits")
+        async with running:
+            await stage.turn_over()
+            stage.ctrl_c()
+            stage.send("next")
+        await stage.rest()
+        assert stage.said == [*before, "next"]
+        assert CLEARED.format(1) in stage.told()
+
+
+@bug("A slow command that ends sets busy from the queue alone, whatever is running by then.")
+@scenario
+async def test_a_slow_commands_end_leaves_the_turn_that_started_since_busy(monkeypatch):
+    """Ctrl+C gives up waiting for `/usage`, whose thread goes on, and a message is sent."""
+    async with staged() as stage:
+        started, finish = threading.Event(), threading.Event()
+
+        def usage_report(_target):
+            started.set()
+            assert finish.wait(TIMEOUT)
+            return ["usage"]
+
+        monkeypatch.setattr("pcode.usage.usage_report", usage_report)
+        stage.command("/usage claude")
+        try:
+            await stage.until(started.is_set, "started")
+            stage.ctrl_c()
+            stage.send("next")
+            async with stage.hold("tool next"):
+                finish.set()
+                await stage.until(lambda: "usage" in stage.told(), "reported")
+                assert stage.activity.busy
+        finally:
+            finish.set()
+
+
+# --- Compaction ---
+
+
+@pytest.mark.parametrize("ending", ["done", "failed"])
+@scenario
+async def test_messages_behind_a_compaction_run_after_it_or_are_said_to_be_dropped(ending):
+    async with staged() as stage:
+        if ending == "failed":
+            stage.model.description = None  # What comes back cannot be used.
+        compacting = stage.hold("compacting")
+        stage.command("/compact")
+        stage.send("first")
+        async with compacting:
+            stage.send("second", "steering")
+            stage.send("third", "interrupt")
+            await stage.turn_over()
+            assert stage.said == []
+        await stage.rest()
+        if ending == "done":
+            assert stage.said == ["first", "second", "third"]
+        else:
+            assert stage.said == []
+            assert CLEARED.format(3) in stage.told()
+        stage.send("next")
+        await stage.rest()
+        assert stage.said[-1] == "next"
+
+
+@bug(
+    "A cancelled compaction clears the queue a second time as it ends, "
+    "with what was sent since in it."
+)
+@scenario
+async def test_a_message_sent_as_a_cancelled_compaction_unwinds_still_runs():
+    async with staged() as stage:
+        compacting, stopping = stage.hold("compacting"), stage.hold("stopping compaction")
+        stage.command("/compact")
+        async with compacting:
+            stage.ctrl_c()
+            async with stopping:
+                stage.send("next")
+        await stage.rest()
+        assert stage.said == ["next"]
+
+
+@scenario
+async def test_continue_sent_idle_goes_ahead_of_messages_sent_after_it():
+    async with staged() as stage:
+        stage.model.errors["first"] = RuntimeError("provider down")
+        stage.send("first")
+        await stage.rest()
+        stage.command("/continue")
+        stage.send("second")
+        await stage.rest()
+        assert stage.said == ["first", CONTINUE, "second"]
+
+
+@bug(
+    "The merge reopens the gate the compaction closed: whichever ends first lets messages through."
+)
+@scenario
+async def test_a_message_waits_for_a_compaction_started_during_a_side_thread_merge():
+    async with staged() as stage:
+        merging, compacting = Hold(), stage.hold("compacting")
+        async with side_thread_merge(stage.controller, merging):
+            async with merging:
+                stage.command("/compact")
+                async with asyncio.timeout(TIMEOUT):
+                    await compacting.reached.wait()
+                stage.send("next")
+        async with compacting:
+            await stage.turn_over()
+            assert stage.said == []
+        await stage.rest()
+        assert stage.said == ["next"]
+
+
+@bug("The row `/continue` starts early is not finished when Ctrl+C drops its turn.")
+@scenario
+async def test_ctrl_c_before_a_continue_starts_leaves_no_row_running():
+    async with staged() as stage:
+        stage.send("first")
+        await stage.rest()
+        stage.command("/continue")
+        async with staged_command(stage):  # So the turn cannot start yet.
+            stage.ctrl_c()
+        await stage.rest()
+        assert stage.said == ["first"]
+        assert CLEARED.format(1) in stage.told()
+        assert stage.activity.prompt_state != "running"
+
+
+# --- MCP work ---
+
+
+@pytest.fixture
+def docs_server():
+    from pcode.mcp import config_path
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": {"docs": {"url": "https://example.com/mcp"}}}))
+
+
+@pytest.mark.parametrize("ending", ["done", "failed", "ctrl_c"])
+@scenario
+async def test_messages_behind_an_mcp_enable_run_after_it_or_are_said_to_be_dropped(
+    docs_server, ending
+):
+    async with staged() as stage:
+        if ending == "failed":
+            stage.model.mcp.error = RuntimeError("sign-in refused")
+        enabling = stage.hold("enabling docs")
+        stage.command("/mcp enable docs")
+        stage.send("first")
+        async with enabling:
+            stage.send("second", "steering")
+            await stage.turn_over()
+            assert stage.said == []
+            if ending == "ctrl_c":
+                stage.ctrl_c()
+        await stage.rest()
+        if ending == "done":
+            assert stage.said == ["first", "second"]
+        else:
+            assert stage.said == []
+            assert CLEARED.format(2) in stage.told()
+        stage.send("next")
+        await stage.rest()
+        assert stage.said[-1] == "next"
+
+
+@pytest.mark.parametrize("ending", ["done", "failed"])
+@scenario
+async def test_steering_sent_after_an_mcp_enable_waits_for_it_while_the_turn_goes_on(
+    docs_server, ending
+):
+    async with staged() as stage:
+        if ending == "failed":
+            stage.model.mcp.error = RuntimeError("sign-in refused")
+        stage.send("first")
+        enabling = stage.hold("enabling docs")
+        async with stage.hold("streaming first"):
+            stage.send("before", "steering")
+            stage.command("/mcp enable docs")
+            stage.send("after", "steering")
+        async with enabling:
+            await stage.until(lambda: stage.view.shown("turn_ended"), "ended the turn")
+            await stage.turn_over()
+            assert stage.said == ["first", "before"]
+            assert stage.activity.queued_prompts == ["after"]
+        await stage.rest()
+        # Failing, it takes nothing with it: the turn's messages were not waiting on it.
+        assert stage.said == ["first", "before", "after"]
+
+
+@pytest.mark.parametrize("command", ["/mcp enable docs", "/compact"])
+@scenario
+async def test_a_command_that_ends_beside_a_turn_leaves_the_session_busy(docs_server, command):
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.command(command)
+            done = "enabled for this" if command.startswith("/mcp") else "unavailable"
+            await stage.until(lambda: any(done in line for line in stage.told()), "answered")
+            await stage.turn_over()
+            assert stage.activity.busy
+        await stage.rest()
+        assert stage.said == ["first"]
+
+
+@scenario
+async def test_ctrl_c_before_an_mcp_enable_starts_cancels_it_and_what_waited(docs_server):
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        stage.send("use docs")
+        stage.ctrl_c()
+        stage.send("next")
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert stage.model.mcp.enabled == {}
+        assert stage.told()[:2] == [
+            "Pending MCP enable command cancelled.",
+            CLEARED.format(1),
+        ]
+
+
+@bug(
+    "Cancelled MCP work clears the queue a second time as it ends, with what was sent since in it."
+)
+@scenario
+async def test_a_message_sent_right_after_ctrl_c_on_mcp_work_still_runs(docs_server):
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        async with stage.hold("enabling docs"):
+            stage.ctrl_c()
+            stage.send("next")
+        await stage.rest()
+        assert stage.said == ["next"]
+
+
+@bug("A slow command that ends sets busy from the queue alone, whatever else is running.")
+@scenario
+async def test_a_slow_commands_end_leaves_mcp_work_beside_it_busy(docs_server, monkeypatch):
+    monkeypatch.setattr("pcode.usage.usage_report", lambda _target: ["usage"])
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        async with stage.hold("enabling docs"):
+            stage.command("/usage claude")
+            await stage.until(lambda: "usage" in stage.told(), "reported")
+            await stage.turn_over()
+            assert stage.activity.busy
+
+
+# --- Signing in ---
+
+
+@pytest.mark.parametrize("ending", ["done", "failed", "ctrl_c"])
+@scenario
+async def test_a_message_sent_during_a_sign_in_waits_for_it(monkeypatch, ending):
+    from pcode import codex_login
+    from pcode.auth import LoginError
+
+    browser = Hold()
+
+    async def login(**_options):
+        await browser.wait()
+        if ending == "failed":
+            raise LoginError("The browser said no.")
+
+    monkeypatch.setattr(codex_login, "login", login)
+    async with staged() as stage:
+        stage.command("/login openai-codex")
+        async with browser:
+            stage.send("first")
+            await stage.turn_over()
+            assert stage.said == [] and stage.activity.busy
+            if ending == "ctrl_c":
+                stage.ctrl_c()
+                stage.send("next")
+        await stage.rest()
+        assert stage.said == (["next"] if ending == "ctrl_c" else ["first"])
+        assert (CLEARED.format(1) in stage.told()) == (ending == "ctrl_c")
+
+
+# --- Startup ---
+
+
+@scenario
+async def test_messages_and_commands_sent_during_startup_run_in_order_once_it_is_done():
+    async with staged(ready=False) as stage:
+        ran = []
+        stage.handle("/mark", lambda _argument: ran.append(list(stage.said)))
+        stage.send("first")
+        stage.command("/mark")
+        stage.send("second", "steering")
+        await stage.turn_over()
+        assert stage.said == [] and ran == []
+        finish_startup(stage.controller)
+        await stage.rest()
+        assert stage.said == ["first", "second"]
+        assert ran == [[]]  # Ahead of the messages, as it always goes.
+
+
+@scenario
+async def test_ctrl_c_during_startup_drops_what_was_typed_and_the_next_message_runs():
+    async with staged(ready=False) as stage:
+        stage.send("first")
+        await stage.turn_over()
+        stage.ctrl_c()
+        stage.send("next")
+        finish_startup(stage.controller)
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert CLEARED.format(1) in stage.told()
+
+
+@scenario
+async def test_a_startup_that_fails_says_what_it_dropped_and_refuses_the_next():
+    from pcode.controller import STARTUP_FAILED
+
+    async with staged(ready=False) as stage:
+        early, late = Owner(), Owner()
+        stage.send("early", owner=early)
+        finish_startup(stage.controller, RuntimeError("no key"))
+        await stage.rest()
+        assert stage.told() == ["no key", CLEARED.format(1)]
+        stage.send("late", owner=late)
+        await stage.rest()
+        assert stage.said == []
+        assert stage.told()[2:] == [CLEARED.format(1), STARTUP_FAILED]
+        assert (early.heard, late.heard) == (["dropped"], ["dropped"])
+
+
+@pytest.mark.parametrize("command", ["/continue", "/compact", "/mcp enable docs"])
+@bug("A refused command is never counted as started, so it holds the session busy until a Ctrl+C.")
+@scenario
+async def test_a_command_refused_after_a_failed_startup_leaves_the_session_idle(command):
+    from pcode.controller import STARTUP_FAILED
+
+    async with staged(ready=False) as stage:
+        finish_startup(stage.controller, RuntimeError("no key"))
+        stage.command(command)
+        await stage.rest()
+        assert stage.told() == ["no key", STARTUP_FAILED]
+        assert not stage.activity.busy
+
+
+@bug("Clearing the queue says how many messages went, and nothing of slash commands.")
+@scenario
+async def test_a_command_ctrl_c_drops_is_named():
+    async with staged() as stage:
+        running, ran = Hold(), []
+
+        async def slow(_argument):
+            await running.wait()
+
+        stage.handle("/slow", slow)
+        stage.handle("/mark", lambda _argument: ran.append("mark"))
+        stage.command("/slow")
+        stage.command("/mark")
+        async with running:
+            stage.ctrl_c()
+        await stage.rest()
+        assert ran == []
+        assert any("/mark" in line or "command" in line for line in stage.told())
+
+
+# --- Turns that start on their own ---
+
+
+async def finished_job(stage, directory) -> str:
+    """A background job the model started, ended; the notice of it starts with this."""
+    jobs = stage.model.jobs
+    job = jobs.launch(f"{shlex.quote(sys.executable)} -c pass", cwd=directory, background=True)
+
+    def ended() -> bool:
+        jobs.refresh()
+        return not job.running
+
+    await stage.until(ended, "ended the job")
+    return f"[{job.id}]"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("first", ["job", "typed"])
+@scenario
+async def test_a_job_that_ends_as_a_message_is_typed_starts_one_turn_and_loses_neither(
+    tmp_path, first, mode
+):
+    async with staged() as stage:
+        job = await finished_job(stage, tmp_path)
+        if first == "typed":
+            stage.send("typed", mode)
+        await poll_jobs(stage.controller)
+        if first == "job":
+            stage.send("typed", mode)
+        await stage.rest()
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        said = ["typed" if text == "typed" else job in text for text in stage.said]
+        assert said == (["typed", True] if first == "typed" else [True, "typed"])
+
+
+@scenario
+async def test_ctrl_c_drops_a_job_wake_up_and_says_so(tmp_path):
+    async with staged() as stage:
+        await finished_job(stage, tmp_path)
+        # The watcher asks for the turn; Ctrl+C lands before the queue is looked at.
+        async with staged_command(stage):
+            await poll_jobs(stage.controller)
+            stage.ctrl_c()
+        await stage.rest()
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert stage.said == []
+        assert CLEARED.format(1) in stage.told()
+
+
+@scenario
+async def test_a_provider_wake_up_runs_once_and_beside_a_typed_message():
+    async with staged() as stage:
+        stage.model.wakes = 1
+        stage.controller.on_provider_wake()
+        stage.controller.on_provider_wake()
+        assert len(stage.activity.queued_prompts) == 1
+        stage.send("typed")
+        await stage.rest()
+        assert stage.model.turns == [PROVIDER_WAKE, "typed"]
+
+
+@scenario
+async def test_a_provider_wake_up_a_turn_took_over_leaves_the_session_idle():
+    async with staged() as stage:
+        stage.send("typed")
+        async with stage.hold("tool typed"):
+            stage.controller.on_provider_wake()  # Gone by the time the queue gets to it.
+        await stage.rest()
+        assert stage.model.turns == ["typed"]
+        assert not stage.activity.busy
+
+
+# --- Ending ---
+
+
+@pytest.mark.parametrize("running", ["turn", "nothing"])
+@scenario
+async def test_ending_the_session_runs_nothing_more_and_says_what_was_dropped(running):
+    async with staged() as stage:
+        owners = [Owner(), Owner()]
+
+        def end():
+            stage.send("queued", "queue", owners[0])
+            stage.send("steer", "steering", owners[1])
+            stop_session(stage.controller)
+
+        if running == "turn":
+            stage.send("first")
+            async with stage.hold("tool first"):
+                end()
+        else:
+            async with staged_command(stage):
+                end()
+        await stage.turn_over()
+        assert stage.said == (["first"] if running == "turn" else [])
+        assert stage.model.stopped == (["first"] if running == "turn" else [])
+        assert CLEARED.format(2) in stage.told()
+        assert [owner.heard for owner in owners] == [["dropped"], ["dropped"]]
