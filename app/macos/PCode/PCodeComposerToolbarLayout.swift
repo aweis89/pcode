@@ -176,6 +176,7 @@ struct PCodeComposerToolbarLayout: Equatable {
             items.append(layout.tier == .compact ? min(full, compactModelCap) : full)
         }
         if let effort = content.effort, layout.effort != .menu {
+            // Inside the model pill, so this is a little generous (no padding or glyph of its own).
             items.append(pillWidth(label: layout.effort == .full ? effort : nil, padding: 7, scale: scale))
         }
         if let agents = PCodeSessionAgentsPillDisplay.make(activeCount: content.activeAgentCount) {

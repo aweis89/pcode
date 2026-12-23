@@ -40,13 +40,6 @@ struct PCodeModelEffortHost<Content: View>: View {
                 servedModel: session.state.model.isEmpty ? "" : session.state.servedModel,
                 interactive: interactive, aboveEditor: aboveEditor))
         }
-        .onDisappear {
-            // Dismantling a floating panel does not reset its presentation binding.
-            if interactive { session.effortPopoverShown = false }
-        }
-        .onChange(of: activeEffort) { _, value in
-            if PCodeSessionMetadataDisplay.normalizedEffort(value) == nil { session.effortPopoverShown = false }
-        }
         .onChange(of: activeModel) { old, new in
             guard interactive, !old.isEmpty, !new.isEmpty else { return }
             let parts = PCodeSessionMetadataDisplay.splitModel(new)
@@ -69,58 +62,25 @@ struct PCodeModelEffortRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pcodeStripDensity) private var density
 
-    private func effortPopover(_ effortLabel: String) -> PCodeEffortPopover {
-        PCodeEffortPopover(
-            activeEffort: effortLabel,
-            model: model,
-            reasoningDeadline: session.state.activeReasoningDeadline,
-            onSelect: { level in
-                session.effortPopoverShown = false
-                if level != effortLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                    session.setEffort(level)
-                }
-                DispatchQueue.main.async { session.focus() }
-            }
-        )
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
-            PCodeComposerModelPill(
-                session: session, model: model, team: team, worker: worker,
-                display: PCodeNativeSessionPaneContent.modelPillDisplay(
-                    model: model, team: team, worker: worker, servedModel: servedModel),
-                rateLimitFallbackFrom: rateLimitFallbackFrom,
-                servedModel: servedModel,
-                interactive: interactive, isDark: scheme == .dark,
-                layout: PCodeComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal),
-                aboveEditor: aboveEditor)
-                .pcodeIdealWidth(atMost: density.modelNameCap)
-            if let effort = PCodeSessionMetadataDisplay.normalizedEffort(effort) {
-                Button { session.effortPopoverShown.toggle() } label: {
-                    if aboveEditor {
-                        PCodeEffortPillLabel(
-                            effort: effort, showsName: density.showsLabels, showsChevron: interactive)
-                    } else {
-                        Text(PCodeComposerCompaction.effortBadge(effort))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 6).frame(minWidth: 23, minHeight: 19)
-                    }
-                }
-                .modifier(PCodeComposerControl()).disabled(!interactive)
-                .fixedSize(horizontal: !aboveEditor, vertical: true)
-                .layoutPriority(aboveEditor ? 1 : 0)
-                .help("Reasoning effort: \(effort) (/effort)")
-                .accessibilityLabel("Reasoning effort").accessibilityValue(effort)
-                .floatingCard(isPresented: interactive ? $session.effortPopoverShown : .constant(false)) {
-                    effortPopover(effort)
-                }
-            }
-        }
+        let effort = PCodeSessionMetadataDisplay.normalizedEffort(effort)
+        let effortLabel = effort.map(aboveEditor && density.showsLabels
+            ? PCodeComposerCompaction.effortName : PCodeComposerCompaction.effortBadge)
+        PCodeComposerModelPill(
+            session: session, model: model, team: team, worker: worker,
+            display: PCodeNativeSessionPaneContent.modelPillDisplay(
+                model: model, team: team, worker: worker, servedModel: servedModel),
+            rateLimitFallbackFrom: rateLimitFallbackFrom,
+            servedModel: servedModel,
+            interactive: interactive, isDark: scheme == .dark,
+            layout: PCodeComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal),
+            aboveEditor: aboveEditor, effort: effort, effortLabel: effortLabel)
+            .pcodeIdealWidth(
+                atMost: density.modelNameCap + PCodeComposerModelPillLabel.effortWidth(effortLabel))
     }
 }
 
-/// The effort pill of every composer, beside `PCodeComposerModelPillLabel`.
+/// The effort pill of a composer whose effort is a control of its own (the `/btw` side chat).
 struct PCodeEffortPillLabel: View {
     let effort: String
     var showsName = true

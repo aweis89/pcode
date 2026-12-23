@@ -250,7 +250,6 @@ final class PCodeComposerSession: ObservableObject {
     enum PendingPopover: Equatable {
         case model
         case file
-        case effort
         case sandbox
         case mcp
     }
@@ -381,8 +380,6 @@ final class PCodeComposerSession: ObservableObject {
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
     /// wherever the pane has room for the card, so it survives a narrow spell.
     @Published var planCardPinned = false
-    /// The same effort picker can anchor above the input or in the window title.
-    @Published var effortPopoverShown = false
     /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
     /// strip's plan meter does (only the pane knows whether the card fits).
     @Published var planToggleToken = 0

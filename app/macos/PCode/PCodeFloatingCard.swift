@@ -566,12 +566,13 @@ extension PCodeCardHeader where Trailing == EmptyView {
 
 /// The hairline between a card's sections.
 struct PCodeCardDivider: View {
+    var axis = Axis.horizontal
     @Environment(\.pcodeCardStyle) private var style
 
     var body: some View {
         Rectangle()
             .fill(style?.palette.separator ?? Color.primary.opacity(0.1))
-            .frame(height: 1)
+            .frame(width: axis == .vertical ? 1 : nil, height: axis == .horizontal ? 1 : nil)
             .accessibilityHidden(true)
     }
 }

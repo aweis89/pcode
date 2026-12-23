@@ -82,7 +82,8 @@ Search with tool calls.
 
 Open the model picker anytime with `/model` (`Ctrl+L` in the terminal, `⌘L` in
 Pcode.app) to select any configured provider, fallback chain (`chain:NAME`), or
-model team (`team:NAME`), or type any `provider:model-id` directly.
+model team (`team:NAME`), or type any `provider:model-id` directly. In Pcode.app the
+same card sets the model's [reasoning effort](#reasoning-effort).
 
 - Switching continues the current conversation: history, plan, tool panel,
   diffs, usage totals, and your draft all stay intact, and the session records
@@ -140,8 +141,8 @@ model remembers its own level, and changes apply from the next request
 
 On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
 `/effort persistent` or `/persistent on` to let Astra manage its reasoning
-against a clock instead of choosing a fixed effort. In the app, choose ∞ Persistent
-in the effort picker. [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+against a clock instead of choosing a fixed effort. In the app, choose Persistent
+from the effort levels beside the model list (`⌘L`). [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
 can run for up to 24 hours per turn and use substantially more tokens. Time spent
 waiting on tools counts. The picker shows the deadline. OpenAI issues it with
 the hosted clock. Codex uses a local clock and developer instructions instead.

@@ -114,11 +114,19 @@ final class PCodePicker: ObservableObject {
 
     @Published private(set) var payload: Payload?
     @Published var query = "" {
-        didSet { if query != oldValue { queryChanged() } }
+        didSet {
+            guard query != oldValue else { return }
+            // Typing is for the list, even before a long one refilters.
+            columnIndex = nil
+            queryChanged()
+        }
     }
     @Published private(set) var rows: [Row] = []
     @Published private(set) var selected = 0
     @Published private(set) var status = ""
+    /// The row the arrows are on in a column beside the list (the model card's effort
+    /// levels); nil while they are in the list.
+    @Published var columnIndex: Int?
     /// A pick was sent; keys wait for pcode's next list or its close.
     @Published private(set) var busy = false
     /// Some item is marked `current`, worked out once per list, not per redraw.
@@ -134,6 +142,9 @@ final class PCodePicker: ObservableObject {
     /// A key the search field has, before the picker's own: true when it was taken (the model
     /// picker's Workers tab takes the effort chords).
     var onKey: ((NSEvent) -> Bool)?
+    /// An editing command from the search field, before the list acts on it: true when the
+    /// column beside the list took it. `caretAtEnd` is whether the caret is past the search.
+    var onCommand: ((_ selector: Selector, _ caretAtEnd: Bool) -> Bool)?
 
     /// The list's title, for the popup's header; called on each list.
     var onList: ((String) -> Void)?
@@ -398,6 +409,7 @@ final class PCodePicker: ObservableObject {
 
     func select(_ index: Int) {
         selected = max(0, min(rows.count - 1, index))
+        if columnIndex != nil { columnIndex = nil }
         // An armed action stays armed only on its own row.
         if let armed, current?.id != armed.id {
             self.armed = nil
@@ -740,6 +752,9 @@ final class PCodePickField: NSTextField, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let picker else { return false }
+        let caret = textView.selectedRange()
+        let caretAtEnd = caret.length == 0 && caret.location == (textView.string as NSString).length
+        if picker.onCommand?(selector, caretAtEnd) == true { return true }
         switch selector {
         // Ctrl+P and Ctrl+N are moveUp: and moveDown: in AppKit's key bindings.
         case #selector(NSResponder.moveUp(_:)):

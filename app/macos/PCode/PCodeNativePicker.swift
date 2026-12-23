@@ -38,6 +38,9 @@ struct PCodeNativePickerView: View {
     var accessory: AnyView?
     /// A control under the list (the model picker's Workers tab).
     var footer: AnyView?
+    /// A column beside the list (the model card's effort levels), which takes the arrows
+    /// while `picker.columnIndex` is set.
+    var column: AnyView?
 
     @State private var listHeight: CGFloat?
     /// The row the pointer last selected, which the list must not scroll to.
@@ -55,25 +58,16 @@ struct PCodeNativePickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if let accessory {
-                accessory
-            }
-            searchField
-            if showsNote, let note = picker.payload?.header, !note.isEmpty {
-                Text(note)
-                    .cardFont(.detail)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-                    .padding(.horizontal, 4)
-            }
-            PCodeCardDivider()
-            list
-            if !picker.status.isEmpty {
-                Text(picker.status)
-                    .cardFont(.detail, weight: .medium)
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
-                    .padding(.horizontal, 4)
+            if let column {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) { listSection }
+                    PCodeCardDivider(axis: .vertical)
+                    column
+                }
+                // The divider is as tall as the taller side.
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                listSection
             }
             if let footer {
                 PCodeCardDivider()
@@ -84,6 +78,30 @@ struct PCodeNativePickerView: View {
         .opacity(picker.busy ? 0.6 : 1)
         // A pointer the list opened under hasn't chosen anything yet.
         .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
+    }
+
+    @ViewBuilder
+    private var listSection: some View {
+        if let accessory {
+            accessory
+        }
+        searchField
+        if showsNote, let note = picker.payload?.header, !note.isEmpty {
+            Text(note)
+                .cardFont(.detail)
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
+                .padding(.horizontal, 4)
+        }
+        PCodeCardDivider()
+        list
+        if !picker.status.isEmpty {
+            Text(picker.status)
+                .cardFont(.detail, weight: .medium)
+                .foregroundStyle(.orange)
+                .lineLimit(2)
+                .padding(.horizontal, 4)
+        }
     }
 
     private var header: some View {
@@ -192,7 +210,7 @@ struct PCodeNativePickerView: View {
 
     private func rowView(_ row: PCodePicker.Row, index: Int, checks: Bool) -> some View {
         let current = row.marker == "current"
-        let highlighted = index == picker.selected
+        let highlighted = index == picker.selected && picker.columnIndex == nil
         let text = rowText(row)
         let depth = PCodePickGuide.cells(row.guide).count
         let badge = current || row.marker == PCodePicker.customMarker ? "" : row.marker
