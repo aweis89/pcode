@@ -128,7 +128,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         view.isPCodeOverlay ? view.pcodeOwner?.surfaceView : nil
     }
 
-    /// A text file clicked in a pane's terminal opens in that pane's inspector
+    /// A text file clicked in a terminal opens in the active session's inspector
     /// editor, as transcript links do; anything else goes to upstream's opener.
     func openLocalFile(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
         let surface = pane(forOverlay: view) ?? view
@@ -136,7 +136,10 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
               PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
         else { return false }
         return MainActor.assumeIsolated {
-            guard let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surface) else {
+            guard let root = PCodeWorkspaceController.existing?.workspace,
+                  let workspace = root.presentation(forTerminal: surface),
+                  let pane = workspace.selectedPane
+            else {
                 return false
             }
             // The core calls this with the renderer mutex held (see `UntrustedURLAlert`):
@@ -148,24 +151,32 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         }
     }
 
-    /// A web link clicked in a pane's terminal opens in that pane's browser when
-    /// Open Links In is Pcode Browser, as transcript links do.
+    /// A web link clicked in a terminal opens in Pcode Browser when Open Links In is
+    /// Pcode Browser, using the active session if one is selected or the terminal's project/Space profile.
     func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
         let surface = pane(forOverlay: view) ?? view
         return MainActor.assumeIsolated {
             guard PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
                   PCodeBrowserLinkTarget.isWebLink(url),
-                  let workspace = PCodeWorkspaceController.existing?.workspace,
-                  let pane = workspace.pane(for: surface),
-                  workspace.panes.contains(where: { $0 === pane })
+                  let root = PCodeWorkspaceController.existing?.workspace,
+                  let workspace = root.presentation(forTerminal: surface)
             else { return false }
+            let tab = workspace.terminals.tab(for: surface)
             // Read the keys now: by the deferred open they may be up.
             let disposition = PCodeLinkDisposition.forClick(NSEvent.modifierFlags, inTerminal: true)
             // Called with the renderer mutex held, as `openLocalFile` is. Already
             // claimed, so the deferred open must not re-check the setting and drop it.
             DispatchQueue.main.async {
-                if !pane.openWebLink(url, checkSetting: false, disposition: disposition) {
-                    NSWorkspace.shared.open(url)
+                if let pane = workspace.selectedPane, workspace.panes.contains(where: { $0 === pane }) {
+                    if !pane.openWebLink(url, checkSetting: false, disposition: disposition) {
+                        NSWorkspace.shared.open(url)
+                    }
+                } else {
+                    let profile = PCodeBrowserSettingsStore.shared.profileForLink(
+                        projectPath: tab?.projectPath, spaceProfileID: workspace.activeSpace.profileID)
+                    if workspace.browser.openExternalWebLink(url, profileID: profile.id, activate: disposition != .background) == nil {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             }
             return true
@@ -301,7 +312,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         let params = (args["params"] as? [String: Any]) ?? [:]
         MainActor.assumeIsolated {
             if ["open", "navigate", "screenshot", "resize_viewport"].contains(action) {
-                pane.inspectorState.openBrowser()
+                controller.workspace.openBrowser(for: pane)
             }
             let store = pane.browserStore
             Task { @MainActor in

@@ -13,6 +13,7 @@ struct PCodeSpacePresentationTests {
         var state = PCodeSpacePresentation()
         state.layout.split(with: .browser, onLeft: true)
         state.layout.activate(.sessions)
+        state.shellDrawerVisible = true
         state.fraction = 0.38
         state.boardProject = "/project"
         state.boardSearch = "temporary search text"
@@ -41,6 +42,7 @@ struct PCodeSpacePresentationTests {
         #expect(restored.selection?.sessionID == "saved")
         #expect(restored.selection?.paneID == nil)
         #expect(restored.layout == state.layout)
+        #expect(restored.shellDrawerVisible == true)
         #expect(restored.fraction == 0.38)
         #expect(restored.unreadOnly && restored.collapsed == ["/project"])
         #expect(restored.expandedBacklogs == ["/second"])
@@ -67,7 +69,7 @@ struct PCodeSpacePresentationTests {
             return changes
         }
         #expect(published { workspace.navigator.leave(nil) } == 1)
-        #expect(published { workspace.terminals.pinnedID = UUID() } == 1)
+        #expect(published { workspace.shellDrawerVisible = true } == 1)
         let search = workspace.sessionSearch
         #expect(published { search.begin(projectPath: nil, spaceID: UUID(), projects: nil) } == 1)
         #expect(published { search.query = "a" } == 0)
@@ -116,17 +118,15 @@ struct PCodeSpacePresentationTests {
         var saved = PCodeSpacePresentation()
         saved.selection = PCodeSpacePane(panes[0])
         saved.columns = [PCodeSpacePane(panes[1]), PCodeSpacePane(panes[0])]
-        saved.terminal = PCodeSpacePane(panes[2])
         resources.spacePresentations[two] = saved
         first.presentedSpaceID = one
         second.presentedSpaceID = two
         first.waitingForSceneRestore = true
         second.waitingForSceneRestore = true
         first.restorePresentations(legacySelectionID: panes[0].sessionID)
-        #expect(first.selected == nil && first.terminalPane == nil)
+        #expect(first.selectedPane === panes[2])
         #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
-        #expect(second.terminalPane === panes[2])
-        #expect(first.otherOwner(of: panes[2]) === second)
+        #expect(first.otherOwner(of: panes[1]) === second)
         #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
         #expect(first.browser.globalStore !== second.browser.globalStore)
         #expect(first.switchSpace(two) === second)
@@ -134,26 +134,27 @@ struct PCodeSpacePresentationTests {
 
         first.pendingSelection.choose("other") { Issue.record("Redirected choice must not run again") }
         first.select(panes[0])
-        #expect(first.selected == nil && first.pendingSelection.rowKey == nil)
+        #expect(first.selectedPane === panes[2] && first.pendingSelection.rowKey == nil)
         let event = PCodeSessionAttention(id: "notice", sessionID: "test-0", kind: "question", message: "Ready?")
         first.resources.attention.receive(event)
         #expect(second.attention(for: "test-0") == event)
-        #expect(first.activeSpaceID == one && first.selected == nil)
+        #expect(first.activeSpaceID == one && first.selectedPane === panes[2])
         #expect(first.destination(for: "test-0", project: root) === second)
         #expect(first.presentWokenPeek(panes[1]) === second)
-        #expect(first.peek.target == nil && first.selected == nil)
+        #expect(first.peek.target == nil && first.selectedPane === panes[2])
         #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
 
         let opened = try #require(first.openSessionFromNotification(sessionID: event.sessionID))
         #expect(opened === panes[0])
         #expect(first.presentation(for: opened) === second)
-        #expect(first.selected == nil && first.activeSpaceID == one)
+        #expect(first.selectedPane === panes[2] && first.activeSpaceID == one)
 
         second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
         second.detachSpacePresentation()
         #expect(second.selected == nil && second.pendingSelection.rowKey == nil)
         #expect(first.otherOwner(of: panes[0]) == nil)
         #expect(first.panes.count == 3)
+        first.selected = nil
         first.restoreSpacePanes(nil)
         #expect(first.selectedPane === panes[0])
         first.removeProjectFromSpace(root)
@@ -190,7 +191,6 @@ struct PCodeSpacePresentationTests {
         var state = PCodeSpacePresentation()
         state.selection = PCodeSpacePane(drafts[0])
         state.columns = [PCodeSpacePane(drafts[0]), PCodeSpacePane(drafts[1])]
-        state.terminal = PCodeSpacePane(drafts[1])
         resources.spacePresentations[one] = try JSONDecoder().decode(
             PCodeSpacePresentation.self, from: JSONEncoder().encode(state))
         // The first window restored has no preference. It must skip both reserved hosts.
@@ -199,7 +199,7 @@ struct PCodeSpacePresentationTests {
         first.restorePresentations(legacySelectionID: nil)
         #expect(second.selectedPane === drafts[2])
         #expect(first.selectedPane === drafts[0])
-        #expect(first.splitPanes.map(\.id) == [drafts[0].id, drafts[1].id] && first.terminalPane === drafts[1])
+        #expect(first.splitPanes.map(\.id) == [drafts[0].id, drafts[1].id])
     }
 
     @Test @MainActor func sessionColumnsOpenCloseAndSurviveALostSession() throws {

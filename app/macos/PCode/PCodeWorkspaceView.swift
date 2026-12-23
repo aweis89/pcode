@@ -216,7 +216,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
-        .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
+        .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
         .dictate,
     ]
@@ -581,14 +581,9 @@ struct PCodeWorkspaceView: View {
             switch space {
             case .sessions: sessionsPane(titlesInTitleBar: titlesInTitleBar)
             case .terminal:
-                if let pane = workspace.terminalPane {
-                    PCodeTerminalSpace(workspace: workspace, pane: pane)
-                        .id(pane.id)
-                        .pcodeInsetPanel(background: surfaceColors.background,
-                                         isDark: !NSColor(surfaceColors.background).isLightColor)
-                } else {
-                    Text("Open a session to use its terminal.").foregroundStyle(.secondary)
-                }
+                PCodeTerminalSpace(workspace: workspace)
+                    .pcodeInsetPanel(background: surfaceColors.background,
+                                     isDark: !NSColor(surfaceColors.background).isLightColor)
             case .board:
                 PCodeBoardView(filter: workspace.boardFilter, keyboard: workspace.boardKeyboard, workspace: workspace)
                     .pcodeInsetPanel(background: surfaceColors.background,
@@ -642,25 +637,38 @@ struct PCodeWorkspaceView: View {
 
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    ZStack {
-                        if workspace.selectedPane != nil {
-                            PCodeSessionColumns(
-                                workspace: workspace,
-                                width: totalWidth - (conductorIsSplit
-                                    ? PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth) : 0),
-                                conductorVisible: conductorVisible,
-                                conductorIsOverlay: conductorIsOverlay,
-                                peekOverlay: peekOverlay(),
-                                titlesInTitleBar: titlesInTitleBar
-                            )
-                        } else {
-                            PCodeProjectLauncher(workspace: workspace, mode: .inline)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .pcodeInsetPanel(
-                                    background: surfaceColors.background,
-                                    isDark: panelIsDark
+                    VStack(spacing: 0) {
+                        ZStack {
+                            if workspace.selectedPane != nil {
+                                PCodeSessionColumns(
+                                    workspace: workspace,
+                                    width: totalWidth - (conductorIsSplit
+                                        ? PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth) : 0),
+                                    conductorVisible: conductorVisible,
+                                    conductorIsOverlay: conductorIsOverlay,
+                                    peekOverlay: peekOverlay(),
+                                    titlesInTitleBar: titlesInTitleBar
                                 )
-                            if !workspace.sessionSearch.isActive { peekOverlay() }
+                            } else {
+                                PCodeProjectLauncher(workspace: workspace, mode: .inline)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .pcodeInsetPanel(
+                                        background: surfaceColors.background,
+                                        isDark: panelIsDark
+                                    )
+                                if !workspace.sessionSearch.isActive { peekOverlay() }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if workspace.isTerminalDrawerMounted, let tab = workspace.activeTerminalTab {
+                            PCodeSharedShellDrawer(
+                                workspace: workspace,
+                                tab: tab,
+                                tabs: workspace.terminalTabs,
+                                totalHeight: proxy.size.height,
+                                panelIsDark: panelIsDark
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -796,34 +804,14 @@ private struct PCodeChromeHighlight: ViewModifier {
 
 private struct PCodeTerminalSpace: View {
     @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var pane: PCodeSessionPane
 
     var body: some View {
+        let tabs = workspace.terminalTabs
+        let activeTab = workspace.activeTerminalTab
         VStack(spacing: 0) {
-            HStack {
-                let sessionName = pane.title.isEmpty ? pane.directory : pane.title
-                PCodeShellTabStrip(pane: pane, shells: pane.shells, activeShell: pane.shell, workspace: workspace) {
-                    Text(sessionName)
-                        .lineLimit(1).truncationMode(.middle).help(pane.directory)
-                }
-                // With several tabs the session's name gives way to them; keep it on hover.
-                .help(pane.shells.count > 1 ? sessionName : "")
-                let pinned = workspace.terminals.pinnedID == pane.id
-                Button {
-                    workspace.terminals.pinnedID = pinned ? nil : pane.id
-                } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
-                .help(pinned ? "Follow the selected session" : "Keep this terminal when switching sessions")
-                Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
-                    .help("Move terminal below its session")
-                let closeLabel = workspace.spaceLayout.isSplit ? "Close terminal split" : "Close terminal"
-                Button { workspace.closeTerminalSpace() } label: { Image(systemName: "xmark") }
-                    .help(closeLabel)
-                    .accessibilityLabel(closeLabel)
-            }
-            .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
-            .padding(.horizontal, 10).frame(height: 28)
+            PCodeTerminalSpaceHeader(workspace: workspace, tabs: tabs, activeTab: activeTab)
             Divider()
-            if let shell = pane.shell {
+            if let shell = activeTab?.surface {
                 Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
                     .id(ObjectIdentifier(shell))
                     .modifier(PCodeShellInset())
@@ -834,16 +822,107 @@ private struct PCodeTerminalSpace: View {
             }
         }
         .onAppear {
-            workspace.terminals.ensureShell(for: pane)
+            workspace.ensureTerminal()
             workspace.syncOcclusion()
         }
     }
 
     private func focusShell() {
         DispatchQueue.main.async {
-            guard workspace.spaceLayout.focused == .terminal, workspace.terminalPane === pane,
-                  let shell = pane.shell else { return }
+            guard workspace.spaceLayout.focused == .terminal,
+                  let shell = workspace.activeTerminalSurface else { return }
             Ghostty.moveFocus(to: shell)
+        }
+    }
+}
+
+private struct PCodeTerminalSpaceHeader: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let tabs: [PCodeTerminalTab]
+    let activeTab: PCodeTerminalTab?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let activeTab {
+                PCodeTerminalHeaderTitle(
+                    workspace: workspace,
+                    tabs: tabs,
+                    activeTab: activeTab,
+                    surface: activeTab.surface
+                )
+            } else {
+                Text("Terminal")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
+                .help("Move terminal below sessions")
+                .accessibilityLabel("Move terminal below sessions")
+            let closeLabel = workspace.spaceLayout.isSplit ? "Close terminal split" : "Close terminal"
+            Button { workspace.closeTerminalSpace() } label: { Image(systemName: "xmark") }
+                .help(closeLabel)
+                .accessibilityLabel(closeLabel)
+        }
+        .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
+        .padding(.horizontal, 10).frame(height: 28)
+    }
+}
+
+/// Observes the active shell's `pwd` cleanly so directory updates don't re-render the parent workspace view.
+private struct PCodeTerminalHeaderTitle: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let tabs: [PCodeTerminalTab]
+    let activeTab: PCodeTerminalTab
+    @ObservedObject var surface: Ghostty.SurfaceView
+
+    var body: some View {
+        let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: surface.pwd, fallback: activeTab.initialDirectory)
+        let displayPath = PCodePaths.abbreviate(effectivePath)
+        let offeredSessionDir = PCodeTerminalStore.sessionDirectoryToOffer(
+            shellPWD: surface.pwd,
+            shellFallback: activeTab.initialDirectory,
+            sessionDirectory: workspace.selectedPane?.directory
+        )
+        HStack(spacing: 6) {
+            PCodeShellTabStrip(tabs: tabs, activeTab: activeTab, workspace: workspace) {
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal")
+                        .foregroundStyle(.secondary)
+                    Text(displayPath.isEmpty ? "Terminal" : displayPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .help(effectivePath)
+            }
+            if let sessionDir = offeredSessionDir {
+                let name = (sessionDir as NSString).lastPathComponent
+                let abbreviated = PCodePaths.abbreviate(sessionDir)
+                Button {
+                    workspace.newTerminalTab(
+                        directory: sessionDir,
+                        projectPath: workspace.selectedPane.map { workspace.projectPath(for: $0) }
+                    )
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(name.isEmpty ? abbreviated : name)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .frame(height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("New terminal tab in \(abbreviated)")
+                .accessibilityLabel("New terminal tab in \(name.isEmpty ? abbreviated : name)")
+            }
         }
     }
 }
@@ -900,31 +979,29 @@ enum PCodeShellDrawerLayout {
 /// The title area of a shell header. With one tab it shows `single` (the header's usual
 /// title); with more it becomes a row of compact tabs, so tabs cost no extra height.
 /// A trailing `+` opens another tab when `workspace` is set (interactive headers only).
-/// Takes the tabs as values, not by observing `pane`, so a streaming turn doesn't redraw it.
 struct PCodeShellTabStrip<Single: View>: View {
-    let pane: PCodeSessionPane
-    let shells: [Ghostty.SurfaceView]
-    let activeShell: Ghostty.SurfaceView?
+    let tabs: [PCodeTerminalTab]
+    let activeTab: PCodeTerminalTab?
     let workspace: PCodeWorkspace?
     @ViewBuilder let single: () -> Single
 
     var body: some View {
         HStack(spacing: 4) {
-            if shells.count > 1 {
+            if tabs.count > 1 {
                 // Sized to the tabs while they fit, so `+` sits right after them; scrolls past that.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 4) {
-                        tabs
+                        tabButtons
                         newTabButton
                     }
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 4) {
-                                tabs
+                                tabButtons
                                 newTabButton
                             }
                         }
-                        .onChange(of: activeShell?.id) { id in
+                        .onChange(of: activeTab?.id) { id in
                             guard let id else { return }
                             proxy.scrollTo(id)
                         }
@@ -938,17 +1015,17 @@ struct PCodeShellTabStrip<Single: View>: View {
         }
     }
 
-    private var tabs: some View {
+    private var tabButtons: some View {
         HStack(spacing: 2) {
-            ForEach(shells, id: \.id) { shell in
+            ForEach(tabs) { tab in
                 PCodeShellTab(
-                    shell: shell,
-                    fallback: pane.directory,
-                    active: shell === activeShell,
-                    onSelect: { workspace?.terminals.selectShellTab(shell, for: pane) },
-                    onClose: workspace.map { workspace in { workspace.terminals.closeShellTab(shell) } }
+                    shell: tab.surface,
+                    fallback: tab.initialDirectory,
+                    active: tab.id == activeTab?.id,
+                    onSelect: { workspace?.selectTerminalTab(tab.id) },
+                    onClose: workspace.map { workspace in { workspace.terminals.closeTab(tab.surface) } }
                 )
-                .id(shell.id)
+                .id(tab.id)
             }
         }
     }
@@ -956,7 +1033,7 @@ struct PCodeShellTabStrip<Single: View>: View {
     @ViewBuilder private var newTabButton: some View {
         if let workspace {
             Button {
-                workspace.terminals.newShellTab(for: pane)
+                workspace.newTerminalTab()
             } label: {
                 Image(systemName: "plus")
             }
@@ -1032,63 +1109,92 @@ struct PCodeShellTab: View {
     }
 }
 
-/// Isolated header for the bottom-docked terminal drawer so `shell.pwd`
-/// updates never re-render the parent session transcript or composer.
-private struct PCodeShellDrawerHeader: View {
-    let pane: PCodeSessionPane
-    @ObservedObject var shell: Ghostty.SurfaceView
-    /// All of the pane's shell tabs; `shell` is the active one.
-    let shells: [Ghostty.SurfaceView]
-    let interactive: Bool
-    let workspace: PCodeWorkspace?
+/// Shared bottom-docked terminal drawer mounted under Sessions, staying put as you switch
+/// between sessions.
+private struct PCodeSharedShellDrawer: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let tab: PCodeTerminalTab
+    let tabs: [PCodeTerminalTab]
+    let totalHeight: CGFloat
+    let panelIsDark: Bool
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @AppStorage("PCodeWorkspaceShellHeight") private var shellHeight: Double = 200
+    @State private var dragStart: Double?
+    @State private var hovered = false
 
     var body: some View {
-        let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: pane.directory)
-        let displayPath = PCodePaths.abbreviate(effectivePath)
-        HStack {
-            PCodeShellTabStrip(
-                pane: pane, shells: shells, activeShell: shell, workspace: interactive ? workspace : nil
-            ) {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal")
-                        .foregroundStyle(.secondary)
-                    Text(displayPath)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .help(effectivePath)
-            }
-            if interactive {
-                if let workspace {
-                    Button {
-                        workspace.undockTerminal(from: pane)
-                    } label: {
-                        Image(systemName: "rectangle.righthalf.inset.filled")
+        let clampedHeight = PCodeShellDrawerLayout.clampedHeight(
+            requested: CGFloat(shellHeight),
+            totalHeight: totalHeight
+        )
+        if clampedHeight > 0 {
+            VStack(spacing: 0) {
+                handle(clampedHeight: clampedHeight)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        PCodeTerminalHeaderTitle(
+                            workspace: workspace,
+                            tabs: tabs,
+                            activeTab: tab,
+                            surface: tab.surface
+                        )
+                        Button {
+                            workspace.undockTerminal()
+                        } label: {
+                            Image(systemName: "rectangle.righthalf.inset.filled")
+                        }
+                        .help("Move terminal to side split")
+                        .accessibilityLabel("Move terminal to side split")
+                        Button {
+                            workspace.hideShell()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .help("Hide terminal")
+                        .accessibilityLabel("Hide terminal")
                     }
-                    .help("Move terminal to side split")
-                    .accessibilityLabel("Move terminal to side split")
+                    .font(.system(size: 12, weight: .medium))
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 10)
+                    .frame(height: PCodeShellDrawerLayout.headerHeight)
+                    Divider()
+                    Ghostty.SurfaceWrapper(surfaceView: tab.surface, isSplit: false)
+                        .id(ObjectIdentifier(tab.surface))
+                        .modifier(PCodeShellInset())
                 }
-                Button {
-                    if let workspace {
-                        workspace.hideShell(for: pane)
-                    } else {
-                        pane.shellVisible = false
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                }
-                .help("Hide terminal")
-                .accessibilityLabel("Hide terminal")
+                .frame(height: clampedHeight)
+                .pcodeInsetPanel(
+                    background: surfaceColors.background,
+                    isDark: panelIsDark
+                )
             }
         }
-        .font(.system(size: 12, weight: .medium))
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 10)
-        .frame(height: PCodeShellDrawerLayout.headerHeight)
+    }
+
+    private func handle(clampedHeight: CGFloat) -> some View {
+        PCodeResizeHandle(
+            orientation: .vertical,
+            onHover: { hovered = $0 },
+            onDoubleClick: { shellHeight = 200 },
+            onDragStart: { dragStart = Double(clampedHeight) },
+            onDragChanged: { delta in
+                let start = dragStart ?? Double(clampedHeight)
+                let next = PCodeShellDrawerLayout.clampedHeight(
+                    requested: CGFloat(start) - delta,
+                    totalHeight: totalHeight
+                )
+                shellHeight = Double(next)
+            },
+            onDragEnded: { dragStart = nil }
+        )
+        .frame(height: 12)
+        .frame(height: PCodeChromeStyle.panelChannelWidth)
+        .overlay { PCodeResizeGrip(orientation: .vertical, hovered: hovered, dragging: dragStart != nil) }
+        .zIndex(1)
     }
 }
 
-/// A session: its native transcript and composer, and the bottom shell.
+/// A session: its native transcript and composer.
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
     var showInspector = true
@@ -1101,14 +1207,7 @@ struct PCodeSessionPaneView: View {
     var onInteract: (() -> Void)? = nil
     /// Optional background override (e.g. Conductor's lifted side-card surface).
     var surfaceBackground: NSColor? = nil
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.pcodeWorkspace) private var workspace
-    /// The shell's height, set by dragging its top edge; shared by every session.
-    @AppStorage("PCodeWorkspaceShellHeight") private var shellHeight: Double = 200
-    @State private var dragStart: Double?
-    private static let minShell: CGFloat = PCodeShellDrawerLayout.minShell
-    /// pcode's own pane keeps at least this much above the shell.
-    private static let minSession: CGFloat = PCodeShellDrawerLayout.minSession
 
     var body: some View {
         if showInspector {
@@ -1124,100 +1223,25 @@ struct PCodeSessionPaneView: View {
     var effectiveCanOpenInspector: Bool { canOpenInspector ?? showInspector }
 
     private var paneContent: some View {
-        GeometryReader { geometry in
-            let shellChromeHeight: CGFloat = (pane.shellVisible && pane.shell != nil)
-                ? PCodeShellDrawerLayout.clampedHeight(
-                    requested: CGFloat(shellHeight),
-                    totalHeight: geometry.size.height,
-                    minShell: Self.minShell,
-                    minSession: Self.minSession
-                ) + 1
-                : 0
-            VStack(spacing: 0) {
-                // A session's own pane draws the banner itself, with its transcript
-                // (`PCodeNativeSessionPaneContent`).
-                if interactive, let workspace, !PCodeSessionResultPlacement.applies(
-                    interactive: interactive, isConductor: pane.composer.isConductor,
-                    inPeek: onInteract != nil, isBlank: pane.isBlank)
-                {
-                    PCodeSessionAttentionHost(workspace: workspace, pane: pane)
-                }
-                PCodeNativeSessionPaneContent(
-                    pane: pane,
-                    session: pane.composer,
-                    agentUI: pane.activeAgentsUI,
-                    interactive: interactive,
-                    canOpenInspector: effectiveCanOpenInspector,
-                    onInteract: onInteract,
-                    surfaceBackground: surfaceBackground)
-                if pane.shellVisible, let shell = pane.shell {
-                    let clampedHeight = PCodeShellDrawerLayout.clampedHeight(
-                        requested: CGFloat(shellHeight),
-                        totalHeight: geometry.size.height,
-                        minShell: Self.minShell,
-                        minSession: Self.minSession
-                    )
-                    handle(totalHeight: geometry.size.height, clampedHeight: clampedHeight)
-                    VStack(spacing: 0) {
-                        PCodeShellDrawerHeader(
-                            pane: pane,
-                            shell: shell,
-                            shells: pane.shells,
-                            interactive: interactive,
-                            workspace: workspace
-                        )
-                        Divider()
-                        Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
-                            .id(ObjectIdentifier(shell))
-                            .modifier(PCodeShellInset())
-                    }
-                    .frame(height: clampedHeight)
-                    .clipped()
-                }
+        VStack(spacing: 0) {
+            // A session's own pane draws the banner itself, with its transcript
+            // (`PCodeNativeSessionPaneContent`).
+            if interactive, let workspace, !PCodeSessionResultPlacement.applies(
+                interactive: interactive, isConductor: pane.composer.isConductor,
+                inPeek: onInteract != nil, isBlank: pane.isBlank)
+            {
+                PCodeSessionAttentionHost(workspace: workspace, pane: pane)
             }
-            .transformPreference(PCodeInspectorOverlayBottomInsetKey.self) { value in
-                if shellChromeHeight > 0 {
-                    value += shellChromeHeight
-                }
-            }
+            PCodeNativeSessionPaneContent(
+                pane: pane,
+                session: pane.composer,
+                agentUI: pane.activeAgentsUI,
+                interactive: interactive,
+                canOpenInspector: effectiveCanOpenInspector,
+                onInteract: onInteract,
+                surfaceBackground: surfaceBackground)
         }
         .pcodeWebLinks(.session(pane))
-    }
-
-    /// The shell's top edge: a hairline to see, a taller strip to drag.
-    /// Aligned to the bottom so the hit strip extends upward above the hairline
-    /// and never steals clicks from the drawer header buttons below.
-    private func handle(totalHeight: CGFloat, clampedHeight: CGFloat) -> some View {
-        Rectangle()
-            .fill(surfaceColors.divider)
-            .frame(height: 1)
-            .overlay(alignment: .bottom) {
-                Color.clear
-                    .frame(height: 9)
-                    .contentShape(Rectangle())
-                    .backport.pointerStyle(.resizeUpDown)
-                    .onHover { inside in
-                        if #available(macOS 15, *) { return }
-                        if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-                    }
-                    .gesture(
-                        DragGesture(coordinateSpace: .global)
-                            .onChanged { gesture in
-                                let start = dragStart ?? Double(clampedHeight)
-                                let next = PCodeShellDrawerLayout.clampedHeight(
-                                    requested: CGFloat(start) - gesture.translation.height,
-                                    totalHeight: totalHeight,
-                                    minShell: Self.minShell,
-                                    minSession: Self.minSession
-                                )
-                                if dragStart == nil, next == clampedHeight { return }
-                                dragStart = start
-                                shellHeight = Double(next)
-                            }
-                            .onEnded { _ in dragStart = nil }
-                    )
-            }
-            .zIndex(1)
     }
 }
 

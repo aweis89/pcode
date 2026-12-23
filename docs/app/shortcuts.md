@@ -107,7 +107,7 @@ first use of the gesture.
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
-| `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Open inspector to **Files**, **Activity**, or **Browser** |
+| `⌥⌘1` / `⌥⌘2` | Open inspector to **Files** or **Activity** |
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
 | `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
 | `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |

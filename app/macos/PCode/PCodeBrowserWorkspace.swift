@@ -317,12 +317,8 @@ extension PCodeWindowBrowser {
         host.windows().first { other in
             guard other !== self else { return false }
             if let space = registry.spaceID(for: store) { return other.activeSpaceID == space }
-            if other.presentation.focusStore === store || other.presentation.splitStoreIDs.contains(store.storeID) {
-                return true
-            }
-            return other.host.shownPanes().contains { pane in
-                pane.browserStore === store || pane.browserPreviewID == store.activeTabID
-            }
+            return other.presentation.focusStore === store
+                || other.presentation.splitStoreIDs.contains(store.storeID)
         }
     }
 
@@ -351,14 +347,12 @@ extension PCodeWindowBrowser {
     private func presentEntry(_ entry: PCodeBrowserEntry, beside pane: PCodeSessionPane?) {
         let id = entry.id
         registry.selectTab(id, in: entry.store)
-        if let pane {
-            if isPoppedOutDisplaying(store: entry.store) || isPoppedOutDisplaying(tabID: id) {
-                dock()
-            }
-            host.openInspector(pane)
-            pane.browserPreviewID = entry.store === pane.browserStore ? nil : id
+        if presentation.focusStore !== entry.store { presentation.focusStore = entry.store }
+        if pane != nil {
+            if presentation.isPoppedOut { dock() }
+            revealInPlace()
+            host.showBrowserBesideSessions(true)
         } else {
-            if presentation.focusStore !== entry.store { presentation.focusStore = entry.store }
             open()
         }
     }
@@ -366,10 +360,9 @@ extension PCodeWindowBrowser {
     /// The PiP window's return button: bring the tab on screen (switching away from sessions if
     /// need be) and its window forward, so WebKit has somewhere to put the video back.
     func returnFromPictureInPicture(_ tab: PCodeBrowserTab) {
-        guard let entry = registry.entries.first(where: { $0.id == tab.id }) else { return }
+        guard registry.entries.contains(where: { $0.id == tab.id }) else { return }
         if !Self.isOnScreen(tab.loadedWebView) {
-            // Back where it came from: a session's tab in that session's inspector.
-            showTab(tab.id, beside: panes.first { $0.browserStore === entry.store })
+            showTab(tab.id)
         }
         NSApp.activate(ignoringOtherApps: true)
         (tab.loadedWebView?.window ?? window)?.makeKeyAndOrderFront(nil)
@@ -431,11 +424,12 @@ extension PCodeWindowBrowser {
     /// A new tab in the context's profile and folder, loading `url` as a user load.
     func newContextualTab(beside pane: PCodeSessionPane? = nil, url: URL? = nil) {
         if let pane {
-            // A borrowed preview must not bring another session's profile into this pane.
-            if isPoppedOutDisplaying(store: pane.browserStore) { dock() }
+            if presentation.isPoppedOut { dock() }
             let tab = registry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
             Self.configureNewTab(tab, url: url)
-            host.openInspector(pane)
+            presentation.focusStore = pane.browserStore
+            revealInPlace()
+            host.showBrowserBesideSessions(true)
         } else {
             let tab = registry.newTab(in: globalStore, inheritingFrom: displayedStore)
             Self.configureNewTab(tab, url: url)
@@ -582,10 +576,11 @@ extension PCodeWindowBrowser {
             return toast(PCodeBrowserSharePicker.outcomeMessage(
                 "another session is using that tab.", title: "the tab", enabling: true))
         }
-        if presentation.isPoppedOut && displayedStore === pane.browserStore { dock() }
         pane.browserStore.selectTab(id)
         registry.touch(id)
-        host.openInspector(pane)
+        presentation.focusStore = pane.browserStore
+        revealInPlace()
+        host.showBrowserBesideSessions(false)
         let title = tab.displayTitle
         // Picking the tab is the consent: the agent may use this tab, not just the pane.
         let profile = pane.browserStore.profile(for: tab)
@@ -637,8 +632,6 @@ extension PCodeWindowBrowser {
         registry.sync(self)
         if full {
             presentation.focusStore = destination
-        } else if let current = selectedPane {
-            current.browserPreviewID = destination === current.browserStore ? nil : id
         }
     }
 }

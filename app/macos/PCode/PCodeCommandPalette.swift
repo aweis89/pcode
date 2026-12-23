@@ -44,16 +44,20 @@ struct PCodeCommandPalette: Equatable {
     enum Command: Hashable {
         case shortcut(PCodeShortcutAction)
         case newSession
+        case newTerminalTab
+        case newTerminalInSession
         case archivedSessions
 
         /// Every command, in the order an empty list shows them.
         static let all: [Command] = [.newSession]
             + PCodeShortcutAction.allCases.filter { $0 != .commandPalette && $0 != .quickKeys }.map(Command.shortcut)
-            + [.archivedSessions]
+            + [.newTerminalTab, .newTerminalInSession, .archivedSessions]
 
         var title: String {
             switch self {
             case .newSession: return "New Session"
+            case .newTerminalTab: return "New Terminal Tab"
+            case .newTerminalInSession: return "New Terminal in Current Session"
             case .archivedSessions: return "Show Archived Sessions"
             case .shortcut(let action):
                 switch action {
@@ -73,6 +77,7 @@ struct PCodeCommandPalette: Equatable {
         var icon: String {
             switch self {
             case .newSession: return "square.and.pencil"
+            case .newTerminalTab, .newTerminalInSession: return "terminal"
             case .archivedSessions: return "archivebox"
             case .shortcut(let action):
                 switch action {
@@ -99,7 +104,7 @@ struct PCodeCommandPalette: Equatable {
                 case .inspectorFiles: return "doc.text"
                 case .inspectorActivity: return "bolt.horizontal"
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
-                case .inspectorBrowser, .toggleGlobalBrowser: return "globe"
+                case .toggleGlobalBrowser: return "globe"
                 case .showSessions, .showBrowser, .showBoard, .splitSessions,
                      .splitBrowser, .splitBoard, .splitTerminal, .toggleSpaceSplit,
                      .focusLeftSpace, .focusRightSpace, .rotateSplits, .moveSplitLeft, .moveSplitRight,
@@ -118,6 +123,8 @@ struct PCodeCommandPalette: Equatable {
         var keywords: [String] {
             switch self {
             case .newSession: return ["create", "start", "chat", "conversation"]
+            case .newTerminalTab: return ["shell", "console", "tab", "terminal"]
+            case .newTerminalInSession: return ["shell", "worktree", "directory", "terminal"]
             case .archivedSessions: return ["archive", "restore", "hidden"]
             case .shortcut(let action):
                 var words = [action.title]
@@ -167,12 +174,20 @@ struct PCodeCommandPalette: Equatable {
         var done = false
     }
 
+    struct TerminalRow: Equatable {
+        let id: UUID
+        let title: String
+        let path: String
+        let project: String?
+    }
+
     /// Everything the palette searches, in each source's own priority order (newest first).
     struct Sources: Equatable {
         var sessions: [Session] = []
         var projects: [Project] = []
         var tasks: [TaskRow] = []
         var tabs: [PCodeBrowserPalette.Tab] = []
+        var terminals: [TerminalRow] = []
         var commands: [Command] = Command.all
         /// Settings panes and rows (`PCodeSettingsSearch.entries`); the panes alone by default.
         var settings: [PCodeSettingsSearch.Entry] = PCodeSettingsSearch.paneEntries
@@ -185,6 +200,7 @@ struct PCodeCommandPalette: Equatable {
         case project(Project)
         case task(TaskRow)
         case tab(PCodeBrowserPalette.Tab)
+        case terminal(TerminalRow)
         case command(Command)
         case setting(PCodeSettingsSearch.Entry)
         /// Hand the text to the full-text session search (⇧⌘O).
@@ -196,6 +212,7 @@ struct PCodeCommandPalette: Equatable {
             case .project: return "Projects"
             case .task: return "Tasks"
             case .tab: return "Browser Tabs"
+            case .terminal: return "Terminals"
             case .command: return "Commands"
             case .setting: return "Settings"
             case .searchContent: return nil
@@ -208,6 +225,7 @@ struct PCodeCommandPalette: Equatable {
         case newSession(inProject: String)
         case openTask(projectPath: String, id: String)
         case switchToTab(UUID, beside: Bool)
+        case switchToTerminal(UUID)
         case run(Command)
         case openSettings(PCodeSettingsSearch.Entry)
         case searchContent(String)
@@ -217,11 +235,11 @@ struct PCodeCommandPalette: Equatable {
 
     /// Per-section caps while searching everything; a prefix lifts them to `scopedLimit`.
     static let limits: [String: Int] = [
-        "Sessions": 8, "Projects": 5, "Commands": 6, "Settings": 4, "Tasks": 6, "Browser Tabs": 6,
+        "Sessions": 8, "Projects": 5, "Terminals": 6, "Commands": 6, "Settings": 4, "Tasks": 6, "Browser Tabs": 6,
     ]
     static let scopedLimit = 60
     /// Sections in the order ties (and the empty list) show them.
-    static let sectionOrder = ["Sessions", "Projects", "Commands", "Settings", "Tasks", "Browser Tabs"]
+    static let sectionOrder = ["Sessions", "Projects", "Terminals", "Commands", "Settings", "Tasks", "Browser Tabs"]
 
     let query: String
     let scope: Scope
@@ -286,6 +304,10 @@ struct PCodeCommandPalette: Equatable {
         add("Browser Tabs", sources.tabs.map { tab in
             (.tab(tab), Self.score(terms, title: tab.title,
                                    details: [PCodeBrowserHistory.displayURL(tab.url)] + tab.details))
+        })
+        add("Terminals", sources.terminals.map { terminal in
+            (.terminal(terminal), Self.score(terms, title: terminal.title,
+                                             details: [terminal.path, terminal.project ?? "", "terminal", "shell"]))
         })
 
         let order = { (name: String) in Self.sectionOrder.firstIndex(of: name) ?? .max }
@@ -353,6 +375,7 @@ struct PCodeCommandPalette: Equatable {
         case .project(let project): return .newSession(inProject: project.path)
         case .task(let task): return .openTask(projectPath: task.projectPath, id: task.id)
         case .tab(let tab): return .switchToTab(tab.id, beside: modifiers.contains(.option))
+        case .terminal(let terminal): return .switchToTerminal(terminal.id)
         case .command(let command): return .run(command)
         case .setting(let entry): return .openSettings(entry)
         case .searchContent(let text): return .searchContent(text)
@@ -365,6 +388,7 @@ struct PCodeCommandPalette: Equatable {
         case .project: return "New Session"
         case .task: return "Show Task"
         case .tab: return "Switch to Tab"
+        case .terminal: return "Switch to Terminal"
         case .command: return "Run"
         case .setting(let entry): return entry.anchor == nil ? "Open Settings" : "Show Setting"
         case .searchContent: return "Search"
@@ -424,8 +448,10 @@ extension PCodeWorkspace {
         case .insertFile, .dictate:
             return selectedPane != nil && selectedPane?.activeAgentsUI.selectedAgentID == nil
                 && !PCodeDictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
+        case .toggleShell:
+            return !browser.isFullWidth
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
-             .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
+             .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleUnread:
             return selectedPane != nil
         default: return true
@@ -474,7 +500,6 @@ extension PCodeWorkspace {
         case .inspectorFiles: selectInspectorTab(.files)
         case .inspectorActivity: selectInspectorTab(.activity)
         case .conversationTree: showConversationTree()
-        case .inspectorBrowser: selectInspectorTab(.browser)
         case .showSessions: activateSurface(.sessions)
         case .showBrowser: activateSurface(.browser)
         case .showBoard: activateSurface(.board)
@@ -545,15 +570,27 @@ extension PCodeWorkspace {
             }
         }
         browserRegistry.sync(browser)
+        let terminalRows = terminalTabs.map { tab in
+            let path = tab.effectivePath
+            let project = tab.projectPath.map { PCodeProjectGroup.displayName(forPath: $0, profileName: profileName) }
+            return PCodeCommandPalette.TerminalRow(
+                id: tab.id,
+                title: tab.displayLabel,
+                path: PCodePaths.abbreviate(path),
+                project: project
+            )
+        }
         let commands = PCodeCommandPalette.Command.all.filter {
             switch $0 {
             case .shortcut(let action): return canPerform(action)
-            case .newSession, .archivedSessions: return true
+            case .newTerminalInSession: return selectedPane != nil
+            case .newSession, .newTerminalTab, .archivedSessions: return true
             }
         }
         return PCodeCommandPalette.Sources(
             sessions: sessions, projects: projects, tasks: tasks,
             tabs: browserRegistry.entries.filter { $0.belongs(to: activeSpace) }.map { PCodeBrowserPalette.Tab($0) },
+            terminals: terminalRows,
             commands: commands, settings: PCodeSettingsSearch.entries, currentSessionID: selectedPane?.sessionID)
     }
 
@@ -592,10 +629,20 @@ extension PCodeWorkspace {
             editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
         case .switchToTab(let id, let beside):
             browser.showTab(id, beside: beside ? selectedPane : nil)
+        case .switchToTerminal(let id):
+            selectTerminalTab(id, reveal: true)
         case .run(.shortcut(let shortcut)):
             performShortcut(shortcut)
         case .run(.newSession):
             newSession()
+        case .run(.newTerminalTab):
+            newTerminalTab(reveal: true)
+        case .run(.newTerminalInSession):
+            if let pane = selectedPane {
+                newTerminalTab(directory: pane.directory, projectPath: projectPath(for: pane), reveal: true)
+            } else {
+                newTerminalTab(reveal: true)
+            }
         case .run(.archivedSessions):
             showingArchivedSessions = true
         case .openSettings(let entry):
@@ -782,6 +829,7 @@ private struct PCodeCommandPaletteRow: View {
         case .project: return "folder"
         case .task(let task): return task.done ? "checkmark.circle" : "circle"
         case .tab(let tab): return tab.pinned ? "pin.fill" : "globe"
+        case .terminal: return "terminal"
         case .command(let command): return command.icon
         case .setting(let entry): return entry.pane.symbol
         case .searchContent: return "text.magnifyingglass"
@@ -794,6 +842,7 @@ private struct PCodeCommandPaletteRow: View {
         case .project(let project): return project.name
         case .task(let task): return task.title.isEmpty ? "Untitled task" : task.title
         case .tab(let tab): return tab.title.isEmpty ? "New Tab" : tab.title
+        case .terminal(let terminal): return terminal.title
         case .command(let command): return command.title
         case .setting(let entry): return entry.anchor == nil ? "Settings: \(entry.title)" : entry.title
         case .searchContent(let text): return "Search conversations for \u{201C}\(text)\u{201D}"
@@ -810,6 +859,9 @@ private struct PCodeCommandPaletteRow: View {
             let url = tab.url.isEmpty ? [] : [PCodeBrowserHistory.displayURL(tab.url)]
             let text = (url + tab.details.prefix(1)).joined(separator: " · ")
             return text.isEmpty ? nil : text
+        case .terminal(let terminal):
+            let parts = [terminal.project, terminal.path].compactMap { $0 }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case .setting(let entry): return entry.anchor == nil ? nil : "Settings › \(entry.location)"
         case .command, .searchContent: return nil
         }
@@ -822,6 +874,8 @@ private struct PCodeCommandPaletteRow: View {
         switch command {
         case .shortcut(let action): labels = [PCodeQuickKeysStore.shared.label(for: .app(action)), action.hint]
         case .newSession: labels = [PCodeQuickKeysStore.shared.label(for: .quick(.newSession)), "⌘N"]
+        case .newTerminalTab: labels = [PCodeQuickKeysStore.shared.label(for: .quick(.newTerminalTab))]
+        case .newTerminalInSession: labels = []
         case .archivedSessions: labels = [PCodeQuickKeysStore.shared.label(for: .quick(.archivedSessions))]
         }
         let shown = labels.compactMap { $0 }

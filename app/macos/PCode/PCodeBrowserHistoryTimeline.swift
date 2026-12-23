@@ -241,12 +241,9 @@ final class PCodeBrowserHistoryModel: ObservableObject {
         let resolvedProfile = browser.globalStore.settings.profile(id: profileID)?.id
             ?? PCodeBrowserProfile.defaultID
         let current = browser.displayedStore.activeTab
-        let inspectorShowingBrowser = browser.selectedPane.map {
-            $0.inspectorState.isOpen && $0.inspectorState.activeTab == .browser
-        } ?? false
         let browserVisible = browser.isFocused
+            || browser.layout.visible.contains(.browser)
             || browser.presentation.isPoppedOut
-            || inspectorShowingBrowser
         let entryMeta = browser.registry.entries.first { $0.id == current.id }
         let canReuseCurrent = !newTab
             && browserVisible

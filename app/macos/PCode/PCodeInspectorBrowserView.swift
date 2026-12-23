@@ -114,7 +114,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         var width: CGFloat = 16 // horizontal padding
         width += 48 + 12 // back, forward + spacing
         width += 120 + 16 + 23 // usable address field + internal padding + inline reload
-        if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
+        if scopeMode != nil { width += 28 } // BrowserPointButton
         width += 28 // overflow
         width += tab.viewport == nil ? 28 : PCodeBrowserViewportMenu.activeWidth + 4 // viewport
         if showInlineFill { width += 28 } // fill
@@ -131,12 +131,10 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         return inlineToolsThreshold + 96 + connectionWidth + 22 + 16
     }
 
-    /// In the inspector or a narrow global/split pane, profile/connection/new-tab controls
-    /// move to their own row so the address bar stays usable.
+    /// In a narrow global/split pane, profile and connection controls move to their own row
+    /// so the address bar stays usable.
     private var tabControlsInSecondRow: Bool {
-        guard let scope = scopeMode else { return false }
-        if scope.pane != nil { return true }
-        guard let toolbarWidth else { return false }
+        guard scopeMode != nil, let toolbarWidth else { return false }
         return toolbarWidth < inlineTabControlsThreshold
     }
 
@@ -174,11 +172,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     }
                 }
 
-                Divider()
-            }
-
-            if let scope = scopeMode, scope.pane?.browserStore === store, store.tabs.count > 1 {
-                PCodeBrowserTabStrip(store: store, settings: settings, scopeMode: scope)
                 Divider()
             }
 
@@ -277,9 +270,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                         { tab, prompt in scope.browser.askAgent(tabIDs: [tab.id], prompt: prompt) }
                     },
                     onFocusChange: { addressFocused = $0 },
-                    commandLEnabled: scopeMode.flatMap { scope -> (() -> Bool)? in
-                        guard scope.pane == nil else { return nil }
-                        return { [weak browser = scope.browser, weak tab] in
+                    commandLEnabled: scopeMode.map { scope -> (() -> Bool) in
+                        { [weak browser = scope.browser, weak tab] in
                             guard let browser, let tab else { return false }
                             return browser.addressShortcutEnabled
                                 && browser.displayedStore.activeTab === tab
@@ -315,7 +307,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                         .fill(Color.primary.opacity(0.06))
                 )
 
-            if let scope = scopeMode, scope.pane == nil {
+            if let scope = scopeMode {
                 BrowserPointButton(browser: scope.browser, tab: tab)
                 if !tabControlsInSecondRow {
                     tabControls(scope, fullRow: false)
@@ -388,9 +380,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
     private func tabControls(_ scope: PCodeBrowserScopeMode, fullRow: Bool) -> some View {
         PCodeBrowserTabControls(
-            browser: scope.browser, store: store, tab: tab, settings: settings, pane: scope.pane,
-            fullRow: fullRow, agentEnabled: agentEnabled, canToggleAgent: canToggleAgent,
-            onSetAgentEnabled: onSetAgentEnabled)
+            browser: scope.browser, store: store, tab: tab, settings: settings, fullRow: fullRow)
     }
 
     private var handoffTitle: String {
@@ -901,66 +891,20 @@ struct PCodeBrowserTabControls: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var settings: PCodeBrowserSettingsStore
-    let pane: PCodeSessionPane?
     let fullRow: Bool
-    let agentEnabled: Bool
-    let canToggleAgent: Bool
-    let onSetAgentEnabled: ((Bool) -> Void)?
-    @State private var showingTabs = false
 
     var body: some View {
         HStack(spacing: 5) {
             profileMenu
             connectionMenu
             if fullRow { Spacer(minLength: 0) }
-            if let pane {
-                Button { browser.newContextualTab(beside: pane) } label: {
-                    Image(systemName: "plus").frame(width: 24, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .keyboardShortcut("t", modifiers: .command)
-                .help("New tab")
-                .accessibilityLabel("New tab")
-
-                Button { showingTabs.toggle() } label: {
-                    Image(systemName: "square.on.square").frame(width: 24, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(active: showingTabs, cornerRadius: 5))
-                .help("Show all tabs")
-                .accessibilityLabel("Show all tabs")
-                .popover(isPresented: $showingTabs) {
-                    PCodeBrowserPaletteView(
-                        browser: browser, registry: browser.registry,
-                        pane: pane, mode: .tabs, dismiss: { showingTabs = false })
-                }
-                Button { browser.host.promoteInspectorTab(tab.id, pane) } label: {
-                    Image(systemName: "rectangle.split.2x1").frame(width: 24, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .help("Open in Browser split beside Sessions")
-                .accessibilityLabel("Open in Browser split")
-                Button { browser.showTab(tab.id, beside: nil) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 24, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .help("Expand to full browser")
-                .accessibilityLabel("Expand to full browser")
-                Button { browser.popOutTab(tab.id) } label: {
-                    Image(systemName: "macwindow").frame(width: 24, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .help("Pop out tab into a separate window")
-                .accessibilityLabel("Pop out tab")
-            }
         }
         .font(.system(size: 11.5, weight: .medium))
         .background {
-            if pane == nil {
-                Button("") { browser.showPalette() }
-                    .keyboardShortcut("t", modifiers: .command)
-                    .hidden()
-                    .accessibilityHidden(true)
-            }
+            Button("") { browser.showPalette() }
+                .keyboardShortcut("t", modifiers: .command)
+                .hidden()
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, fullRow ? 8 : 0)
         .padding(.vertical, fullRow ? 3 : 0)
@@ -996,7 +940,6 @@ struct PCodeBrowserTabControls: View {
         let title = owner.map { browser.host.sessionTitle($0) } ?? "Connect"
         let paused = tab.isWaitingForHuman || tab.isPausedByUser
         let driving = tab.isAgentDriving
-        let ownSession = pane?.browserStore === store
         let isLabeled = owner != nil || paused || driving
         let fg: Color = paused ? .orange : (driving ? .accentColor : .primary)
         return Menu {
@@ -1007,12 +950,8 @@ struct PCodeBrowserTabControls: View {
                     Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
                         .disabled(tab.handoff?.kind == .approval)
                 }
-            } else if driving || (ownSession && agentEnabled && store.isAgentAllowed(tab)) {
+            } else if driving {
                 Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
-            }
-            if ownSession, let onSetAgentEnabled {
-                Toggle("Agent Control for Session", isOn: Binding(get: { agentEnabled }, set: onSetAgentEnabled))
-                    .disabled(!canToggleAgent)
             }
             PCodeBrowserConnectionActions(browser: browser, store: store, tab: tab)
         } label: {
@@ -1041,6 +980,25 @@ struct PCodeBrowserTabControls: View {
     }
 }
 
+private struct PCodeBrowserSessionAgentControl: View {
+    @ObservedObject var composer: PCodeComposerSession
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var tab: PCodeBrowserTab
+
+    var body: some View {
+        let enabled = composer.state.browserPaneEnabled
+        if !tab.isWaitingForHuman && !tab.isPausedByUser && !tab.isAgentDriving
+            && enabled && store.isAgentAllowed(tab) {
+            Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
+        }
+        Toggle("Agent Control for Session", isOn: Binding(
+            get: { enabled },
+            set: { composer.setBrowserPaneEnabled($0) }
+        ))
+        .disabled(composer.connection != .attached)
+    }
+}
+
 struct PCodeBrowserConnectionActions: View {
     @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
@@ -1049,10 +1007,10 @@ struct PCodeBrowserConnectionActions: View {
     var body: some View {
         let owner = browser.panes.first { $0.browserStore === store }
         if let owner {
+            PCodeBrowserSessionAgentControl(composer: owner.composer, store: store, tab: tab)
             if store.profile(for: tab).allowAgent {
                 Toggle("Allow Agent on This Tab", isOn: Binding(
                     get: { store.isAgentAllowed(tab) }, set: { store.setAgentAllowed($0, for: tab) }))
-                Text("Session agent control must also be on.")
             } else {
                 Text("Agent control is disabled for this profile.")
             }
@@ -1202,7 +1160,6 @@ private struct PCodeBrowserTabPill: View {
         .onHover { isHovered = $0 }
         .contextMenu {
             let browser = scopeMode.browser
-            Button("Expand to Full Browser") { browser.showTab(tab.id, beside: nil) }
             Button("Pop Out Tab") { browser.popOutTab(tab.id) }
             Menu("Profile") {
                 PCodeBrowserProfileActions(browser: browser, store: store, tab: tab)

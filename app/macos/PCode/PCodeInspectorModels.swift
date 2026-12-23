@@ -10,7 +10,6 @@ import SwiftUI
 enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case files
     case activity
-    case browser
     /// The GUI Sandbox's live preview; its tab shows only while the session has apps there.
     case gui
 
@@ -20,7 +19,6 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         switch self {
         case .files: return "Files"
         case .activity: return "Activity"
-        case .browser: return "Browser"
         case .gui: return "GUI"
         }
     }
@@ -29,7 +27,6 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         switch self {
         case .files: return "doc.text"
         case .activity: return "bolt.horizontal"
-        case .browser: return "globe"
         case .gui: return "macwindow.on.rectangle"
         }
     }
@@ -197,13 +194,11 @@ struct PCodeInspectorTabMigration: Equatable, Sendable {
             return .init(tab: .activity, activityFilter: .commands)
         case "activity":
             return .init(tab: .activity)
-        case "browser":
-            return .init(tab: .browser)
         case "gui":
             return .init(tab: .gui)
         default:
-            // `tree` left the inspector (it is a popup now), and an unknown name gets the
-            // default tab as it stands.
+            // `tree` (now a popup), `browser` (now the shared Browser surface), and any unknown
+            // name fall back to the default tab.
             return .init(tab: .files)
         }
     }
@@ -1274,11 +1269,6 @@ final class PCodeInspectorState: ObservableObject {
         if activityFilter == .agents { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
-        reveal()
-    }
-
-    func openBrowser() {
-        activeTab = .browser
         reveal()
     }
 

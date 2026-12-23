@@ -35,8 +35,8 @@ struct PCodeSpacePresentation: Codable {
     var selection: PCodeSpacePane?
     /// Every session of a side by side split, `selection` included, left to right.
     var columns: [PCodeSpacePane]?
-    var terminal: PCodeSpacePane?
-    var paneReferences: [PCodeSpacePane] { [selection, terminal].compactMap { $0 } + (columns ?? []) }
+    var shellDrawerVisible = false
+    var paneReferences: [PCodeSpacePane] { [selection].compactMap { $0 } + (columns ?? []) }
     var sessionIDs: [String] { paneReferences.compactMap(\.sessionID) }
     var layout = PCodeSpaceLayout()
     var fraction: CGFloat = 0.5
@@ -62,8 +62,29 @@ struct PCodeSpacePresentation: Codable {
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
-        case selection, columns, terminal, layout, fraction, boardProject, collapsed, unreadOnly
+        case selection, columns, shellDrawerVisible, layout, fraction, boardProject, collapsed, unreadOnly
         case groupMode, sortMode, sidebarWidth, expandedBacklogs, collapsedSchedules, collapsedForks, expandedForks
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selection = try c.decodeIfPresent(PCodeSpacePane.self, forKey: .selection)
+        columns = try c.decodeIfPresent([PCodeSpacePane].self, forKey: .columns)
+        shellDrawerVisible = try c.decodeIfPresent(Bool.self, forKey: .shellDrawerVisible) ?? false
+        layout = try c.decodeIfPresent(PCodeSpaceLayout.self, forKey: .layout) ?? PCodeSpaceLayout()
+        fraction = try c.decodeIfPresent(CGFloat.self, forKey: .fraction) ?? 0.5
+        boardProject = try c.decodeIfPresent(String.self, forKey: .boardProject)
+        collapsed = try c.decodeIfPresent(Set<String>.self, forKey: .collapsed) ?? []
+        unreadOnly = try c.decodeIfPresent(Bool.self, forKey: .unreadOnly) ?? false
+        groupMode = try c.decodeIfPresent(String.self, forKey: .groupMode)
+        sortMode = try c.decodeIfPresent(String.self, forKey: .sortMode)
+        sidebarWidth = try c.decodeIfPresent(CGFloat.self, forKey: .sidebarWidth)
+        expandedBacklogs = try c.decodeIfPresent(Set<String>.self, forKey: .expandedBacklogs) ?? []
+        collapsedSchedules = try c.decodeIfPresent(Set<String>.self, forKey: .collapsedSchedules) ?? []
+        collapsedForks = try c.decodeIfPresent(Set<String>.self, forKey: .collapsedForks) ?? []
+        expandedForks = try c.decodeIfPresent(Set<String>.self, forKey: .expandedForks) ?? []
     }
 }
 
@@ -152,9 +173,6 @@ extension PCodeWorkspace {
         sidebarList.setProjectFilter(sidebarList.projectFilter.filter(includesProject))
         sidebarList.publishPages()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
-        if let id = terminals.pinnedID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
-            terminals.pinnedID = nil
-        }
         if sessionSplit.isSplit {
             sessionSplit.retain { id in panes.contains { $0.id == id && includesProject(projectPath(for: $0)) } }
         }
@@ -203,7 +221,7 @@ extension PCodeWorkspace {
     func presentation(for pane: PCodeSessionPane) -> PCodeWorkspace {
         let windows = presentations
         if let owner = windows.first(where: {
-            $0.selected == pane.id || $0.sessionSplit.contains(pane.id) || $0.terminals.pinnedID == pane.id
+            $0.selected == pane.id || $0.sessionSplit.contains(pane.id)
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
@@ -217,15 +235,6 @@ extension PCodeWorkspace {
     func otherOwner(of pane: PCodeSessionPane) -> PCodeWorkspace? {
         let owner = presentation(for: pane)
         return owner === self ? nil : owner
-    }
-
-    /// Check the unfiltered reference before activating or splitting: an
-    /// empty Terminal surface is not a substitute for following its owner.
-    func focusOtherTerminalOwner(of pane: PCodeSessionPane? = nil) -> Bool {
-        guard let pane = pane ?? panes.first(where: { $0.id == terminals.pinnedID }) ?? selectedPane,
-              let owner = otherOwner(of: pane) else { return false }
-        MainActor.assumeIsolated { PCodeWorkspaceController.focus(owner) }
-        return true
     }
 
     func destination(for sessionID: String, project: String) -> PCodeWorkspace {
@@ -268,7 +277,7 @@ extension PCodeWorkspace {
         if sessionSplit.isSplit {
             state.columns = splitPanes.map(PCodeSpacePane.init)
         }
-        state.terminal = terminals.pinnedID.flatMap { pin in panes.first { $0.id == pin }.map(PCodeSpacePane.init) }
+        state.shellDrawerVisible = shellDrawerVisible
         state.layout = spaceLayout
         state.fraction = spaceFraction
         state.boardProject = boardProjectPath
@@ -309,7 +318,7 @@ extension PCodeWorkspace {
         windowStoppedViewing()
         selectedPane?.composer.saveDrafts()
         selected = nil
-        terminals.pinnedID = nil
+        shellDrawerVisible = false
         boardProjectPath = nil
         // The primary controller outlives its closed window. Unmount its
         // browser and shell before another window can present their Space.
@@ -362,6 +371,10 @@ extension PCodeWorkspace {
             var layout = state.layout
             if !PCodeTaskBoardVisibility.shared.enabled { layout.remove(.board) }
             spaceLayout = layout
+            shellDrawerVisible = state.shellDrawerVisible && !layout.visible.contains(.terminal)
+            if shellDrawerVisible {
+                ensureTerminal()
+            }
             spaceFraction = min(0.95, max(0.05, state.fraction))
             browser.applySpaceSelection()
             if layout.visible.contains(.browser), let split = state.browserSplit,
@@ -431,7 +444,6 @@ extension PCodeWorkspace {
             selected = open(info, select: false)?.id
         }
         if let selected, !columns.isEmpty { sessionSplit = .restored(columns, selected: selected) }
-        terminals.pinnedID = resolve(state?.terminal)?.id
         syncOcclusion()
         selectedMaybeSeen()
         if selected == nil { launcherFocusTrigger += 1 }
@@ -455,6 +467,7 @@ extension PCodeWorkspace {
                 if let window { alert.beginSheetModal(for: window) }
                 return
             }
+            terminals.moveAllTabs(from: id, to: heir)
             if let owner {
                 if let existing = presentations.first(where: { $0 !== owner && $0.activeSpaceID == heir }) {
                     PCodeWorkspaceController.closePresentation(owner)

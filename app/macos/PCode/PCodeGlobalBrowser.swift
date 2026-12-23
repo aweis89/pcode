@@ -6,7 +6,6 @@ import SwiftUI
 /// The pane describes where a tab is being viewed, not who may drive it.
 struct PCodeBrowserScopeMode {
     let browser: PCodeWindowBrowser
-    let pane: PCodeSessionPane?
 }
 
 struct PCodeBrowserSidebar: View {
@@ -196,7 +195,6 @@ private struct BrowserOmnibox: View {
 /// is active, driving, waiting for human input, or enabled for agent control.
 struct PCodeSidebarBrowserIndicator: View {
     @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     var compact: Bool = false
     var action: () -> Void
@@ -207,7 +205,6 @@ struct PCodeSidebarBrowserIndicator: View {
         action: @escaping () -> Void
     ) {
         self.pane = pane
-        self.inspectorState = pane.inspectorState
         self.browserStore = pane.browserStore
         self.compact = compact
         self.action = action
@@ -215,7 +212,6 @@ struct PCodeSidebarBrowserIndicator: View {
 
     var body: some View {
         PCodeSidebarBrowserIndicatorWithComposer(
-            inspectorState: inspectorState,
             browserStore: browserStore,
             composer: pane.composer,
             compact: compact,
@@ -225,7 +221,6 @@ struct PCodeSidebarBrowserIndicator: View {
 }
 
 private struct PCodeSidebarBrowserIndicatorWithComposer: View {
-    @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var composer: PCodeComposerSession
     var compact: Bool
@@ -233,7 +228,6 @@ private struct PCodeSidebarBrowserIndicatorWithComposer: View {
 
     var body: some View {
         PCodeSidebarBrowserIndicatorButton(
-            inspectorState: inspectorState,
             browserStore: browserStore,
             agentEnabled: composer.state.browserPaneEnabled,
             compact: compact,
@@ -243,7 +237,6 @@ private struct PCodeSidebarBrowserIndicatorWithComposer: View {
 }
 
 private struct PCodeSidebarBrowserIndicatorButton: View {
-    @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     var agentEnabled: Bool
     var compact: Bool
@@ -255,7 +248,6 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
         if driving
             || waitingOrPaused
             || agentEnabled
-            || (inspectorState.isOpen && inspectorState.activeTab == .browser)
         {
             Button(action: action) {
                 Image(systemName: "globe")

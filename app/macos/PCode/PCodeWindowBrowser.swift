@@ -48,10 +48,8 @@ final class PCodeWindowBrowser: ObservableObject {
         /// Type in the selected session, or the launcher when there is none.
         let focusSession: @MainActor () -> Void
         let newSession: @MainActor (_ directory: String) -> PCodeSessionPane?
-        /// Show the session with its inspector's Browser tab open.
-        let openInspector: @MainActor (PCodeSessionPane) -> Void
-        /// Move a tab from the session's inspector to the Browser, beside Sessions.
-        let promoteInspectorTab: @MainActor (_ id: UUID, _ pane: PCodeSessionPane) -> Void
+        /// Show the shared Browser surface beside Sessions (or focus it if already visible).
+        let showBrowserBesideSessions: @MainActor (_ focusBrowser: Bool) -> Void
     }
 
     let registry: PCodeBrowserRegistry

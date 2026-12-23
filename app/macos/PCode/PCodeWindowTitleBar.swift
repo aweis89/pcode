@@ -259,13 +259,13 @@ struct PCodeWindowTitleBar: View {
                 if sessionVisible {
                     if let pane = workspace.selectedPane {
                         PaneToggles(
-                            pane: pane,
                             inspector: pane.inspectorState,
                             drawer: pane.composer.btwDrawer,
+                            shellOpen: workspace.isTerminalDrawerMounted,
                             content: trailingToggles
                         )
                     } else {
-                        trailingToggles(false, false)
+                        trailingToggles(workspace.isTerminalDrawerMounted, false)
                     }
                 }
                 let layout = workspace.spaceLayout
@@ -300,26 +300,25 @@ struct PCodeWindowTitleBar: View {
         .frame(height: workspace.titlebarHeight)
     }
 
-    // These changes are published by the pane and its panels, not by the workspace.
+    // These changes are published by the pane's panels, not by the workspace.
     private struct PaneToggles<Content: View>: View {
-        @ObservedObject var pane: PCodeSessionPane
         @ObservedObject var inspector: PCodeInspectorState
         @ObservedObject var drawer: PCodeDrawer
+        let shellOpen: Bool
         let content: (Bool, Bool) -> Content
 
         var body: some View {
-            content(pane.shellVisible, inspector.isOpen && !drawer.isOpen)
+            content(shellOpen, inspector.isOpen && !drawer.isOpen)
         }
     }
 
-    /// Shell and Inspector act on the visible session, so they only appear with one.
+    /// Shell toggles the Space's shared terminal drawer; Inspector acts on the selected session.
     @ViewBuilder
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
         let conductorDocked = workspace.conductor.isDockedVisible
-        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle the shell under this session")) {
+        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle terminal drawer")) {
             workspace.toggleShell()
         }
-        .disabled(workspace.selectedPane == nil)
         titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
                        help: PCodeShortcutAction.toggleInspector.help("Toggle Session Inspector")) {
             workspace.toggleInspector()

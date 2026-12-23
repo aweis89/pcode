@@ -137,7 +137,7 @@ struct PCodeInspectorPlanAndWrapTests {
         let both: Set<PCodeInlinePlanSurface> = [.activity, .files]
         #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .activity, mounted: both) == .activity)
         #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: both) == .files)
-        #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .browser, mounted: both) == nil)
+        #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .gui, mounted: both) == nil)
         #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: false, activeTab: .activity, mounted: both) == nil)
         // Files after the first edit: no plan on that page.
         #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: [.activity]) == nil)

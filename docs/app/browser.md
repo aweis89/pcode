@@ -33,7 +33,6 @@ Use the split button in Browser to choose a second tab or open a new one, or dra
 With **Open Links In** set to **Pcode Browser**, a web link clicked in a live session's Peek card, transcript, inspector, terminal or `/links` opens as one of that session's tabs, with its profile and sign-ins. Where it shows up depends on what's already on screen:
 
 - If Browser is already showing, beside Sessions or in its own window, the link opens there as a new tab. If Browser is split into two pages, it replaces the side you last used.
-- If the session's browser sidepanel is open, the link opens in it.
 - Otherwise Browser opens beside Sessions. In a narrow window, or when Sessions isn't showing, Browser takes the whole window instead.
 
 In Peek, the link belongs to the session you're previewing, not the one selected behind it. If the session is closed, the link opens in the current Space's Browser with the project's profile, without reopening the session. Use `⌘`-click to open it in the background.
@@ -45,9 +44,9 @@ When the page opens beside your conversation, the conversation keeps the keyboar
 | Click | Where the **Session Links** setting says (**Automatic** by default, as described above) |
 | `⌘`-click | In a background tab, without changing the layout |
 | `⇧`-click | In Browser, full width |
-| `⌥`-click | In the session's browser sidepanel |
+| `⌥`-click | In Browser beside Sessions |
 
-In the terminal you already hold `⌘` to click a link, so there `⌘`-click opens as a plain click does. Right-click a link in the transcript for the same choices, plus **Open in Default Browser** and **Copy Link**. While the agent is driving the session's browser, links open as inactive tabs in the session sidepanel, so they don't land under the agent. To move a page from the sidepanel into Browser beside Sessions without reloading it, click the split button in the sidepanel's toolbar.
+In the terminal you already hold `⌘` to click a link, so there `⌘`-click opens as a plain click does. Right-click a link in the transcript for the same choices, plus **Open in Default Browser** and **Copy Link**. While the agent is driving the session's browser, links open as inactive background tabs so they don't land under the agent.
 
 ## Tabs, folders, and sessions
 
@@ -103,7 +102,7 @@ Drag a link out of a page onto a sidebar folder to open it there as a background
 - **Profile** determines which logins, site storage, and history a tab uses. Tabs opened from a session default to that project's profile. When you enter an empty Space, Browser uses its **Profile for new browser tabs**, then **Default for Empty Spaces** from the profile menu, then Default. Reopening a page in another profile also updates that fallback.
 - **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. A tab connected to a session inherits that session's project automatically for search, tab-picker ranking, and **Fix in Project…** (there is no manual project assignment). Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
 
-Press `⌥⌘3` to open Browser beside a conversation. The tab picker puts tabs from that session and its project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, Spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
+Press `⌃⌥⌘2` to open Browser beside a conversation, or `⌥⌘G` / `⌃⌘2` to switch to Browser. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, Spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
 
 ## Try a browser extension
 
@@ -208,7 +207,7 @@ Desktop pairing is experimental and **off by default**. It uses Bitwarden’s ow
 
 The agent stays pinned to the tab it started on (or explicitly opened or switched to), so switching to another tab to read docs never redirects the agent's clicks onto your tab.
 
-While the agent is acting, the page shows an accent border, rings each clicked or typed element, and displays a floating caption (typed values and sensitive inputs never appear in captions). When a tab is paused or waiting for you, the border, tab pill, **Browser** tab header, and session sidebar globe flag orange. Actions like `browser_navigate`, `browser_screenshot`, and `browser_request_human` open the inspector to **Browser** automatically if it is closed.
+While the agent is acting, the page shows an accent border, rings each clicked or typed element, and displays a floating caption (typed values and sensitive inputs never appear in captions). When a tab is paused or waiting for you, the border, tab pill, and session sidebar globe flag orange. Actions like `browser_navigate`, `browser_screenshot`, and `browser_request_human` open Browser beside the active session automatically if it is not already showing.
 
 ### Tools and site trust prompts
 
@@ -257,7 +256,7 @@ For equally good text matches in address suggestions, frequent visits carry less
 
 ## Clean history, console debugging, and native auth
 
-Each session's tabs stay alive in the background when you switch inspector tabs or sessions (a globe icon on the sidebar row marks sessions with an active or waiting browser; see [projects and sessions](sessions.md)).
+Each session's connected tabs stay alive in Browser when you switch sessions (a globe icon on the sidebar row marks sessions with an active or waiting browser; see [projects and sessions](sessions.md)).
 
 - Per-profile history records only pages you navigate to yourself (up to 5,000 entries, with optional agent history kept separately), stripping URL fragments, credentials, and token-like query parameters (`code`, `token`, `auth`, `otp`, `*_token`). Local addresses (`localhost`, `*.localhost`, IPv4, bracketed IPv6) default to `http://`, and `javascript:` URLs search instead of executing.
 - Open **⋯ → Show Console** for `console.*` logs, uncaught JS errors, unhandled rejections, and failed `fetch`/XHR requests on the current page (up to 200 per tab, cleared on navigation). Bearer tokens, API keys, query strings, and fragments are scrubbed; clearing the drawer also clears what `browser_console_logs` reads. For full DOM and network inspection, right-click any page for **Inspect Element** or attach from Safari's **Develop** menu.
