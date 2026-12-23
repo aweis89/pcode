@@ -74,7 +74,7 @@ struct PCodeReviewSelection {
 }
 
 struct PCodeReviewView: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     @State private var sessionID: String
     @Environment(\.dismiss) private var dismiss
 
@@ -94,7 +94,9 @@ struct PCodeReviewView: View {
 }
 
 private struct PCodeFocusedReview: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// Publishes the review items this shows and queues.
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     @Binding var sessionID: String
     let close: () -> Void
     @State private var selection: PCodeReviewSelection?
@@ -107,7 +109,14 @@ private struct PCodeFocusedReview: View {
     @State private var mustRefresh = false
     @State private var confirmDiscard = false
 
-    private var current: PCodeReviewItem? { workspace.reviewItems[sessionID] }
+    init(workspace: PCodeWorkspace, sessionID: Binding<String>, close: @escaping () -> Void) {
+        self.workspace = workspace
+        resources = workspace.resources
+        _sessionID = sessionID
+        self.close = close
+    }
+
+    private var current: PCodeReviewItem? { resources.reviewItems[sessionID] }
     private var stale: Bool { selection.map { !$0.isCurrent(current) } ?? false }
     private var delivered: Bool { (selection?.item ?? current)?.snapshot.status == .done }
     private var unverified: Bool {

@@ -282,19 +282,24 @@ extension PCodeSessionPane {
 /// Keeps a pane's `workWatch` current while the pane is on screen. Draws nothing.
 struct PCodeWorkWatcher: View {
     @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The review item, tracked work and the saved session's project.
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     @ObservedObject private var changesStore: PCodeSessionChangesStore
     @ObservedObject private var watch: PCodeWorkWatch
+    /// An open pull request's answer ages while nothing else here changes.
+    @State private var now = Date()
 
     init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
         self.pane = pane
         self.workspace = workspace
+        resources = workspace.resources
         changesStore = pane.changesStore
         watch = pane.workWatch
     }
 
     var body: some View {
-        let item = pane.sessionID.flatMap { workspace.reviewItems[$0] }
+        let item = pane.sessionID.flatMap { resources.reviewItems[$0] }
         let review = item?.snapshot
         let mergeCheck = mergeCheck(review: review)
         let prCheck = PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
@@ -303,10 +308,17 @@ struct PCodeWorkWatcher: View {
                 review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
                 branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
                 changes: changesStore.sessionFiles, mergeState: watch.mergeState),
-            trackedWork: pane.sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
+            trackedWork: pane.sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [],
+            now: now)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
+            .task {
+                while !Task.isCancelled {
+                    now = Date()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
@@ -462,7 +474,9 @@ struct PCodeWorkTitleStatus: View {
 struct PCodeClosedWorkStatus: View {
     let sessionID: String
     let directory: String
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The review item and tracked work.
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     var showsWords = true
     var onShow: (() -> Void)?
     /// The commit the session's worktree is on now, so a pull request that merged before later
@@ -470,11 +484,23 @@ struct PCodeClosedWorkStatus: View {
     @State private var head: String?
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
+    init(
+        sessionID: String, directory: String, workspace: PCodeWorkspace, showsWords: Bool = true,
+        onShow: (() -> Void)? = nil
+    ) {
+        self.sessionID = sessionID
+        self.directory = directory
+        self.workspace = workspace
+        resources = workspace.resources
+        self.showsWords = showsWords
+        self.onShow = onShow
+    }
+
     var body: some View {
-        let item = workspace.reviewItems[sessionID]
+        let item = resources.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
             tree: PCodeConversationTree(), review: item?.snapshot, reviewCheckedAt: item?.checkedAt, head: head,
-            trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
+            trackedWork: resources.taskBoard.trackedWork(for: sessionID))
         PCodeWorkStatusButton(
             glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork),
             showsWords: showsWords, onShow: onShow

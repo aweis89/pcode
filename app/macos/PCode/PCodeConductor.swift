@@ -1854,7 +1854,7 @@ private struct PCodeConductorCollapseButton: View {
 /// Live fleet counts (`N unread · N running · N needs you`) rendered inline in the
 /// detached window header or as a slim sub-strip in the docked side card.
 private struct PCodeConductorFleetStrip: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     let fleet: PCodeConductorFleetSummary
     let scopedProjectName: String?
 
@@ -2225,7 +2225,11 @@ private struct PCodeConductorQuickActionRow: View {
 /// a floating right-aligned card with a light dismiss scrim on narrower windows.
 struct PCodeConductorSidePanel: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// Shown or hidden, docked or popped out.
+    @ObservedObject private var conductor: PCodeConductorPresentation
+    /// The conversation, and which window presents it (`conductorPane`).
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let totalWidth: CGFloat
     let cardWidth: CGFloat
@@ -2236,6 +2240,15 @@ struct PCodeConductorSidePanel: View {
     /// mounted card gets laid out off-screen before it moves (see `syncCardShown`).
     @State private var cardShown = false
 
+    init(workspace: PCodeWorkspace, totalWidth: CGFloat, cardWidth: CGFloat, isOverlay: Bool) {
+        self.workspace = workspace
+        conductor = workspace.conductor
+        resources = workspace.resources
+        self.totalWidth = totalWidth
+        self.cardWidth = cardWidth
+        self.isOverlay = isOverlay
+    }
+
     private var isDark: Bool {
         !NSColor(surfaceColors.background).isLightColor
     }
@@ -2245,7 +2258,7 @@ struct PCodeConductorSidePanel: View {
     }
 
     private var isVisible: Bool {
-        workspace.conductor.isDockedVisible
+        conductor.isDockedVisible
     }
 
     /// Far enough past the trailing edge that the card and its shadow are fully clipped.
@@ -2304,7 +2317,7 @@ struct PCodeConductorSidePanel: View {
             // reopening only moves an already laid-out layer. Only the offset and opacity are
             // animated; the card's own content never inherits the slide's transaction.
             // Unmounted while popped out, since the detached window hosts the same pane.
-            if !workspace.conductor.isPoppedOut, let pane = workspace.conductorPane {
+            if !conductor.isPoppedOut, let pane = workspace.conductorPane {
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
@@ -2318,7 +2331,7 @@ struct PCodeConductorSidePanel: View {
                 .background(cardSurface)
                 .background(
                     PCodeConductorCardBoundsTracker { view in
-                        workspace.conductor.cardBoundsView = view
+                        conductor.cardBoundsView = view
                     }
                     .allowsHitTesting(false)
                 )
@@ -2374,10 +2387,10 @@ struct PCodeConductorSidePanel: View {
 
     private var resizeStrip: some View {
         func saveWidth(_ width: CGFloat) {
-            workspace.conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
+            conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
                 proposed: width / max(1, totalWidth), in: totalWidth, isOverlay: isOverlay
             )
-            PCodeConductorLayout.saveFraction(workspace.conductor.widthFraction)
+            PCodeConductorLayout.saveFraction(conductor.widthFraction)
         }
         return PCodeResizeStrip(dragging: dragStart != nil)
             .modifier(PCodeDividerControls(
@@ -2396,7 +2409,7 @@ struct PCodeConductorSidePanel: View {
                         let start = dragStart ?? (cardWidth / totalWidth)
                         dragStart = start
                         let next = start - gesture.translation.width / totalWidth
-                        workspace.conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
+                        conductor.widthFraction = PCodeConductorLayout.clampedDragFraction(
                             proposed: next,
                             in: totalWidth,
                             isOverlay: isOverlay
@@ -2404,7 +2417,7 @@ struct PCodeConductorSidePanel: View {
                     }
                     .onEnded { _ in
                         dragStart = nil
-                        PCodeConductorLayout.saveFraction(workspace.conductor.widthFraction)
+                        PCodeConductorLayout.saveFraction(conductor.widthFraction)
                     }
             )
             .offset(x: -5)
@@ -2580,8 +2593,15 @@ private struct PCodeConductorCardBody: View {
 
 private struct PCodeConductorWindowView: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The conversation, and which window presents it (`conductorPane`).
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
+
+    init(workspace: PCodeWorkspace) {
+        self.workspace = workspace
+        resources = workspace.resources
+    }
 
     private var isDark: Bool {
         !NSColor(surfaceColors.background).isLightColor
