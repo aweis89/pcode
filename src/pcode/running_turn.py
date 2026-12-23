@@ -10,9 +10,10 @@ RUNNING: its task runs, or is unwinding after a stop. ENDED: the work is over, a
 the view is being told. A `!command` is a turn like any other; a message nothing
 is run for goes from TAKEN straight to ENDED.
 
-A stop may be asked for until the turn has ended. The reason (`Stop`) is kept with
-the turn: it says that the queue was seen to already, so a turn failing as it
-unwinds takes nothing with it, and whether another process is to carry it on.
+A stop may be asked for until the turn has ended, and a Ctrl+C until it has
+settled. The reason (`Stop`) is kept with the turn: it says that the queue was seen
+to already, so a turn failing as it unwinds takes nothing with it, and whether
+another process is to carry it on.
 """
 
 from __future__ import annotations
@@ -112,9 +113,10 @@ class Turns:
 
         `cancel` stops its task, once what an interrupted wait does is settled.
         """
-        if not (self.running or self.starting):
-            return False
         turn = self.current
+        # A Ctrl+C counts until the turn has settled: a move decides only then.
+        if turn is None or (turn.ended and reason is not Stop.CTRL_C):
+            return False
         if turn.stop is None or reason is Stop.CTRL_C:
             turn.stop = reason
         return turn.stop is reason

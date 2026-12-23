@@ -820,6 +820,25 @@ async def test_a_turn_out_of_time_drops_what_waited_and_not_what_is_sent_since()
         assert stage.told() == [CLEARED.format(1), "cancelled"]
 
 
+@pytest.mark.parametrize("journaled", [True, False])
+@scenario
+async def test_ctrl_c_as_a_turn_stopped_for_a_move_settles_leaves_nothing_to_carry_on(journaled):
+    async with staged() as stage:
+        settling, nodes = Hold(), iter(["before", "after" if journaled else "before"])
+        stage.controller._active_node = lambda: next(nodes)
+        stage.view.after_turn = settling.wait
+        stage.send("first")
+        async with stage.hold("tool first"):
+            moving = asyncio.create_task(stage.controller.settle_for_handoff())
+            async with settling:
+                stage.ctrl_c()
+        assert await moving is False
+        assert stage.controller.queue.waiting == []
+        stage.controller.resume_here()
+        await stage.rest()
+        assert stage.said == ["first"]
+
+
 # --- Steering a provider takes before it shows it ---
 
 
