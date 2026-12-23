@@ -1,0 +1,71 @@
+import Foundation
+
+/// What was last decided about whether a session is done, for the To Do view.
+/// Done is lighter than archived: the session stays listed and searchable, and its next
+/// turn brings it back.
+struct PCodeDoneMark: Codable, Equatable {
+    var done: Bool
+    var at: Date
+    /// The session's turn count then. A later turn outdates a done mark; a rename or a
+    /// background save, which also touch `updated`, doesn't.
+    var turns: Int
+    /// Set because the session's change was delivered, not by the user.
+    var automatic = false
+    /// The delivered change last acted on, so one delivery marks a session done only once.
+    var delivery: String?
+}
+
+/// The button a row offers in the To Do view.
+enum PCodeDoneAction: Equatable {
+    case markDone, reopen
+
+    var title: String { self == .markDone ? "Mark Done" : "Move to To Do" }
+    var symbol: String { self == .markDone ? "checkmark.circle" : "arrow.uturn.backward" }
+}
+
+/// The To Do view's rules, as pure functions.
+enum PCodeSessionDone {
+    /// Days without activity before a session counts as done.
+    static let quietDayOptions = [1, 3, 7, 14]
+    /// As long as an untouched session stays open (`PCodeWorkspace.openIdleExpiry`).
+    static let defaultQuietDays = 3
+
+    static func quietDays(_ saved: Int) -> Int {
+        quietDayOptions.contains(saved) ? saved : defaultQuietDays
+    }
+
+    static func title(quietDays: Int) -> String { quietDays == 1 ? "1 Day" : "\(quietDays) Days" }
+
+    /// Running, waiting, failed and unread sessions are never done. Otherwise the user's own
+    /// mark wins, even over a pin; the automatic rules leave alone anything still in use.
+    static func isDone(
+        mark: PCodeDoneMark?, turns: Int, activity: PCodeSessionPane.Activity, runningCommands: Int = 0,
+        isUnread: Bool = false, isPinned: Bool = false, needsAction: Bool = false,
+        lastActivity: Date?, now: Date, quietDays: Int
+    ) -> Bool {
+        guard activity == .idle, !isUnread else { return false }
+        let marked = mark.map { $0.done && turns <= $0.turns } ?? false
+        if marked, mark?.automatic == false { return true }
+        guard !isPinned, !needsAction, runningCommands == 0 else { return false }
+        return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
+    }
+
+    /// Used, marked or reopened within the quiet period.
+    static func isRecent(mark: PCodeDoneMark?, lastActivity: Date?, now: Date, quietDays: Int) -> Bool {
+        guard let last = [mark?.at, lastActivity].compactMap({ $0 }).max() else { return false }
+        return now.timeIntervalSince(last) <= TimeInterval(quietDays) * 86_400
+    }
+
+    /// The mark a delivered change leaves, or nil to keep `current`: this delivery was already
+    /// acted on, or the user has decided since it landed.
+    static func delivered(
+        _ change: String, at date: Date, turns: Int, current: PCodeDoneMark?
+    ) -> PCodeDoneMark? {
+        if let current {
+            guard current.delivery != change, current.automatic || current.at < date else { return nil }
+            // Still done by the user's own hand, which also holds for a pinned session.
+            if current.done, !current.automatic, turns <= current.turns { return nil }
+        }
+        return PCodeDoneMark(done: true, at: date, turns: turns, automatic: true, delivery: change)
+    }
+}

@@ -2477,12 +2477,12 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "flat") == .status)
         #expect(PCodeSidebarGroupMode(rawValue: "folders") == .project)
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
-        #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
+        #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "To Do", "Projects", "Recent"])
         #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Stable", "Status", "Recent"])
         #expect(PCodeSidebarSortMode.preference(nil) == .stable)
         #expect(PCodeSidebarSortMode.preference("status") == .byStatus)
         #expect(PCodeSidebarSortMode.preference("classic") == .classic)
-        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle"])
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle", "To Do", "Done"])
     }
 
     @Test func sortControlHelpNamesSortOnlyForProjects() {

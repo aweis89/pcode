@@ -243,6 +243,8 @@ struct PCodePaneRow<Actions: View>: View {
     var onOpenBrowser: (() -> Void)? = nil
     var onMarkRead: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
+    var doneAction: PCodeDoneAction? = nil
+    var onDone: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
@@ -294,6 +296,8 @@ struct PCodePaneRow<Actions: View>: View {
                 onOpenBrowser: onOpenBrowser,
                 onMarkRead: onMarkRead,
                 onArchive: onArchive,
+                doneAction: doneAction,
+                onDone: onDone,
                 onHoverChange: onHoverChange,
                 actions: actions)
         }
@@ -396,12 +400,15 @@ struct PCodeSessionRow<Actions: View>: View {
     var onMarkRead: (() -> Void)? = nil
     /// Shown on hover beside the … button: one click archives the session.
     var onArchive: (() -> Void)? = nil
+    var doneAction: PCodeDoneAction? = nil
+    var onDone: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
     @State private var markReadHovered = false
     @State private var pinHovered = false
     @State private var archiveHovered = false
+    @State private var doneHovered = false
     @State private var hoverControlsWidth: CGFloat = 0
     /// The hover controls are mounted only from hover until the pointer leaves (and any
     /// menu they opened closes). Kept mounted at rest, every row's hidden … `Menu`
@@ -423,6 +430,7 @@ struct PCodeSessionRow<Actions: View>: View {
         markReadHovered = false
         pinHovered = false
         archiveHovered = false
+        doneHovered = false
         // An open … menu takes the hover from the row; tear down only once it closes.
         PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
             if !$hovering.wrappedValue {
@@ -440,7 +448,8 @@ struct PCodeSessionRow<Actions: View>: View {
             compact: compact,
             showsMarkRead: PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
             showsPin: onTogglePin != nil,
-            showsArchive: onArchive != nil
+            showsArchive: onArchive != nil,
+            showsDone: doneAction != nil && onDone != nil
         )
     }
 
@@ -492,6 +501,9 @@ struct PCodeSessionRow<Actions: View>: View {
         }
         if let onTogglePin {
             Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+        }
+        if let doneAction, let onDone {
+            Button(doneAction.title, action: onDone)
         }
         if let onArchive {
             Button("Archive", action: onArchive)
@@ -949,6 +961,27 @@ struct PCodeSessionRow<Actions: View>: View {
                 .onHover { pinHovered = $0 }
                 .help(isPinned ? "Unpin session" : "Pin session")
                 .accessibilityLabel(isPinned ? "Unpin session" : "Pin session")
+            }
+            if let doneAction, let onDone {
+                Button(action: onDone) {
+                    Image(systemName: doneAction.symbol)
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
+                        .foregroundStyle(
+                            doneHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(doneHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { doneHovered = $0 }
+                .help(doneAction.title)
+                .accessibilityLabel(doneAction.title)
             }
             if let onArchive {
                 Button(action: onArchive) {

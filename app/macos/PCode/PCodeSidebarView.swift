@@ -136,6 +136,9 @@ struct PCodeSidebarView: View {
                 sortMode: workspace.sidebarSortMode,
                 unreadOnly: $workspace.unreadFilterOn,
                 hideInactive: $workspace.hideInactiveProjects,
+                doneAfterDays: Binding(
+                    get: { workspace.resources.sessionHistory.doneAfterDays },
+                    set: { workspace.resources.sessionHistory.doneAfterDays = $0 }),
                 unreadCount: workspace.sidebarUnreadCount,
                 onSelectGroup: {
                     workspace.unreadFilterOn = false
@@ -267,7 +270,7 @@ struct PCodeSidebarView: View {
                             Button("No sessions. Show all projects") { workspace.setProjectFilter([]) }
                                 .buttonStyle(.plain)
                                 .padding(8)
-                        } else if workspace.sidebarGroupMode == .status {
+                        } else if workspace.sidebarGroupMode == .status || workspace.sidebarGroupMode == .todo {
                             flatList(now: now)
                         } else if workspace.sidebarGroupMode == .none {
                             let rows = workspace.ungroupedSidebarRows
@@ -365,7 +368,7 @@ struct PCodeSidebarView: View {
         )
     }
 
-    /// Status across all projects.
+    /// Status or To Do across all projects.
     @ViewBuilder
     private func flatList(now: Date) -> some View {
         let sections = workspace.flatSidebarSections()
@@ -485,6 +488,14 @@ struct PCodeSidebarView: View {
         }
     }
 
+    @ViewBuilder private func doneItem(_ row: PCodeSidebarRow) -> some View {
+        if let action = workspace.doneAction(for: row) {
+            Button { workspace.setDone(action == .markDone, row: row) } label: {
+                Label(action.title, systemImage: action.symbol)
+            }
+        }
+    }
+
     private func showWorkTypes(_ row: PCodeSidebarRow) {
         workspace.peek.dismiss(restoreFocus: false)
         workTarget = PCodeWorkTarget(row, in: workspace)
@@ -528,6 +539,7 @@ struct PCodeSidebarView: View {
             Divider()
         }
         readStateItem(.pane(pane))
+        doneItem(.pane(pane))
         errorStateItem(.pane(pane))
         workItem(.pane(pane))
         if let id = pane.sessionID {
@@ -570,6 +582,7 @@ struct PCodeSidebarView: View {
         }
         Divider()
         readStateItem(.dormant(info))
+        doneItem(.dormant(info))
         errorStateItem(.dormant(info))
         let pinned = workspace.resources.sessionHistory.isStarred(info.id)
         Button {
@@ -603,6 +616,7 @@ struct PCodeSidebarView: View {
         Button("Attach") { workspace.open(hosted.info) }
         Divider()
         readStateItem(.hosted(hosted))
+        doneItem(.hosted(hosted))
         errorStateItem(.hosted(hosted))
         let pinned = workspace.resources.sessionHistory.isStarred(hosted.id)
         Button {
@@ -631,6 +645,7 @@ struct PCodeSidebarView: View {
         Button("Open") { workspace.open(info) }
         Divider()
         readStateItem(.recent(info))
+        doneItem(.recent(info))
         errorStateItem(.recent(info))
         let pinned = workspace.resources.sessionHistory.isStarred(info.id)
         Button {
@@ -749,6 +764,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
     @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
     @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
+    @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
+    @State private var todoLimit = PCodeHistoryStore.recentPageSize
     // Never restore a hidden request for input across launches or view switches.
     @State private var attentionCollapsed = false
 
@@ -763,6 +780,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         case .running: return $runningCollapsed
         case .pinned: return $pinnedCollapsed
         case .idle: return $idleCollapsed
+        case .done: return $doneCollapsed
+        case .todo: return .constant(false) // The list itself, and it can hold requests for input.
         }
     }
 
@@ -770,9 +789,11 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         let folded = collapsed(kind)
         return Button { folded.wrappedValue.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: folded.wrappedValue ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .frame(width: 10)
+                if kind != .todo {
+                    Image(systemName: folded.wrappedValue ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 10)
+                }
                 Text(kind.title)
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(kind == .needsYou ? Color.orange : Color.secondary)
@@ -785,6 +806,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .allowsHitTesting(kind != .todo)
         .accessibilityLabel("\(kind.title), \(count) sessions")
         .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
     }
@@ -796,25 +818,37 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
-        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread)]
+        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .done)]
         let titleDetails = PCodeSidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
-                let olderCount = section.kind == .idle ? workspace.olderSidebarCount : 0
+                let olderCount = section.kind.pagesHistory ? workspace.olderSidebarCount : 0
                 let count = section.entries.count + olderCount
-                let visible = section.kind == .idle && !folded ? PCodeSidebarPreview.rows(
-                    section.entries, budget: workspace.sidebarHistoryLimit,
-                    priority: { entry in
-                        if case .pane(let pane) = entry.row, pane.isBlank { return true }
-                        return false
-                    },
-                    selected: { $0.row.key == selectedKey }
-                ) : section.entries
+                let budget = section.kind.pagesHistory ? workspace.sidebarHistoryLimit
+                    : section.kind == .todo ? todoLimit : nil
+                // Folded, Done still shows the session on screen.
+                let visible = folded
+                    ? section.entries.filter { section.kind == .done && $0.row.key == selectedKey }
+                    : PCodeSidebarPreview.rows(
+                        section.entries, budget: budget ?? section.entries.count,
+                        priority: { entry in
+                            if case .pane(let pane) = entry.row, pane.isBlank { return true }
+                            return false
+                        },
+                        selected: { $0.row.key == selectedKey }
+                    )
                 VStack(alignment: .leading, spacing: 2) {
                     header(section.kind, count: section.liveCount + olderCount)
-                    ForEach(folded ? [] : visible, id: \.row.id) { entry in
+                    if section.kind == .todo && section.entries.isEmpty {
+                        Text("Nothing to do")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 8)
+                            .padding(.vertical, 4)
+                    }
+                    ForEach(visible, id: \.row.id) { entry in
                         PCodeSidebarRowView(
                             workspace: workspace,
                             props: .make(
@@ -834,7 +868,12 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
                         .transition(.identity)
                     }
-                    if section.kind == .idle && !folded {
+                    if section.kind == .todo && visible.count < count {
+                        let more = { todoLimit += PCodeHistoryStore.recentPageSize }
+                        PCodeSidebarHistoryButton(title: "Show more (\(count - visible.count) remaining)", action: more)
+                            .quickJump(in: workspace, more: "Show more", reveal: more)
+                    }
+                    if section.kind.pagesHistory && !folded {
                         if visible.count < count {
                             PCodeSidebarHistoryButton(
                                 title: "Show more (\(count - visible.count) remaining)",
@@ -1007,6 +1046,10 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
         menu(row)
     }
 
+    private func markDone() {
+        workspace.setDone(state.doneAction == .markDone, row: row)
+    }
+
     private func clicked() {
         if NSEvent.modifierFlags.contains(.command) {
             workspace.openAlongside(row)
@@ -1049,7 +1092,9 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onToggleForkCollapse: onToggleForkCollapse,
             onOpenBrowser: { workspace.openBrowser(for: pane) },
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
-            onArchive: archive,
+            onArchive: state.doneAction == .markDone ? nil : archive,
+            doneAction: state.doneAction,
+            onDone: markDone,
             onHoverChange: { hovering in
                 // On screen already, so there is nothing to Peek at: point out its column instead.
                 let inSplit = workspace.sessionSplit.contains(pane.id)
@@ -1107,7 +1152,10 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
             onMarkRead: { workspace.setUnread(false, row: row) },
-            onArchive: onArchive,
+            // One finishing button at a time; Archive stays in the row's menu.
+            onArchive: state.doneAction == .markDone ? nil : onArchive,
+            doneAction: state.doneAction,
+            onDone: markDone,
             onHoverChange: { hovering in
                 if hovering { workspace.columnSpotlight.clear(.hovered) }
                 workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)

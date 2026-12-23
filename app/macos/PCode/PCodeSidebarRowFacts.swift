@@ -12,6 +12,8 @@ struct PCodeSidebarRowFacts {
     var unseenIDs: Set<String> = []
     var reviewItems: [String: PCodeReviewItem] = [:]
     var activityTracker = PCodeSidebarActivityTracker()
+    var doneMarks: [String: PCodeDoneMark] = [:]
+    var doneAfterDays = PCodeSessionDone.defaultQuietDays
 
     func info(for pane: PCodeSessionPane) -> PCodeSessionInfo? {
         pane.sessionID.flatMap { historyByID[$0] }
@@ -213,6 +215,27 @@ struct PCodeSidebarRowFacts {
             return Self.recentActivityDate(
                 host: hosted.host, updated: hosted.info.updatedDate, completed: nil, created: hosted.info.createdDate)
         }
+    }
+
+    // MARK: Done
+
+    /// Whether the To Do view counts `row` as done.
+    func isDone(
+        _ row: PCodeSidebarRow, activity: PCodeSessionPane.Activity, isPinned: Bool, now: Date = Date()
+    ) -> Bool {
+        guard let id = row.sessionID, !id.isEmpty else { return false }
+        return PCodeSessionDone.isDone(
+            mark: doneMarks[id], turns: historyByID[id]?.turns ?? row.sessionTurns ?? 0,
+            activity: activity, runningCommands: runningCommands(for: row),
+            isUnread: isUnread(row), isPinned: isPinned,
+            needsAction: reviewItems[id]?.snapshot.status.needsAction == true,
+            lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
+    }
+
+    /// When a done `row` was marked so, or else last used.
+    func doneDate(for row: PCodeSidebarRow) -> Date {
+        if let mark = row.sessionID.flatMap({ doneMarks[$0] }), mark.done { return mark.at }
+        return recentActivityDate(for: row) ?? .distantPast
     }
 
     // MARK: Grouping

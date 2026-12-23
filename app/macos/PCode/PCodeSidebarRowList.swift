@@ -61,6 +61,38 @@ enum PCodeSidebarRowList {
     static func flatSections(
         _ groups: [PCodeProjectGroup], facts: PCodeSidebarRowFacts, sticky: PCodeSidebarStickyRow?
     ) -> [FlatSection] {
+        let (entries, candidates) = candidates(groups, facts: facts)
+        return sections(PCodeSidebarGrouping.flatSections(candidates, sticky: sticky), of: entries)
+    }
+
+    /// The To Do view's sections. `heldKey` is the selected row while it stays in To Do,
+    /// although it has become done since it was selected.
+    static func todoSections(
+        _ groups: [PCodeProjectGroup], facts: PCodeSidebarRowFacts, sticky: PCodeSidebarStickyRow?,
+        heldKey: String?, now: Date = Date()
+    ) -> [FlatSection] {
+        var (entries, candidates) = candidates(groups, facts: facts)
+        for index in candidates.indices {
+            let candidate = candidates[index], row = entries[index].row
+            guard !candidate.isDraft, candidate.key != heldKey,
+                  facts.isDone(row, activity: candidate.activity, isPinned: candidate.isStarred, now: now) else { continue }
+            candidates[index].doneDate = facts.doneDate(for: row)
+        }
+        return sections(PCodeSidebarGrouping.todoSections(candidates, sticky: sticky), of: entries)
+    }
+
+    private static func sections(
+        _ sections: [PCodeSidebarGrouping.FlatSection<Int>], of entries: [FolderRow]
+    ) -> [FlatSection] {
+        sections.map { section in
+            (kind: section.kind, liveCount: section.liveCount, entries: section.ids.map { entries[$0] })
+        }
+    }
+
+    /// Every row once, as a sorting candidate whose id is its index.
+    private static func candidates(
+        _ groups: [PCodeProjectGroup], facts: PCodeSidebarRowFacts
+    ) -> (entries: [FolderRow], candidates: [PCodeSidebarGrouping.Candidate<Int>]) {
         var entries: [FolderRow] = []
         var candidates: [PCodeSidebarGrouping.Candidate<Int>] = []
         var seenKeys: Set<String> = []
@@ -70,9 +102,7 @@ enum PCodeSidebarRowList {
                 entries.append((row: row, folder: group.name, folderPath: group.abbreviatedPath))
             }
         }
-        return PCodeSidebarGrouping.flatSections(candidates, sticky: sticky).map { section in
-            (kind: section.kind, liveCount: section.liveCount, entries: section.ids.map { entries[$0] })
-        }
+        return (entries, candidates)
     }
 
     /// The unread filter's flat list: unread rows from every folder, newest finished

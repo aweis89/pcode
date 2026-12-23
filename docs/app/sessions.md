@@ -93,6 +93,13 @@ Use the options button above the session list to switch views. Pcode remembers y
 
 Use the filter button (three shrinking lines) beside the options button to show only the projects you tick. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Click the project name above the list to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
+**To Do** treats sessions as a list to work through. Pinned sessions come first, then **To Do**, **Running** and a folded **Done** section at the bottom.
+
+- **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
+- Point at a row and click the checkmark to **Mark Done**. This also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click the arrow (**Move to To Do**).
+- Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days with **Move to Done After** in the options menu.
+
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
 
 Choose **Sort Within Projects** in the sidebar options or the View menu. Forks stay with their parent.

@@ -13,6 +13,7 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
     func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date?
     func isUnread(_ row: PCodeSidebarRow) -> Bool
     func isStarred(_ sessionID: String?) -> Bool
+    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction?
     func scheduleTitle(forSession sessionID: String?) -> String?
     func info(for pane: PCodeSessionPane) -> PCodeSessionInfo?
     func hostStatus(forSession sessionID: String) -> PCodeHostStatus?
@@ -21,6 +22,7 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
 extension PCodeSidebarRowPropsSource {
     var reviewItems: [String: PCodeReviewItem] { [:] }
     func reviewOverride(sessionID: String) -> PCodeReviewMode? { nil }
+    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction? { nil }
 }
 
 extension PCodeWorkspace: PCodeSidebarRowPropsSource {
@@ -115,10 +117,12 @@ struct PCodeSidebarRowProps: Equatable {
         var isSelected: Bool
         var isPeeked: Bool
         var isPinned: Bool
+        /// Mark Done or its reverse, in the To Do view.
+        var doneAction: PCodeDoneAction? = nil
         var scheduleTitle: String?
         var forkLayout: PCodeSidebarForkTree.LaidOut<String>?
         var activitySince: Date? = nil
-        /// Non-nil for Status. Recent also supplies a project, but has no section.
+        /// Non-nil for Status and To Do. Recent also supplies a project, but has no section.
         var flatSection: PCodeSidebarFlatSectionKind? = nil
         /// Short id drawn beside a title that can't tell the row apart (`PCodeSidebarTitleDetail`).
         var titleDetail: String? = nil
@@ -264,6 +268,7 @@ struct PCodeSidebarRowProps: Equatable {
             isSelected: isSelected,
             isPeeked: isPeeked(paneID, sessionID),
             isPinned: source.isStarred(sessionID),
+            doneAction: source.doneAction(for: row),
             scheduleTitle: source.scheduleTitle(forSession: sessionID),
             forkLayout: forkEntry.map(forkLayout(of:)),
             activitySince: activitySince,

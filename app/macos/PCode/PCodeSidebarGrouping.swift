@@ -8,6 +8,8 @@ import SwiftUI
 enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
     /// Needs You, Running, Pinned, Unread, and Idle sections across all projects.
     case status = "flat"
+    /// What is left to do, above a folded Done section (`PCodeSessionDone`).
+    case todo = "todo"
     /// Project folder sections, each ordered by `PCodeSidebarSortMode`.
     case project = "folders"
     /// One list across all projects, most recent first.
@@ -17,6 +19,7 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
         switch self {
         case .project: return "Projects"
         case .status: return "Status"
+        case .todo: return "To Do"
         case .none: return "Recent"
         }
     }
@@ -25,6 +28,7 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
         switch self {
         case .project: return "Sessions grouped inside project folders"
         case .status: return "All sessions grouped into Needs You, Running, Pinned, Unread, and Idle"
+        case .todo: return "Sessions to work through, with finished ones folded into Done"
         case .none: return "All sessions in one list, most recent first"
         }
     }
@@ -45,18 +49,28 @@ enum PCodeSidebarScrollTarget {
     }
 }
 
-/// Logical sections in status grouping (`PCodeSidebarGroupMode.status`).
+/// Logical sections in the Status view, and the To Do view, which shares Pinned and Running.
 enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case needsYou
     case running
     case pinned
     case unread
     case idle
+    case todo
+    case done
 
-    /// Keep folded pins closed on restore and passive status changes.
+    /// Keep folded pins closed on restore and passive status changes. Done stays folded
+    /// around the selected row, which it shows anyway.
     func shouldRevealSelection(previousKey: String? = nil) -> Bool {
-        self != .pinned || previousKey != nil
+        switch self {
+        case .done: return false
+        case .pinned: return previousKey != nil
+        default: return true
+        }
     }
+
+    /// Whether this section ends in the saved sessions the sidebar loads a page at a time.
+    var pagesHistory: Bool { self == .idle || self == .done }
 
     var title: String {
         switch self {
@@ -65,6 +79,8 @@ enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
         case .unread: return "Unread"
         case .pinned: return "Pinned"
         case .idle: return "Idle"
+        case .todo: return "To Do"
+        case .done: return "Done"
         }
     }
 }
@@ -309,12 +325,12 @@ enum PCodeSidebarRowLayout {
     /// buttons only (Mark as Read, Pin, Archive, …). A fork pill or browser globe is
     /// picked up by the measurement a frame later.
     static func estimatedHoverControlsWidth(
-        compact: Bool, showsMarkRead: Bool, showsPin: Bool, showsArchive: Bool
+        compact: Bool, showsMarkRead: Bool, showsPin: Bool, showsArchive: Bool, showsDone: Bool = false
     ) -> CGFloat {
         let button: CGFloat = compact ? 15 : 16
         let menu: CGFloat = compact ? 14 : 15
         let spacing: CGFloat = compact ? 2 : 3
-        let buttons = [showsMarkRead, showsPin, showsArchive].filter { $0 }.count
+        let buttons = [showsMarkRead, showsPin, showsArchive, showsDone].filter { $0 }.count
         return menu + CGFloat(buttons) * (button + spacing)
     }
 
@@ -356,7 +372,7 @@ enum PCodeSidebarGrouping {
         /// Commands still running; they keep an idle row in `Running`.
         let runningCommands: Int
         let workStatus: PCodeWorkSnapshot.Status?
-        let isUnread: Bool
+        var isUnread: Bool
         /// When the row began waiting for user input/approval.
         let waitingSince: Date?
         /// When the row's latest turn finished or failed (queue order in `Inbox`).
@@ -367,6 +383,8 @@ enum PCodeSidebarGrouping {
         let recencyDate: Date?
         /// When the session was created (fixed oldest-first order in `Pinned`).
         let createdDate: Date?
+        /// When the session was done, if the To Do view lists it as such.
+        var doneDate: Date?
 
         init(
             id: ID,
@@ -821,6 +839,34 @@ enum PCodeSidebarGrouping {
             result[shown].countAdjustment = -1
             if let target = result.firstIndex(where: { $0.kind == live }) { result[target].countAdjustment = 1 }
         }
+        return result
+    }
+
+    /// The To Do view: Pinned, To Do (whatever needs the user first, then drafts and the
+    /// rest by recency), Running, and Done, last done first. Reading a reply doesn't move
+    /// its row, so unread isn't a queue here. To Do is always there, even when empty.
+    static func todoSections<ID: Hashable>(
+        _ candidates: [Candidate<ID>],
+        sticky: PCodeSidebarStickyRow? = nil
+    ) -> [FlatSection<ID>] {
+        let open = candidates.filter { $0.doneDate == nil }.map { candidate in
+            var candidate = candidate
+            candidate.isUnread = false
+            return candidate
+        }
+        let queues = flatSections(open, sticky: sticky?.reason == .unread ? nil : sticky)
+        let todo = queues.filter { $0.kind == .needsYou || $0.kind == .idle }
+        var done: [(offset: Int, date: Date, id: ID)] = []
+        for (offset, candidate) in candidates.enumerated() {
+            if let date = candidate.doneDate { done.append((offset, date, candidate.id)) }
+        }
+        done.sort { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }
+
+        var result = queues.filter { $0.kind == .pinned }
+        result.append(FlatSection(
+            kind: .todo, ids: todo.flatMap(\.ids), countAdjustment: todo.reduce(0) { $0 + $1.countAdjustment }))
+        result += queues.filter { $0.kind == .running }
+        if !done.isEmpty { result.append(FlatSection(kind: .done, ids: done.map(\.id))) }
         return result
     }
 
@@ -1473,6 +1519,7 @@ struct PCodeSidebarSortControl: View {
     let sortMode: PCodeSidebarSortMode
     @Binding var unreadOnly: Bool
     @Binding var hideInactive: Bool
+    @Binding var doneAfterDays: Int
     let unreadCount: Int
     let onSelectGroup: (PCodeSidebarGroupMode) -> Void
     let onSelectSort: (PCodeSidebarSortMode) -> Void
@@ -1490,6 +1537,14 @@ struct PCodeSidebarSortControl: View {
                 }
             }
             .pickerStyle(.menu)
+            if groupMode == .todo {
+                Picker("Move to Done After", selection: $doneAfterDays) {
+                    ForEach(PCodeSessionDone.quietDayOptions, id: \.self) { days in
+                        Text(PCodeSessionDone.title(quietDays: days)).tag(days)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
             if groupMode == .project {
                 Toggle("Hide Inactive Projects", isOn: $hideInactive)
                     .disabled(unreadOnly)

@@ -241,6 +241,7 @@ final class PCodeWorkspace: ObservableObject {
         get { resources.reviewItems }
         set {
             resources.reviewItems = newValue
+            resources.sessionHistory.markDelivered(newValue.values)
             let actionable = Set(newValue.compactMap { $0.value.snapshot.status.needsAction ? $0.key : nil })
             if actionable != resources.actionableReviewIDs {
                 resources.actionableReviewIDs = actionable
@@ -324,6 +325,7 @@ final class PCodeWorkspace: ObservableObject {
             if sidebarGroupMode != oldValue {
                 UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
                 statusGroupSticky = selectedPane.flatMap { statusPosition(for: $0) }
+                todoHeldKey = selectedPane.flatMap { todoHold(for: $0) }
                 resources.sessionHistory.publish()
             }
         }
@@ -331,7 +333,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Whether rows sit in status sections (Inbox, Running, ...), where the selected row is
     /// pinned in place so reading it does not move it.
     var showsStatusSections: Bool {
-        sidebarGroupMode == .status || (sidebarGroupMode == .project && sidebarSortMode == .byStatus)
+        sidebarGroupMode == .status || sidebarGroupMode == .todo || (sidebarGroupMode == .project && sidebarSortMode == .byStatus)
     }
     /// Whether folders list their sessions in Stable order.
     var showsStableOrder: Bool {
@@ -352,6 +354,9 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// Preserve the selected queue position without changing live status or read state.
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
+    /// The selected row while it wasn't done when selected: a delivery that lands as the
+    /// user reads doesn't move it out of To Do until they switch away.
+    @Published private(set) var todoHeldKey: String?
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
     /// Since when the selected pane has been continuously viewed, for the read dwell.
@@ -1399,7 +1404,8 @@ final class PCodeWorkspace: ObservableObject {
             actionableReviewIDs: resources.actionableReviewIDs,
             pages: presentations.filter { $0.sidebarHistoryLimit > 0 }.map {
                 (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
-            })
+            },
+            showsToDo: presentations.contains { $0.sidebarGroupMode == .todo })
     }
 
     /// Reload the saved sessions off the main thread, and reconcile what depends on them.
@@ -1428,6 +1434,7 @@ final class PCodeWorkspace: ObservableObject {
         if !gone.isEmpty {
             readState.prune(gone: gone)
             resources.sessionHistory.pruneStarred(gone: gone)
+            resources.sessionHistory.forgetDone(gone)
             if dormant.contains(where: { gone.contains($0.id) }) {
                 dormant.removeAll { gone.contains($0.id) }
                 saveOpen()
@@ -1520,7 +1527,7 @@ final class PCodeWorkspace: ObservableObject {
     var sidebarHistoryLimit: Int {
         switch sidebarGroupMode {
         case .project: return 0
-        case .status: return idleHistoryLimit
+        case .status, .todo: return idleHistoryLimit
         case .none: return recentHistoryLimit
         }
     }
@@ -1543,7 +1550,7 @@ final class PCodeWorkspace: ObservableObject {
     func showOlderSidebarSessions() {
         switch sidebarGroupMode {
         case .project: return
-        case .status: idleHistoryLimit += PCodeHistoryStore.recentPageSize
+        case .status, .todo: idleHistoryLimit += PCodeHistoryStore.recentPageSize
         case .none: recentHistoryLimit += PCodeHistoryStore.recentPageSize
         }
         resources.sessionHistory.publish()
@@ -1610,6 +1617,46 @@ final class PCodeWorkspace: ObservableObject {
         peek.clearHover(sessionID: sessionID)
         if selectedPane?.sessionID == sessionID { statusGroupSticky = nil }
         resources.sessionHistory.setStarred(starred, sessionID: sessionID)
+    }
+
+    /// Mark a session done, which also answers its unread reply or failure, or put it back in To Do.
+    func setDone(_ done: Bool, row: PCodeSidebarRow) {
+        guard let id = row.sessionID, !id.isEmpty else { return }
+        // The row moves between sections, so SwiftUI may never send it hover(false).
+        peek.clearHover(sessionID: id)
+        if done {
+            if isUnread(row) { setUnread(false, row: row) }
+            let resolution = statusResolution(for: row)
+            if resolution.hasUnderlyingFailure, !resolution.isFailureAcknowledged {
+                setErrorAcknowledged(true, row: row)
+            }
+        }
+        if selectedRowKey == row.key {
+            statusGroupSticky = nil
+            todoHeldKey = done ? nil : row.key
+        }
+        resources.sessionHistory.setDone(done, sessionID: id)
+    }
+
+    /// What `row` offers in the To Do view: nothing while its turn runs or waits on the user.
+    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction? {
+        guard sidebarGroupMode == .todo, let id = row.sessionID, !id.isEmpty else { return nil }
+        if case .pane(let pane) = row, pane.isBlank { return nil }
+        let facts = rowFacts
+        let activity = facts.activity(for: row)
+        guard activity == .idle || activity == .failed else { return nil }
+        let done = row.key != todoHeldKey
+            && facts.isDone(row, activity: activity, isPinned: resources.sessionHistory.isStarred(id))
+        return done ? .reopen : .markDone
+    }
+
+    private func todoHold(for pane: PCodeSessionPane) -> String? {
+        guard sidebarGroupMode == .todo else { return nil }
+        let row = PCodeSidebarRow.pane(pane)
+        let facts = rowFacts
+        let done = facts.isDone(
+            row, activity: facts.activity(for: row), isPinned: resources.sessionHistory.isStarred(pane.sessionID))
+        return done ? nil : row.key
     }
 
     func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
@@ -3412,7 +3459,10 @@ final class PCodeWorkspace: ObservableObject {
                 if status == 0, action != .unarchive {
                     self.resources.readState.forgetUnread(id)
                     // An archived session keeps its star for when it is restored.
-                    if action == .delete { self.resources.sessionHistory.setStarred(false, sessionID: id) }
+                    if action == .delete {
+                        self.resources.sessionHistory.setStarred(false, sessionID: id)
+                        self.resources.sessionHistory.forgetDone([id])
+                    }
                     self.peek.clearHover(sessionID: id)
                 }
                 self.reloadHistory()
@@ -3563,6 +3613,10 @@ final class PCodeWorkspace: ObservableObject {
             if self.statusGroupSticky?.key == key {
                 self.statusGroupSticky = nil
             }
+            // Work resumes here, even if this turn is stopped before it counts.
+            if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
+                self.setDone(false, row: .pane(pane))
+            }
             self.markSeen(pane)
             self.clearAcknowledgedFailure(for: pane)
             pane.dismissFailure()
@@ -3626,10 +3680,12 @@ final class PCodeWorkspace: ObservableObject {
                 unreadFilterSticky = newKey
             }
             if statusGroupSticky?.key == oldKey { statusGroupSticky?.key = newKey }
+            if todoHeldKey == oldKey { todoHeldKey = newKey }
         } else {
             // Switching sessions in-place (`/resume`, `/new`): do not carry over old session pins.
             if unreadFilterSticky == oldKey { unreadFilterSticky = nil }
             if statusGroupSticky?.key == oldKey { statusGroupSticky = nil }
+            if todoHeldKey == oldKey { todoHeldKey = nil }
         }
         resources.sessionHistory.publish()  // The open set changed without `panes` changing.
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
@@ -3810,7 +3866,9 @@ final class PCodeWorkspace: ObservableObject {
             attention: resources.attention.bySession,
             unseenIDs: resources.readState.unseenIDs,
             reviewItems: reviewItems,
-            activityTracker: history.activityTracker)
+            activityTracker: history.activityTracker,
+            doneMarks: history.doneMarks,
+            doneAfterDays: history.doneAfterDays)
     }
 
     /// Clear or restore a session's error state (context menu or inline Dismiss button).
@@ -3916,7 +3974,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Every session row, in sidebar order (as the current Group By lays them out).
     var sidebarRows: [PCodeSidebarRow] {
         switch sidebarGroupMode {
-        case .status:
+        case .status, .todo:
             return flatSidebarSections().flatMap { $0.entries.map(\.row) }
         case .none:
             return ungroupedSidebarRows.map(\.row)
@@ -3932,9 +3990,13 @@ final class PCodeWorkspace: ObservableObject {
         PCodeSidebarRowList.ungrouped(filteredProjectGroups, facts: rowFacts)
     }
 
-    /// Status sections across all projects, before disclosure and idle history limits.
+    /// The Status or To Do sections across all projects, before disclosure and history limits.
     func flatSidebarSections() -> [PCodeSidebarRowList.FlatSection] {
-        PCodeSidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky)
+        if sidebarGroupMode == .todo {
+            return PCodeSidebarRowList.todoSections(
+                filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky, heldKey: todoHeldKey)
+        }
+        return PCodeSidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky)
     }
 
     /// Toggle whether `sessionID`'s nested forks are collapsed in Idle / Classic mode.
@@ -4290,6 +4352,7 @@ final class PCodeWorkspace: ObservableObject {
                     afterSelecting: selectedKey, shown: unreadFilterRows.map(\.row.key))
             }
             statusGroupSticky = statusPosition(for: pane)
+            todoHeldKey = todoHold(for: pane)
             pruneExpandedActiveForkParents()
         }
         // Hibernation counts from when a pane was last on screen, the one left included.

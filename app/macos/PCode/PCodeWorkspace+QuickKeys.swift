@@ -161,7 +161,7 @@ extension PCodeWorkspace {
         switch action {
         case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
         case .lastSession: return previousSelection != nil
-        case .nextSession, .previousSession: return sidebarRows.contains { $0.key != selectedRowKey }
+        case .nextSession, .previousSession: return steppedRows.contains { $0.key != selectedRowKey }
         case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
         case .onlyPane, .closePane, .swapPanes: return spaceLayout.isSplit || quickColumns
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
@@ -333,8 +333,14 @@ extension PCodeWorkspace {
         }
     }
 
+    /// Next/previous session works through what is left to do, not what is folded into Done.
+    private var steppedRows: [PCodeSidebarRow] {
+        guard sidebarGroupMode == .todo else { return sidebarRows }
+        return flatSidebarSections().filter { $0.kind != .done }.flatMap { $0.entries.map(\.row) }
+    }
+
     private func stepSession(_ offset: Int) {
-        let rows = sidebarRows
+        let rows = steppedRows
         guard !rows.isEmpty else { return }
         let current = rows.firstIndex { $0.key == selectedRowKey } ?? (offset > 0 ? -1 : 0)
         choose(rows[(current + offset + rows.count) % rows.count])
