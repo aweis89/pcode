@@ -71,16 +71,18 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var mcpPopoverShown = false
-    /// The plan's checklist as a popover on the strip's meter, where the pane has no room
-    /// for the card (`session.planCardPinned`).
-    @State private var planPopoverShown = false
+    /// The transcript's find bar is up, in the plan drawer's spot.
+    @State private var findBarShown = false
+    /// The tallest the open plan drawer has been. It grows with the plan but doesn't shrink
+    /// until the drawer closes, so a short transcript below it is never pulled up.
+    @State private var planDrawerInset: CGFloat = 0
     /// The plan the inspector shows inline (Activity, or the Files page before the first
     /// edit), mirrored from `pane.inspectorState`; the floating copies defer to it.
     @State private var inspectorInlinePlan: PCodeInlinePlanSurface?
     /// An open `/btw` card hides the inspector, and the inline plan with it.
     @State private var btwHidesInspector = false
-    /// Measured height of the upper transcript region so the gutter card never pushes or
-    /// overflows a short pane.
+    /// Measured height of the upper transcript region below any attention banner,
+    /// so the plan drawer never fills a short pane.
     @State private var transcriptHeight: CGFloat = 0
     /// Measured height of the composer card so its completion menu caps to the room above it.
     @State private var composerCardHeight: CGFloat = 0
@@ -90,7 +92,7 @@ struct PCodeNativeSessionPaneContent: View {
     @AppStorage(PCodeModelPlacement.key) private var placement = PCodeModelPlacement.aboveEditor
     /// True while `composerCard` is mounted so deferred composer-anchored popovers wait for their anchor.
     @State private var composerCardMounted = false
-    /// The reading column follows the font, and the plan card sits beside that column.
+    /// The reading column follows the font, and the plan drawer lines up with that column.
     @ObservedObject private var typography = PCodeTypography.shared
     /// Recording replaces the input visually, without unmounting its text view.
     @ObservedObject private var dictation = PCodeDictation.shared
@@ -192,7 +194,6 @@ struct PCodeNativeSessionPaneContent: View {
             || status.starting
             || PCodeMCPState.stripShowsIndicator(
                 session.mcpState, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
-            || planPopoverShown
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
             || status.queued > 0
@@ -347,8 +348,6 @@ struct PCodeNativeSessionPaneContent: View {
                     paneHeight: geometry.size.height,
                     composerCardHeight: measuredCardHeight)
                 : nil
-            let planCardWidth = PCodePlanCardLayout.cardWidth(
-                paneWidth: geometry.size.width, typography: typography.snapshot)
             let inPeek = onInteract != nil
             let showsResult = PCodeSessionResultPlacement.applies(
                 interactive: interactive, isConductor: session.isConductor,
@@ -361,9 +360,9 @@ struct PCodeNativeSessionPaneContent: View {
                 hasAnswer: peekHasAnswer,
                 readingTranscript: peekReadsTranscript)
             let workerID = showsResult && !peekResult ? agentUI.selectedAgentID : nil
-            let showsPlanCard = workerID == nil && interactive && !peekResult && PCodePlanPlacement.showsFloatingCard(
-                pinned: session.planCardPinned, cardFits: planCardWidth != nil,
-                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
+            let showsPlanDrawer = workerID == nil && interactive && !peekResult && PCodePlanPlacement.showsDrawer(
+                open: session.planDrawerOpen, hasPlan: !session.state.plan.isEmpty,
+                inlineVisible: inlinePlan != nil, finding: findBarShown)
             let hideComposer = overviewHidesComposer
             let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
@@ -389,9 +388,15 @@ struct PCodeNativeSessionPaneContent: View {
                                 sessionID: pane.sessionID,
                                 hostID: session.hostID,
                                 bottomContentInset: 0,
+                                topContentInset: showsPlanDrawer ? planDrawerInset : 0,
                                 nativePane: pane,
                                 surfaceBackground: surfaceBackground,
                                 showsResultFooter: showsResult)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+                                .overlay {
+                                    planDrawer(
+                                        shown: showsPlanDrawer, width: cardWidth, paneWidth: geometry.size.width)
+                                }
                         }
                     }
                     .environment(\.pcodeWindowOnScreen, windowOnScreen && !peekResult)
@@ -433,26 +438,6 @@ struct PCodeNativeSessionPaneContent: View {
                 .animation(
                     PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
                     value: pane.isBlank)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
-                .overlay(alignment: .bottomTrailing) {
-                    ZStack(alignment: .bottomTrailing) {
-                        if showsPlanCard, let planCardWidth {
-                            let maxListHeight = PCodePlanCardLayout.cardListMaxHeight(
-                                transcriptHeight: transcriptHeight)
-                            if maxListHeight > 0 {
-                                planCard(maxListHeight: maxListHeight)
-                                    .frame(width: planCardWidth)
-                                    .padding(.trailing, PCodePlanCardLayout.trailingMargin)
-                                    .padding(.bottom, PCodePlanCardLayout.bottomMargin)
-                                    .transition(PCodeMotion.popoverTransition(
-                                        anchor: .bottomTrailing, upward: true, reduceMotion: reduceMotion))
-                            }
-                        }
-                    }
-                    .animation(
-                        PCodeMotion.popover(isOpen: showsPlanCard, reduceMotion: reduceMotion),
-                        value: showsPlanCard)
-                }
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
@@ -484,11 +469,10 @@ struct PCodeNativeSessionPaneContent: View {
                                 pane: pane,
                                 hasTitleControls: hasTitleControls,
                                 status: session.composerStatus,
-                                tasks: session.isTurnRunning || planPopoverShown ? session.state.plan : [],
+                                tasks: session.state.plan,
                                 mcp: session.mcpState,
                                 mcpPopoverShown: $mcpPopoverShown,
-                                planPopoverShown: $planPopoverShown,
-                                planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
+                                planShown: showsPlanDrawer || inlinePlan != nil,
                                 interactive: interactive,
                                 session: session,
                                 btwDrawer: session.btwDrawer,
@@ -500,7 +484,7 @@ struct PCodeNativeSessionPaneContent: View {
                                 viewingWorker: workerID != nil,
                                 colorScheme: colorScheme,
                                 showsCompactStop: session.isTurnRunning && interactive,
-                                onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                                onTogglePlan: interactive ? { togglePlan() } : nil,
                                 onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
                                     pane.showActiveAgent(agentID)
                                 } : nil,
@@ -601,28 +585,15 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
-            .onChange(of: session.state.plan.isEmpty) { _, empty in
-                if empty { planPopoverShown = false }
-            }
-            .onChange(of: planCardWidth != nil) { _, cardFits in
-                guard !peekResult else { return }
-                PCodePlanCardLayout.reconcileForWidth(
-                    pinned: &session.planCardPinned,
-                    popoverShown: &planPopoverShown,
-                    cardFits: cardFits)
-            }
             .onChange(of: session.planToggleToken) { _, _ in
-                if interactive { togglePlan(cardFits: planCardWidth != nil) }
+                if interactive { togglePlan() }
             }
             .onReceive(pane.inspectorState.$visibleInlinePlan) { inspectorInlinePlan = $0 }
+            .onReceive(session.transcript.$findBarShown) { findBarShown = $0 }
             .onReceive(session.btwDrawer.$visible.combineLatest(session.btwDrawer.$thread)
                 .map { visible, thread in visible && thread != nil }.removeDuplicates()
             ) { open in
                 if open != btwHidesInspector { btwHidesInspector = open }
-            }
-            .onChange(of: inlinePlan != nil) { _, inline in
-                // The plan came into view in the inspector: drop the floating copy.
-                if inline { planPopoverShown = false }
             }
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
@@ -632,10 +603,6 @@ struct PCodeNativeSessionPaneContent: View {
                 if shown { onInteract?() }
             }
             .onChange(of: mcpPopoverShown) { _, shown in
-                syncPopoverCount()
-                if shown { onInteract?() }
-            }
-            .onChange(of: planPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
@@ -684,22 +651,22 @@ struct PCodeNativeSessionPaneContent: View {
     private func syncPopoverCount() {
         session.uiPopoverOpenCount = (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
-            + (planPopoverShown ? 1 : 0)
     }
 
-    /// A click on the strip's plan meter, or Cmd+Shift+K: the card where the pane has room
-    /// for one, which stays put; else the popover.
-    private func togglePlan(cardFits: Bool) {
+    /// A click on the strip's plan meter, or Cmd+Shift+K: the inspector's plan where it is
+    /// in view, else the drawer.
+    private func togglePlan() {
         let action = PCodePlanPlacement.toggleAction(
             inline: inlinePlan,
-            inlineExpanded: pane.inspectorState.isPlanExpanded,
-            floatingShown: planPopoverShown)
+            inlineExpanded: pane.inspectorState.isPlanExpanded)
         switch action {
-        case .floating:
-            PCodePlanCardLayout.toggle(
-                pinned: &session.planCardPinned,
-                popoverShown: &planPopoverShown,
-                cardFits: cardFits)
+        case .drawer:
+            if session.transcript.dismissFindBar() {
+                // Find had the drawer's spot: asking for the plan always shows it.
+                session.planDrawerOpen = true
+            } else {
+                session.planDrawerOpen.toggle()
+            }
         case .revealInline(let surface):
             pane.inspectorState.revealInlinePlan(surface)
         case .collapseInline:
@@ -714,24 +681,31 @@ struct PCodeNativeSessionPaneContent: View {
         interactive && !btwHidesInspector ? inspectorInlinePlan : nil
     }
 
-    /// The plan's checklist in the gutter beside the transcript, dressed as the composer card.
-    private func planCard(maxListHeight: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-        return PCodePlanListPanel(
-            items: session.state.plan,
-            maxListHeight: maxListHeight,
-            onClose: { session.planCardPinned = false })
-            .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
-            .background(
-                shape
-                    .fill(cardSurfaceColor)
-                    .modifier(PCodeComposerCardShadow(isDark: theme.isDark)))
-            .overlay(
-                shape
-                    .strokeBorder(
-                        surfaceColors.foreground.opacity(theme.isDark ? 0.11 : 0.12), lineWidth: 1)
-                    .allowsHitTesting(false))
-            .contentShape(shape)
+    /// The plan's drawer, hanging from the top of the transcript over its oldest lines.
+    /// Clipped there, so it slides out from under the title bar (or the attention banner).
+    private func planDrawer(shown: Bool, width: CGFloat, paneWidth: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            if shown, let maxListHeight = PCodePlanDrawerLayout.listMaxHeight(transcriptHeight: transcriptHeight) {
+                PCodePlanDrawer(
+                    items: session.state.plan,
+                    maxListHeight: maxListHeight,
+                    contentInset: PCodePlanDrawerLayout.contentInset(
+                        paneWidth: paneWidth, drawerWidth: width, typography: typography.snapshot),
+                    onClose: { session.planDrawerOpen = false })
+                    .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
+                    .frame(width: width)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        planDrawerInset = max(planDrawerInset, height)
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
+        .animation(PCodeMotion.popover(isOpen: shown, reduceMotion: reduceMotion), value: shown)
+        .onChange(of: shown) { _, shown in
+            if !shown { planDrawerInset = 0 }
+        }
     }
 
     private func consumePendingPopover() {

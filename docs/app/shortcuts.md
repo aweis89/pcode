@@ -153,7 +153,7 @@ live Peek card when focused.
 | `⌥⌘N` / `⌥⌘P` | Increase / decrease reasoning effort |
 | `⇧⌘A` | Open the `@` file picker |
 | `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
-| `⇧⌘K` | Show or hide the plan checklist beside the composer |
+| `⇧⌘K` | Show or hide the plan checklist |
 | `Ctrl+S` | Cycle send mode (`steering`, `queue`, `interrupt`) |
 | `Ctrl+Return` | Interrupt the running turn and send immediately |
 | `Ctrl+C` | Discard draft (undoable with `⌘Z`), or interrupt an active turn when empty |

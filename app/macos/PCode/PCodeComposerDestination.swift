@@ -23,16 +23,3 @@ enum PCodeComposerDestination: Equatable {
         }
     }
 }
-
-/// The plan card's lift off the transcript.
-struct PCodeComposerCardShadow: ViewModifier {
-    let isDark: Bool
-
-    func body(content: Content) -> some View {
-        content.shadow(
-            color: .black.opacity(isDark ? 0.22 : 0.07),
-            radius: isDark ? 10 : 8,
-            x: 0,
-            y: isDark ? 3 : 2)
-    }
-}

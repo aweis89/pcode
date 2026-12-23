@@ -353,6 +353,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             MainActor.assumeIsolated {
                 super.isFindBarVisible = newValue
                 transcriptDocumentView.isFinding = newValue
+                onFindBarChange?(newValue)
             }
         }
     }
@@ -361,6 +362,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Whether Settings' Text Reveal toggles drive this transcript (the playground pins its own).
     var followsRevealEffectPreference = true
     private var bottomContentInsetValue: CGFloat = 0
+    private var topContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
     private var lastClipHeight: CGFloat = 0
     /// How far this view's top edge sat below the window's at the last layout.
@@ -373,6 +375,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
+    /// Called as the find bar shows and hides.
+    var onFindBarChange: ((Bool) -> Void)?
     /// Whether this pane is currently active (shorthand provider for callers/tests that do not
     /// distinguish visibility from coverage; `paneActivityProvider` takes precedence when set).
     var isPaneActiveProvider: (() -> Bool)?
@@ -512,13 +516,25 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if jumpToBottomScrim.isActive != visible { jumpToBottomScrim.setActive(visible) }
     }
 
+    /// What the plan drawer covers at the top. A transcript that fills the pane stays put, and
+    /// can scroll its first lines clear of the drawer; a shorter one starts below it.
+    var topContentInset: CGFloat {
+        get { topContentInsetValue }
+        set {
+            let clamped = max(0, newValue)
+            guard abs(clamped - topContentInsetValue) > 0.5 else { return }
+            topContentInsetValue = clamped
+            applyContentInsets()
+        }
+    }
+
     var bottomContentInset: CGFloat {
         get { bottomContentInsetValue }
         set {
             let clamped = max(0, newValue)
             guard abs(clamped - bottomContentInsetValue) > 0.5 else { return }
             bottomContentInsetValue = clamped
-            applyBottomInsets()
+            applyContentInsets()
         }
     }
 
@@ -531,15 +547,23 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             let clamped = max(0, newValue)
             guard abs(clamped - extraBottomScrollPaddingValue) > 0.5 else { return }
             extraBottomScrollPaddingValue = clamped
-            applyBottomInsets()
+            applyContentInsets()
         }
     }
 
-    private func applyBottomInsets() {
+    private func applyContentInsets() {
         let totalBottom = bottomContentInsetValue + extraBottomScrollPaddingValue
         automaticallyAdjustsContentInsets = false
         transcriptDocumentView.withInsetAdjustmentSuppressed {
-            contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: totalBottom, right: 0)
+            let origin = contentView.bounds.origin
+            let topChanged = abs(contentInsets.top - topContentInsetValue) > 0.5
+            contentInsets = NSEdgeInsets(top: topContentInsetValue, left: 0, bottom: totalBottom, right: 0)
+            // AppKit moves the content along with its top inset; keep the reader's lines where
+            // they are, but leave no gap above the first one once the inset is gone.
+            if topChanged, !transcriptDocumentView.following.followsBottom {
+                contentView.scroll(to: NSPoint(x: origin.x, y: max(-topContentInsetValue, origin.y)))
+                reflectScrolledClipView(contentView)
+            }
             scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomContentInsetValue, right: 0)
         }
         needsLayout = true

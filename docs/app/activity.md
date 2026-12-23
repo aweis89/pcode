@@ -74,12 +74,12 @@ When the agent creates a plan, a **Plan** section pins above the activity list a
 
 The progress bar weights steps by size (`S` = 1, `M` = 3, `L` = 8, unsized steps counted as `M`), credits an in-progress step at half its weight, and leaves cancelled steps out, while the `n/m` header stays a plain step count.
 
-Even with the inspector closed, the same `Plan n/m` meter sits above the composer. Click it or press `⇧⌘K` to pin the checklist in the right gutter beside the transcript (or as a popover on narrower panes).
+Even with the inspector closed, the same `Plan n/m` meter sits above the composer. Click it or press `⇧⌘K` to pull the checklist down over the top of the transcript, lined up with the text. It lies over the oldest lines on screen (a conversation too short to fill the pane moves down below it) and stays open until you close it.
 
-![Session with inspector closed and the docked Plan checklist card open in the right gutter](../assets/screenshots/app/plan-gutter-card-light.png#only-light)
-![Session with inspector closed and the docked Plan checklist card open in the right gutter](../assets/screenshots/app/plan-gutter-card-dark.png#only-dark)
+![Session with inspector closed and the Plan checklist open at the top of the transcript](../assets/screenshots/app/plan-drawer-light.png#only-light)
+![Session with inspector closed and the Plan checklist open at the top of the transcript](../assets/screenshots/app/plan-drawer-dark.png#only-dark)
 
-*Press ⇧⌘K (or click the Plan pill) to pin the checklist in the right gutter even while the inspector is closed.*
+*Press ⇧⌘K (or click the Plan pill) to show the checklist even while the inspector is closed.*
 
 ## Live status outside the inspector and journal replay
 

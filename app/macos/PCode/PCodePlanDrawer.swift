@@ -1,69 +1,39 @@
 import SwiftUI
 
-/// The plan's checklist beside the composer, shown and hidden by the strip's plan meter
-/// (or Cmd+Shift+K) without opening the Session Inspector:
-/// - a card docked in the gutter right of the transcript's reading column when the pane
-///   is wide enough for one (`PCodePlanCardLayout`). It covers no prose, so it stays until
-///   it is dismissed; only a wide row (code, a diff, a table) can run under it;
-/// - else a popover on the meter, which goes away with the next click elsewhere.
-/// Both are `PCodePlanListPanel`; its steps are `PCodePlanStepList`, which the inspector's
-/// Plan section shares.
-enum PCodePlanCardLayout {
-    static let maxWidth: CGFloat = 300
-    /// Narrower than this and a step's text wraps too often to scan.
-    static let minWidth: CGFloat = 220
-    /// Clear space between the reading column and the card.
-    static let columnGap: CGFloat = 16
-    /// Clears the transcript's scroller.
-    static let trailingMargin: CGFloat = 16
-    static let bottomMargin: CGFloat = 10
-    static let topMargin: CGFloat = 10
-    /// Header (30) + progress bar (2) + bar bottom padding (6) + list bottom padding (6).
-    static let panelChromeHeight: CGFloat = 44
-    static let popoverWidth: CGFloat = 300
+/// The plan's checklist over the transcript, shown and hidden by the strip's plan meter
+/// (or Cmd+Shift+K) without opening the Session Inspector: a drawer that hangs from the
+/// top of the transcript, as wide as the composer below it, with its text starting where
+/// the prose starts. It covers the oldest lines on screen rather than the newest, and stays
+/// until it is dismissed. A transcript that fills the pane doesn't move under it; one too
+/// short for that starts below it (`PCodeTranscriptScrollView.topContentInset`).
+/// Its steps are `PCodePlanStepList`, which the inspector's Plan section shares.
+enum PCodePlanDrawerLayout {
+    /// Header (30) + progress bar (2) + bar bottom padding (6) + list bottom padding (8).
+    static let chromeHeight: CGFloat = 46
+    static let maxHeight: CGFloat = 320
+    /// The most of the transcript it may cover, except to keep `minListHeight` of steps.
+    static let maxShare: CGFloat = 0.35
+    /// The step in flight and the next one.
+    static let minListHeight: CGFloat = 2 * PCodePlanProgress.sectionRowHeight
+    /// Transcript left showing below the drawer in the shortest pane.
+    static let bottomClearance: CGFloat = 24
 
-    /// The card's width in a pane `paneWidth` wide whose prose column ends at `proseMaxX`,
-    /// or nil when the gutter beside the column is too narrow for a card.
-    static func cardWidth(paneWidth: CGFloat, proseMaxX: CGFloat) -> CGFloat? {
-        let room = floor(paneWidth - proseMaxX - columnGap - trailingMargin)
-        return room >= minWidth ? min(maxWidth, room) : nil
-    }
-
-    static func cardWidth(paneWidth: CGFloat, typography: PCodeTypographySnapshot) -> CGFloat? {
+    /// How far in from the drawer's edge its text starts, so that it sits on the prose's
+    /// left edge: the drawer is `drawerWidth` wide and centered, like the composer.
+    static func contentInset(
+        paneWidth: CGFloat, drawerWidth: CGFloat, typography: PCodeTypographySnapshot
+    ) -> CGFloat {
         let column = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: paneWidth, typography: typography)
-        return cardWidth(paneWidth: paneWidth, proseMaxX: column.originX + column.proseWidth)
+        return max(8, column.originX + PCodeProseRowView.textInsetX - (paneWidth - drawerWidth) / 2)
     }
 
-    /// Maximum step-list height for the gutter card inside a transcript region `transcriptHeight`
-    /// tall: follows `PCodePlanProgress.listCap` while clamping to available space so a short pane
-    /// never clips or pushes the composer tray.
-    static func cardListMaxHeight(transcriptHeight: CGFloat) -> CGFloat {
-        let cap = PCodePlanProgress.listCap(besideHeight: transcriptHeight)
-        let available = max(0, floor(transcriptHeight - panelChromeHeight - bottomMargin - topMargin))
-        return min(cap, available)
-    }
-
-    /// Toggle the checklist from the strip meter or Cmd+Shift+K.
-    /// Closing a showing popover takes precedence so a click to hide never opens the card.
-    static func toggle(pinned: inout Bool, popoverShown: inout Bool, cardFits: Bool) {
-        if popoverShown {
-            popoverShown = false
-            return
-        }
-        if cardFits {
-            pinned.toggle()
-        } else {
-            popoverShown = true
-        }
-    }
-
-    /// Reconcile presentation when the pane crosses the wide/narrow card threshold: widening
-    /// while the popover is open dismisses the popover and docks the card, avoiding a double display.
-    static func reconcileForWidth(pinned: inout Bool, popoverShown: inout Bool, cardFits: Bool) {
-        if cardFits && popoverShown {
-            popoverShown = false
-            pinned = true
-        }
+    /// The step list's cap over a transcript `transcriptHeight` tall; past it the steps
+    /// scroll. Nil where there is no room for a drawer at all.
+    static func listMaxHeight(transcriptHeight: CGFloat) -> CGFloat? {
+        let available = transcriptHeight - chromeHeight - bottomClearance
+        guard available >= PCodePlanProgress.sectionRowHeight else { return nil }
+        let cap = min(maxHeight, transcriptHeight * maxShare) - chromeHeight
+        return min(floor(available), max(minListHeight, cap.rounded()))
     }
 }
 
@@ -82,7 +52,7 @@ enum PCodeInlinePlanSurface: Hashable, Sendable {
 }
 
 /// One plan on screen at a time: while the inspector shows it inline, the composer's
-/// floating card and popover step aside, and the plan shortcut works on the inline copy.
+/// drawer steps aside, and the plan shortcut works on the inline copy.
 enum PCodePlanPlacement {
     /// The inline plan the reader can see, or nil: the inspector is open (and not hidden by
     /// `/btw`) on a tab whose plan is drawn.
@@ -97,8 +67,8 @@ enum PCodePlanPlacement {
 
     /// What the plan shortcut (or a click on the strip's plan meter) does.
     enum ToggleAction: Equatable {
-        /// No inline plan in view: the card or popover as usual (`PCodePlanCardLayout.toggle`).
-        case floating
+        /// No inline plan in view: show or hide the drawer.
+        case drawer
         /// Open the inline plan's steps and draw the eye to them.
         case revealInline(PCodeInlinePlanSurface)
         /// Fold the inline plan back to its header: the toggle's "hide".
@@ -107,11 +77,9 @@ enum PCodePlanPlacement {
 
     static func toggleAction(
         inline: PCodeInlinePlanSurface?,
-        inlineExpanded: Bool,
-        floatingShown: Bool
+        inlineExpanded: Bool
     ) -> ToggleAction {
-        // Something floating is showing: hiding it comes first, as before.
-        guard let inline, !floatingShown else { return .floating }
+        guard let inline else { return .drawer }
         switch inline {
         case .activity:
             return inlineExpanded ? .collapseInline : .revealInline(.activity)
@@ -121,15 +89,10 @@ enum PCodePlanPlacement {
         }
     }
 
-    /// Whether the composer's gutter card draws: pinned, with room, and not already
-    /// inline in the inspector.
-    static func showsFloatingCard(
-        pinned: Bool,
-        cardFits: Bool,
-        hasPlan: Bool,
-        inlineVisible: Bool
-    ) -> Bool {
-        pinned && cardFits && hasPlan && !inlineVisible
+    /// Whether the drawer draws: open, with steps to show, not already inline in the
+    /// inspector, and not over the transcript's find bar, which has the same spot.
+    static func showsDrawer(open: Bool, hasPlan: Bool, inlineVisible: Bool, finding: Bool) -> Bool {
+        open && hasPlan && !inlineVisible && !finding
     }
 }
 
@@ -178,9 +141,9 @@ extension EnvironmentValues {
 struct PCodePlanStepList: View {
     let items: [PCodePlanItem]
     let maxHeight: CGFloat
-    /// Lines a step's text may take: one in the inspector's dense list, two in the card,
-    /// which is narrower and has nothing else to show.
-    var lineLimit = 1
+    /// Lines a step's text may take: one in the inspector's dense list, any number (nil)
+    /// in the drawer, so a row keeps its height as the step in flight moves on.
+    var lineLimit: Int? = 1
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The rows' measured height; nil until laid out, when one line each is the estimate.
@@ -227,8 +190,11 @@ struct PCodePlanStepList: View {
 /// scrolls by itself (the Files tab's start page) shows them bare.
 struct PCodePlanStepRows: View {
     let items: [PCodePlanItem]
-    /// Lines a step's text may take.
-    var lineLimit = 1
+    /// Lines a step's text may take; nil for all of them.
+    var lineLimit: Int? = 1
+
+    /// From a row's edge to its status icon as drawn, at the top level.
+    static let iconInset: CGFloat = 5
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pcodePlanTurnRunning) private var turnRunning
@@ -255,7 +221,7 @@ struct PCodePlanStepRows: View {
         let running = status == .inProgress
         // Top-aligned when wrapping so a multi-line step keeps its icon beside its first line;
         // centered on 1-line inspector rows so the icon, text, and Blocked badge share one baseline.
-        return HStack(alignment: lineLimit > 1 ? .top : .center, spacing: 7) {
+        return HStack(alignment: lineLimit != 1 ? .top : .center, spacing: 7) {
             statusIcon(status)
                 .frame(width: 14, height: 14)
 
@@ -278,7 +244,7 @@ struct PCodePlanStepRows: View {
         }
         .padding(.leading, CGFloat(depth) * 14 + 4)
         .padding(.trailing, 6)
-        .padding(.vertical, lineLimit > 1 ? 5 : 0)
+        .padding(.vertical, lineLimit != 1 ? 4 : 0)
         .frame(minHeight: PCodePlanProgress.sectionRowHeight)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -321,13 +287,13 @@ struct PCodePlanStepRows: View {
     }
 }
 
-/// `Plan`, the count, the progress bar and the steps: what the popover shows, and the
-/// card inside its chrome.
-struct PCodePlanListPanel: View {
+/// The drawer: `Plan`, the count, the progress bar and the steps.
+struct PCodePlanDrawer: View {
     let items: [PCodePlanItem]
     let maxListHeight: CGFloat
-    /// The card's close button; nil in the popover, which a click elsewhere closes.
-    var onClose: (() -> Void)?
+    /// Where the text starts (`PCodePlanDrawerLayout.contentInset`).
+    let contentInset: CGFloat
+    let onClose: () -> Void
 
     @State private var closeHovered = false
 
@@ -336,52 +302,52 @@ struct PCodePlanListPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("Plan")
-                    .cardFont(.body, weight: .semibold, outside: .system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .cardFont(.body, weight: .semibold)
 
                 Spacer(minLength: 6)
 
                 if complete {
                     Image(systemName: "checkmark")
-                        .cardFont(.caption, weight: .bold, outside: .system(size: 9, weight: .bold))
+                        .cardFont(.caption, weight: .bold)
                         .foregroundStyle(Color.green.opacity(0.9))
                         .accessibilityHidden(true)
                 }
                 Text(PCodePlanProgress.countLabel(items))
-                    .cardFont(.detail, weight: .medium, outside: .system(size: 10.5, weight: .medium).monospacedDigit()).monospacedDigit()
+                    .cardFont(.detail, weight: .medium).monospacedDigit()
                     .foregroundStyle(.secondary)
 
-                if let onClose {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .cardFont(.caption, weight: .bold, outside: .system(size: 8, weight: .bold))
-                            .foregroundStyle(closeHovered ? .primary : .tertiary)
-                            .frame(width: 16, height: 16)
-                            .background(Circle().fill(Color.primary.opacity(closeHovered ? 0.08 : 0)))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { closeHovered = $0 }
-                    .help(PCodeShortcutAction.togglePlan.help("Hide plan"))
-                    .accessibilityLabel("Hide plan")
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .cardFont(.caption, weight: .bold)
+                        .foregroundStyle(closeHovered ? .primary : .secondary)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.primary.opacity(closeHovered ? 0.08 : 0)))
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .onHover { closeHovered = $0 }
+                .help(PCodeShortcutAction.togglePlan.help("Hide plan"))
+                .accessibilityLabel("Hide plan")
             }
-            .padding(.leading, 12)
-            .padding(.trailing, onClose == nil ? 12 : 8)
+            .padding(.leading, contentInset)
+            .padding(.trailing, max(4, contentInset - 6))
             .frame(height: 30)
 
             PCodePlanProgressBar(
                 fraction: PCodePlanProgress.fraction(items) ?? 0,
                 tint: complete ? Color.green.opacity(0.9) : .accentColor)
                 .frame(height: 2)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, contentInset)
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
 
-            PCodePlanStepList(items: items, maxHeight: maxListHeight, lineLimit: 2)
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
+            // The rows' highlight reaches into the inset, so the icons stay on the text's edge.
+            PCodePlanStepList(items: items, maxHeight: maxListHeight, lineLimit: nil)
+                .padding(.horizontal, contentInset - PCodePlanStepRows.iconInset)
+                .padding(.bottom, 8)
         }
+        .pcodeCardSurface(.appOrDefault, flushTop: true)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Plan")
     }

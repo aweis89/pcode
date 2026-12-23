@@ -1213,30 +1213,18 @@ struct PCodeComposerTests {
         #expect(short.height > 0 && short.height <= 24)
     }
 
-    @Test func planCardNeedsAGutterBesideTheReadingColumn() {
-        typealias Layout = PCodePlanCardLayout
-        let margins = Layout.columnGap + Layout.trailingMargin
-        // A 560pt column centred in the pane leaves (pane - 560) / 2 on each side.
-        func width(pane: CGFloat) -> CGFloat? {
-            Layout.cardWidth(paneWidth: pane, proseMaxX: (pane + 560) / 2)
-        }
-        // Too narrow for a card worth reading: the popover takes over.
-        #expect(width(pane: 700) == nil)
-        #expect(width(pane: 560 + 2 * (margins + Layout.minWidth) - 2) == nil)
-        // From the minimum it takes the gutter it has...
-        #expect(width(pane: 560 + 2 * (margins + Layout.minWidth)) == Layout.minWidth)
-        #expect(width(pane: 1200) == 1200 / 2 - 280 - margins)
-        // ...and stops growing at its reading width.
-        #expect(width(pane: 2400) == Layout.maxWidth)
-    }
-
-    @Test func planCardSitsBesideTheTranscriptColumn() {
-        // The same column the transcript lays prose in: a pane the column fills has no gutter.
+    @Test func planDrawerTextStartsWhereTheProseDoes() {
         let typography = PCodeTypography.shared.snapshot
-        let prose = PCodeTranscriptDocumentView.readingMeasures(for: typography).prose
-        #expect(PCodePlanCardLayout.cardWidth(paneWidth: prose + 100, typography: typography) == nil)
-        #expect(PCodePlanCardLayout.cardWidth(paneWidth: prose + 2000, typography: typography)
-            == PCodePlanCardLayout.maxWidth)
+        for pane in [CGFloat(420), 700, 940, 1460, 3000] {
+            let width = min(
+                pane - 2 * PCodeNativeSessionPaneContent.horizontalPadding,
+                PCodeNativeSessionPaneContent.cardWidth(for: typography))
+            let inset = PCodePlanDrawerLayout.contentInset(
+                paneWidth: pane, drawerWidth: width, typography: typography)
+            let prose = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: pane, typography: typography)
+            // The column's origin is rounded down to a whole point.
+            #expect(abs((pane - width) / 2 + inset - prose.originX - PCodeProseRowView.textInsetX) <= 1, "pane \(pane)")
+        }
     }
 
     @Test func planKeepsTheCurrentStepInView() {
@@ -1353,69 +1341,31 @@ struct PCodeComposerTests {
         #expect(session.planToggleToken == 1)
 
         // Direct togglePlan() (used by workspace/Conductor shortcuts when focus leaves the composer)
-        // behaves the same way, and conversation_reset clears any pinned card.
-        session.planCardPinned = true
+        // behaves the same way, and conversation_reset closes the drawer.
+        session.planDrawerOpen = true
         session.togglePlan()
         #expect(session.planToggleToken == 2)
 
         session.receive("conversation_reset", [], [:])
         #expect(session.state.plan.isEmpty)
-        #expect(session.planCardPinned == false)
+        #expect(session.planDrawerOpen == false)
         session.togglePlan()
         #expect(session.planToggleToken == 2)
     }
 
-    @Test func planCardToggleAndResizeStateMachine() {
-        typealias Layout = PCodePlanCardLayout
-        var pinned = false
-        var popover = false
-
-        // Wide toggle pins/unpins the gutter card.
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
-        #expect(pinned == true && popover == false)
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
-        #expect(pinned == false && popover == false)
-
-        // Narrow toggle opens/closes the popover without touching `pinned`.
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
-        #expect(pinned == false && popover == true)
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
-        #expect(pinned == false && popover == false)
-
-        // Pinned card survives a narrow spell, and widening while the narrow popover is open
-        // dismisses the popover and docks the card (never showing both at once).
-        pinned = true
-        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: false)
-        #expect(pinned == true && popover == false)
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
-        #expect(pinned == true && popover == true)
-        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
-        #expect(pinned == true && popover == false)
-
-        // Widening from an unpinned narrow popover promotes it to the docked card cleanly.
-        pinned = false
-        popover = true
-        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
-        #expect(pinned == true && popover == false)
-
-        // Even if a click arrives while a popover is still open on a wide pane, clicking
-        // closes the popover instead of flipping `pinned` on.
-        pinned = false
-        popover = true
-        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
-        #expect(pinned == false && popover == false)
-    }
-
-    @Test func planCardListMaxHeightClampsToShortTranscripts() {
-        typealias Layout = PCodePlanCardLayout
-        let chrome = Layout.panelChromeHeight + Layout.bottomMargin + Layout.topMargin
-        // Too short for even chrome: returns 0 so the card hides rather than overflowing.
-        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome) == 0)
-        #expect(Layout.cardListMaxHeight(transcriptHeight: 20) == 0)
-        // Short transcript: clamps below listCap's 5-row floor so it never pushes the tray.
-        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome + 60) == 60)
-        // Tall transcript: matches PCodePlanProgress.listCap.
-        #expect(Layout.cardListMaxHeight(transcriptHeight: 700) == PCodePlanProgress.listCap(besideHeight: 700))
+    @Test func planDrawerLeavesMostOfTheTranscript() throws {
+        typealias Layout = PCodePlanDrawerLayout
+        // Too short for the header and a step: no drawer.
+        #expect(Layout.listMaxHeight(transcriptHeight: 60) == nil)
+        // Short: at least the step in flight and the next one, and never past the transcript.
+        for height in stride(from: CGFloat(100), through: 260, by: 10) {
+            let list = try #require(Layout.listMaxHeight(transcriptHeight: height))
+            #expect(list >= PCodePlanProgress.sectionRowHeight)
+            #expect(list + Layout.chromeHeight + Layout.bottomClearance <= height)
+        }
+        // Otherwise about a third, up to a fixed height; longer plans scroll.
+        #expect(try #require(Layout.listMaxHeight(transcriptHeight: 700)) + Layout.chromeHeight == 245)
+        #expect(try #require(Layout.listMaxHeight(transcriptHeight: 2000)) + Layout.chromeHeight == Layout.maxHeight)
     }
 
     @Test @MainActor func sessionPaneEffectiveCanOpenInspectorHonorsHoistedInspector() {

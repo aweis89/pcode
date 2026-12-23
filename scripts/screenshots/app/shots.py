@@ -516,7 +516,7 @@ def capture(args: argparse.Namespace) -> None:
     click(1420, 50)  # Close inspector
     time.sleep(0.6)
 
-    # 6. Wide transcript, composer, usage panel, plan gutter card, expanded tools,
+    # 6. Wide transcript, composer, usage panel, plan drawer, expanded tools,
     # side thread (/side) and Peek card.
     snap(f"transcript{suffix}", rect=(SIDEBAR_W, TITLE_H, 1440 - SIDEBAR_W, 900 - TITLE_H))
     snap(f"composer{suffix}", rect=(450, 750, 800, 150))
@@ -527,9 +527,9 @@ def capture(args: argparse.Namespace) -> None:
     keys("cmd+shift+u")
     time.sleep(0.4)
 
-    click(1025, 795)  # Plan 4/4 pill -> docked Plan gutter card
+    click(1025, 795)  # Plan 4/4 pill -> Plan drawer
     time.sleep(0.8)
-    snap(f"plan-gutter-card{suffix}")
+    snap(f"plan-drawer{suffix}")
     click(1025, 795)
     time.sleep(0.4)
 

@@ -324,6 +324,65 @@ struct PCodeScrollScenarioTests {
 
     /// Leaving again during the pause ends it: its timer, still to fire, must not cut short the
     /// pause of the next return.
+    /// The plan drawer hangs over the top of the transcript.
+    @Test @MainActor func theTopInsetMovesOnlyATranscriptTooShortForIt() {
+        let r = Recorder()
+        defer { r.close() }
+        let doc = r.doc
+        func origin() -> CGFloat { r.clip.bounds.minY }
+
+        // Short: its first line starts below the drawer, and goes back when that closes.
+        doc.setItems(Array(Self.history(1).prefix(1)), pinToBottom: true)
+        r.layout()
+        #expect(origin() == 0)
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == -150)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == 0)
+
+        // Filling the pane: nothing on screen moves, following the end...
+        doc.setItems(Self.history(6), pinToBottom: true)
+        r.layout()
+        let end = origin()
+        #expect(end > 150)
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == end)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == end)
+
+        // ...or scrolled up.
+        r.scroll(by: [-120])
+        let up = origin()
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == up)
+
+        // The first lines can be scrolled clear of it, and closing it leaves no gap above them.
+        r.clip.scroll(to: CGPoint(x: 0, y: -150))
+        r.scrollView.reflectScrolledClipView(r.clip)
+        #expect(origin() == -150)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == 0)
+    }
+
+    /// The plan drawer steps aside for the find bar, which takes the same spot.
+    @Test @MainActor func reportsTheFindBarComingAndGoing() {
+        let r = Recorder()
+        defer { r.close() }
+        r.doc.setItems(Self.history(3), pinToBottom: true)
+        var reported: [Bool] = []
+        r.scrollView.onFindBarChange = { reported.append($0) }
+        r.scrollView.textFinder.performAction(.showFindInterface)
+        #expect(reported.last == true)
+        r.scrollView.textFinder.performAction(.hideFindInterface)
+        #expect(reported.last == false)
+    }
+
     @Test @MainActor func aPauseOutlivesTheTimerOfTheOneBefore() async throws {
         let r = Recorder()
         defer { r.close() }
