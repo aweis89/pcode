@@ -1160,12 +1160,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         } else {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: false, allowSmoothGlide: false)
             if let scrollView = enclosingScrollView {
-                let topOrigin = CGPoint(x: 0, y: -scrollView.contentInsets.top)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: topOrigin)
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = topOrigin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: -scrollView.contentInsets.top), in: scrollView)
             }
             mountViews(in: pcodeClipViewportRect)
         }
@@ -3843,17 +3838,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
-        let clipHeight = scrollView.contentView.bounds.height
-        let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-            documentHeight: max(frame.size.height, layoutEngine.totalHeight),
-            clipHeight: clipHeight,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
-        let minOriginY = -scrollView.contentInsets.top
-        let clampedY = min(max(minOriginY, targetY), maxOriginY)
+        let viewport = PCodeTranscriptViewport(scrollView)
+        let maxOriginY = viewport.bottomOriginY(documentHeight: max(frame.size.height, layoutEngine.totalHeight))
         finishWidthSettling()
+        moveClip(
+            to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: min(max(-viewport.topInset, targetY), maxOriginY)),
+            in: scrollView)
+    }
+
+    /// Scroll without it reading as the reader scrolling.
+    private func moveClip(to origin: CGPoint, in scrollView: NSScrollView) {
         isApplyingDocumentHeight = true
-        scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
+        scrollView.contentView.scroll(to: origin)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         lastClipOriginY = scrollView.contentView.bounds.origin.y
         isApplyingDocumentHeight = false
@@ -3891,31 +3887,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
         places.dropNewLanding()
 
-        let scrollToY: (CGFloat) -> Void = { targetY in
-            let clipHeight = scrollView.contentView.bounds.height
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: max(self.frame.size.height, self.layoutEngine.totalHeight),
-                clipHeight: clipHeight,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let minOriginY = -scrollView.contentInsets.top
-            let clampedY = min(max(minOriginY, targetY), maxOriginY)
-            self.isApplyingDocumentHeight = true
-            scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            self.lastClipOriginY = scrollView.contentView.bounds.origin.y
-            self.isApplyingDocumentHeight = false
-        }
-
         let initialY = layoutEngine.entries[idx].yOffset
-        scrollToY(initialY - scrollView.contentInsets.top + offset)
+        scrollClip(toY: initialY - scrollView.contentInsets.top + offset, in: scrollView)
         mountViews(in: pcodeClipViewportRect)
 
         // Refine after mounting replaces estimated heights with measured heights.
         if layoutEngine.entries.indices.contains(idx) {
             let measuredY = layoutEngine.entries[idx].yOffset
             if abs(measuredY - initialY) > 1 {
-                scrollToY(measuredY - scrollView.contentInsets.top + offset)
+                scrollClip(toY: measuredY - scrollView.contentInsets.top + offset, in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -5557,11 +5537,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = scrollView.contentView.bounds.origin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -5605,11 +5581,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = scrollView.contentView.bounds.origin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -6084,18 +6056,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let scrollToY: (CGFloat) -> Void = { targetY in
-            let clipHeight = scrollView.contentView.bounds.height
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: self.frame.size.height,
-                clipHeight: clipHeight,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let clampedY = min(max(-scrollView.contentInsets.top, targetY), maxOriginY)
-            self.isApplyingDocumentHeight = true
-            scrollView.contentView.scroll(to: CGPoint(x: 0, y: clampedY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            self.lastClipOriginY = scrollView.contentView.bounds.origin.y
-            self.isApplyingDocumentHeight = false
+            let viewport = PCodeTranscriptViewport(scrollView)
+            let maxOriginY = viewport.bottomOriginY(documentHeight: self.frame.size.height)
+            self.moveClip(to: CGPoint(x: 0, y: min(max(-viewport.topInset, targetY), maxOriginY)), in: scrollView)
         }
 
         let unobstructedH = max(1, unobstructedViewportHeight(in: scrollView))
