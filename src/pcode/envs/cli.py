@@ -304,7 +304,7 @@ def attach(args: argparse.Namespace) -> int:
         if app.hosted:
             app.runtime.close()
     session = getattr(app.runtime, "session_id", "") if app.hosted else ""
-    if session and not app.host_stopped:
+    if session and not app.connection.tidies_worktree:
         _note(f"The session keeps running in {env.name}: pcode env attach {env.name} -c {session}")
     _note(f"Bring its branches here with: pcode env pull {env.name}")
     return 0

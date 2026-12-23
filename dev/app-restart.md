@@ -15,7 +15,7 @@ handles it through the end of its exit cleanup, then puts the noting handler
 back for the rest of the exit. Non-interactive modes (`--print`, `config`)
 just note and ignore it.
 
-What it does (`PreviewApp.request_app_restart` / `_app_restart`):
+What it does (`AppRestart` in `src/pcode/app_restart.py`):
 
 1. Waits for startup to finish (the agent runtime, or the connection to a host).
 2. Then, under the same lock `/detach` and `/restart` take:

@@ -26,7 +26,7 @@
   "app/macos/PCode/PCodeUsageStore.swift": 1900,
   "app/macos/PCode/PCodeWorkspace.swift": 4700,
   "src/pcode/antigravity.py": 3000,
-  "src/pcode/app.py": 4800,
+  "src/pcode/app.py": 3800,
   "src/pcode/conductor_tools.py": 1900,
   "src/pcode/controller.py": 6400,
   "src/pcode/host.py": 3200,

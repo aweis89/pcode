@@ -46,7 +46,13 @@ STEPS = {
 
 
 def owner_of(app, step):
-    owners = (app.conversation_pickers, app.session_pickers, app)
+    owners = (
+        app.conversation_pickers,
+        app.session_pickers,
+        app.session_hosts,
+        app.connection,
+        app,
+    )
     return next(owner for owner in owners if hasattr(owner, step))
 
 
@@ -200,7 +206,7 @@ def test_new_with_a_prompt_and_no_model_runs_no_step(monkeypatch):
 def test_a_step_gets_the_commands_argument(monkeypatch, command, step, argument):
     app = make_app(runtime=Saved())
     ran = AsyncMock()
-    monkeypatch.setattr(app, step, ran)
+    monkeypatch.setattr(owner_of(app, step), step, ran)
     run(app, command)
     ran.assert_awaited_once_with(argument)
 
@@ -214,7 +220,7 @@ def test_attach_looks_for_the_host_it_names(monkeypatch):
         raise LookupError("No such host")
 
     monkeypatch.setattr("pcode.host_protocol.find_host", find_host)
-    monkeypatch.setattr("pcode.app._stopped_session", lambda *_: None)
+    monkeypatch.setattr("pcode.session_hosts.stopped_session", lambda *_: None)
     run(app, "/attach abc")
     assert asked == ["abc"] and "No such host" in text_of(app)
 
@@ -322,7 +328,7 @@ def test_commands_carried_into_a_host_are_sent_in_the_generation_of_the_move(mon
     app = make_app(runtime=Saved())
     full_screen_on(monkeypatch, app, "surface")
     host, here = Mock(), []
-    app._run_in_terminal = lambda text, tag: here.append((text, tag))
+    app.connection.run_in_terminal = lambda text, tag: here.append((text, tag))
 
     async def shown():
         async with open_popup(app):
@@ -331,7 +337,7 @@ def test_commands_carried_into_a_host_are_sent_in_the_generation_of_the_move(mon
     asyncio.run(shown())
     app.controller.command("/compact", tag="old")
     app.controller.command("/links", tag="old")
-    app._carry_typed(app.controller, host, [])
+    app.connection._carry_typed(app.controller, host, [])
     now = popup_stamp(app)
     host.command.assert_called_once_with("/compact", now)
     assert here == [("/links", now)] and now != 0
@@ -613,7 +619,7 @@ def test_a_session_switched_to_is_the_one_the_pickers_read(monkeypatch, inspecto
     )
     app.transcript.output = Mock()
     for name in ("one", "two"):
-        app.controller = controller(name)
+        app.connection.controller = controller(name)
         run(app, "/status", "/tools")
     assert queried == [("one", "session_overview"), ("two", "session_overview")]
     assert [[call.call_id for call in archive.calls] for archive in inspector.archives] == [

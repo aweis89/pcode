@@ -136,7 +136,7 @@ def test_archive_and_delete_forget_stopped_host_entries(tmp_path, monkeypatch):
 
     # Even if a stale stopped-host file remains for an already-archived session,
     # list_stopped, /attach, list_hosts, and Conductor's hosts fallback filter it out.
-    from pcode.app import _stopped_session
+    from pcode.session_hosts import stopped_session
 
     archive_session(stale_archived_id, root)
     remember_stopped(
@@ -153,7 +153,7 @@ def test_archive_and_delete_forget_stopped_host_entries(tmp_path, monkeypatch):
         directory=host_dir,
     )
     assert [entry.session_id for entry in list_stopped(host_dir, session_dir=root)] == [kept_id]
-    assert _stopped_session("h-stale", root) is None
+    assert stopped_session("h-stale", root) is None
     fallback = _fallback_sessions()
     assert [s["session_id"] for s in fallback["sessions"]] == [kept_id]
 

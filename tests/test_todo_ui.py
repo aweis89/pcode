@@ -149,7 +149,7 @@ def test_open_action_shows_the_task_session(app, monkeypatch):
     asyncio.run(app.session_pickers._todo_action("open", task, "unread", store))
 
     assert forgotten == ["sess-1"]
-    opened.assert_awaited_once_with("sess-1", app.active_session_id())
+    opened.assert_awaited_once_with("sess-1", app.connection.active_session_id())
 
 
 class _Popup:

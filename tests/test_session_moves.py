@@ -32,6 +32,7 @@ from pcode.app import PreviewApp
 from pcode.controller import SessionController
 from pcode.host_protocol import host_log_path
 from pcode.remote import HostError, HostLaunch, request_host
+from pcode.session_connection import Exit, State
 from pcode.sessions import SavedSession, is_open
 from pcode.ui import create_prompt
 
@@ -46,24 +47,26 @@ TIMEOUT = 15.0  # Only a failing test waits this long.
 
 def flags(app) -> set[str]:
     """What the terminal says it is in the middle of, or on its way out for."""
-    names = (
-        "moved_to_host",
-        "restarting",
-        "host_stopped",
-        "detach_requested",
-        "session_over",
-        "host_when_idle",
-        "app_restart_requested",
-    )
-    held = {name for name in names if getattr(app, name)}
-    if app._move_lock.locked():
+    connection = app.connection
+    named = {
+        State.HANDED_OVER: "moved_to_host",
+        State.REPLACING: "restarting",
+        Exit.STOP_HOST: "host_stopped",
+        Exit.DETACH: "detach_requested",
+        Exit.ENDED: "session_over",
+        Exit.APP_RESTART: "app_restart_requested",
+    }
+    held = {named[value] for value in (connection.state, connection.exit) if value in named}
+    if connection.move_when_idle:
+        held.add("host_when_idle")
+    if connection.lock.locked():
         held.add("moving")
     return held
 
 
 def previous_of(app) -> tuple[str | None, str | None]:
     """Where `/attach -` goes: the host shown before, and its conversation."""
-    return app.previous_host, app.previous_session
+    return app.connection.previous.host, app.connection.previous.session
 
 
 def shows(app) -> str:
@@ -85,9 +88,11 @@ def tidies_worktree(app) -> bool:
 
     As `_run_cli` and `_leave_host` decide it: a host left running keeps its own.
     """
-    if app.hosted or app.moved_to_host:
-        return app.host_stopped
-    return True
+    return app.connection.tidies_worktree
+
+
+def stopped_its_host(app) -> bool:
+    return app.connection.exit is Exit.STOP_HOST
 
 
 def quit_now(app) -> None:
@@ -487,7 +492,9 @@ class Stage:
             return self.hold(remote, "wait_for_host")
         if step == "let go":
             return self.hold(
-                app, "leave_controller", when=lambda c, **_: isinstance(c, SessionController)
+                app.connection,
+                "leave_controller",
+                when=lambda c, **_: isinstance(c, SessionController),
             )
         assert step == "catch up", step
         return self.hold(remote.RemoteController, "start")
@@ -496,7 +503,7 @@ class Stage:
         for hold in self._holds:
             hold.go()
         if self.leaving is not None and not self.leaving.done():
-            self.app.detach_requested = True
+            self.app.connection.exit = Exit.DETACH
             editor = self.app.prompt_session.app
             if editor.is_running and not editor.future.done():
                 quit_now(self.app)
@@ -603,7 +610,7 @@ def test_a_prompt_typed_at_any_point_of_a_move_follows_the_session_once(play, st
         await stage.seen("Echo: typed during")
         assert stage.asked() == MOVED
         assert stage.owner() == shows(app) == "cccc3333"
-        assert flags(app) == {"moved_to_host"} and not tidies_worktree(app)
+        assert flags(app) == set() and not tidies_worktree(app)
         assert stage.copies() == 1
 
     play(scenario)
@@ -783,7 +790,7 @@ def test_quitting_as_the_moved_session_catches_up_stops_its_host_like_any_quit(p
         quit_now(app)
         await stage.left()
         await asyncio.wait_for(stage.gone["cccc3333"].wait(), TIMEOUT)
-        assert app.host_stopped and tidies_worktree(app)
+        assert stopped_its_host(app) and tidies_worktree(app)
         assert stage.owner() is None
         assert stage.asked()["here"] == ["hello", "hang on"]
         assert f"Continue with: pcode --continue {stage.saved.info.id}" in stage.shown()
@@ -800,8 +807,8 @@ def test_an_app_restart_signal_during_a_move_waits_for_it_then_leaves_the_host_r
         await stage.type("/detach")
         await stage.moving(hold)
         await stage.type("typed during")
-        app.request_app_restart()
-        app.request_app_restart()  # Twice is once.
+        app.app_restart.request()
+        app.app_restart.request()  # Twice is once.
         hold.go()
         await stage.left()
         assert not stage.hosts["cccc3333"].stopped.is_set()
@@ -875,9 +882,9 @@ def test_two_moves_asked_for_at_once_make_one_host(play):
         app = await stage.open()
         await stage.mid_turn()
         hold = stage.hold_boot()
-        first = asyncio.create_task(app.move_to_host())
+        first = asyncio.create_task(app.connection.move_to_host())
         await stage.moving(hold)
-        second = asyncio.create_task(app.move_to_host())
+        second = asyncio.create_task(app.connection.move_to_host())
         hold.go()
         await asyncio.wait_for(asyncio.gather(first, second), TIMEOUT)
         await stage.finish_in("cccc3333")
@@ -1005,7 +1012,7 @@ def test_a_move_whose_replay_fails_still_runs_the_turn_in_the_host_once(play):
             "cccc3333": ["hang on", "queued before"],
         }
         assert stage.owner() == shows(app) == "cccc3333"
-        assert flags(app) == {"moved_to_host"} and not tidies_worktree(app)
+        assert flags(app) == set() and not tidies_worktree(app)
 
     play(scenario)
 
@@ -1097,7 +1104,7 @@ def test_a_restart_whose_successor_never_starts_names_what_was_waiting(play):
         quit_now(app)
         await stage.left()
         # The host has gone, so there is nothing to stop and no worktree to ask about.
-        assert not app.host_stopped and not tidies_worktree(app)
+        assert not stopped_its_host(app) and not tidies_worktree(app)
 
     play(scenario)
 
@@ -1181,7 +1188,7 @@ def test_restarting_twice_at_once_restarts_each_host_once(play):
         boot = stage.hold_boot()
         await stage.type("/restart")
         await stage.moving(boot)
-        second = asyncio.create_task(app.restart_host())
+        second = asyncio.create_task(app.session_hosts.restart_host())
         boot.go()
         await asyncio.wait_for(second, TIMEOUT)
         last = shows(app)
@@ -1203,7 +1210,7 @@ def test_an_app_restart_signal_during_a_restart_waits_and_leaves_the_successor_r
         boot = stage.hold_boot()
         await stage.type("/restart")
         await stage.moving(boot)
-        app.request_app_restart()
+        app.app_restart.request()
         boot.go()
         await stage.left()
         successor = host.successor
@@ -1223,7 +1230,7 @@ def test_an_app_restart_signal_on_an_older_host_restarts_it_and_leaves_the_turn_
         app = await stage.open(on=A)
         await stage.mid_turn()
         stage.monkeypatch.setattr("pcode.host_protocol.code_fingerprint", lambda: "newer")
-        app.request_app_restart()
+        app.app_restart.request()
         await stage.left()
         successor = host.successor
         await stage.finish_in(successor)
@@ -1233,7 +1240,7 @@ def test_an_app_restart_signal_on_an_older_host_restarts_it_and_leaves_the_turn_
             successor: ["hang on", "queued before"],
         }
         assert list(stage.hosts) == [A, successor] and stage.owner() == successor
-        assert flags(app) == {"app_restart_requested", "detach_requested"}
+        assert flags(app) == {"detach_requested"}
         assert f"Reattach: pcode --attach {successor}" in stage.shown()
 
     play(scenario)
@@ -1453,7 +1460,7 @@ def test_an_app_restart_signal_while_switching_from_a_session_here_loses_neither
         await stage.type(f"/attach {B}")
         await stage.moving(hold)
         await stage.type("typed during")
-        app.request_app_restart()
+        app.app_restart.request()
         await stage.left()
         await stage.has_run("cccc3333", "typed during")
         assert stage.asked() == {"here": ["hello"], "cccc3333": ["typed during"]}
@@ -1473,7 +1480,7 @@ def test_a_switch_that_finishes_under_an_app_restart_move_does_not_break_it(play
         await stage.type(f"/attach {B}")
         await stage.moving(leaving)
         connecting = stage.hold_step("connect")
-        app.request_app_restart()
+        app.app_restart.request()
         await stage.moving(connecting)
         leaving.go()
         await stage.settled()
@@ -1531,7 +1538,7 @@ def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play
         if how == "quit":
             quit_now(app)
         else:
-            app.request_app_restart()
+            app.app_restart.request()
         await stage.leaves_past(hold)
         await stage.settled()
         assert len(stage.fate("look elsewhere")) == 1
@@ -1545,7 +1552,7 @@ def test_a_prompt_typed_while_a_new_session_starts_stays_with_the_one_shown(play
         app = await stage.open(on=A)
         await stage.say("hello")
         hold = stage.hold_boot()
-        starting = asyncio.create_task(app.start_host_session())
+        starting = asyncio.create_task(app.session_hosts.start_host_session())
         await stage.moving(hold)
         await stage.type("typed during")
         await stage.seen("Echo: typed during")
@@ -1585,7 +1592,7 @@ def test_an_app_restart_signal_before_the_host_answers_still_delivers_what_was_t
         app = await stage.open(on=A)
         await stage.moving(hold)
         await stage.type("typed early")
-        app.request_app_restart()
+        app.app_restart.request()
         hold.go()
         await stage.left()
         await stage.until(lambda: stage.asked() == {A: ["typed early"]})
