@@ -290,6 +290,7 @@ private struct PCodeSidebarSessionList: View, Equatable {
     @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
     @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
     @State private var layoutHeight: CGFloat = 0
+    @State private var heightCache = PCodeSidebarHeightCache()
 
     init(workspace: PCodeWorkspace, folderDrag: PCodeSidebarFolderDragState, spaceEditor: Binding<PCodeSpaceDraft?>,
          workTarget: Binding<PCodeWorkTarget?>, onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
@@ -313,6 +314,7 @@ private struct PCodeSidebarSessionList: View, Equatable {
         let isToDo = list.groupMode == .todo && !list.unreadFilterOn
         let todoSections = isToDo ? list.flatSections() : []
         let running = todoSections.filter { $0.kind == .running }
+        let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty } == true
         let done = todoSections.filter { $0.kind == .done }
         PCodeSidebarFooterLayout(
             footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
@@ -324,12 +326,12 @@ private struct PCodeSidebarSessionList: View, Equatable {
                         .fixedSize()
                         .padding(.trailing, 10)
                 }
-            if isToDo, let runningSection = running.first, !runningSection.entries.isEmpty {
+            if hasRunningTray, let runningSection = running.first {
                 runningFooter(running, liveCount: runningSection.liveCount)
             }
             VStack(spacing: 0) {
                 if isToDo {
-                    doneFooter(done)
+                    doneFooter(done, hasRunningTray: hasRunningTray)
                 } else if !resources.sessionHistory.archivedHistory.isEmpty {
                     PCodeArchivedSessionsFooter(count: resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
@@ -338,7 +340,21 @@ private struct PCodeSidebarSessionList: View, Equatable {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if abs(height - layoutHeight) > 0.5 { layoutHeight = height }
+            heightCache.height = height
+            // Only invalidate the session list when an expanded Done drawer needs the container height.
+            if list.groupMode == .todo, !list.unreadFilterOn, !doneCollapsed, abs(height - layoutHeight) > 0.5 {
+                layoutHeight = height
+            }
+        }
+        .onChange(of: doneCollapsed) { _, isCollapsed in
+            if !isCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
+                layoutHeight = heightCache.height
+            }
+        }
+        .onChange(of: isToDo) { _, active in
+            if active, !doneCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
+                layoutHeight = heightCache.height
+            }
         }
     }
 
@@ -508,9 +524,10 @@ private struct PCodeSidebarSessionList: View, Equatable {
         liveCount: Int
     ) -> some View {
         let selectedKey = list.selectedRowKey
-        let hasSelectedRow = selectedKey != nil
-            && running.contains { $0.entries.contains { $0.row.key == selectedKey } }
-        return PCodeRunningFooter(count: liveCount, hasSelectedRow: hasSelectedRow) {
+        let selectedRunningKey = selectedKey.flatMap { key in
+            running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
+        }
+        return PCodeRunningFooter(count: liveCount, selectedRowKey: selectedRunningKey) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
                     flatSections(running, now: now, showsHeaders: false)
@@ -523,14 +540,21 @@ private struct PCodeSidebarSessionList: View, Equatable {
     }
 
     /// To Do's finished sessions, where the other views have Archived.
-    private func doneFooter(_ done: [PCodeSidebarRowList.FlatSection]) -> some View {
+    private func doneFooter(
+        _ done: [PCodeSidebarRowList.FlatSection],
+        hasRunningTray: Bool
+    ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
         return PCodeDoneFooter(
             count: (done.first?.liveCount ?? 0) + list.olderCount,
+            hasRunningTray: hasRunningTray,
             collapsed: $doneCollapsed,
             customHeight: $doneCustomHeight,
             containerHeight: layoutHeight,
-            onResizeStateChange: { workspace.sidebar.isResizing = $0 }
+            onResizeStateChange: { resizing in
+                workspace.sidebar.isResizing = resizing
+                if !resizing { workspace.sidebar.scheduleHideIfPointerOutside() }
+            }
         ) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {

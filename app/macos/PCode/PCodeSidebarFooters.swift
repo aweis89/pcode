@@ -13,9 +13,13 @@ struct PCodeSidebarFooterLayout: Layout {
     var footerCustomHeight: CGFloat? = nil
 
     static let minimumTopHeight: CGFloat = 80
+    /// Extra top budget preserved when the Running tray is also visible above Done.
+    static let minimumTopHeightWithMiddle: CGFloat = 140
     static let minimumResizableFooterHeight: CGFloat = 76
     /// Compact footer bars (collapsed Done or Archived) always keep their natural height.
     static let compactFooterBarMaxHeight: CGFloat = 40
+    /// Compact middle tray bars (collapsed Running) keep their natural height when space permits.
+    static let compactMiddleBarMaxHeight: CGFloat = 32
 
     struct Heights: Equatable {
         let list: CGFloat
@@ -23,9 +27,35 @@ struct PCodeSidebarFooterLayout: Layout {
         let footer: CGFloat
     }
 
-    static func maxResizableFooterHeight(totalHeight: CGFloat, footerIdeal: CGFloat) -> CGFloat {
-        let reservedTop = min(minimumTopHeight, totalHeight * 0.25)
-        return max(minimumResizableFooterHeight, min(footerIdeal, totalHeight - reservedTop))
+    static func maxResizableFooterHeight(
+        totalHeight: CGFloat,
+        footerIdeal: CGFloat,
+        hasMiddle: Bool = false
+    ) -> CGFloat {
+        guard totalHeight > 0 else { return 0 }
+        let desiredTop = hasMiddle ? minimumTopHeightWithMiddle : minimumTopHeight
+        let reservedTop = min(desiredTop, totalHeight * (hasMiddle ? 0.35 : 0.25))
+        return min(footerIdeal, max(0, totalHeight - reservedTop))
+    }
+
+    /// Resolve a user-initiated Done height resize (drag, arrow keys, or VoiceOver).
+    /// Returns `nil` to clear the custom height back to automatic half-height when Done's
+    /// content already fits inside the default half and the user drags up to full content.
+    static func resolvedCustomFooterHeight(
+        proposed: CGFloat,
+        totalHeight: CGFloat,
+        footerIdeal: CGFloat,
+        hasMiddle: Bool = false,
+        footerMaxFraction: CGFloat = 0.5
+    ) -> CGFloat? {
+        let maxFooter = maxResizableFooterHeight(
+            totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle
+        )
+        guard maxFooter >= minimumResizableFooterHeight else { return nil }
+        if totalHeight > 0, footerIdeal <= totalHeight * footerMaxFraction, proposed >= footerIdeal - 0.5 {
+            return nil
+        }
+        return min(max(proposed, minimumResizableFooterHeight), maxFooter)
     }
 
     static func resolveHeights(
@@ -37,23 +67,32 @@ struct PCodeSidebarFooterLayout: Layout {
         footerCustomHeight: CGFloat? = nil
     ) -> Heights {
         guard totalHeight > 0 else { return Heights(list: 0, middle: 0, footer: 0) }
+        let hasMiddle = middleIdeal > 0
         let footerHeight: CGFloat
         if let custom = footerCustomHeight, footerIdeal > minimumResizableFooterHeight {
-            let maxFooter = maxResizableFooterHeight(totalHeight: totalHeight, footerIdeal: footerIdeal)
-            footerHeight = min(max(custom, minimumResizableFooterHeight), maxFooter)
+            let maxFooter = maxResizableFooterHeight(
+                totalHeight: totalHeight, footerIdeal: footerIdeal, hasMiddle: hasMiddle
+            )
+            if maxFooter >= minimumResizableFooterHeight {
+                footerHeight = min(max(custom, minimumResizableFooterHeight), maxFooter)
+            } else {
+                let autoCap = max(totalHeight * footerMaxFraction, min(footerIdeal, compactFooterBarMaxHeight))
+                footerHeight = min(footerIdeal, max(0, autoCap))
+            }
         } else {
             let autoCap = max(totalHeight * footerMaxFraction, min(footerIdeal, compactFooterBarMaxHeight))
             footerHeight = min(footerIdeal, max(0, autoCap))
         }
         let clampedFooter = min(max(0, footerHeight), totalHeight)
         let remaining = totalHeight - clampedFooter
-        guard middleIdeal > 0 else {
+        guard hasMiddle else {
             return Heights(list: remaining, middle: 0, footer: clampedFooter)
         }
         let middleHalf = remaining / 2
+        let middleFloor = min(middleIdeal, compactMiddleBarMaxHeight, remaining)
         let middleHeight: CGFloat
         if middleIdeal > middleHalf {
-            middleHeight = min(middleIdeal, remaining - min(listIdeal, middleHalf))
+            middleHeight = max(middleFloor, min(middleIdeal, remaining - min(listIdeal, middleHalf)))
         } else {
             middleHeight = middleIdeal
         }
@@ -100,10 +139,18 @@ struct PCodeSidebarFooterLayout: Layout {
 /// The To Do view's Running section, anchored to the bottom right above Done.
 struct PCodeRunningFooter<Content: View>: View {
     let count: Int
-    let hasSelectedRow: Bool
+    /// The selected row's key when it lives inside Running, else `nil`.
+    let selectedRowKey: String?
     @ViewBuilder var content: () -> Content
     @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
     @State private var hovering = false
+
+    private func revealSelected(in proxy: ScrollViewProxy) {
+        guard selectedRowKey != nil else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(PCodeSidebarScrollTarget.selectedRowID)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,16 +179,28 @@ struct PCodeRunningFooter<Content: View>: View {
             .accessibilityLabel("Running, \(count) sessions")
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             if !collapsed {
-                ScrollView(.vertical) { content() }
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { content() }
+                        .onAppear { revealSelected(in: proxy) }
+                        .onChange(of: selectedRowKey) { _, key in
+                            if key != nil { revealSelected(in: proxy) }
+                        }
+                }
             }
         }
         .onAppear {
-            if hasSelectedRow { collapsed = false }
+            if selectedRowKey != nil { collapsed = false }
         }
-        .onChange(of: hasSelectedRow) { _, selected in
-            if selected { collapsed = false }
+        .onChange(of: selectedRowKey) { _, key in
+            if key != nil { collapsed = false }
         }
     }
+}
+
+/// Holds the latest sidebar footer container height without triggering SwiftUI invalidations
+/// while Done is collapsed or outside To Do mode.
+final class PCodeSidebarHeightCache {
+    var height: CGFloat = 0
 }
 
 /// The To Do view's Done section, pinned below the list so finished sessions leave it.
@@ -150,6 +209,7 @@ struct PCodeDoneFooter<Content: View>: View {
     private var headerHeight: CGFloat { 31 }
 
     let count: Int
+    let hasRunningTray: Bool
     @Binding var collapsed: Bool
     @Binding var customHeight: Double
     let containerHeight: CGFloat
@@ -168,7 +228,8 @@ struct PCodeDoneFooter<Content: View>: View {
         guard containerHeight > 0 else { return footerIdealHeight }
         return PCodeSidebarFooterLayout.maxResizableFooterHeight(
             totalHeight: containerHeight,
-            footerIdeal: footerIdealHeight
+            footerIdeal: footerIdealHeight,
+            hasMiddle: hasRunningTray
         )
     }
 
@@ -187,9 +248,13 @@ struct PCodeDoneFooter<Content: View>: View {
     }
 
     private func applyResize(_ proposed: CGFloat) {
-        let minHeight = PCodeSidebarFooterLayout.minimumResizableFooterHeight
-        let clamped = min(max(proposed, minHeight), maxAllowedHeight)
-        customHeight = Double(clamped)
+        let resolved = PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: proposed,
+            totalHeight: containerHeight > 0 ? containerHeight : max(renderedHeight, footerIdealHeight),
+            footerIdeal: footerIdealHeight,
+            hasMiddle: hasRunningTray
+        )
+        customHeight = Double(resolved ?? 0)
     }
 
     var body: some View {
@@ -198,9 +263,10 @@ struct PCodeDoneFooter<Content: View>: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
+                    // Fixed 1pt layout height so hovering the resize handle never shifts content.
                     Rectangle()
-                        .fill(resizeActive ? Color.accentColor.opacity(0.6) : Color(nsColor: .separatorColor))
-                        .frame(height: resizeActive ? 2 : 1)
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(height: 1)
                     Button { collapsed.toggle() } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.circle.fill")
@@ -226,6 +292,13 @@ struct PCodeDoneFooter<Content: View>: View {
                     .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
                 }
 
+                if resizeActive {
+                    Rectangle()
+                        .fill(Color.accentColor.opacity(0.6))
+                        .frame(height: 2)
+                        .allowsHitTesting(false)
+                }
+
                 if canResize {
                     PCodeResizeHandle(
                         orientation: .vertical,
@@ -245,7 +318,7 @@ struct PCodeDoneFooter<Content: View>: View {
                             onResizeStateChange(false)
                         }
                     )
-                    .frame(height: 7)
+                    .frame(height: 5)
                     .modifier(PCodeDividerControls(
                         label: "Done section height",
                         size: renderedHeight,

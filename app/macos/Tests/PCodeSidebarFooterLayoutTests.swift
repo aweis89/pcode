@@ -85,6 +85,18 @@ struct PCodeSidebarFooterLayoutTests {
         // Running touches the top of Done, with open space beneath the top list's 100pt rows.
         #expect(frames.running.minY == 449)
         #expect(frames.footer.minY == 569)
+
+        // Overflowing Running above collapsed Done uses what a short To Do leaves free.
+        let shortToDoLongRunning = measure(list: 100, running: 600, footer: 31)
+        #expect(shortToDoLongRunning.footer.height == 31)
+        #expect(shortToDoLongRunning.list.height == 100)
+        #expect(shortToDoLongRunning.running.height == 469)
+
+        // When both To Do and Running overflow above collapsed Done, they split the room above Done.
+        let bothLong = measure(list: 600, running: 600, footer: 31)
+        #expect(bothLong.footer.height == 31)
+        #expect(bothLong.list.height == 284.5)
+        #expect(bothLong.running.height == 284.5)
     }
 
     @Test func runningFloatsDirectlyOnTopOfOpenDone() {
@@ -117,10 +129,16 @@ struct PCodeSidebarFooterLayoutTests {
         #expect(taller.running.height == 80)
         #expect(taller.list.height == 80)
 
-        // Dragged past the ceiling: preserves minimumTopHeight (80pt) above Done.
+        // Dragged past the ceiling without Running: preserves minimumTopHeight (80pt).
         let capped = measure(list: 500, footer: 2000, customFooterHeight: 590)
         #expect(capped.footer.height == 520)
         #expect(capped.list.height == 80)
+
+        // Dragged past the ceiling with Running: reserves room for both To Do and Running (140pt).
+        let cappedWithRunning = measure(list: 500, running: 500, footer: 2000, customFooterHeight: 590)
+        #expect(cappedWithRunning.footer.height == 460)
+        #expect(cappedWithRunning.running.height == 70)
+        #expect(cappedWithRunning.list.height == 70)
 
         // Dragged shorter than half: shrinks down to the requested height, floored at minimum.
         let shorter = measure(list: 100, footer: 2000, customFooterHeight: 140)
@@ -138,12 +156,50 @@ struct PCodeSidebarFooterLayoutTests {
         #expect(collapsed.footer.height == 31)
     }
 
-    @Test func compactFooterBarNeverClipsInTightContainer() {
-        let heights = PCodeSidebarFooterLayout.resolveHeights(
+    @Test func draggingShortDoneUpwardResetsToAutoInsteadOfPinning() {
+        // Done content is 160pt (< half of 600pt): dragging up to or past 160pt clears custom height.
+        #expect(PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 180, totalHeight: 600, footerIdeal: 160, hasMiddle: false
+        ) == nil)
+        #expect(PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 160, totalHeight: 600, footerIdeal: 160, hasMiddle: false
+        ) == nil)
+
+        // Dragging it smaller than 160pt keeps the explicit shrunk height.
+        #expect(PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 110, totalHeight: 600, footerIdeal: 160, hasMiddle: false
+        ) == 110)
+
+        // When content overflows half (500pt > 300pt), dragging past half keeps the explicit height.
+        #expect(PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 420, totalHeight: 600, footerIdeal: 500, hasMiddle: true
+        ) == 420)
+
+        // Respects Running ceiling (600 - 140 = 460pt).
+        #expect(PCodeSidebarFooterLayout.resolvedCustomFooterHeight(
+            proposed: 550, totalHeight: 600, footerIdeal: 500, hasMiddle: true
+        ) == 460)
+    }
+
+    @Test func tightContainersProtectCompactBarsAndHandleZeroHeight() {
+        let zero = PCodeSidebarFooterLayout.resolveHeights(
+            totalHeight: 0, listIdeal: 100, middleIdeal: 50, footerIdeal: 200
+        )
+        #expect(zero == .init(list: 0, middle: 0, footer: 0))
+
+        let tightCollapsedDone = PCodeSidebarFooterLayout.resolveHeights(
             totalHeight: 50, listIdeal: 100, middleIdeal: 0, footerIdeal: 31
         )
-        #expect(heights.footer == 31)
-        #expect(heights.list == 19)
+        #expect(tightCollapsedDone.footer == 31)
+        #expect(tightCollapsedDone.list == 19)
+
+        // Shrinking window with persisted customHeight still protects a collapsed 29pt Running bar.
+        let tightWithRunning = PCodeSidebarFooterLayout.resolveHeights(
+            totalHeight: 140, listIdeal: 200, middleIdeal: 29, footerIdeal: 500, footerCustomHeight: 440
+        )
+        #expect(tightWithRunning.middle == 29)
+        #expect(tightWithRunning.footer == 91)
+        #expect(tightWithRunning.list == 20)
     }
 
     @Test func upwardDividerControlsGrowOnUpArrow() {
