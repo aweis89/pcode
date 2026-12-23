@@ -1531,7 +1531,6 @@ def test_a_background_session_that_never_starts_leaves_this_one_running(play, fa
     play(scenario)
 
 
-@bug("/new PROMPT whose host never starts drops the prompt, and its error does not name it")
 def test_the_prompt_for_a_background_session_that_never_starts_is_not_lost(play):
     async def scenario(stage):
         await stage.open()
@@ -1561,6 +1560,8 @@ def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play
         else:
             app.app_restart.request()
         await stage.leaves_past(hold)
+        if how == "app restart":  # Its host has the prompt, and asks its model in its own time.
+            await stage.until(lambda: stage.fate("look elsewhere"))
         await stage.settled()
         assert len(stage.fate("look elsewhere")) == 1
 

@@ -120,6 +120,8 @@ class TerminalActions:
     sandbox_enabled: Callable[[], bool]
     # Starts looking at the other hosts, for the footer and notices.
     watch_hosts: Callable[[], None]
+    # Puts text in the editor, unless something is typed there; whether it did.
+    offer_draft: Callable[[str], bool]
 
 
 class SessionConnection:
@@ -231,7 +233,7 @@ class SessionConnection:
 
     def submit(self, text: str, mode: str) -> None:
         if self.state is State.LOST:
-            self._not_sent([text])
+            self.not_sent([text])
         elif self._hold_typed():
             self._waiting.append(("submit", text, mode))
             self.activity.busy = True
@@ -246,7 +248,7 @@ class SessionConnection:
         if (self.hosted or hold or lost) and runs_in_terminal(text):
             self.run_in_terminal(text, tag)
         elif lost:
-            self._not_sent([text])
+            self.not_sent([text])
         elif hold:
             self._waiting.append(("command", text, tag))
             if text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text):
@@ -280,7 +282,9 @@ class SessionConnection:
         """What waited goes to the session shown now, once, or is named if none can take it."""
         waiting, self._waiting = self._waiting, []
         if self.state is State.LOST:
-            self._not_sent([text for _, text, _ in waiting])
+            if waiting:
+                self.not_sent([text for _, text, _ in waiting])
+                self.activity.busy = False
             return
         for kind, text, detail in waiting:
             if kind == "command":
@@ -288,10 +292,9 @@ class SessionConnection:
             else:
                 self.submit(text, detail)
 
-    def _not_sent(self, texts: list[str], why: str = "no session is running to take it") -> None:
-        if texts:
-            self.transcript.warning(f"Not sent, as {why}: " + " · ".join(texts))
-            self.activity.busy = False
+    def not_sent(self, texts: list[str], why: str = "no session is running to take it") -> None:
+        """Name what was typed and will reach no model, so it can be sent again."""
+        self.transcript.warning(f"Not sent, as {why}: " + " · ".join(texts))
 
     # The first host
 

@@ -262,6 +262,7 @@ class PreviewApp:
                 run_next=self.run_next,
                 sandbox_enabled=self._sandbox_enabled,
                 watch_hosts=self.watch_hosts,
+                offer_draft=self.offer_fork_draft,
             ),
             runtime=runtime or self.preview,
         )

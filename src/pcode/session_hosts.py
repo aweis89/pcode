@@ -318,6 +318,11 @@ class SessionHosts:
                 worktree_flag=worktree_flag,
             )
 
+    def _keep_prompt(self, command: str, prompt: str) -> None:
+        """The host `prompt` was for never started: offer it to send again, or name it."""
+        if not self.connection.terminal.offer_draft(f"{command} {prompt}"):
+            self.connection.not_sent([prompt], "its session host did not start")
+
     async def _start_host(
         self,
         prompt: str = "",
@@ -376,7 +381,7 @@ class SessionHosts:
                 controller, welcome = await wait_for_host(
                     identity, connection.terminal.view, self.activity, process, log
                 )
-        except BaseException:
+        except BaseException as error:
             # Release only if spawn never started or the child host already exited; a
             # still-running host owns the claim and will bind or release it itself.
             if task_id and (process is None or process.poll() is not None):
@@ -386,6 +391,8 @@ class SessionHosts:
                     TaskStore(base).release_claim(task_id)
                 except OSError, TaskError:
                     pass
+            if prompt and not task_id and isinstance(error, Exception):  # A task keeps its own.
+                self._keep_prompt("/fork" if fork else "/new", prompt)
             raise
         finally:
             self.activity.end_wait(wait)
