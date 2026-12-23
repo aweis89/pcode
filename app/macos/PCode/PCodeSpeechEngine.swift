@@ -38,8 +38,6 @@ final class PCodeSpeechEngine: PCodeSpeechTranscribing {
     private var results: Task<String, Error>?
     private var tapInstalled = false
     private var cancelled = false
-    /// `finish` was called: the microphone must not open again.
-    private var finishing = false
     private var routeObserver: NSObjectProtocol?
     private let events: PCodeSpeechEvents
 
@@ -71,7 +69,6 @@ final class PCodeSpeechEngine: PCodeSpeechTranscribing {
             events.listening(false)
             try await request.downloadAndInstall()
             try checkCancelled()
-            if finishing { throw CancellationError() }
             (audio, natural) = try openMicrophone()
         }
         try checkCancelled()
@@ -141,7 +138,6 @@ final class PCodeSpeechEngine: PCodeSpeechTranscribing {
     /// up with what was said. Callers bound the wait with a deadline and keep what was on
     /// screen as a fallback.
     func finish() async -> String {
-        finishing = true
         stopAudio()
         guard let startup, (try? await startup.value) != nil else { return "" }
         await pump?.value

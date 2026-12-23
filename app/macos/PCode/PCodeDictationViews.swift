@@ -31,6 +31,8 @@ struct PCodeDictationBar: View {
     @ObservedObject var dictation: PCodeDictation
     let accent: NSColor
     var scale: CGFloat = 1
+    /// Stops the running turn, when there is one.
+    var onStop: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -54,6 +56,7 @@ struct PCodeDictationBar: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
+            if let onStop { PCodeStripStopButton(help: "Stop turn", action: onStop) }
             Button("Cancel") { PCodeDictation.shared.cancel() }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5 * scale, weight: .medium))

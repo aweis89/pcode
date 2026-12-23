@@ -42,6 +42,8 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     /// Set while the user dictates into this composer: its bar takes over the controls row.
     var dictation: PCodeDictation?
     var dictationAccent: NSColor = .controlAccentColor
+    /// Stops the running turn. The bar offers it while it covers the row's own Stop.
+    var onStop: (() -> Void)?
     /// For a snapshot, whose controls do nothing.
     var hidesControlsFromAccessibility = false
     var fillsHeight = false
@@ -61,7 +63,8 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
         let unified = placement.unified
         let toolbarBelow = placement.toolbarBelow
         let toolbarButtons = toolbarBelow && placement.buttonsInToolbar && showsButtons
-        let showsRow = showsControls || toolbarButtons || reservesRow
+        // Dictation gets a row even where there is none, so its bar covers nothing.
+        let showsRow = showsControls || toolbarButtons || reservesRow || dictation != nil
         PCodeComposerStack(
             toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
         ) {
@@ -78,7 +81,8 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
                     ? PCodeComposerToolbarLayout.buttonSide * placement.scale : PCodeComposerStatus.stripHeight)
                 .overlay {
                     if let dictation {
-                        PCodeDictationBar(dictation: dictation, accent: dictationAccent, scale: placement.scale)
+                        PCodeDictationBar(
+                            dictation: dictation, accent: dictationAccent, scale: placement.scale, onStop: onStop)
                     }
                 }
                 .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
@@ -101,21 +105,6 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
             }
         }
         .background { if unified { surface.allowsHitTesting(false) } }
-        .overlay(alignment: .top) {
-            // No controls row to take over: float just above the text. The guide sits on the
-            // ZStack because SwiftUI drops one on content inside an `if`.
-            ZStack {
-                if let dictation, !showsRow {
-                    PCodeDictationBar(dictation: dictation, accent: dictationAccent, scale: placement.scale)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: 460)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
-                }
-            }
-            .alignmentGuide(.top) { $0[.bottom] + 6 }
-        }
     }
 }
 

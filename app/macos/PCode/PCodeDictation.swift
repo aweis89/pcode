@@ -206,7 +206,15 @@ final class PCodeDictation: ObservableObject {
             listening: { [weak self] on in
                 guard let self, self.generation == generation else { return }
                 if on, self.phase == .preparing { self.phase = .listening }
-                if !on, self.phase == .listening { self.phase = .preparing }
+                guard !on else { return }
+                if self.phase == .finishing {
+                    session.dictationToast("Downloading the speech model. Try again in a minute.", seconds: 5)
+                    self.cancel()
+                } else {
+                    session.dictationToast(
+                        "Downloading the speech model. Start talking when it says Listening.", seconds: 5)
+                    self.phase = .preparing
+                }
             },
             text: { [weak self] finalized, volatile in
                 guard let self, self.generation == generation, self.phase != .idle else { return }
@@ -259,14 +267,13 @@ final class PCodeDictation: ObservableObject {
         let deadline = starting ? Self.startingFinishDeadline : Self.finishDeadline
         let generation = generation
         let session = session
-        let shown = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { [weak self] in
             let final = await PCodeDeadline.run(seconds: deadline) { await engine.finish() }
             // An empty or late answer never discards words the user watched appear.
             var raw = (final ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if raw.isEmpty { raw = shown }
             if final == nil { await engine.cancel() }
             guard let self, self.generation == generation else { return }
+            if raw.isEmpty { raw = self.heard.trimmingCharacters(in: .whitespacesAndNewlines) }
             let prefs = PCodeSpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
             raw = PCodeSpeechCorrections.apply(raw, prefs.corrections)

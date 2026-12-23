@@ -307,9 +307,12 @@ struct PCodeSpeechTests {
             await startup.value
         }
 
+        /// What `finish` answers.
+        var answer = "the flaky"
+
         func finish() async -> String {
             await startup?.value
-            return "the flaky"
+            return answer
         }
 
         func cancel() async { cancelled = true; load() }
@@ -342,7 +345,25 @@ struct PCodeSpeechTests {
         engine?.load()
         try await wait(for: .idle)
         #expect(session.editor.textView.string == "Fix the flaky test")
-        #expect(engine?.cancelled == false)
+
+        // Words that only appear while finishing survive an engine that then gives up.
+        dictation.begin(session)
+        try await wait(for: .listening)
+        engine?.answer = ""
+        dictation.finish()
+        engine?.events.text("again", "")
+        engine?.load()
+        try await wait(for: .idle)
+        #expect(session.editor.textView.string == "Fix the flaky again test")
+
+        // The first use downloads the model: nothing was heard, so the draft comes back.
+        dictation.begin(session)
+        try await wait(for: .listening)
+        dictation.finish()
+        engine?.events.listening(false)
+        #expect(dictation.phase == .idle)
+        #expect(session.toast != nil)
+        #expect(session.editor.textView.string == "Fix the flaky again test")
 
         // Cancelling while it loads puts everything back.
         dictation.begin(session)
@@ -350,7 +371,7 @@ struct PCodeSpeechTests {
         dictation.cancel()
         try await Task.sleep(for: .milliseconds(50))
         #expect(engine?.cancelled == true)
-        #expect(session.editor.textView.string == "Fix the flaky test")
+        #expect(session.editor.textView.string == "Fix the flaky again test")
         #expect(!session.editor.textView.hidesCaret)
     }
 

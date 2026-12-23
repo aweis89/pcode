@@ -103,6 +103,15 @@ struct PCodeQuickKeysTests {
         #expect(map.overrides == ["board.a": "z"])
     }
 
+    /// Plan used to be on `v`: a change saved then is still Plan's, not Dictate's.
+    @Test func savedPlanKeyStaysWithPlan() throws {
+        let map = PCodeQuickKeysStore.map(from: ["sessions.v": "z"])
+        let plan = try #require(Map.defaults.first { $0.command == .app(.togglePlan) })
+        let dictate = try #require(Map.defaults.first { $0.command == .app(.dictate) })
+        #expect(map.keys(for: plan) == "z")
+        #expect(map.keys(for: dictate) == "v")
+    }
+
     @Test func hintsShowTheShortestSequenceFromAnywhere() {
         let store = PCodeQuickKeysStore(defaults: freshDefaults())
         #expect(store.label(for: .app(.showTerminal)) == "⌃ T")

@@ -493,7 +493,8 @@ struct PCodeBtwSideChatCard: View {
             surface: PCodeComposerSurface(
                 style: composerStyle, theme: theme, background: cardSurfaceNSColor,
                 focused: inputFocused),
-            dictation: dictating ? dictation : nil, dictationAccent: Self.accent
+            dictation: dictating ? dictation : nil, dictationAccent: Self.accent,
+            onStop: isThreadRunning ? { session.cancelBtw() } : nil
         ) {
             composerPills
             Spacer(minLength: 0)

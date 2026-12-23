@@ -469,6 +469,7 @@ struct PCodeNativeSessionPaneContent: View {
                             focused: isFocused, tint: draftTint),
                         showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
                         dictation: dictation.isActive(for: session) ? dictation : nil, dictationAccent: theme.accent,
+                        onStop: session.isTurnRunning && interactive ? { session.cancel() } : nil,
                         hidesControlsFromAccessibility: !showsActivityStrip && !interactive
                     ) {
                         fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in

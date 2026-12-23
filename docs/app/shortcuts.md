@@ -24,6 +24,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
 | `⌃` `⌃` | Back to the last session, and again to return |
+| Hold `⌃` | [Talk](composer.md#dictation) into the composer until you let go |
 
 The top of the panel is for the surface you're on. In Sessions `m` picks the model, `v`
 starts [voice dictation](composer.md#dictation), `r` reviews changes and `y` forks; in Terminal `a` opens a tab and `f` searches the output; in
@@ -152,7 +153,8 @@ live Peek card when focused.
 | `⌘L` | Open the model picker |
 | `⌥⌘N` / `⌥⌘P` | Increase / decrease reasoning effort |
 | `⇧⌘A` | Open the `@` file picker |
-| `⌥⌘V`, or `⌃` then `v` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
+| `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
+| `⌃` then `v` | Dictate: again to stop |
 | `⇧⌘K` | Show or hide the plan checklist beside the composer |
 | `Ctrl+S` | Cycle send mode (`steering`, `queue`, `interrupt`) |
 | `Ctrl+Return` | Interrupt the running turn and send immediately |

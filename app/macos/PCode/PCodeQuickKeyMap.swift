@@ -92,14 +92,20 @@ enum PCodeQuickScope: Hashable {
 /// different places, so it belongs to the binding.
 struct PCodeQuickBinding: Hashable, Identifiable {
     let scope: PCodeQuickScope
-    /// The keys as shipped, which also name the binding in the user's overrides.
+    /// The keys as shipped.
     let defaultKeys: String
     let command: PCodeQuickCommand
     let title: String
 
-    var id: String { "\(scope.id).\(defaultKeys)" }
+    /// Names the binding in the user's overrides: its scope and first shipped keys. One whose
+    /// default later moved keeps its old name, so a saved change stays with its command.
+    let id: String
 
-    init(_ scope: PCodeQuickScope, _ keys: String, _ command: PCodeQuickCommand, _ title: String) {
+    init(
+        _ scope: PCodeQuickScope, _ keys: String, _ command: PCodeQuickCommand, _ title: String,
+        savedAs name: String? = nil
+    ) {
+        id = "\(scope.id).\(name ?? keys)"
         self.scope = scope
         defaultKeys = keys
         self.command = command
@@ -188,11 +194,11 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.sessions), "d", .app(.toggleShell), "Shell drawer"),
         .init(.surface(.sessions), "y", .app(.forkSession), "Fork session…"),
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
-        .init(.surface(.sessions), "v", .app(.dictate), "Voice dictation"),
+        .init(.surface(.sessions), "v", .app(.dictate), "Voice dictation", savedAs: "dictate"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
 
         .init(.surface(.sessions), "ii", .app(.toggleInspector), "Show or hide"),
-        .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan"),
+        .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan", savedAs: "v"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
         .init(.surface(.sessions), "ib", .app(.inspectorBrowser), "Browser"),
@@ -357,7 +363,7 @@ enum PCodeQuickTrigger: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Left ⌥ only. Dictation can share it: that takes a hold, this a tap.
+    /// Left ⌥ only. Dictation can share the key: that takes a hold, this a tap.
     var keyCodes: Set<UInt16> {
         switch self {
         case .control: [59, 62]
