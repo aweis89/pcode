@@ -585,7 +585,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         textFinder.client = transcriptDocumentView
         textFinder.findBarContainer = self
         textFinder.isIncrementalSearchingEnabled = true
-        transcriptDocumentView.textFinder = textFinder
+        transcriptDocumentView.find.attach(textFinder)
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)

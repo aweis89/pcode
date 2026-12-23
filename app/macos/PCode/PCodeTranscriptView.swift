@@ -368,8 +368,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
     }
-    weak var textFinder: NSTextFinder?
-    var cachedSearchIndex: PCodeTranscriptSearchIndex?
+    let find = PCodeTranscriptFind()
     var accessibilityRowProxies: [String: PCodeTranscriptAccessibilityRowElement] = [:]
     /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
     var onReturnFocusToComposer: (() -> Void)?
@@ -1299,7 +1298,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         pinToBottom: Bool
     ) {
         rowPeek.cancel()
-        notifySearchContentWillChange()
+        find.contentWillChange()
         lastTurnAnswer = nil
         failedTurnTail = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
@@ -1342,7 +1341,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
         rebuildItemIndexMap()
-        invalidateSearchIndex()
+        find.contentDidChange()
         // A wholesale replace is a fresh view of the conversation, not something streaming in:
         // its answer was not watched arriving, so landing on the bottom never holds on it.
         heldAnswerID = nil
@@ -2898,7 +2897,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         insertAt: Int?,
         reveal: Bool
     ) -> Int {
-        notifySearchContentWillChange()
+        find.contentWillChange()
         if let existingIdx = itemIndexByID[item.id] {
             let existing = items[existingIdx]
             removeAttributedCache(for: item.id)
@@ -2925,7 +2924,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if existing.turnID != item.turnID { rebuildItemIndexMap() }
             syncStackedToolSpacing(around: existingIdx)
-            invalidateSearchIndex()
+            find.contentDidChange()
             // Keep model, search and revision current. Only batch visual updates to
             // an existing streaming thought; first paint and settlement are immediate.
             if item.isStreamingThought, existing.isStreamingThought,
@@ -2956,7 +2955,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             layoutEngine.insert(at: targetIdx, id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         }
         syncStackedToolSpacing(around: targetIdx)
-        invalidateSearchIndex()
+        find.contentDidChange()
 
         if reveal {
             enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
@@ -3044,7 +3043,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             prefersAnswerText: !isUserToggle && !settlePresentationToggle)
         let pinnedTailTop = settlePresentationToggle ? nil : self.pinnedTailTop(ifOffscreen: change)
 
-        notifySearchContentWillChange()
+        find.contentWillChange()
         forgetReplacedRows(change, newItems: newItems)
         if change.isInPlace {
             updateRowsInPlace(change, newItems: newItems)
@@ -3052,7 +3051,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             replaceRows(change, newItems: newItems)
         }
         rebuildItemIndexMap()
-        invalidateSearchIndex()
+        find.contentDidChange()
         remapSelection(from: selectionEndpoints)
         compensateScroll(for: change, anchor: anchor, pinnedTailTop: pinnedTailTop)
 
@@ -3775,7 +3774,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         guard let idx = itemIndexByID[id] else { return }
-        notifySearchContentWillChange()
+        find.contentWillChange()
         revealQueue.remove(itemID: id)
         removeAttributedCache(for: id)
         accessibilityRowProxies.removeValue(forKey: id)
@@ -3787,7 +3786,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rebuildItemIndexMap()
         layoutEngine.remove(at: idx)
         syncStackedToolSpacing(around: idx)
-        invalidateSearchIndex()
+        find.contentDidChange()
         clampSelectionToCurrentItems()
         runningToolIDs.remove(id)
         mountViews(in: pcodeClipViewportRect)
@@ -3893,7 +3892,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         if reveal { isTurnStreaming = true }
         settleRowsAbove(messageID: id)
-        notifySearchContentWillChange()
+        find.contentWillChange()
         for item in finalItems {
             let rawIdx = rawItems.count
             noteRawItemsMutation(from: rawItems.count)
@@ -3911,7 +3910,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let last = finalItems.last {
             lastTurnAnswer = (id, last.id, markdown)
         }
-        invalidateSearchIndex()
+        find.contentDidChange()
         if stickyBottom.mode == .userScrolledUp {
             setHasUnreadStreamingContent(true)
         }
@@ -3994,10 +3993,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if isNew {
             // As in `commitSettledBlocks`: rows above settle before prose lands below them.
             settleRowsAbove(messageID: stream.id)
-            notifySearchContentWillChange()
+            find.contentWillChange()
             appendStreamedItem(item, reveal: true, isOpen: true)
         } else {
-            notifySearchContentWillChange()
+            find.contentWillChange()
             resumeDraftRevealIfNeeded(for: item)
             updateStreamedItem(item)
             ensureDisplayLinkRunning()
@@ -4057,7 +4056,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             var mutatedStructure = false
             func markContentMutation() {
                 if !mutatedContent {
-                    notifySearchContentWillChange()
+                    find.contentWillChange()
                     mutatedContent = true
                 }
             }
@@ -4149,7 +4148,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             }
             if mutatedContent {
-                invalidateSearchIndex()
+                find.contentDidChange()
                 clampSelectionToCurrentItems()
             }
             if !finalItems.isEmpty {
@@ -4322,7 +4321,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let draftIndex = stream.draftMarkdown == nil ? nil : stream.emittedBlockCount
         stream.draftMarkdown = nil
         stream.isDraftScheduled = false
-        notifySearchContentWillChange()
+        find.contentWillChange()
 
         for block in blocks {
             let subIdx = stream.emittedBlockCount
@@ -4417,7 +4416,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func finishStreamedItemsUpdate() {
-        invalidateSearchIndex()
+        find.contentDidChange()
         if stickyBottom.mode == .userScrolledUp {
             setHasUnreadStreamingContent(true)
         }
@@ -4688,7 +4687,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     items[lastIdx] = items[lastIdx].withSpacingAfter(4)
                     layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 4)
 
-                    notifySearchContentWillChange()
+                    find.contentWillChange()
                     let actionsItem = PCodeTranscriptItem(
                         id: "\(answer.messageID)-actions",
                         payload: .answerActions(copyMarkdown: answer.fullMarkdown),
@@ -4709,7 +4708,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     if reveal {
                         enqueueRevealIfNeeded(for: actionsItem, estimatedHeight: estHeight)
                     }
-                    invalidateSearchIndex()
+                    find.contentDidChange()
                     if stickyBottom.mode == .userScrolledUp {
                         setHasUnreadStreamingContent(true)
                     }
@@ -7226,7 +7225,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !isExpanded && !call.isRunning {
             unpinFromBottom()
         }
-        notifySearchContentWillChange()
+        find.contentWillChange()
         removeAttributedCache(for: id)
         var rawHasNestedChildren = false
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
@@ -7253,7 +7252,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revision: items[index].revision &+ 1,
                 depth: items[index].depth)
             syncStackedToolSpacing(around: index)
-            invalidateSearchIndex()
+            find.contentDidChange()
             mountViews(in: pcodeClipViewportRect)
             updatedIndex = index
         }
@@ -7289,7 +7288,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !isExpanded {
             unpinFromBottom()
         }
-        notifySearchContentWillChange()
+        find.contentWillChange()
         removeAttributedCache(for: id)
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
             noteRawItemsMutation(from: rawIdx)
@@ -7307,7 +7306,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revision: items[index].revision &+ 1,
             depth: items[index].depth)
         syncStackedToolSpacing(around: index)
-        invalidateSearchIndex()
+        find.contentDidChange()
         mountViews(in: pcodeClipViewportRect)
         // If collapsing a long diff card from its bottom button, unpin and keep its top visible.
         if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(index) {
@@ -7981,23 +7980,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
         }
-        if item.action == #selector(performFindPanelAction(_:)),
-           let finder = textFinder,
-           let action = NSTextFinder.Action(rawValue: item.tag)
-        {
-            return finder.validateAction(action)
+        if item.action == #selector(performFindPanelAction(_:)) {
+            return find.validates(tag: item.tag)
         }
         return false
-    }
-
-    /// Notify `NSTextFinder` BEFORE mutating `items` so its cache never observes stale state.
-    func notifySearchContentWillChange() {
-        textFinder?.noteClientStringWillChange()
-    }
-
-    /// Clear the cached search index AFTER mutating `items`.
-    func invalidateSearchIndex() {
-        cachedSearchIndex = nil
     }
 
     /// Scroll the item at `index` (and optionally `localRange` within it) into the unobstructed
@@ -8224,6 +8210,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .narration(let note):
             return cachedNarrationAttributedString(for: item.id, payload: note).string
         }
+    }
+
+    /// UTF-16 length of the row's `plainTextForCopy`.
+    func copyTextLength(at index: Int) -> Int {
+        (plainTextForCopy(at: index) as NSString).length
     }
 
     func selectionPosition(at docPoint: CGPoint) -> PCodeTranscriptSelection.Position? {

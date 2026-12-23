@@ -99,17 +99,7 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
     var allowsMultipleSelection: Bool { false }
 
     func currentSearchIndex() -> PCodeTranscriptSearchIndex {
-        if let cached = cachedSearchIndex {
-            return cached
-        }
-        var lengths: [Int] = []
-        lengths.reserveCapacity(items.count)
-        for idx in items.indices {
-            lengths.append((plainTextForCopy(at: idx) as NSString).length)
-        }
-        let built = PCodeTranscriptSearchIndex(itemUTF16Lengths: lengths)
-        cachedSearchIndex = built
-        return built
+        find.index(rowCount: items.count, textLength: copyTextLength(at:))
     }
 
     func stringLength() -> Int {
@@ -165,7 +155,7 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
         let idx = sel.lower.itemIndex
         let localRange: NSRange?
         if items.indices.contains(idx) {
-            let itemLen = (plainTextForCopy(at: idx) as NSString).length
+            let itemLen = copyTextLength(at: idx)
             localRange = sel.localRange(forItem: idx, utf16Length: itemLen)
         } else {
             localRange = nil
@@ -185,7 +175,7 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
         guard let sel = searchIndex.selection(for: range) else { return nil }
         var rects: [NSValue] = []
         for idx in sel.lower.itemIndex...sel.upper.itemIndex where items.indices.contains(idx) {
-            let itemLen = (plainTextForCopy(at: idx) as NSString).length
+            let itemLen = copyTextLength(at: idx)
             guard let local = sel.localRange(forItem: idx, utf16Length: itemLen), local.length > 0 else { continue }
             for rect in characterRects(forItemAt: idx, localRange: local) {
                 rects.append(NSValue(rect: rect))
@@ -195,19 +185,7 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
     }
 
     @objc func performFindPanelAction(_ sender: Any?) {
-        guard let finder = textFinder else { return }
-        let tag: Int
-        if let item = sender as? NSMenuItem {
-            tag = item.tag
-        } else if let control = sender as? NSControl {
-            tag = control.tag
-        } else {
-            tag = NSTextFinder.Action.showFindInterface.rawValue
-        }
-        guard let action = NSTextFinder.Action(rawValue: tag),
-              finder.validateAction(action)
-        else { return }
-        finder.performAction(action)
+        find.perform(from: sender)
     }
 }
 
