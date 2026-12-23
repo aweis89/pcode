@@ -103,13 +103,14 @@ struct PCodeModelPickerRoles: View {
         HStack(spacing: 6) {
             ForEach(PCodeModelPickerRole.allCases, id: \.self) { button($0) }
         }
+        // Never cleared: the picker goes with its card, and a rebuilt card's old copy
+        // disappears after the new one appeared.
         .onAppear { [picker, session] in
             picker.onTab = { [weak picker, weak session] _ in
                 guard let picker, let session else { return }
                 MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker, session: session) }
             }
         }
-        .onDisappear { picker.onTab = nil }
     }
 
     private func button(_ role: PCodeModelPickerRole) -> some View {
@@ -138,7 +139,7 @@ struct PCodeModelPickerRoles: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(selected ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.5))))
+            .background(shape.fill(selected ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(Color.primary.opacity(0.06))))
             .overlay(shape.strokeBorder(.tint.opacity(selected ? 0.55 : 0), lineWidth: 1))
             .contentShape(shape)
         }

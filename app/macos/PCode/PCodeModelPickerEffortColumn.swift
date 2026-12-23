@@ -127,7 +127,6 @@ struct PCodeModelPickerEffortColumn: View {
                 }
             }
         }
-        .onDisappear { picker.onCommand = nil }
         // The host answers an effort chord later.
         .onChange(of: effort.current) { _, _ in
             if picker.columnIndex != nil { effort.moveToCurrent() }
@@ -214,6 +213,5 @@ extension View {
                 }
             }
         }
-        .onDisappear { picker.onKey = nil }
     }
 }

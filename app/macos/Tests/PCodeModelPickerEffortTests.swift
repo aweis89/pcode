@@ -146,6 +146,16 @@ struct PCodeModelPickerEffortTests {
         #expect(effort.picker.columnIndex == nil)
     }
 
+    @Test func optionReturnInTheSearchFieldPicksAndSaves() {
+        let (effort, _) = open(model: Self.opus, effort: "medium")
+        defer { effort.session.stop() }
+        PCodeModelPickerWorkers.toggle(picker: effort.picker, session: effort.session)
+        effort.picker.query = "fable"
+        #expect(effort.handle(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), caretAtEnd: true))
+        #expect(effort.session.pendingChoiceCommands == ["/agents model \(Self.fable) --save"])
+        #expect(effort.picker.isStopped)
+    }
+
     @Test func theWorkersListSetsTheWorkersEffort() {
         let (effort, answers) = open(model: Self.opus, effort: "medium")
         defer { effort.session.stop() }
