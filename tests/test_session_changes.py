@@ -171,6 +171,25 @@ def test_a_merge_with_conflicts_keeps_the_last_record(repo, saved, tree):
     assert changes(saved, tree) == before
 
 
+def test_a_commit_during_a_turn_is_recorded_soon(saved, tree, monkeypatch):
+    monkeypatch.setattr(session_changes, "HEAD_SECONDS", 0.01)
+
+    async def run():
+        async with session_changes.following(saved.directory, tree.path):
+            await asyncio.sleep(0.5)
+            assert session_changes.load(saved.directory) is None
+            await asyncio.to_thread(commit, tree.path, "one.py", "a\n")
+            async with asyncio.timeout(10):
+                while not session_changes.load(saved.directory):
+                    await asyncio.sleep(0.01)
+            assert session_changes.load(saved.directory)["commits"]
+
+    asyncio.run(run())
+    for thread in threading.enumerate():
+        if thread.name == "session-changes":
+            thread.join()
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_shell_edits_are_recorded_however_the_turn_ends(saved, tree, fails):
     calls = iter([("shell", {"command": "printf 'a\\nb\\n' > one.py"})])

@@ -48,7 +48,7 @@ final class PCodeSessionChangesStore: ObservableObject {
     private let gitProvider: PCodeGitDiffProvider
     private let gitDebounceNanoseconds: UInt64
     /// How long a finished turn's edits stand in for its record: pcode saves that in the
-    /// background, and `PCodeWorkWatch.followRecord` reads it within five seconds.
+    /// background, and `PCodeWorkWatch.followRecord` reads it within two seconds.
     private let recordSettleNanoseconds: UInt64
     private var recordSettleTask: Task<Void, Never>?
 

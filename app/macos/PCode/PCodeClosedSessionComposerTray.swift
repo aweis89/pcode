@@ -7,7 +7,6 @@ import SwiftUI
 enum PCodePeekWakeAction: Equatable {
     case focusEditor
     case openModelPicker
-    case openEffortPopover
     case openSandboxPopover
     case openMCPPopover
     case cycleSendMode
@@ -168,6 +167,7 @@ struct PCodeClosedSessionComposerTray: View {
             if let modelDisplay {
                 let isFallback = !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty
                 let team = seed.team
+                let effort = layout.effortLabel(effortLabel)
                 Button { onWake(.openModelPicker) } label: {
                     PCodeComposerModelPillLabel(
                         display: layout.modelDisplay(modelDisplay),
@@ -175,10 +175,13 @@ struct PCodeClosedSessionComposerTray: View {
                         showsChevron: true,
                         isDark: theme.isDark,
                         aboveEditor: true,
-                        showsLogo: layout.showsLogo
+                        showsLogo: layout.showsLogo,
+                        effort: effort
                     )
                     .frame(
-                        maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil,
+                        maxWidth: layout.tier == .compact
+                            ? PCodeComposerToolbarLayout.compactModelCap + PCodeComposerModelPillLabel.effortWidth(effort)
+                            : nil,
                         alignment: .leading)
                 }
                 .modifier(PCodeComposerControl())
@@ -186,6 +189,7 @@ struct PCodeClosedSessionComposerTray: View {
                     (seed.servedModel.isEmpty ? "" : "\(seed.servedModel), answering instead of ")
                         + (team.map { "\($0.lead) → \($0.worker)" }
                             ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model))
+                .accessibilityValue(effortLabel.map { "\(PCodeComposerCompaction.effortName($0)) effort" } ?? "")
                 .help(
                     PCodeNativeSessionPaneContent.modelPillTooltip(
                         model: seed.model,
@@ -194,19 +198,8 @@ struct PCodeClosedSessionComposerTray: View {
                         interactive: true,
                         worker: worker,
                         servedModel: seed.servedModel
-                    )
+                    ) + PCodeComposerModelPillLabel.effortTooltip(effortLabel)
                 )
-            }
-
-            if let effortLabel, layout.effort != .menu {
-                Button { onWake(.openEffortPopover) } label: {
-                    PCodeEffortPillLabel(effort: effortLabel, showsName: layout.effort == .full).fixedSize()
-                }
-                .modifier(PCodeComposerControl())
-                .layoutPriority(1)
-                .help("Thinking effort: \(effortLabel)")
-                .accessibilityLabel("Thinking effort")
-                .accessibilityValue(effortLabel)
             }
 
             if layout.access != .menu {
@@ -289,7 +282,7 @@ struct PCodeClosedSessionComposerTray: View {
         let context = seed.context.isEmpty ? nil : PCodeNativeSessionPaneContent.contextLabel(seed.context)
         return Menu {
             if layout.effort == .menu, let effortLabel {
-                Button("Thinking Effort: \(effortLabel)…") { onWake(.openEffortPopover) }
+                Button("Thinking Effort: \(effortLabel)…") { onWake(.openModelPicker) }
             }
             if layout.access == .menu {
                 Button(seed.sandbox.enabled ? "Access: Sandbox…" : "Access: Full Access…") {

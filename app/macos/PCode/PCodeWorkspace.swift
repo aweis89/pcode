@@ -2195,8 +2195,6 @@ final class PCodeWorkspace: ObservableObject {
                 DispatchQueue.main.async { composer.focus() }
             case .openModelPicker:
                 composer.pendingPopover = .model
-            case .openEffortPopover:
-                composer.pendingPopover = .effort
             case .openSandboxPopover:
                 composer.pendingPopover = .sandbox
             case .openMCPPopover:

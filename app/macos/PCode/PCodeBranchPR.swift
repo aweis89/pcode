@@ -50,12 +50,15 @@ struct PCodeBranchPRError: LocalizedError {
         var checkedAt: Date?
         var attemptedAt: Date
 
-        func isDue(checkout: String, now: Date = Date()) -> Bool {
+        /// `prompted` when something suggests the answer changed: the user came back to the
+        /// app, or the work was merged.
+        func isDue(checkout: String, now: Date = Date(), prompted: Bool = false) -> Bool {
             guard self.checkout == checkout else { return true }
             // An open PR can change any minute, and one can be opened for a commit already
             // pushed. A finished one rarely changes without a new commit.
             let settled = pr?.state == .merged || pr?.state == .closed
-            return now.timeIntervalSince(attemptedAt) >= (settled ? 300 : 60)
+            let wait: TimeInterval = settled ? 300 : prompted ? 5 : pr == nil ? 60 : 30
+            return now.timeIntervalSince(attemptedAt) >= wait
         }
     }
 
@@ -99,8 +102,8 @@ struct PCodeBranchPRError: LocalizedError {
         if result.status != 0 { throw PCodeBranchPRError() }
     }
 
-    func refreshIfDue(project: String, directory: String, checkout: String) async {
-        guard trusted(project), entries[directory]?.isDue(checkout: checkout) != false else { return }
+    func refreshIfDue(project: String, directory: String, checkout: String, prompted: Bool = false) async {
+        guard trusted(project), entries[directory]?.isDue(checkout: checkout, prompted: prompted) != false else { return }
         try? await refresh(project: project, directory: directory, checkout: checkout)
     }
 }

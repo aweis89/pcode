@@ -432,7 +432,7 @@ enum PCodeModelPickerWorkers {
         PCodeAgentSettings.takesWorkerEffort(current(lead: lead, workers: store.settings.workers) ?? lead)
     }
 
-    /// ⌥⌘N / ⌥⌘P (the effort pill's chords) on the Workers tab: step its lead's worker effort.
+    /// ⌥⌘N / ⌥⌘P (the effort chords) on the Workers tab: step its lead's worker effort.
     @MainActor
     static func stepEffort(up: Bool, picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
         guard let lead = picker.layerTag else { return }
@@ -469,8 +469,7 @@ enum PCodeModelPickerWorkers {
 }
 
 /// The ⌘L model picker's tabs: Model lists the lead models, Workers the model sub-agents use
-/// when the highlighted model leads, with the same search. Tab and Shift-Tab switch; on Workers,
-/// the effort chords step the workers' effort.
+/// when the highlighted model leads, with the same search. Tab and Shift-Tab switch.
 struct PCodeModelPickerTabs: View {
     @ObservedObject var picker: PCodePicker
 
@@ -510,20 +509,9 @@ struct PCodeModelPickerTabs: View {
                 guard let picker else { return }
                 MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker) }
             }
-            picker.onKey = { [weak picker] event in
-                guard let picker, picker.layerTag != nil else { return false }
-                return MainActor.assumeIsolated {
-                    let shortcuts = PCodeShortcutStore.shared
-                    let up = shortcuts.matches(.effortUp, event)
-                    guard up || shortcuts.matches(.effortDown, event) else { return false }
-                    PCodeModelPickerWorkers.stepEffort(up: up, picker: picker)
-                    return true
-                }
-            }
         }
         .onDisappear {
             picker.onTab = nil
-            picker.onKey = nil
         }
     }
 }
@@ -532,6 +520,8 @@ struct PCodeModelPickerTabs: View {
 /// model leads, or on the Workers tab, the lead it is for and an effort menu.
 struct PCodeModelPickerWorkersRow: View {
     @ObservedObject var picker: PCodePicker
+    /// False where a column beside the list sets the Workers tab's effort.
+    var showsEffort = true
     @ObservedObject private var store = PCodeAgentSettingsStore.shared
 
     private var lead: String? {
@@ -554,7 +544,9 @@ struct PCodeModelPickerWorkersRow: View {
                 .lineLimit(1)
                 .help("Sub-agents use the checked model when \(lead) leads. Saved for every session.")
                 Spacer(minLength: 4)
-                if PCodeModelPickerWorkers.takesEffort(lead: lead, store: store) {
+                if !showsEffort {
+                    EmptyView()
+                } else if PCodeModelPickerWorkers.takesEffort(lead: lead, store: store) {
                     effortMenu(lead: lead)
                 } else {
                     Text("Chain members keep their own effort")

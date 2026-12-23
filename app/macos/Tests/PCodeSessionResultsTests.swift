@@ -486,8 +486,10 @@ struct PCodeSessionResultsTests {
         #expect(fake.calls == [["--branch-pr", "/p", "/w"]])
         let entry = try #require(store.entry(for: "/w", checkout: "topic 1"))
         #expect(entry.pr?.number == 69)
-        #expect(!entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(59)))
-        #expect(entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(60)))
+        #expect(!entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(29)))
+        #expect(entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(30)))
+        #expect(!entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(4), prompted: true))
+        #expect(entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(5), prompted: true))
 
         // An answer never carries over to a later commit.
         #expect(entry.isDue(checkout: "topic 2", now: entry.attemptedAt))

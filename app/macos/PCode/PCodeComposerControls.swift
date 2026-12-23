@@ -106,8 +106,20 @@ struct PCodeComposerModelPillLabel: View {
     let isDark: Bool
     var aboveEditor = false
     var showsLogo = true
+    /// The model's thinking effort, as the row has room to say it; nil for a model without one.
+    var effort: String?
 
     static let logoSize: CGFloat = 13
+
+    /// The line `effort` adds to the pill's tooltip, which spells out a badge.
+    static func effortTooltip(_ effort: String?) -> String {
+        effort.map { "\nReasoning effort: \(PCodeComposerCompaction.effortName($0)) (/effort)" } ?? ""
+    }
+
+    /// What `effort` adds to the pill above the editor, on top of a cap meant for the model's name.
+    static func effortWidth(_ effort: String?) -> CGFloat {
+        effort.map { 5 + PCodeComposerToolbarLayout.textWidth("· \($0)", size: 12) } ?? 0
+    }
 
     var body: some View {
         HStack(spacing: aboveEditor ? 5 : 3.5) {
@@ -144,6 +156,14 @@ struct PCodeComposerModelPillLabel: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(1)
+            // Before the worker: it is the lead's.
+            if let effort {
+                Text("· \(effort)")
+                    .font(.system(size: aboveEditor ? 12 : 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if let worker = display.worker {
                 Text("→")
                     .font(.system(size: 10, weight: .regular))
@@ -628,7 +648,8 @@ struct PCodeSandboxPopover: View {
     }
 }
 
-/// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
+/// Popover anchored to a thinking effort pill of its own (the `/btw` side chat, a Task Board
+/// card). The composer's effort is a column of its model card (`PCodeModelPickerEffortColumn`).
 struct PCodeEffortPopover: View {
     let activeEffort: String
     /// Only the main session can opt in to persistent reasoning, not a `/btw` target.
@@ -650,9 +671,11 @@ struct PCodeEffortPopover: View {
         ("xhigh", "XHigh", "Maximum reasoning effort"),
     ]
 
-    var options: [(id: String, title: String, subtitle: String)] {
-        guard PCodeSessionSeed.supportsPersistentEffort(model: model) else { return Self.standardOptions }
-        return Self.standardOptions + [("persistent", "∞ Persistent", "Extended reasoning for this session only")]
+    var options: [(id: String, title: String, subtitle: String)] { Self.options(model: model) }
+
+    static func options(model: String) -> [(id: String, title: String, subtitle: String)] {
+        guard PCodeSessionSeed.supportsPersistentEffort(model: model) else { return standardOptions }
+        return standardOptions + [("persistent", "∞ Persistent", "Extended reasoning for this session only")]
     }
 
     private var normalizedActive: String {
@@ -861,6 +884,9 @@ struct PCodeComposerModelPill: View {
     let isDark: Bool
     let layout: PCodeComposerToolbarLayout
     var aboveEditor = false
+    /// The session's effort, nil for a model without one, and how the pill has room to say it.
+    var effort: String?
+    var effortLabel: String?
 
     var body: some View {
         if let display {
@@ -868,20 +894,24 @@ struct PCodeComposerModelPill: View {
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
-                isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo
+                isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo,
+                effort: effortLabel
             )
             .frame(maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = PCodeNativeSessionPaneContent.modelPillTooltip(
                 model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
                 interactive: interactive, worker: worker, servedModel: servedModel)
+                + PCodeComposerModelPillLabel.effortTooltip(effort)
             let chosen = team.map { "\($0.lead) → \($0.worker)" }
                 ?? worker.map { "\(model) → \($0.spec)" } ?? model
             let accessibility = servedModel.isEmpty ? chosen : "\(servedModel), answering instead of \(chosen)"
+            let effortValue = effort.map { "\(PCodeComposerCompaction.effortName($0)) effort" } ?? ""
             Group {
                 if interactive {
                     Button { session.openModelPicker() } label: { label }
                         .modifier(PCodeComposerControl())
                         .accessibilityLabel(accessibility)
+                        .accessibilityValue(effortValue)
                         .help(help)
                         .onAppear { session.modelPillAnchors += 1 }
                         .onDisappear {
@@ -900,12 +930,16 @@ struct PCodeComposerModelPill: View {
                                 placeholder: "Search, or provider:model-id", showsNote: false,
                                 rowText: PCodeNativePickerView.modelText,
                                 accessory: session.isConductor ? nil : AnyView(PCodeModelPickerTabs(picker: picker)),
-                                footer: session.isConductor ? nil : AnyView(PCodeModelPickerWorkersRow(picker: picker)))
-                                .frame(width: 300)
+                                footer: session.isConductor
+                                    ? nil : AnyView(PCodeModelPickerWorkersRow(picker: picker, showsEffort: false)),
+                                column: AnyView(PCodeModelPickerEffortColumn(picker: picker, session: session)))
+                                .modelPickerEffortChords(picker, session: session)
+                                .frame(width: 300 + PCodeModelPickerEffortColumn.width)
                         }
                 } else {
                     label
                         .accessibilityLabel(accessibility)
+                        .accessibilityValue(effortValue)
                         .help(help)
                 }
             }
