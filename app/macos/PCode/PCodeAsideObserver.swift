@@ -31,6 +31,12 @@ struct PCodeAsideState: Equatable {
 
     var isRunning: Bool { status == "running" }
 
+    /// It is thinking, calling a tool or waiting, so the text in `answer` is whole as far as it
+    /// goes. While text is being written the host says `Responding…` (`_aside_answer`).
+    var hasMovedOnFromText: Bool {
+        isRunning && !activity.isEmpty && !activity.hasPrefix("Responding")
+    }
+
     init(id: String, question: String) {
         self.id = id
         self.question = question
