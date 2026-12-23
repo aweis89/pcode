@@ -10,7 +10,11 @@ struct PCodeTranscriptEventCard {
     var preview = ""
     var expanded = true
     var quiet = false
+    /// Drawn without a tint, bar or background: it reports, and asks for nothing.
+    var neutral = false
     var tint: NSColor?
+    var jobCount = 0
+    var nonZeroExits = 0
 
     init?(source: String, text: String) {
         self.source = source
@@ -19,28 +23,38 @@ struct PCodeTranscriptEventCard {
         preview = first
         switch source {
         case "job":
-            // A wake may carry more than one notice. Don't fold a failure into a success.
+            // An exit code isn't a verdict (grep, diff and CI watchers all exit 1), so a
+            // non-zero one is only named in the text, never called a failure or coloured.
+            // A wake may carry more than one notice.
             let notices = text.components(separatedBy: "\n\n").compactMap { part -> String? in
                 let line = String(part.prefix { !$0.isNewline })
                 guard line.hasPrefix("[j"), line.contains("] "), line.contains(" → ") else { return nil }
                 return line
             }
-            let failed = notices.first { $0.contains(" → exit ") && !$0.contains(" → exit 0 after ") }
-            let stopped = notices.first { $0.contains(" → stopped ") }
-            let line = failed ?? stopped ?? first
+            // The label may hold an arrow of its own; the outcome follows the last one.
+            func outcome(_ line: String) -> Substring {
+                line.range(of: " → ", options: .backwards).map { line[$0.upperBound...] } ?? ""
+            }
+            let nonZero = notices.filter { outcome($0).hasPrefix("exit ") && !outcome($0).hasPrefix("exit 0 ") }
+            let stopped = notices.filter { outcome($0).hasPrefix("stopped ") }
+            let line = nonZero.first ?? stopped.first ?? first
             if let end = line.firstIndex(of: "]"), line.hasPrefix("[j") {
                 target = String(line[..<end].dropFirst())
                 preview = String(line[end...].dropFirst(2)).components(separatedBy: ". Read ")[0]
             }
-            quiet = !notices.isEmpty && notices.allSatisfy { $0.contains(" → exit 0 after ") }
-            // The title and tint already say how it ended; the output is a click away.
+            jobCount = max(1, notices.count)
+            nonZeroExits = nonZero.count
+            quiet = !notices.isEmpty && notices.allSatisfy { outcome($0).hasPrefix("exit ") }
+            neutral = true
+            // The preview already says how it ended; the output is a click away.
             expanded = notices.isEmpty
-            title = failed != nil ? "Job failed" : stopped != nil ? "Job stopped" : "Job finished"
             if notices.count > 1 {
-                title = quiet ? "\(notices.count) jobs finished" : "\(title) · \(notices.count) jobs"
+                title = Self.jobsLabel(count: notices.count, nonZeroExits: nonZeroExits)
+                if !stopped.isEmpty { title += " · \(stopped.count) stopped" }
+            } else {
+                title = stopped.isEmpty ? "Job finished" : "Job stopped"
             }
-            symbol = failed != nil ? "xmark.circle.fill" : stopped != nil ? "stop.circle" : "checkmark.circle"
-            tint = failed != nil ? .systemRed : stopped != nil ? .systemOrange : .systemGreen
+            symbol = stopped.isEmpty ? "circle" : "stop.circle"
             action = "View output"
         case "schedule":
             title = "Scheduled follow-up"
@@ -71,8 +85,15 @@ struct PCodeTranscriptEventCard {
             symbol = "square.stack"
             preview = ""
             expanded = false
+            neutral = true
         default: return nil
         }
+    }
+
+    static func jobsLabel(count: Int, nonZeroExits: Int) -> String {
+        let label = "\(count) job\(count == 1 ? "" : "s") finished"
+        guard nonZeroExits > 0 else { return label }
+        return label + " · \(nonZeroExits) non-zero exit\(nonZeroExits == 1 ? "" : "s")"
     }
 }
 
@@ -106,9 +127,11 @@ extension PCodeToolGrouper.Projection {
             let start = i - 1
             while i < items.count, items[i].depth == item.depth, canFold(items[i]) { i += 1 }
             let run = items[start..<i]
-            let jobs = run.filter { $0.promptSource == "job" }.count
-            let reports = run.count - jobs
-            let label = [jobs > 0 ? "\(jobs) job\(jobs == 1 ? "" : "s") finished" : nil,
+            let cards = run.compactMap(\.eventCard)
+            let jobs = cards.reduce(0) { $0 + $1.jobCount }
+            let nonZeroExits = cards.reduce(0) { $0 + $1.nonZeroExits }
+            let reports = cards.filter { $0.source != "job" }.count
+            let label = [jobs > 0 ? PCodeTranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits) : nil,
                          reports > 0 ? "\(reports) agent report\(reports == 1 ? "" : "s")" : nil]
                 .compactMap { $0 }.joined(separator: " · ")
             let id = "events-" + item.id

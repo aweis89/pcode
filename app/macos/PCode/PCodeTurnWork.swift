@@ -255,7 +255,7 @@ extension PCodeNarration {
         return start
     }
 
-    /// A job or an agent reporting that all went well, not someone asking for something.
+    /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.
     static func isRoutineEvent(_ item: PCodeTranscriptItem) -> Bool {
         item.promptSource == "event_group" || item.eventCard?.quiet == true
     }
