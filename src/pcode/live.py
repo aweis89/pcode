@@ -731,6 +731,8 @@ class AgentRuntime:
         answer quotes it at that point. What is left when the run ends was
         never sent.
         """
+        from pydantic_ai.models import Model
+
         from pcode.aside import framed, framed_follow_up
         from pcode.aside_guard import SEND_TO_HOST_TOOL, AsideGuard
 
@@ -825,9 +827,13 @@ class AgentRuntime:
             conversation_id = after.conversation_id
         try:
             with override:
+                # Hold the model itself too: a turn already in this agent may have
+                # entered it for one model of a chain, so the others would close
+                # under this run when the turn that switched to them ends.
+                held = model.model if model is not None else agent.model
                 async with (
                     agent,
-                    model.model if model is not None else nullcontext(),
+                    held if isinstance(held, Model) else nullcontext(),
                     worker_toolsets([self.mcp.live()]),
                     enabled_servers(self.mcp.servers, self.mcp.unavailable),
                     agent.run_stream_events(
