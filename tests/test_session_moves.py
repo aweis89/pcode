@@ -122,7 +122,7 @@ class Hold:
 
 
 class Process:
-    """What `spawn_host` returns for a host of the stage's: killing it is a crash."""
+    """What `spawn_host` returns for a host of the stage's: killing it stops it, tidily."""
 
     pid = os.getpid()
 
@@ -141,7 +141,9 @@ class Process:
 
     def kill(self) -> None:
         self.killed = True
-        self.stage.loop.call_soon_threadsafe(self.stage.hosts[self.identity].stop)
+        if (host := self.stage.hosts.get(self.identity)) is not None:
+            self.stage.loop.call_soon_threadsafe(host.stop)
+        # Else it is still booting, and `Stage._boot` ends it.
 
     def wait(self) -> int:
         assert self.gone.wait(TIMEOUT), "the killed host never went"
@@ -248,24 +250,34 @@ class Stage:
         )
 
     async def _spawn(self, resume, fork):
+        if self.on_boot is not None:
+            await self.on_boot(None)
+        if self.spawn_error is not None:
+            raise self.spawn_error
+        identity = next(self.names)
+        process = self.processes[identity] = Process(self, identity)
+        log = self.tmp_path / f"{identity}.log"
+        if self.stillborn:
+            log.write_text("no provider key\n")
+            process.exited(1)
+        else:
+            # The caller has the process at once, and the host comes up on its own.
+            self._watching.append(asyncio.create_task(self._boot(process, resume, fork)))
+        return identity, process, log
+
+    async def _boot(self, process, resume, fork) -> None:
         with self.booting():
-            if self.on_boot is not None:
-                await self.on_boot(None)
-            if self.spawn_error is not None:
-                raise self.spawn_error
-            identity = next(self.names)
-            process = self.processes[identity] = Process(self, identity)
-            log = self.tmp_path / f"{identity}.log"
-            if self.stillborn:
-                log.write_text("no provider key\n")
-                process.exited(1)
-                return identity, process, log
+            await asyncio.sleep(0)
+            if process.killed:
+                process.exited(-9)
+                return
             saved = None
             if resume:
                 # Copied when something still holds it, as `pcode.host --resume` does.
                 saved = SavedSession.open(resume, self.sessions, fork=fork, fork_if_open=not fork)
-            await self.host(identity, saved)
-            return identity, process, log
+            host = await self.host(process.identity, saved)
+            if process.killed:
+                host.stop()
 
     @property
     def sessions(self):
@@ -288,7 +300,7 @@ class Stage:
         try:
             await self.until(lambda: text in self.shown())
         except TimeoutError:
-            raise AssertionError(f"never shown: {text!r}\n{self.output.getvalue()}") from None
+            raise TimeoutError(f"never shown: {text!r}\n{self.output.getvalue()}") from None
 
     def owner(self) -> str | None:
         """Who holds the conversation: a host, "here", "another process" or nobody."""
@@ -349,7 +361,10 @@ class Stage:
         Empty is lost, more than one is sent twice.
         """
         sent = [name for name, prompts in self.asked().items() for p in prompts if p == text]
-        named = text in self.shown() or text in self.app.prompt_session.default_buffer.text
+        named = (
+            text in self.shown().replace(f"▌ {text}", "")
+            or text in self.app.prompt_session.default_buffer.text
+        )
         return sent or (["shown"] if named else [])
 
     async def settled(self) -> None:
@@ -375,6 +390,12 @@ class Stage:
     async def left(self) -> None:
         """Wait until the terminal has exited."""
         await asyncio.wait_for(asyncio.shield(self.leaving), TIMEOUT)
+
+    async def leaves_past(self, hold: Hold) -> None:
+        """The terminal exits with a call held; one that waits for that call is let past it."""
+        await asyncio.wait([self.leaving], timeout=2)
+        hold.go()
+        await self.left()
 
     async def idle(self) -> None:
         await self.until(lambda: not self.app.activity.busy and not waiting_here(self.app))
@@ -486,6 +507,11 @@ class Stage:
                 for host in list(self.hosts.values()):
                     host.stop()
                 await asyncio.sleep(0.005)
+        for task in self._watching:
+            task.result()  # A host of the stage's own that broke fails the test.
+        if self.leaving is not None:
+            assert self.leaving.done(), "the terminal never exited"
+            self.leaving.result()
         if self.app is not None:
             close = getattr(self.app.runtime, "close", None)
             if close is not None:
@@ -568,6 +594,7 @@ def test_a_prompt_typed_at_any_point_of_a_move_follows_the_session_once(play, st
         hold = stage.hold_step(step)
         await stage.type("/detach")
         await stage.moving(hold)
+        await stage.until(stage.at_rest)  # Spawned, the host is still coming up.
         assert stage.owner() == HOLDER.get(step, "cccc3333")
         await stage.type("typed during")
         hold.go()
@@ -684,17 +711,7 @@ def test_a_move_that_fails_before_letting_the_session_go_carries_on_here(play):
     play(scenario)
 
 
-@pytest.mark.parametrize(
-    "step",
-    [
-        "stop naming",
-        pytest.param(
-            "spawn",
-            marks=bug("quitting while a host is being spawned leaves it running, unattended"),
-        ),
-        "connect",
-    ],
-)
+@pytest.mark.parametrize("step", ["stop naming", "connect"])
 def test_quitting_before_the_host_has_the_session_leaves_it_here_alone(play, step):
     async def scenario(stage):
         app = await stage.open()
@@ -711,8 +728,26 @@ def test_quitting_before_the_host_has_the_session_leaves_it_here_alone(play, ste
         assert stage.owner() == "here" and tidies_worktree(app)
         assert f"Continue with: pcode --continue {stage.saved.info.id}" in stage.shown()
         # No host is left behind, on this conversation or a copy of it.
+        assert list(stage.processes) == ([] if step == "stop naming" else ["cccc3333"])
         assert all(process.poll() is not None for process in stage.processes.values())
         assert stage.copies() == 1
+
+    play(scenario)
+
+
+@bug("quitting while a host is being spawned never stops it: it resumes a session quit here")
+def test_quitting_while_the_host_is_being_spawned_leaves_no_host(play):
+    async def scenario(stage):
+        app = await stage.open()
+        await stage.mid_turn()
+        hold = stage.hold_step("spawn")
+        await stage.type("/detach")
+        await stage.moving(hold)
+        quit_now(app)
+        await stage.leaves_past(hold)
+        await stage.settled()
+        assert stage.asked() == {"here": ["hello", "hang on"]}
+        assert all(process.poll() is not None for process in stage.processes.values())
 
     play(scenario)
 
@@ -899,7 +934,9 @@ def test_a_move_that_fails_to_stop_the_turn_carries_on_here(play):
         await stage.seen("failed (RuntimeError)")
         await stage.settled()
         assert not held_here(app)
+        await stage.finish_in("here")
         await stage.seen("Echo: queued before")
+        assert stage.asked() == {"here": ["hello", "hang on", "hang on", "queued before"]}
 
     play(scenario)
 
@@ -1124,11 +1161,12 @@ def test_quitting_as_a_host_begins_its_restart_does_not_call_the_session_stopped
         quit_now(app)
         await stage.left()
         hold.go()
-        await stage.until(lambda: host.successor in stage.hosts)
+        await asyncio.wait_for(stage.gone[A].wait(), TIMEOUT)
         await stage.settled()
-        # Either the quit reached the successor, or the terminal says it runs on
-        # and leaves it its worktree.
-        if not stage.hosts[host.successor].stopped.is_set():
+        # Either the quit won and nothing runs on, or the terminal says something
+        # does and leaves it its worktree.
+        successor = stage.hosts.get(host.successor)
+        if successor is not None and not successor.stopped.is_set():
             assert not tidies_worktree(app)
             assert "Stopped the session host" not in stage.shown()
 
@@ -1175,6 +1213,28 @@ def test_an_app_restart_signal_during_a_restart_waits_and_leaves_the_successor_r
         await stage.finish_in(successor)
         await stage.has_run(successor, "queued before")
         assert stage.asked()[successor] == ["hang on", "queued before"]
+
+    play(scenario)
+
+
+def test_an_app_restart_signal_on_an_older_host_restarts_it_and_leaves_the_turn_there(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.mid_turn()
+        stage.monkeypatch.setattr("pcode.host_protocol.code_fingerprint", lambda: "newer")
+        app.request_app_restart()
+        await stage.left()
+        successor = host.successor
+        await stage.finish_in(successor)
+        await stage.has_run(successor, "queued before")
+        assert stage.asked() == {
+            A: ["hello", "hang on"],
+            successor: ["hang on", "queued before"],
+        }
+        assert list(stage.hosts) == [A, successor] and stage.owner() == successor
+        assert flags(app) == {"app_restart_requested", "detach_requested"}
+        assert f"Reattach: pcode --attach {successor}" in stage.shown()
 
     play(scenario)
 
@@ -1319,6 +1379,7 @@ def test_quitting_while_leaving_a_session_that_runs_here_keeps_it_this_process_s
     play(scenario)
 
 
+# Latent: nothing `leave_controller` awaits is known to raise today.
 @bug("a switch that fails while leaving a session here ends its loops but keeps showing it")
 def test_a_switch_that_fails_to_leave_this_session_keeps_it_working(play):
     async def scenario(stage):
@@ -1326,11 +1387,9 @@ def test_a_switch_that_fails_to_leave_this_session_keeps_it_working(play):
         app = await stage.open()
         await stage.say("hello")
 
-        async def records_settled():
-            raise RuntimeError("could not save the side answers")
-
+        failing = RuntimeError("could not save the side answers")
         side = app.controller.side_questions
-        stage.monkeypatch.setattr(side, "records_settled", records_settled)
+        stage.hold(side, "records_settled", error=failing).go()
         await stage.type(f"/attach {B}")
         await stage.seen("failed (RuntimeError)")
         await stage.type("typed after", "/help")
@@ -1473,8 +1532,7 @@ def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play
             quit_now(app)
         else:
             app.request_app_restart()
-        await stage.left()
-        hold.go()
+        await stage.leaves_past(hold)
         await stage.settled()
         assert len(stage.fate("look elsewhere")) == 1
 
