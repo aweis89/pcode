@@ -18,8 +18,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pcode import pr_history
-
 if TYPE_CHECKING:
     from pcode.jobs import Job
 
@@ -55,6 +53,8 @@ def record_in_background(job: Job) -> threading.Thread:
 
 def record(job: Job) -> None:
     """Save the pull request a finished job created, if it did. Best effort."""
+    from pcode import pr_history  # Not at startup: it needs the session and task stores.
+
     try:
         if job.pulls is None or job.pulls.is_symlink() or not job.pulls.is_dir():
             return
