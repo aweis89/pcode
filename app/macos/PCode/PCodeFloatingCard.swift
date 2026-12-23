@@ -386,14 +386,14 @@ extension View {
 private struct PCodeCardSurfaceModifier: ViewModifier {
     let style: PCodeCardStyle
     let elevation: PCodeCardElevation
-    let flushTrailing: Bool
+    let flushTop: Bool
 
     func body(content: Content) -> some View {
         let palette = style.palette
         let radius = PCodeFloatingCard.cornerRadius
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: radius, bottomLeadingRadius: radius,
-            bottomTrailingRadius: flushTrailing ? 0 : radius, topTrailingRadius: flushTrailing ? 0 : radius)
+            topLeadingRadius: flushTop ? 0 : radius, bottomLeadingRadius: radius,
+            bottomTrailingRadius: radius, topTrailingRadius: flushTop ? 0 : radius)
         let fill = palette.fill(elevation).color
         let shadow = PCodeFloatingCard.shadow(isLight: palette.isLight, elevation: elevation)
         content
@@ -405,6 +405,8 @@ private struct PCodeCardSurfaceModifier: ViewModifier {
             .overlay(
                 shape
                     .strokeBorder(palette.borderColor(elevation), lineWidth: PCodeFloatingCard.borderWidth)
+                    // Off the top edge, where what it hangs from clips it.
+                    .padding(.top, flushTop ? -PCodeFloatingCard.borderWidth : 0)
                     .allowsHitTesting(false))
             .background(
                 shape
@@ -416,10 +418,11 @@ private struct PCodeCardSurfaceModifier: ViewModifier {
 
 extension View {
     /// The shared card: fill, radius, hairline, shadow, and the style its rows read.
+    /// `flushTop` hangs it from the edge above: square there, with no hairline.
     func pcodeCardSurface(
-        _ style: PCodeCardStyle, elevation: PCodeCardElevation = .floating, flushTrailing: Bool = false
+        _ style: PCodeCardStyle, elevation: PCodeCardElevation = .floating, flushTop: Bool = false
     ) -> some View {
-        modifier(PCodeCardSurfaceModifier(style: style, elevation: elevation, flushTrailing: flushTrailing))
+        modifier(PCodeCardSurfaceModifier(style: style, elevation: elevation, flushTop: flushTop))
     }
 }
 

@@ -88,7 +88,14 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
   slash commands. Its collaborators each own one area and its state: `logins.py`
   (sign-in and sign-out), `side_questions.py` (`/btw`), `mcp_servers.py` (`/mcp`),
   `session_names.py` (titles and `/rename`), `session_overview.py` (`/status`) and
-  `command_jobs.py` (slow commands).
+  `command_jobs.py` (slow commands). Three share the model. `session_model.py`
+  (`SessionModel`) says which one runs next and why, and is the only place that assigns
+  it, the team, or what a rate limit moved the session off. A failover shows at once but
+  its agent is built when the turn ends; between the two (`adopting`) the runtime's agent
+  is the old model's, so ask `target_options` or `requested` rather than reading the agent.
+  `session_effort.py` (`SessionEffort`) says at which effort it runs. `model_commands.py`
+  is the `/model` picker, `/team` and `/chain`; `model_completions.py` completes their
+  arguments in the session's process and in an attached terminal.
 - `src/pcode/commands.py`: registry shared by dispatch, help, and completion.
 - `src/pcode/file_refs.py`: cached workspace file listing behind `@` completion.
 - `src/pcode/inspection.py`: bounded inspection projection and lazy journal index.

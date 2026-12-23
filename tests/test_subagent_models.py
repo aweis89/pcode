@@ -4,20 +4,24 @@ import asyncio
 import json
 from io import StringIO
 
+import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from pydantic_ai import Agent
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from retry_parts import is_retry
 from rich.console import Console
 
 from pcode import agent as agent_module
+from pcode import agent_policy
 from pcode.agent import SideModel, create_coder, subagent_menu
 from pcode.app import PreviewApp
 from pcode.commands import SlashCompleter
 from pcode.live import AgentRuntime
 from pcode.preferences import save_preferences, subagent_models
+from pcode.sessions import SavedSession
+from pcode.worker_channel import WorkerHub, continued_model
 
 
 def fake_side_model(models):
@@ -128,7 +132,7 @@ def test_a_terminal_completes_btw_models_from_a_host_that_predates_completer_nam
     )
     unknown = _proxy({"name": "/x", "description": "", "completer": "subagents"}, controller)
     assert old.argument_completer == controller.aside_completions
-    assert new.argument_completer == controller.model_list_completions
+    assert new.argument_completer == controller.model_completions.model_list_completions
     assert unknown.argument_completer is None
 
 
@@ -602,3 +606,240 @@ def test_model_label_unwraps_wrapper_and_failover_models():
     from unittest.mock import MagicMock
 
     assert _model_label(MagicMock()) == ""
+
+
+class ContinueHarness:
+    """One saved session whose parent makes scripted `delegate_task` calls, one per turn."""
+
+    def __init__(self, tmp_path, monkeypatch, models=("openai-codex:big", "google:third")):
+        self.root = tmp_path
+        self.ran: list[str] = []  # The model behind each worker request.
+        self.results: list[str] = []  # What the parent read back from its calls.
+        self.available = {name: self.child(name) for name in models}
+        monkeypatch.setattr(agent_module, "side_model", fake_side_model(self.available))
+        self.saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+        self.start("claude-opus-5-5")
+
+    def child(self, name):
+        async def answer(messages, info):
+            self.ran.append(name)
+            yield f"REPORT from {name}"
+
+        return FunctionModel(stream_function=answer)
+
+    def start(self, session_model):
+        """A fresh runtime on this session, as after a restart; `session_model` is its lead."""
+
+        async def model(messages, info):
+            if "task_worktree" not in {tool.name for tool in info.function_tools}:
+                self.ran.append(f"claude:{session_model}")
+                yield "REPORT from the session model"
+                return
+            if self.args is None:
+                for part in messages[-1].parts:
+                    # A background result's body comes as a list of framed items.
+                    body = part.content if isinstance(part.content, list) else [part.content]
+                    self.results.append("".join(str(getattr(x, "content", x)) for x in body))
+                yield "done"
+                return
+            args, self.args = self.args, None
+            yield {
+                0: DeltaToolCall(
+                    name="delegate_task",
+                    json_args=json.dumps({"agent_name": "worker", "task": "Look", **args}),
+                    tool_call_id=f"call-{len(self.ran)}-{len(self.results)}",
+                )
+            }
+
+        lead = FunctionModel(stream_function=model, model_name=session_model)
+        lead._system = "claude"
+        self.runtime = AgentRuntime(Agent(lead, capabilities=[create_coder(self.root)]), self.saved)
+
+    async def restart(self, session_model="claude-opus-5-5"):
+        self.saved.close()
+        self.saved = SavedSession.open(self.saved.info.id, self.root / "sessions")
+        self.start(session_model)
+        await self.runtime.restore()
+
+    async def delegate(self, **args) -> str:
+        """Everything the parent read back from one delegation, receipt included."""
+        self.args, self.results = args, []
+        async for _ in self.runtime.stream("Go"):
+            pass
+        return "\n".join(self.results)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("default", [None, "google:third"])
+def test_a_continued_worker_stays_on_its_model(tmp_path, monkeypatch, background, restart, default):
+    """Not the session's model, nor the default worker model configured for new workers."""
+    h = ContinueHarness(tmp_path, monkeypatch)
+    if default:
+        agent_policy.set_global("model", default)
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        if restart:
+            await h.restart()
+        text = await h.delegate(continue_worker="w1", run_in_background=background)
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+        assert "\nmodel: openai-codex:big\n" in text
+        if background:
+            assert "Started in the background (worker w1" in text
+            assert "model openai-codex:big)" in text and "changed from" not in text
+        # A new worker still gets the default.
+        await h.delegate()
+        assert h.ran[-1] == (default or "claude:claude-opus-5-5")
+
+    asyncio.run(scenario())
+
+
+def test_naming_another_model_switches_a_continued_worker_and_says_so(tmp_path, monkeypatch):
+    h = ContinueHarness(tmp_path, monkeypatch)
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        text = await h.delegate(continue_worker="w1", model="google:third", run_in_background=True)
+        assert "model google:third, changed from openai-codex:big)" in text
+        # And it stays on the new one.
+        await h.delegate(continue_worker="w1")
+        assert h.ran == ["openai-codex:big", "google:third", "google:third"]
+
+    asyncio.run(scenario())
+
+
+def test_a_worker_on_the_sessions_model_stays_on_it_after_the_session_switches(
+    tmp_path, monkeypatch
+):
+    h = ContinueHarness(tmp_path, monkeypatch, models=("claude:claude-opus-5-5",))
+
+    async def scenario():
+        await h.delegate()
+        await h.delegate(continue_worker="w1")
+        await h.restart("claude-fable-5-2")
+        text = await h.delegate(continue_worker="w1")
+        assert h.ran == ["claude:claude-opus-5-5"] * 3
+        assert "\nmodel: claude:claude-opus-5-5\n" in text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_a_continue_that_cannot_use_its_model_is_refused_and_changes_nothing(
+    tmp_path, monkeypatch, background
+):
+    h = ContinueHarness(tmp_path, monkeypatch)
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        path = h.saved.directory / "workers" / "w1.json"
+        before = path.read_text()
+        # A bad name on the call.
+        text = await h.delegate(
+            continue_worker="w1", model="groq:gone", run_in_background=background
+        )
+        assert "Cannot use groq:gone" in text and "Pass `model`" not in text
+        # Its own model gone, as after a logout: refused, not moved to the session's.
+        await h.restart()
+        gone = h.available.pop("openai-codex:big")
+        text = await h.delegate(continue_worker="w1", run_in_background=background)
+        assert "Worker w1 runs on openai-codex:big, which cannot be used now" in text
+        assert "Pass `model` to continue it on another one" in text
+        assert h.ran == ["openai-codex:big"] and path.read_text() == before
+        h.available["openai-codex:big"] = gone
+        await h.delegate(continue_worker="w1")
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+
+    asyncio.run(scenario())
+
+
+def test_the_allowlist_judges_the_model_a_continued_worker_keeps(tmp_path, monkeypatch):
+    h = ContinueHarness(tmp_path, monkeypatch)
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        # The session's own model is not allowed, but this worker does not run on it.
+        agent_policy.set_global("allowed_models", ["openai-codex:big"])
+        await h.delegate(continue_worker="w1")
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+        agent_policy.set_global("allowed_models", ["claude:claude-opus-5-5"])
+        text = await h.delegate(continue_worker="w1")
+        assert "'openai-codex:big' is not in allowed_models" in text
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+
+    asyncio.run(scenario())
+
+
+def test_a_named_account_is_part_of_the_model():
+    from pcode.isolated_delegation import _model_label
+    from pcode.worker_channel import WorkerHandle, continued_model, session_spec
+
+    work, personal = FunctionModel(lambda m, i: None), FunctionModel(lambda m, i: None)
+    work._pcode_model_spec = "openai@work:gpt-5"
+    personal._pcode_model_spec = "openai@personal:gpt-5"
+    assert _model_label(work) == session_spec(work) == "openai@work:gpt-5"
+    handle = WorkerHandle(
+        id="w1", call_id="c1", model_key="openai@work:gpt-5", model_inherited=True
+    )
+    assert continued_model(handle, work) is None  # Unchanged: the live session model.
+    assert continued_model(handle, personal) == "openai@work:gpt-5"
+
+
+def test_a_worker_goes_back_to_the_model_it_was_given_after_a_failover(tmp_path):
+    hub = WorkerHub()
+    hub.attach(tmp_path)
+    worker = hub.claim("c1", {"model": "chain:work"})
+    worker.model_key = "chain:work"
+    worker.model = "other:backup"  # A failover changes only what is shown.
+    worker.status, worker.messages = "done", [ModelRequest(parts=[UserPromptPart("A")])]
+    hub.save(worker)
+    fresh = WorkerHub()
+    fresh.attach(tmp_path)
+    resumed = fresh.claim("c2", {"continue_worker": "w1"})
+    assert resumed.model == "chain:work" and not resumed.model_changed_from
+    assert continued_model(resumed, None) == "chain:work"
+
+
+def test_a_worker_saved_before_its_model_was_kept_separately_still_keeps_it(tmp_path):
+    hub = WorkerHub()
+    hub.attach(tmp_path)
+    worker = hub.claim("c1", {"model": "openai-codex:big"})
+    worker.status, worker.messages = "done", [ModelRequest(parts=[UserPromptPart("A")])]
+    hub.save(worker)
+    path = tmp_path / "workers" / "w1.json"
+    data = json.loads(path.read_text())
+    del data["model_key"], data["model_inherited"]
+    path.write_text(json.dumps(data))
+    fresh = WorkerHub()
+    fresh.attach(tmp_path)
+    assert continued_model(fresh.claim("c2", {"continue_worker": "w1"}), None) == "openai-codex:big"
+
+
+def test_stopping_a_continue_while_its_model_is_checked_reports_the_stop(tmp_path, monkeypatch):
+    from pcode.isolated_delegation import WorkspaceSubAgentToolset
+
+    h = ContinueHarness(tmp_path, monkeypatch)
+    hubs = []
+
+    async def checking(self, ctx, agent_name, handle, model):
+        hubs.append(self.hub)
+        while handle.cancel is None:  # Until the call has moved to the background.
+            await asyncio.sleep(0.01)
+        handle.inbox.append("for this call only")
+        self._stop_worker("w1")
+        await asyncio.Event().wait()
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkspaceSubAgentToolset, "_continue_on", checking)
+            text = await h.delegate(continue_worker="w1", run_in_background=True)
+        assert "was stopped as requested" in text
+        assert h.runtime.context.abandoned_delegations == []
+        worker = hubs[0].require("w1")
+        assert worker.status == "done" and worker.inbox == []
+        await h.delegate(continue_worker="w1")
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+
+    asyncio.run(scenario())

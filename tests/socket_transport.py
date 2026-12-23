@@ -24,7 +24,6 @@ TRANSPORT_ENV = "PCODE_TEST_TRANSPORT"
 # What a terminal settles about its session before the session starts; the
 # host's controller takes it over, as `pcode.host` takes it from its arguments.
 SETTINGS = (
-    "model",
     "workspace",
     "session_dir",
     "save_sessions",
@@ -54,10 +53,25 @@ def host_for(app) -> SessionHost | None:
     target = host.controller
     for name in SETTINGS:
         setattr(target, name, getattr(source, name))
+    # The model with what the saved session recorded of it, as `pcode.host.plan_startup` does.
+    saved = source._saved_session
+    target.session_model.start_on(source.model, saved.info if saved is not None else None)
+    target.effort.start_at(source.effort.restart_level)
     target.runtime = source.runtime
     target.activity.thinking_mode = app.activity.thinking_mode
     # A test's stand-in for a controller method (`app.controller.x = fake`) goes too.
-    parts = ("logins", "side_questions", "mcp_servers", "command_jobs", "overview", "names")
+    parts = (
+        "logins",
+        "side_questions",
+        "mcp_servers",
+        "command_jobs",
+        "overview",
+        "names",
+        "session_model",
+        "effort",
+        "model_commands",
+        "model_completions",
+    )
     pairs = [(source, target), *((getattr(source, p), getattr(target, p)) for p in parts)]
     for owner, copy in pairs:
         for name, value in vars(owner).items():

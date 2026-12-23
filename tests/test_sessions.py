@@ -1248,6 +1248,7 @@ def test_persist_session_context_updates_without_bumping_updated(tmp_path):
     from types import SimpleNamespace
 
     from pcode.controller import SessionController
+    from pcode.session_model import SessionModel
     from pcode.sessions import read_info
 
     root = tmp_path / "sessions"
@@ -1255,7 +1256,8 @@ def test_persist_session_context_updates_without_bumping_updated(tmp_path):
     try:
         original_updated = saved.info.updated
         ctrl = SessionController.__new__(SessionController)
-        ctrl.model = "anthropic:claude-sonnet-4-6"
+        ctrl.session_model = SessionModel(ctrl)
+        ctrl.session_model.start_on("anthropic:claude-sonnet-4-6")
         ctrl.startup_pending = False
         ctrl.startup_error = None
         ctrl.runtime = SimpleNamespace(session=saved, agent=None, history=(), context_history=None)

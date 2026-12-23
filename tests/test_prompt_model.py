@@ -196,8 +196,8 @@ def test_a_prompt_naming_a_model_runs_that_turn_on_it(monkeypatch):
     async def options(target):
         return {"model": chosen} if target.model else {"settings": {"effort": target.effort}}
 
-    monkeypatch.setattr(app.controller, "target_options", options)
-    monkeypatch.setattr(app.controller, "check_effort", lambda target: None)
+    monkeypatch.setattr(app.controller.session_model, "target_options", options)
+    monkeypatch.setattr(app.controller.effort, "check", lambda target: None)
     output = MagicMock()
 
     async def run():
@@ -231,8 +231,8 @@ def test_a_follow_up_naming_a_model_asks_it_and_labels_it(monkeypatch):
     async def options(target):
         return {"model": chosen}
 
-    monkeypatch.setattr(app.controller, "target_options", options)
-    monkeypatch.setattr(app.controller, "check_effort", lambda target: None)
+    monkeypatch.setattr(app.controller.session_model, "target_options", options)
+    monkeypatch.setattr(app.controller.effort, "check", lambda target: None)
 
     async def settled():
         while app.asides.running:
@@ -339,7 +339,7 @@ def test_a_follow_up_target_is_read_against_its_thread(monkeypatch):
     from pcode.aside import Aside
 
     app = app_with(MagicMock())
-    monkeypatch.setattr(app.controller, "check_effort", lambda target: None)
+    monkeypatch.setattr(app.controller.effort, "check", lambda target: None)
     on_other = Aside("q", model="groq:other", effort="high")
     at_home = Aside("q")
     follow = app.controller.side_questions.follow_up_target

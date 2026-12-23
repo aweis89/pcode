@@ -65,7 +65,7 @@ struct PCodeComposerStripFitTests {
                     canSwitchAgents: true, accent: .systemBlue, isDark: true, workspace: nil)
                 PCodeNativeActivityStrip(
                     pane: pane, hasTitleControls: false, status: status, tasks: tasks, mcp: mcp,
-                    mcpPopoverShown: .constant(false), planPopoverShown: .constant(false),
+                    mcpPopoverShown: .constant(false),
                     session: session, btwDrawer: session.btwDrawer, commandsStore: pane.commandsStore,
                     agentsStore: pane.agentsStore, showsThinking: true, colorScheme: .dark,
                     showsCompactStop: true, onTogglePlan: {}, onOpenJobsPill: {}, context: "112.1k/?")
@@ -132,8 +132,8 @@ struct PCodeComposerStripFitTests {
     /// Each popover hangs from one anchor. A second one, from a density that isn't on
     /// screen, would open the same card twice.
     @Test @MainActor func onlyTheChosenDensityMountsPopoverAnchors() {
-        #expect(layOut(1100).anchors.count == 4)  // model, effort, plan, MCP
-        #expect(layOut(360).anchors.count == 4)
+        #expect(layOut(1100).anchors.count == 2)  // model and effort, MCP
+        #expect(layOut(360).anchors.count == 2)
     }
 
     /// An open popover hangs from its anchor view: replacing it closes the card and loses
@@ -142,6 +142,6 @@ struct PCodeComposerStripFitTests {
         let result = layOut(1100, thenResizeTo: 360)
         #expect(result.probe.density == .minimal)
         let kept = result.anchors.filter { anchor in result.resizedAnchors.contains { $0 === anchor } }
-        #expect(kept.count == 3)  // model, effort, plan; MCP's moves to the overflow menu
+        #expect(kept.count == 1)  // model and effort; MCP's moves to the overflow menu
     }
 }

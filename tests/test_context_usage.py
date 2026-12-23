@@ -117,7 +117,8 @@ def test_completed_request_updates_live_context_without_changing_replay_history(
     hook = ContextTracking(runtime)
     request = SimpleNamespace(messages=history, model_request_parameters=ModelRequestParameters())
     completed = response(12_500, cache_read_tokens=8_000)
-    asyncio.run(hook.after_model_request(None, request_context=request, response=completed))
+    ctx = SimpleNamespace(messages=history)
+    asyncio.run(hook.after_model_request(ctx, request_context=request, response=completed))
     with patch("pcode.context_usage.context_window", return_value=272_000):
         assert context_label("test:model", runtime.context_history) == " · 12.5k/272k"
     assert runtime.history == []

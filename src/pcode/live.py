@@ -1863,6 +1863,8 @@ class AgentRuntime:
         unmarked = marked = context.history
         if send is not None:
             context.history = marked = mark_unanswered(context.history, self._last_turn())
+            # Kept when a failed request is resumed: it may carry the user's message.
+            context.held_results.reset()
         context.checkpoint = RequestCheckpoint()
         saved = self._open_session()
         run_id = str(uuid4())
@@ -2179,6 +2181,7 @@ class AgentRuntime:
                     ),
                     reminder=STEERING_REMINDER,
                     commit_messages=lambda messages: self._commit_steering(run_id, messages),
+                    held_results=context.held_results,
                 ),
             ]
             # Provider continuations send no prompt over ACP, so keep pcode's

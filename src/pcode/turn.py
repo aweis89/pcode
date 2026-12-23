@@ -7,6 +7,7 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.planning import InMemoryPlanStore
 
+from pcode.held_results import HeldResults
 from pcode.retries import RequestCheckpoint
 
 
@@ -38,6 +39,8 @@ class TurnContext:
     abandoned_delegations: list[str | dict[str, Any]] = field(default_factory=list)
     # The last request as actually sent, for retry and for resend safety.
     checkpoint: RequestCheckpoint = field(default_factory=RequestCheckpoint)
+    # Ends waits that hold back other results just after a mid-turn message.
+    held_results: HeldResults = field(default_factory=HeldResults)
     # What the request in flight carries, published for the footer and /status.
     # `None` between turns, when `history` is the answer instead.
     context_history: list[ModelMessage] | None = None

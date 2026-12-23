@@ -730,7 +730,7 @@ extension PCodeTranscriptTests {
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.iconView.image != nil)
         #expect(card.modelBadgeView.iconView.contentTintColor != nil)
-        #expect(card.modelBadgeView.labelView.stringValue == identity.shortName)
+        #expect(card.modelBadgeView.labelView.stringValue == identity.displayName)
         #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.modelBadgeView.frame.height == PCodeDelegateModelBadgeView.height)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
@@ -764,7 +764,7 @@ extension PCodeTranscriptTests {
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         #expect(settledH == runningH)
         #expect(!card.modelBadgeView.isHidden)
-        #expect(card.modelBadgeView.labelView.stringValue == identity.shortName)
+        #expect(card.modelBadgeView.labelView.stringValue == identity.displayName)
         #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.hitTest(CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)) === card.modelBadgeView)
 
@@ -782,7 +782,7 @@ extension PCodeTranscriptTests {
         #expect(expandedLines[0].minX == 0)
         #expect(expandedLines[1].minX == 0)
         #expect(card.modelBadgeView.frame.minX >= card.textView.frame.minX + expandedLines[0].maxX)
-        #expect(card.modelBadgeView.frame.width == PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.shortName))
+        #expect(card.modelBadgeView.frame.width == PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.displayName))
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
         #expect(card.modelBadgeView.toolTip == identity.help)
 

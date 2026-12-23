@@ -4,8 +4,8 @@ import SwiftUI
 /// - the native composer's status strip shows a compact progress meter (`Plan 2/7` over a
 ///   thin bar, like the toolbar's context meter), there whether or not the Session
 ///   Inspector is open;
-/// - clicking it shows the checklist beside the composer (`PCodePlanCard.swift`): a card
-///   in the gutter right of the transcript when there is room, else a popover;
+/// - clicking it shows the checklist in a drawer at the top of the transcript
+///   (`PCodePlanDrawer.swift`);
 /// - the Session Inspector's Activity tab shows the checklist pinned above the agents
 ///   and commands (`PCodeInspectorPlanSection`);
 /// - the Files tab's start page lists the steps until the session's first edit
@@ -171,7 +171,7 @@ struct PCodeTaskStripSummary: View {
     private static let barHeight: CGFloat = 2.5
 
     let items: [PCodePlanItem]
-    /// The checklist is showing (card or popover), so the meter stays lit.
+    /// The checklist is showing (in the drawer or the inspector), so the meter stays lit.
     var isOpen = false
     /// Nil where the meter is only a picture (a snapshot pane).
     var onToggle: (() -> Void)?
