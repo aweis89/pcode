@@ -127,6 +127,14 @@ struct PCodeTranscriptSelectionTests {
         #expect(fixture.doc.firstSelectedRange == NSRange(location: 0, length: 0))
     }
 
+    @Test @MainActor func aClickWithNoRowsReturnsFocusAfterAnEarlierDrag() throws {
+        let fixture = Fixture()
+        try fixture.drag(from: fixture.point("one", 0), to: fixture.point("two", 3))
+        fixture.doc.setItems([], pinToBottom: false)
+        try fixture.click(CGPoint(x: 40, y: 40))
+        #expect(fixture.focusReturns == 1)
+    }
+
     /// Clicks are not counted: a double or triple click selects no word or line.
     @Test(arguments: [2, 3]) @MainActor func repeatedClicksSelectNothing(clickCount: Int) throws {
         let fixture = Fixture()

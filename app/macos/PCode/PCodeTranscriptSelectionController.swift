@@ -66,12 +66,12 @@ final class PCodeTranscriptSelectionController {
     /// The button went down at `position`, or where there is no row.
     func press(at position: PCodeTranscriptSelection.Position?) {
         pressOpenedPreview = false
+        pressMoved = false
         guard let position else {
             select(nil)
             return
         }
         isDragging = true
-        pressMoved = false
         select(PCodeTranscriptSelection(anchor: position, focus: position))
     }
 
