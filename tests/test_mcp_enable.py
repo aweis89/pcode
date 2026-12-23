@@ -68,6 +68,9 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
                     cleaned.set()
                 self.enabled[name] = object()
 
+            def unsandboxed_stdio_servers(self):  # Asked by a session host as it starts.
+                return []
+
         class Runtime:
             session = None
             recovery_blocked = ""
@@ -241,6 +244,9 @@ def test_default_servers_enable_at_startup_and_new_without_a_browser():
                 calls.append(("forget", name))
                 self.enabled.pop(name, None)
                 saved[name] = False
+
+            def unsandboxed_stdio_servers(self):  # Asked by a session host as it starts.
+                return []
 
         class Runtime:
             session = None
