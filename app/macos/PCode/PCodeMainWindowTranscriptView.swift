@@ -407,7 +407,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             // update, and only for the latest turn of the still-mounted transcript.
             DispatchQueue.main.async { [weak pane, weak scrollView] in
                 guard let pane, let scrollView, pane.shownTranscript === scrollView,
-                      scrollView.transcriptDocumentView.lastNotifiedVisibleTurnID == turnID,
+                      scrollView.transcriptDocumentView.places.shownTurnID == turnID,
                       pane.treeStore.visibleTurnID != turnID else { return }
                 pane.treeStore.visibleTurnID = turnID
             }

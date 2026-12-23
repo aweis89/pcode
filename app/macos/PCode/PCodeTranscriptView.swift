@@ -609,14 +609,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
     }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
-    /// What the user had seen when this session was opened unread (`showNewDivider`).
-    private var newDividerPosition: PCodeNewDivider.Position?
-    /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
-    private var newDividerItemID: String?
-    private var newDividerScrollPending = false
-    private var newDividerWantsScroll = false
-    private var preferUnreadAnswer = false
-    private var previousReadingPosition: PCodeTranscriptPosition?
+    /// The turns, the "New" divider and the jumps still waiting to be made.
+    let places = PCodeTranscriptPlaces()
     var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
     private var newDividerView: PCodeNewDividerView?
     /// The guides joining expanded sub-agents to their nested rows (`PCodeNestingGuides`),
@@ -633,8 +627,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var answerHoldDoneID: String?
     /// The answer following is paused at, until the reader scrolls past its top or it folds.
     private var heldAnswerID: String?
-    /// Set by `revealLatestAnswer` until the viewport has a size to place the answer in.
-    private var answerRevealPending = false
     /// The session search match whose words are marked, until the reader clicks.
     private(set) var searchMark: PCodeSearchMatch? {
         didSet {
@@ -643,8 +635,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             updateSearchMarks()
         }
     }
-    /// The match's row, while its scroll waits for the viewport to have a size.
-    private var pendingMatchRowID: String?
     /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
     private var displayLink: CADisplayLink?
@@ -692,9 +682,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         setPromptStyle: { [weak self] style in self?.promptStyle = style },
         groupTools: { [weak self] in self?.groupTools ?? PCodeTranscriptPreferences.shared.groupTools },
         setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
-    private(set) var lastNotifiedVisibleTurnID: String?
-    /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
-    private var taggedTurnIndices: [(index: Int, turnID: String)] = []
     /// True while either the reveal queue or the 120Hz smooth-scroll conveyor has active work.
     var isStreamingAnimationActive: Bool {
         reveals.isActive || smoothGlide.isActive
@@ -825,7 +812,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 // Detaching can discard the last queued tree update. A parked view
                 // resumes without reloading history, so report its viewport again.
-                lastNotifiedVisibleTurnID = nil
+                places.forgetShownTurn()
                 updateVisibleTurnIfNeeded()
             }
             // A width change that left with the view settles now it can mount the overscan band.
@@ -1234,7 +1221,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
         syncLiveRunningTimer()
-        lastNotifiedVisibleTurnID = nil
+        places.forgetShownTurn()
         updateVisibleTurnIfNeeded()
     }
 
@@ -1325,7 +1312,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func rebuildItemIndexMap() {
         itemIndexByID.removeAll(keepingCapacity: true)
-        taggedTurnIndices.removeAll(keepingCapacity: true)
+        places.turnsCleared()
         for (idx, item) in items.enumerated() {
             indexDisplayItem(item, at: idx)
         }
@@ -1334,7 +1321,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func indexDisplayItem(_ item: PCodeTranscriptItem, at index: Int) {
         itemIndexByID[item.id] = index
         if let tid = item.turnID, !tid.isEmpty {
-            taggedTurnIndices.append((index, tid))
+            places.noteTurn(tid, at: index)
         }
     }
 
@@ -2857,7 +2844,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         runningToolIDs.remove(id)
         mountViews(in: pcodeClipViewportRect)
         syncLiveRunningTimer()
-        lastNotifiedVisibleTurnID = nil
+        places.forgetShownTurn()
         updateVisibleTurnIfNeeded()
     }
 
@@ -3380,7 +3367,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Asked for the bottom: the answer on screen, or the result's top, must not stop the jump.
         heldAnswerID = nil
         holdsAtResultTop = false
-        answerRevealPending = false
+        places.dropAnswerLanding()
         answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
@@ -3476,13 +3463,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// never carries them past the rest of the answer. A reveal still waiting is dropped too.
     private func releaseAnswerHoldForReader() {
         heldAnswerID = nil
-        pendingMatchRowID = nil
-        answerRevealPending = false
+        places.dropPendingJumps()
     }
 
     /// An external prompt can arrive while an idle Peek is showing the previous answer.
     private func resumeLivePeekIfHeld() {
-        guard heldAnswerID != nil || answerRevealPending,
+        guard heldAnswerID != nil || places.isAnswerLandingPending,
               (enclosingScrollView as? PCodeTranscriptScrollView)?.pausePolicy == .peek else { return }
         openPeek(running: true)
     }
@@ -3505,7 +3491,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// reader has scrolled away from the bottom is theirs and stays where it is.
     func revealLatestAnswer() {
         guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
-        answerRevealPending = true
+        places.awaitAnswer()
         enclosingScrollView?.needsLayout = true
     }
 
@@ -3514,12 +3500,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        if newDividerScrollPending { scrollToUnreadContentIfReady() }
+        scrollToUnreadContentIfReady()
         scrollToPendingMatch()
-        guard answerRevealPending, let scrollView = enclosingScrollView else { return }
+        guard places.isAnswerLandingPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
-        answerRevealPending = false
+        places.dropAnswerLanding()
         guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
         guard let answer = PCodeNarration.leadingAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
@@ -3557,12 +3543,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// How many of the conversation's own prompts the transcript holds (side questions
     /// and prompts still waiting to be sent aside), for remembering what was seen.
     var mainPromptCount: Int {
-        rawItems.reduce(0) { $0 + (Self.isMainPrompt($1) ? 1 : 0) }
-    }
-
-    private static func isMainPrompt(_ item: PCodeTranscriptItem) -> Bool {
-        if case .prompt(_, _, let isSide) = item.payload { return !isSide }
-        return false
+        rawItems.reduce(0) { $0 + (PCodeTranscriptPlaces.isMainPrompt($1) ? 1 : 0) }
     }
 
     /// Show the "New" divider above the first row past `position` (nil removes it), and
@@ -3574,64 +3555,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         preferAnswer: Bool = false, previous: PCodeTranscriptPosition? = nil
     ) {
         onReturnToPreviousVisibilityChanged?(false)
-        preferUnreadAnswer = preferAnswer
-        previousReadingPosition = previous
-        newDividerPosition = position
-        newDividerWantsScroll = scroll && (position != nil || preferAnswer)
-        newDividerScrollPending = newDividerWantsScroll
+        places.opened(seen: position, scroll: scroll, preferAnswer: preferAnswer, previous: previous)
         revealNewDivider()
     }
 
     /// Place the divider for the rows now loaded and, once, scroll to it. `rescroll`
     /// scrolls again after something else (a host's history redraw) moved to the bottom.
     func revealNewDivider(rescroll: Bool = false) {
-        if rescroll, newDividerWantsScroll { newDividerScrollPending = true }
-        newDividerItemID = nil
-        if let position = newDividerPosition,
-           let index = PCodeNewDivider.firstNewIndex(isPrompt: rawItems.map(Self.isMainPrompt), seen: position) {
-            newDividerItemID = rawItems[index].id
-        }
+        places.rowsLoaded(rawItems, rescroll: rescroll)
         positionNewDivider()
         scrollToUnreadContentIfReady()
     }
 
     private func scrollToUnreadContentIfReady() {
-        guard newDividerScrollPending, let scrollView = enclosingScrollView else { return }
+        guard places.isNewLandingPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
         guard viewport > 0, bounds.width > 1 else { return }
-        if preferUnreadAnswer, !liveTurn.isStreaming,
-           let answer = PCodeNarration.leadingAnswerStart(in: items),
-           layoutEngine.entries.indices.contains(answer.index),
-           answer.index >= (newDividerRowIndex() ?? 0) {
-            newDividerScrollPending = false
-            placeAnswer(answer, in: scrollView, viewport: viewport)
+        let landing = places.takeNewLanding(
+            answer: {
+                guard !liveTurn.isStreaming, let answer = PCodeNarration.leadingAnswerStart(in: items),
+                      layoutEngine.entries.indices.contains(answer.index) else { return nil }
+                return answer
+            },
+            dividerRow: newDividerRowIndex(), dividerY: newDividerY(),
+            contentHeight: layoutEngine.totalHeight, viewportHeight: viewport)
+        switch landing {
+        case .answer(let messageID, let index):
+            placeAnswer((messageID, index), in: scrollView, viewport: viewport)
             let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
             onReturnToPreviousVisibilityChanged?((previousReadingY() ?? top) < top - 14)
-            return
+        case .divider:
+            scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
+        case nil:
+            break
         }
-        guard let y = newDividerY() else { return }
-        newDividerScrollPending = false
-        guard PCodeNewDivider.shouldScrollToDivider(
-            dividerY: y, contentHeight: layoutEngine.totalHeight, viewportHeight: viewport) else { return }
-        scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
     }
 
-    // A cold reopen may only have the persisted prompt boundary, not a live viewport.
+    private func rowTop(at index: Int) -> CGFloat? {
+        layoutEngine.entries.indices.contains(index) ? layoutEngine.entries[index].yOffset : nil
+    }
+
     private func previousReadingY() -> CGFloat? {
-        if case .turn(let id, let offset) = previousReadingPosition,
-           let match = taggedTurnIndices.first(where: { $0.turnID == id }),
-           layoutEngine.entries.indices.contains(match.index) {
-            return layoutEngine.entries[match.index].yOffset + offset
-        }
-        return dividerOriginY
+        places.previousTop(dividerY: newDividerY(), rowTop: rowTop(at:))
     }
-
-    private var dividerOriginY: CGFloat? { newDividerY().map { $0 - 14 } }
 
     func returnToPreviousPosition() {
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
         onReturnToPreviousVisibilityChanged?(false)
         if let scrollView = enclosingScrollView { scrollToPreviousOrDivider(in: scrollView, usePrevious: true) }
     }
@@ -3640,7 +3610,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         unpinFromBottom()
         // Twice: mounting replaces estimated heights above the target with measured ones.
         for _ in 0..<2 {
-            guard let target = usePrevious ? previousReadingY() : dividerOriginY else { break }
+            guard let target = usePrevious ? previousReadingY() : newDividerY().map(PCodeTranscriptPlaces.top)
+            else { break }
             scrollClip(toY: target - scrollView.contentInsets.top, in: scrollView)
             mountViews(in: pcodeClipViewportRect)
         }
@@ -3650,7 +3621,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// The displayed row the divider sits above: the first new row, or the group/note it folded into.
     private func newDividerRowIndex() -> Int? {
-        guard let id = newDividerItemID else { return nil }
+        guard let id = places.firstNewRowID else { return nil }
         let index = itemIndexByID[id]
             ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
             ?? narrationIDByRawItemID[id].flatMap { itemIndexByID[$0] }
@@ -3995,10 +3966,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let scrollView = enclosingScrollView else { return nil }
         if !snapshotBottom && stickyBottom.shouldProgrammaticallyPin { return .bottom }
         guard let id = currentVisibleTurnID(),
-              let match = taggedTurnIndices.first(where: { $0.turnID == id }),
-              layoutEngine.entries.indices.contains(match.index) else { return nil }
+              let turnTop = places.row(ofTurn: id).flatMap(rowTop(at:)) else { return nil }
         let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
-        return .turn(id, offset: top - layoutEngine.entries[match.index].yOffset)
+        return .turn(id, offset: top - turnTop)
     }
 
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
@@ -4007,8 +3977,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func scrollToTurn(_ turnID: String, offset: CGFloat = -12) -> Bool {
         guard !turnID.isEmpty,
               let scrollView = enclosingScrollView,
-              let match = taggedTurnIndices.first(where: { $0.turnID == turnID }),
-              layoutEngine.entries.indices.contains(match.index)
+              let idx = places.row(ofTurn: turnID),
+              layoutEngine.entries.indices.contains(idx)
         else { return false }
 
         // A jump lands on rows the settle window would mount without their overscan band.
@@ -4017,10 +3987,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         resetSmoothGlide()
         unpinFromBottom()
         // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
 
-        let idx = match.index
         let scrollToY: (CGFloat) -> Void = { targetY in
             let clipHeight = scrollView.contentView.bounds.height
             let maxOriginY = PCodeStickyBottomState.bottomOriginY(
@@ -4051,10 +4019,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         refreshJumpToBottomVisibility()
-        if lastNotifiedVisibleTurnID != turnID {
-            lastNotifiedVisibleTurnID = turnID
-            onVisibleTurnChanged?(turnID)
-        }
+        if places.show(turn: turnID) { onVisibleTurnChanged?(turnID) }
         return true
     }
 
@@ -4076,8 +4041,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         cancelResumingDwellTimer()
         resetSmoothGlide()
         unpinFromBottom()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
 
         expandOwners(ofRow: targetID)
 
@@ -4133,9 +4097,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let targetID = rawItems[match.bestRow(in: rawItems[start..<end]) ?? start].id
 
         unpinFromBottom()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
-        answerRevealPending = false
+        places.dropNewLanding()
+        places.dropAnswerLanding()
         expandOwners(ofRow: targetID)
         var shownID = targetID
         if itemIndexByID[targetID] == nil, let noteID = narrationIDByRawItemID[targetID] {
@@ -4149,16 +4112,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         searchMark = match
-        pendingMatchRowID = shownID
+        places.awaitMatch(inRow: shownID)
         enclosingScrollView?.needsLayout = true
         scrollToPendingMatch()
         return true
     }
 
     private func scrollToPendingMatch() {
-        guard let rowID = pendingMatchRowID, let match = searchMark, let scrollView = enclosingScrollView,
-              unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1 else { return }
-        pendingMatchRowID = nil
+        guard let match = searchMark, let scrollView = enclosingScrollView,
+              unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1,
+              let rowID = places.takeMatchRow() else { return }
         guard let index = itemIndexByID[rowID] else {
             scrollToTurn(match.turnID)
             return
@@ -4178,7 +4141,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// The display rows whose words `searchMark` marks: the matched turn's.
     private func searchMarkRows() -> Range<Int>? {
-        guard let searchMark, let start = taggedTurnIndices.first(where: { $0.turnID == searchMark.turnID })?.index
+        guard let searchMark, let start = places.row(ofTurn: searchMark.turnID)
         else { return nil }
         let end = items[(start + 1)...].firstIndex(where: PCodeToolGrouper.Projection.startsSegment) ?? items.endIndex
         return start..<end
@@ -4240,30 +4203,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Compute which tagged turn currently owns the visible viewport.
     func currentVisibleTurnID() -> String? {
-        guard let scrollView = enclosingScrollView, !taggedTurnIndices.isEmpty else { return nil }
-        // When pinned/scrolled to the bottom, always highlight the final turn (even if short).
-        if distanceFromBottom(in: scrollView) <= stickyBottom.bottomThreshold {
-            return taggedTurnIndices.last?.turnID
-        }
-        let topInset = scrollView.contentInsets.top
-        let probeY = scrollView.contentView.bounds.origin.y + topInset + 40
-        var candidate: String?
-        for entry in taggedTurnIndices {
-            guard layoutEngine.entries.indices.contains(entry.index) else { continue }
-            if layoutEngine.entries[entry.index].yOffset <= probeY {
-                candidate = entry.turnID
-            } else {
-                break
-            }
-        }
-        return candidate ?? taggedTurnIndices.first?.turnID
+        guard let scrollView = enclosingScrollView else { return nil }
+        return places.turn(
+            isAtBottom: distanceFromBottom(in: scrollView) <= stickyBottom.bottomThreshold,
+            probeY: scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top + 40,
+            rowTop: rowTop(at:))
     }
 
     func updateVisibleTurnIfNeeded() {
         let current = currentVisibleTurnID()
-        guard current != lastNotifiedVisibleTurnID else { return }
-        lastNotifiedVisibleTurnID = current
-        onVisibleTurnChanged?(current)
+        if places.show(turn: current) { onVisibleTurnChanged?(current) }
     }
 
     /// An inactive window can show live text without laying out a growing TextKit
@@ -4694,8 +4643,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishWidthSettling()
         cancelResumingDwellTimer()
         resetSmoothGlide()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
         stickyBottom.didStartLiveScroll()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()

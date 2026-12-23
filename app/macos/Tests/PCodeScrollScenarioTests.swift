@@ -155,7 +155,7 @@ struct PCodeScrollScenarioTests {
             if doc.isResumeGlideActive { state += " resuming" } else if doc.followsStreamingGrowth { state += " gliding" }
             if doc.hasUnreadStreamingContent { state += " unread" }
             if doc.isDisplayLinkRunningForTesting { state += " link" }
-            state += " turn=\(doc.currentVisibleTurnID() ?? "nil")/\(doc.lastNotifiedVisibleTurnID ?? "nil")"
+            state += " turn=\(doc.currentVisibleTurnID() ?? "nil")/\(doc.places.shownTurnID ?? "nil")"
             if let phase = doc.turnPhaseView { state += " phase=\(Self.text(phase.frame.minY - origin))" }
             if doc.resultFooterHeight > 0, let footer = doc.resultFooterView {
                 state += " footer=\(Self.text(footer.frame.minY - origin))"
