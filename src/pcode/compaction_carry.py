@@ -9,6 +9,7 @@ All of it is one request right after the summary, its parts marked with `KIND`, 
 the next compaction takes it apart again instead of nesting it.
 """
 
+import logging
 import re
 from dataclasses import dataclass, field, replace
 
@@ -24,6 +25,8 @@ from pydantic_ai_harness.compaction import estimate_token_count
 
 # Private: the tail must split history where Harness's own cut would.
 from pydantic_ai_harness.compaction._shared import find_token_cutoff, safe_cutoff_from
+
+logger = logging.getLogger(__name__)
 
 # `TextContent.metadata` key naming what a carried text is. Kept on the text, not
 # the request: Pydantic AI merges neighbouring requests and drops their metadata.
@@ -65,6 +68,15 @@ class Facts:
 
 
 async def runtime_facts(runtime, plan_store) -> Facts:
+    """What pcode knows of a conversation. Failing to tell must not stop a compaction."""
+    try:
+        return await _gather(runtime, plan_store)
+    except Exception:
+        logger.warning("Could not gather facts for a compaction", exc_info=True)
+        return Facts()
+
+
+async def _gather(runtime, plan_store) -> Facts:
     """The plan, jobs and workers of a conversation, and whether its history can be searched."""
     plan = [
         f"[{item.status.value}] {item.content}"
