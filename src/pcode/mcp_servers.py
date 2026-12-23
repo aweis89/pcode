@@ -26,6 +26,8 @@ class McpServers:
         self.controller = controller
         # The MCP change in progress: enabling servers, or signing out of one.
         self.task: asyncio.Task | None = None
+        # Whether a turn was running as it started: then nothing queued waits on it.
+        self._beside_turn = False
         # The status row for that work, restored if a turn beside it ends first.
         self.status = ""
         # Servers marked enabled in mcp.json, enabled without a browser after a
@@ -574,7 +576,7 @@ class McpServers:
         self.status = status
         self._enabling_defaults = enabling_defaults
         self._enabling_names = set(names)
-        beside_turn = self.controller.turns.running
+        beside_turn = self._beside_turn = self.controller.turns.running
 
         def finished(task):
             success = False
@@ -592,7 +594,8 @@ class McpServers:
                 else:
                     self.report_error(name, error)
             finally:
-                if not success and not beside_turn:
+                # One asked to stop saw to the queue then: what was sent since stays.
+                if not success and not task.cancelling() and not beside_turn:
                     self.controller.clear_queue()
                 self.task = None
                 self.controller.refresh_busy()
@@ -617,8 +620,11 @@ class McpServers:
 
     def cancel(self) -> None:
         """Cancel only the in-flight MCP task without interrupting any running model turn."""
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
+        if self.task is None or self.task.done() or self.task.cancelling():
+            return
+        if not self._beside_turn:
+            self.controller.clear_queue()  # It waited for this.
+        self.task.cancel()
 
     def cancels(self) -> str:
         """How to abandon MCP work, which Ctrl+C stops along with any turn."""

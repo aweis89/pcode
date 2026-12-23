@@ -1169,9 +1169,6 @@ async def test_ctrl_c_before_an_mcp_enable_starts_cancels_it_and_what_waited(doc
         ]
 
 
-@bug(
-    "Cancelled MCP work clears the queue a second time as it ends, with what was sent since in it."
-)
 @scenario
 async def test_a_message_sent_right_after_ctrl_c_on_mcp_work_still_runs(docs_server):
     async with staged() as stage:
@@ -1181,6 +1178,35 @@ async def test_a_message_sent_right_after_ctrl_c_on_mcp_work_still_runs(docs_ser
             stage.send("next")
         await stage.rest()
         assert stage.said == ["next"]
+
+
+@scenario
+async def test_mcp_work_cancelled_by_itself_drops_what_waited_on_it_and_no_more(docs_server):
+    """The app's Cancel button, which leaves everything else alone."""
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        async with stage.hold("enabling docs"):
+            stage.send("use docs")
+            stage.controller.mcp_servers.cancel()
+            stage.send("next")
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert stage.told().count(CLEARED.format(1)) == 1
+
+
+@scenario
+async def test_messages_waiting_on_mcp_work_outlive_a_move_that_stops_it(docs_server):
+    """They go along with the session, or run here should it stay after all."""
+    async with staged() as stage:
+        stage.command("/mcp enable docs")
+        async with stage.hold("enabling docs"):
+            stage.send("next")
+            await stage.controller.settle_for_handoff()
+            assert stage.activity.queued_prompts == ["next"] and stage.said == []
+            stage.controller.resume_here()
+        await stage.rest()
+        assert stage.said == ["next"]
+        assert not any(line.startswith("Cleared") for line in stage.told())
 
 
 @scenario
