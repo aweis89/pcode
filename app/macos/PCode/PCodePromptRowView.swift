@@ -467,7 +467,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             eventDisclosure.attributedTitle = label
             eventDisclosure.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)
             eventDisclosure.contentTintColor = eventTint ?? theme.secondaryForeground
-            eventDisclosure.toolTip = card.expanded ? "Collapse \(title)" : "Expand \(title)"
+            eventDisclosure.toolTip = (card.expanded ? "Collapse " : "Expand ") + title + card.spokenOutcome
             eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
             eventAction.attributedTitle = NSAttributedString(string: card.action + " ›", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: theme.accent])

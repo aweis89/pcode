@@ -286,7 +286,8 @@ extension PCodeNarration {
             }
             switch item.payload {
             case .thinking, .note, .continuation(.background): break
-            case .prompt where isRoutineEvent(item): break
+            // A reply to a non-zero exit may be news ("CI failed"), however short.
+            case .prompt where isRoutineEvent(item) && item.eventCard?.nonZeroExits == 0: break
             // A job's completion notice, not a call the model made.
             case .tool where !isToolLike(item): break
             default:

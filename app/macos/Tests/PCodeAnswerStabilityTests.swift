@@ -173,7 +173,9 @@ extension PCodeTranscriptTests {
         let passed = try card("[j1] Tests → exit 0 after 1s.")
         let nonZero = try card("[j2] Watch CI → exit 1 after 5s. Read all of its output with job_output(\"j2\").\nError")
         #expect(nonZero.title == "Job finished" && nonZero.title == passed.title && nonZero.symbol == passed.symbol)
-        #expect(nonZero.quiet && nonZero.preview == "Watch CI → exit 1 after 5s")
+        #expect(nonZero.quiet && nonZero.preview == "exit 1 after 5s · Watch CI")
+        #expect(nonZero.spokenOutcome.contains("exit 1"))
+        #expect(try card("[j5] Get logs. Read errors → exit 1 after 2s.").preview == "exit 1 after 2s · Get logs. Read errors")
 
         let mixed = try card("[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
         #expect(mixed.quiet && mixed.target == "j2")

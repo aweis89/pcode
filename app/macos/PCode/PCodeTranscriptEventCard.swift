@@ -40,7 +40,13 @@ struct PCodeTranscriptEventCard {
             let line = nonZero.first ?? stopped.first ?? first
             if let end = line.firstIndex(of: "]"), line.hasPrefix("[j") {
                 target = String(line[..<end].dropFirst())
-                preview = String(line[end...].dropFirst(2)).components(separatedBy: ". Read ")[0]
+                preview = String(line[end...].dropFirst(2))
+                // Outcome first: a narrow row cuts off the end, and the exit code is the only hint.
+                if let arrow = preview.range(of: " → ", options: .backwards) {
+                    var result = preview[arrow.upperBound...].components(separatedBy: ". Read ")[0]
+                    if result.hasSuffix(".") { result.removeLast() }
+                    preview = "\(result) · \(preview[..<arrow.lowerBound])"
+                }
             }
             jobCount = max(1, notices.count)
             nonZeroExits = nonZero.count
@@ -86,9 +92,14 @@ struct PCodeTranscriptEventCard {
             preview = ""
             expanded = false
             neutral = true
+            // The label made by `jobsLabel` is all a group carries; whether any is enough here.
+            nonZeroExits = text.contains(" non-zero exit") ? 1 : 0
         default: return nil
         }
     }
+
+    /// How a job ended, for the tooltip and VoiceOver: its title no longer says.
+    var spokenOutcome: String { source == "job" && !preview.isEmpty ? ", " + preview : "" }
 
     static func jobsLabel(count: Int, nonZeroExits: Int) -> String {
         let label = "\(count) job\(count == 1 ? "" : "s") finished"
