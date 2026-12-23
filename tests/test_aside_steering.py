@@ -14,7 +14,7 @@ from pcode.app import PreviewApp
 from pcode.aside import Aside, quoted_steer
 from pcode.live import AgentRuntime
 from pcode.remote import RemoteSideQuestions
-from pcode.steering import STEERING_REMINDER
+from pcode.steering import SIDE_STEERING_REMINDER
 
 
 class Side:
@@ -79,7 +79,7 @@ def test_a_follow_up_steers_the_running_answer():
         assert aside.steers == ["only the tests"]
         side.release.set()
         await side.settle()
-        assert side.requests[1] == ["only the tests", STEERING_REMINDER]
+        assert side.requests[1] == ["only the tests", SIDE_STEERING_REMINDER]
         # One answer, showing the message where the model got it.
         assert side.app.asides.items == [aside] and not aside.steers
         assert aside.answer == f"Looking.\n\n{quoted_steer('only the tests')}\n\nDone."

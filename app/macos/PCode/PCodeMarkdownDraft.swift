@@ -83,7 +83,7 @@ enum PCodeMarkdownDraft {
     /// ends in a character that could still turn out to be markup.
     static func pausedPrefix(of tail: String) -> String? {
         let lastLine = tail.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
-        guard let last = lastLine.last, last.isLetter || last.isNumber || ".,:;!?…)'\"’”*`".contains(last),
+        guard let last = lastLine.last, !"_~[]<>\\|-+=#&".contains(last),
               // "2" or "12." may be about to become a list marker.
               !lastLine.allSatisfy({ $0.isWhitespace || $0.isNumber || $0 == "." || $0 == ")" }),
               // Stars after a space are about to open something.

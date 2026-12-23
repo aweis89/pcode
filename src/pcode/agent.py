@@ -59,6 +59,7 @@ from pcode.tool_args import StringifiedArgs
 from pcode.tool_output_limits import create_tool_output_limits, read_file_limit
 from pcode.trust import workspace_authority
 from pcode.upstream_patches import apply as apply_upstream_patches
+from pcode.user_messages import user_message_tool
 from pcode.worker_channel import ChildChannel
 from pcode.workspace import WorkspaceGuard
 
@@ -115,6 +116,9 @@ _TERMINAL_FORMAT_INSTRUCTIONS = (
     "Open the final reply with the outcome in a sentence or two that make sense "
     "without the rest of the conversation, then anything the user has to do or "
     "decide, then the details. "
+    "After longer work or mid-turn messages, make it a recap that someone returning "
+    "later can follow without scrolling back, even where it repeats what you already "
+    "told them. Keep simple answers brief. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text meant for the user to paste elsewhere in a > blockquote."
@@ -647,6 +651,9 @@ def create_coder(
     offered = load_preferences().get("compact_tool", SETTINGS["compact_tool"].default)
     if delegation_depth == 0 and offered == "on":
         own_capabilities.append(compact_tool())
+    # A worker's reader is its parent, which gets its report.
+    if delegation_depth == 0:
+        own_capabilities.append(user_message_tool())
     return CombinedCapability(own_capabilities)
 
 

@@ -193,21 +193,22 @@ def edited(path: str, call_id: str) -> EditCompleted:
 def test_app_loads_the_review_and_keeps_an_unsaved_checkpoint(repo, linked, tmp_path):
     (linked.path / "new.py").write_text("x\n")
     app = PreviewApp(console=Console(file=StringIO()), workspace=linked.path)
-    review = app.load_review()
+    review = app.conversation_pickers.load_review()
     assert [c.path for c in review.changes] == [c.path for c in review.uncommitted] == ["new.py"]
     assert review.since_review is None and review.root == linked.path
     # An unsaved session keeps its checkpoint in memory, never in a ref.
-    app.mark_reviewed(review.checkpoint)
+    app.conversation_pickers.mark_reviewed(review.checkpoint)
     assert git(repo, "for-each-ref", "refs/pcode") == ""
     (linked.path / "new.py").write_text("y\n")
-    (since,) = app.load_review().since_review
+    (since,) = app.conversation_pickers.load_review().since_review
     assert "-x" in since.patch and "+y" in since.patch
     app.controller.new("")
-    assert app.load_review().since_review is None
+    assert app.conversation_pickers.load_review().since_review is None
 
     outside = tmp_path / "plain"
     outside.mkdir()
-    assert PreviewApp(console=Console(file=StringIO()), workspace=outside).load_review() is None
+    app = PreviewApp(console=Console(file=StringIO()), workspace=outside)
+    assert app.conversation_pickers.load_review() is None
 
 
 def test_review_checkpoints_live_in_a_ref_and_diff_tree_to_tree(repo, linked):

@@ -75,6 +75,7 @@ from pydantic_ai.usage import RequestUsage
 from pcode.acp_backend import AcpBackend
 from pcode.review_policy import known_instruction
 from pcode.steering import steering_pending
+from pcode.user_messages import MESSAGE_USER, message_text
 
 PREFIX = "antigravity:"
 SYSTEM = "antigravity"
@@ -2041,6 +2042,11 @@ def _replay_entries(
                 entries.append(f"[Summary of the conversation before this]\n{part.content}")
             elif isinstance(part, TextPart) and part.content.strip():
                 entries.append(f"[Assistant]\n{part.content}")
+            elif isinstance(part, ToolCallPart) and part.tool_name == MESSAGE_USER:
+                if (text := message_text(part.args)).strip():  # It was said, like a text part.
+                    entries.append(f"[Assistant]\n{text}")
+            elif isinstance(part, ToolReturnPart) and part.tool_name == MESSAGE_USER:
+                continue
             elif isinstance(part, (NativeToolCallPart, ToolCallPart)):
                 if older and drop_old_tools:
                     continue

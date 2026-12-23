@@ -15,6 +15,8 @@ struct PCodeSessionResults: Equatable {
         let question: String?
         /// Who sent it: empty for the user, else the journal's `source` (`conductor`, `side`).
         var questionSource = ""
+        /// Sent with `message_user` while the work went on.
+        var toUser = false
     }
 
     /// One finished answer, named by the prompt that produced it.
@@ -337,7 +339,7 @@ struct PCodeSessionResults: Equatable {
             answered = node.finalAnswer != nil
             replies += node.replies.enumerated().map { index, reply in
                 Reply(id: "\(node.id)#\(index)", markdown: reply.markdown, at: reply.at, question: reply.question,
-                      questionSource: reply.questionSource)
+                      questionSource: reply.questionSource, toUser: reply.toUser)
             }
             guard let markdown = node.finalAnswer else { continue }
             // The journal usually marks the final answer as a reply too. One to a mid-turn
@@ -369,7 +371,7 @@ struct PCodeSessionResults: Equatable {
     /// and every other one is listed, so a wrong guess here hides nothing.
     static func fuller(than markdown: String, in replies: [Reply]) -> Reply? {
         replies
-            .filter { $0.question == nil }
+            .filter { $0.question == nil && !$0.toUser }
             .max { $0.markdown.utf8.count < $1.markdown.utf8.count }
             .flatMap { isFuller($0.markdown.utf8.count, than: markdown.utf8.count) ? $0 : nil }
     }

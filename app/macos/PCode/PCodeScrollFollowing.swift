@@ -290,13 +290,13 @@ final class PCodeScrollFollowing {
     /// Follow again once a held answer stops being the answer: a tool call after it made it
     /// narration (folded or not), so the model went back to work below it. Only while the view
     /// still rests where it held. False when it stays.
-    func resumeFromHeldAnswer(isPaneActive: Bool, stillAnswers: () -> Bool) -> Bool {
-        guard heldAnswerID != nil else { return false }
+    func resumeFromHeldAnswer(isPaneActive: Bool, stillAnswers: (String) -> Bool) -> Bool {
+        guard let held = heldAnswerID else { return false }
         guard mode == .userScrolledUp else {
             heldAnswerID = nil
             return false
         }
-        guard !isLiveScrolling, !stillAnswers() else { return false }
+        guard !isLiveScrolling, !stillAnswers(held) else { return false }
         heldAnswerID = nil
         pin(isPaneActive: isPaneActive)
         // A background pane stays paused, with its unread content.

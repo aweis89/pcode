@@ -96,6 +96,7 @@ from pcode.tool_display import (
     tools_status,
 )
 from pcode.turn import TurnContext
+from pcode.user_messages import MESSAGE_USER, UserMessageStream
 from pcode.worker_channel import WorkerUpdate
 
 if TYPE_CHECKING:
@@ -174,6 +175,7 @@ class EventTranslator:
         self.plan_preview = plan_preview
         self.edit_preview = edit_preview
         self.emitted_text = False
+        self.user_messages = UserMessageStream()
         # Running tools by call id: (name, args, monotonic start).
         self.tools: dict[str, tuple[str, dict, float]] = {}
         # Open thinking parts by response part index: monotonic start.
@@ -238,6 +240,8 @@ class EventTranslator:
         else:
             for out in self._dispatch(event):
                 yield out
+            for message in self.user_messages.update(event):
+                yield message
         if self.plan_preview is not None:
             if (update := self.plan_preview.update(event, self.plan_items)) is not None:
                 yield update
@@ -615,6 +619,8 @@ class EventTranslator:
     # Function tools and the run's end
 
     def on_tool_call(self, event: FunctionToolCallEvent) -> Iterator[Event]:
+        if event.part.tool_name == MESSAGE_USER:
+            return  # `user_messages` shows it as text.
         try:
             args = event.part.args_as_dict()
         except ValueError, TypeError:
@@ -653,6 +659,8 @@ class EventTranslator:
         yield self.activity()
 
     async def on_tool_result(self, event: FunctionToolResultEvent) -> AsyncIterator[Event]:
+        if event.part.tool_name == MESSAGE_USER:
+            return
         name, args, started = self.tools.pop(
             event.tool_call_id,
             (event.part.tool_name or "tool", {}, monotonic()),

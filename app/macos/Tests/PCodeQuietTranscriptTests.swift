@@ -996,6 +996,70 @@ extension PCodeTranscriptTests {
         #expect(projected.narrationIDByRawItemID["turn-1-md-b-0"] == nil)
     }
 
+    @Test func aMessageSentToTheUserIsNeverANote() {
+        // `message_user`: no question before it, a tool call between, work after it.
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Looking."),
+            Self.tool("t1"),
+            Self.prose("turn-1-told-b-0", "The cache is the cause."),
+            Self.prose("turn-1-told-b-1", "Details follow."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-c-0", "Done."),
+        ]
+        let projected = Self.project(raw, groupTools: false)
+        #expect(projected.items.map(\.id) == [
+            "turn-1-prompt", "narration-turn-1-md-a", "call-t1",
+            "turn-1-told-b-0", "turn-1-told-b-1", "call-t2", "turn-1-md-c-0",
+        ])
+    }
+
+    @Test func messagesToTheUserCarryTheirMarkFromTheHostAndOnReplay() {
+        let fields: [String: Any] = ["text": "Hi", "markdown": "Hi", "phase": "to_user"]
+        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "TextDelta", fields: fields) == .textDelta("Hi", toUser: true))
+        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "Message", fields: fields) == .message(markdown: "Hi", toUser: true))
+        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "Message", fields: ["markdown": "Hi", "phase": "commentary"])
+            == .message(markdown: "Hi"))
+
+        let turn = PCodePeekTurn(
+            id: 1, prompt: "Go",
+            blocks: [.markdown(id: 1, text: "Found it.", toUser: true), .markdown(id: 2, text: "Done.")],
+            status: .complete, side: false)
+        let ids = PCodeTranscriptItem.flatten(turns: [turn]).compactMap(PCodeNarration.messageID(for:))
+        #expect(Set(ids).sorted() == ["turn-1-md-2", "turn-1-told-1"])
+    }
+
+    @Test @MainActor func aStreamedMessageToTheUserStaysInFullWhenTheTurnFolds() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 520)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.foldsFinishedWork = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        func run(_ id: String) {
+            reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "shell", detail: id, command: id, purpose: ""), reveal: false)
+            reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "shell", detail: id, command: id, failed: false, elapsedSeconds: 1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        }
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Looking."), reveal: false)
+        run("a")
+        // A provider can open a text part and leave it blank.
+        reducer.apply(.textDelta(""), reveal: false)
+        reducer.apply(.textDelta("The cache is ", toUser: true), reveal: false)
+        reducer.apply(.textDelta("the cause.", toUser: true), reveal: false)
+        reducer.apply(.message(markdown: "The cache is the cause.", toUser: true), reveal: false)
+        run("b")
+        reducer.apply(.message(markdown: "Done."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        let prose = doc.items.filter { $0.kind == .prose }.map(\.plainText)
+        #expect(prose == ["The cache is the cause.", "Done."])
+    }
+
     @Test func messageAfterSteeringIsANoteOnceAToolCallCameFirst() {
         // The model answered the steering with a tool call, so the text after it is a note
         // like any other. A sub-agent's nested call in the gap is not the model's own.

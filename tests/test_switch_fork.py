@@ -226,7 +226,8 @@ def test_fork_with_a_prompt_leaves_a_busy_session_running(tmp_path):
     app = app_with(Busy(saved))
     try:
         app.fork("try the other approach")
-        assert app.fork_requested == "try the other approach"
+        assert app.next_step.func == app.fork_session
+        assert app.next_step.args == ("try the other approach",)
         with pytest.raises(ValueError, match="leaving it stops its turn"):
             app.fork("")
         # Once it is due to move into a host, it says the wait is short.
@@ -244,8 +245,8 @@ def test_switch_no_longer_forks(tmp_path):
     try:
         app.switch("fork")
         # Read as a host ID prefix, like any other word.
-        assert app.switch_requested == "fork"
-        assert app.fork_requested is None
+        assert app.next_step.func == app.switch_session
+        assert app.next_step.args == ("fork",)
     finally:
         saved.close()
 
@@ -360,11 +361,11 @@ def test_the_move_into_a_host_waits_for_an_idle_session(tmp_path):
         # Busy again by the time it runs: it waits for the next turn's end, quietly.
         app.activity.busy = True
         app.hand_off_now()
-        assert not app.handoff_requested and app.handoff_queued is None
+        assert app.next_step is None and app.handoff_queued is None
         app.activity.busy = False
         app.hand_off_when_idle()
         app.hand_off_now()
-        assert app.handoff_requested
+        assert app.next_step.func == app.move_to_host
     finally:
         saved.close()
 
