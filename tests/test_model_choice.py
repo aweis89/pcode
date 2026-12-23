@@ -605,3 +605,18 @@ def test_of_two_racing_switches_the_last_built_wins_everywhere(session, last):
         assert load_preferences()["model"] == last
 
     session.run(work)
+
+
+def test_a_failed_adoption_gives_the_sessions_own_effort_back(tmp_path, monkeypatch):
+    session = Session(tmp_path, monkeypatch, effort="xhigh")
+
+    async def work():
+        session.broken.add(CODEX)
+        session.limited.add(CLAUDE)
+        await session.turn()
+        session.settled_on(CLAUDE)
+        assert session.state["effort"] == "xhigh"
+        # What the next agent built for this model runs at, here or after a restart.
+        assert session.controller.effort.restart_level == "xhigh"
+
+    session.run(work)

@@ -7,6 +7,7 @@ per model are `pcode.preferences`; the model itself is `controller.session_model
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pcode.aside import SideTarget
@@ -28,17 +29,24 @@ if TYPE_CHECKING:
     from pcode.controller import SessionController
 
 
+@dataclass(frozen=True)
+class OwnEffort:
+    """What one session asks for in place of the effort saved for its model."""
+
+    # A level for this session only, never saved: a started task's (`effort:`),
+    # or the one `/persistent off` returned to.
+    level: str | None = None
+    # Persistent reasoning, on top of `level`: what turning it off goes back to.
+    persistent: bool = False
+
+
 class SessionEffort:
     """Says at which effort the session's model runs, and changes it."""
 
     def __init__(self, controller: SessionController) -> None:
         self.controller = controller
-        # A level for this session only, never saved: a started task's (`effort:`),
-        # or the one `/persistent off` returned to. Dropped by /effort, by another
-        # model, and by another conversation.
-        self._level: str | None = None
-        # Persistent reasoning, on top of `_level`: what turning it off goes back to.
-        self._persistent = False
+        # Dropped by /effort, by another model, and by another conversation.
+        self._own = OwnEffort()
 
     @property
     def view(self):
@@ -57,20 +65,25 @@ class SessionEffort:
     @property
     def own(self) -> str | None:
         """What this session asks for in place of the saved level, or None."""
-        return "persistent" if self._persistent else self._level
+        return "persistent" if self._own.persistent else self._own.level
 
     @property
     def restart_level(self) -> str | None:
         """Carry a session's fixed effort across host restart, never the opt-in."""
-        return self._level
+        return self._own.level
 
     def start_at(self, level: str | None) -> None:
         """Run this session at `level`, whatever is saved for its model."""
-        self._level, self._persistent = level or None, False
+        self._own = OwnEffort(level or None)
 
-    def forget(self) -> None:
-        """Back to the saved level, from the next agent built."""
-        self._level, self._persistent = None, False
+    def forget(self) -> OwnEffort:
+        """Back to the saved level, from the next agent built. Returns what `restore` takes back."""
+        own, self._own = self._own, OwnEffort()
+        return own
+
+    def restore(self, own: OwnEffort) -> None:
+        """The model `own` was for is back, its agent still running at it."""
+        self._own = own
 
     def conversation_ended(self) -> None:
         """A started task's effort was for its conversation, not the next one."""
@@ -155,10 +168,8 @@ class SessionEffort:
         active = current == "persistent"
         enable = argument == "on" if argument else not active
         if enable != active:
-            if enable:
-                # Another session can change the saved effort while this one runs.
-                self._level = current
-            self._persistent = enable
+            # Another session can change the saved effort while this one runs.
+            self._own = OwnEffort(current if enable else self._own.level, enable)
             apply_effort(self._agent, self.model, self.for_model(self.model) or "default")
         self.view.flash(f"Effort: {self.current()} (this session only).")
 

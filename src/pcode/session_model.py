@@ -29,6 +29,7 @@ from pcode.preferences import load_preferences
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
+    from pcode.session_effort import OwnEffort
     from pcode.sessions import SessionInfo
     from pcode.teams import Team
 
@@ -42,6 +43,14 @@ class Choice:
     fallback_from: str | None = None
 
 
+@dataclass(frozen=True)
+class Replaced:
+    """What a failover gives back if the backup it moved to cannot be adopted."""
+
+    choice: Choice
+    effort: OwnEffort
+
+
 class SessionModel:
     """Chooses the session's model, and keeps every record of the choice agreeing."""
 
@@ -50,7 +59,7 @@ class SessionModel:
         self._choice = Choice()
         # The choice a failover replaced, while the runtime's agent is still that
         # one's; None when the agent is the choice's own.
-        self._replaced: Choice | None = None
+        self._replaced: Replaced | None = None
         self._generation = 0
         # The model team in use, picked with /model team:NAME: the session then
         # runs on its lead. It stays through a failover; any other pick drops it.
@@ -361,9 +370,9 @@ class SessionModel:
         if not to_spec or to_spec == self.model:
             return
         # A turn can move twice; what it gives back is where it started.
-        self._replaced = self._replaced or self._choice
+        effort = self.controller.effort.forget()
+        self._replaced = self._replaced or Replaced(self._choice, effort)
         self._choice = Choice(to_spec, from_spec)
-        self.controller.effort.forget()
         self.view.session_changed()
         self.view.redraw()
 
@@ -414,7 +423,9 @@ class SessionModel:
 
     def _give_back(self) -> None:
         """Return to the choice a failover replaced, whose agent the runtime still has."""
-        self._choice, self._replaced = self._replaced, None
+        replaced, self._replaced = self._replaced, None
+        self._choice = replaced.choice
+        self.controller.effort.restore(replaced.effort)
         self.view.session_changed()
 
     # --- What answers ---
