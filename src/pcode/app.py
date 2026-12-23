@@ -3442,6 +3442,8 @@ class PreviewApp:
         is the popup stamp it was sent with (see `Popups`).
         """
         self.popups.command_started(tag)
+        # Not this command's: `preview_reply` hands `handle` a prompt that reads as one.
+        self.next_step = None
         try:
             if tag is HANDOFF_TAG:
                 self.hand_off_now()

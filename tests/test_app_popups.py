@@ -614,3 +614,16 @@ def test_a_session_switched_to_is_the_one_the_pickers_read(monkeypatch, inspecto
         ["one"],
         ["two"],
     ]
+
+
+@pytest.mark.parametrize("prompt", ["/tools", "/resume"])
+def test_a_command_in_a_preview_prompt_opens_nothing_for_a_later_one(monkeypatch, prompt):
+    """With no model a task titled `/tools`, taken from /todo, reaches the preview as a prompt.
+
+    Nothing awaits the step it asks for there, so the next command must not run it.
+    """
+    app = make_app(model=None)
+    ran = record_steps(monkeypatch, app)
+    app.preview_reply(prompt)
+    run(app, "/theme")
+    assert ran == []
