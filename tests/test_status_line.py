@@ -281,7 +281,7 @@ def test_a_long_path_leaves_room_for_the_send_mode(tmp_path, monkeypatch, mode, 
         model="provider:" + "long-model-name" * 20,
         width=width,
     )
-    app.send_mode = mode
+    app.typed.send_mode = mode
     text = fragment_list_to_text(app.toolbar())
     # Under pressure the path gives way just enough for the send mode.
     assert f"… · {mode}" in text

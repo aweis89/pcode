@@ -27,7 +27,6 @@ from rich.text import Text
 from pcode import glyphs, terminal_color
 from pcode.app_restart import AppRestart
 from pcode.app_spawn import SPAWN_MODES
-from pcode.appearance import AppearanceWatch
 from pcode.cli import ask, restore_stdin
 from pcode.commands import Command, CommandRegistry, DeferredDescriptions
 from pcode.completion import SHELLS as COMPLETION_SHELLS
@@ -49,7 +48,7 @@ from pcode.controller import (
 from pcode.conversation_pickers import ConversationPickers
 from pcode.drafts import Drafts, default_dir
 from pcode.error_report import error_message, workspace_gone
-from pcode.kitty_spinner import KittySpinners
+from pcode.host_watch import HostWatch
 from pcode.library_log import install as install_library_log
 from pcode.popups import Popups, PopupSuperseded
 from pcode.preferences import (
@@ -89,19 +88,18 @@ from pcode.session_connection import (
 )
 from pcode.session_hosts import SessionHosts, stopped_session
 from pcode.session_pickers import SessionActions, SessionPickers
-from pcode.shell_mode import shell_command
 from pcode.side_threads import SideThreads
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
-from pcode.terminal_notify import Reconcilable, Reconciler, TabProgress, TabTitle
+from pcode.terminal_chrome import TerminalChrome
 from pcode.theme import (
     THEMES,
     ambiguous_wide,
-    kitty_graphics_supported,
     replay_pending_input,
     take_initial_cursor_row,
     terminal_background,
 )
 from pcode.tool_display import plain, recorded_exit_code
+from pcode.typed_input import TypedInput
 from pcode.ui import (
     WATCHED_PREFIX,
     Activity,
@@ -141,13 +139,6 @@ def location_label(workspace: Path, branch: str) -> str:
 BRANCH_POLL_SECONDS = 30
 """Safety net for a checkout made outside this session; turns refresh it directly."""
 
-# Queue modes for a turn a session host started without this terminal asking:
-# another terminal's, steering that arrived too late, or the one running at
-# attach. "follow-quiet" is one whose prompt is already in scrollback.
-
-HOST_POLL_SECONDS = 2
-"""How often an attached terminal looks at the other hosts, for the footer and notices."""
-
 
 def restore_signal_handler(loop, signum: int, previous) -> None:
     """Undo `loop.add_signal_handler(signum, ...)`, putting `previous` back.
@@ -181,6 +172,15 @@ def _controller_attribute(name: str) -> property:
         lambda self: getattr(self.controller, name),
         lambda self, value: setattr(self.controller, name, value),
     )
+
+
+def start_below(app, row: int) -> None:
+    """Have the editor's first frame begin at `row`, under what is on screen already."""
+    if not app.output.responds_to_cpr:
+        return
+    total_rows = app.output.get_size().rows
+    if total_rows > 0:
+        app.renderer._min_available_height = max(0, total_rows - min(total_rows, row) + 1)
 
 
 def activity_from_preferences() -> Activity:
@@ -247,7 +247,7 @@ class PreviewApp:
             self.transcript,
             output=lambda: self.output,
             prompt=lambda: self.prompt_session,
-            appearance=lambda: self._appearance,
+            appearance=lambda: self.chrome.appearance,
             follow_appearance=self.follow_appearance,
         )
         # Which process runs the session, and the controller this terminal shows.
@@ -262,16 +262,15 @@ class PreviewApp:
                 redraw=self.redraw,
                 run_next=self.run_next,
                 sandbox_enabled=self._sandbox_enabled,
-                watch_hosts=self.watch_hosts,
+                watch_hosts=lambda: self.host_watch.start(),
                 offer_draft=self.offer_fork_draft,
             ),
             runtime=runtime or self.preview,
         )
+        self.host_watch = HostWatch(self.connection)
+        self.chrome = TerminalChrome(self.transcript, self.activity, self.connection)
         self.controller.task_id = task_id
         self.controller.session_effort = session_effort or None
-        self.send_mode = load_preferences().get("send_mode", "steering")
-        # Ctrl+S picks a mode for the next prompt only; the saved default stands.
-        self.send_mode_once: str | None = None
         self.model = model
         self.controller.rate_limit_fallback_from = (
             saved_session.info.rate_limit_fallback_from
@@ -306,21 +305,10 @@ class PreviewApp:
         self._host_launch = host
         self._needs_runtime = bool(model and runtime is None and host is None)
         self._startup_pending = self._needs_runtime or resume or host is not None
-        # Other running hosts, for the footer; refreshed while attached to one.
-        self.hosts: list = []
-        self._host_watch: Callable[[], None] | None = None
-        self._host_watch_task = None
         # What the running command's handler asked `run_command` to await (`run_next`).
         self.next_step: partial | None = None
         # How this terminal came to show its host ("Switched to session …").
         self._attach_note: str | None = None
-        # Writes an escape to the terminal emulator (desktop notifications).
-        self._emulator: Callable[[str], None] | None = None
-        # The tab's progress bar, while this terminal runs its prompt.
-        self._progress: TabProgress | None = None
-        self._reconciler: Reconciler | None = None
-        self._appearance: AppearanceWatch | None = None
-        self._kitty_spinners: KittySpinners | None = None
         agent = getattr(self.runtime, "agent", None)
         if agent is not None and model:
             apply_effort(agent, model, self.controller.effort_for(model))
@@ -343,6 +331,14 @@ class PreviewApp:
             self.registry,
             prompt=lambda: self.prompt_session,
             redraw=self.redraw,
+        )
+        self.typed = TypedInput(
+            self.transcript,
+            self.popups,
+            self.connection,
+            self.side_threads,
+            prompt=lambda: self.prompt_session,
+            cancel=self.cancel,
         )
         self.session_hosts = SessionHosts(
             self.transcript,
@@ -372,7 +368,7 @@ class PreviewApp:
                 check_leaving=self.connection.check_leaving,
                 open_saved_session=self.session_hosts.open_saved_session,
                 start_host_session=self.session_hosts.start_host_session,
-                submit=lambda text: self.connection.submit(text, self.send_mode),
+                submit=lambda text: self.connection.submit(text, self.typed.send_mode),
                 apply_config=self.apply_config,
             ),
         )
@@ -567,12 +563,10 @@ class PreviewApp:
         self.activity.cache_note = ""
         if echo:
             self.output.begin_turn(text, source=source)
-        if self._progress is not None:
-            self._progress.turn_started()
+        self.chrome.progress.turn_started()
 
     def turn_event(self, event) -> None:
-        if self._progress is not None:
-            self._progress.turn_event()
+        self.chrome.progress.turn_event()
         present_stream_event(
             event,
             output=self.output,
@@ -585,8 +579,7 @@ class PreviewApp:
         # Separate abandoned partial text/thinking from the next attempt.
         self.output.finish_thinking(complete=True)
         self.output.finish()
-        if self._progress is not None:
-            self._progress.turn_retry()
+        self.chrome.progress.turn_retry()
         self.activity.plan_preview = None
         self.activity.edit_previews.clear()
         self.transcript.note(text)
@@ -597,12 +590,10 @@ class PreviewApp:
 
         Cheap: an item whose state has not changed writes nothing.
         """
-        if self._reconciler is not None:
-            self._reconciler.tick()
+        self.chrome.reconciler.tick()
 
     def turn_ended(self) -> None:
-        if self._progress is not None:
-            self._progress.turn_ended()
+        self.chrome.progress.turn_ended()
         # A first turn names the session; /rename and /resume are turns too.
         self.reconcile_terminal()
         self.activity.edit_previews.clear()
@@ -1117,18 +1108,6 @@ class PreviewApp:
 
         return not is_folder_trusted(self.workspace)
 
-    @property
-    def next_send_mode(self) -> str:
-        """The mode the next prompt sends with: a send-mode shortcut pick, else the default."""
-        return self.send_mode_once or self.send_mode
-
-    def cycle_send_mode(self) -> None:
-        """Cycle the mode for the next send only; the saved default is untouched."""
-        from pcode.preferences import SEND_MODES
-
-        mode = SEND_MODES[(SEND_MODES.index(self.next_send_mode) + 1) % len(SEND_MODES)]
-        self.send_mode_once = None if mode == self.send_mode else mode
-
     def set_show_commands(self, mode: str) -> None:
         mirrored = self.transcript.command_scrollback
         self.transcript.command_mode = mode
@@ -1308,9 +1287,9 @@ class PreviewApp:
             message = theme
         if theme == "auto":
             message += f" ({self.transcript.resolved_theme})"
-            if self._appearance is not None:
+            if self.chrome.appearance is not None:
                 # The detected value may be stale; the answer repaints if it differs.
-                self._appearance.refresh()
+                self.chrome.appearance.refresh()
         self.transcript.flash(f"Theme: {message}.")
         self.transcript.regenerate()
 
@@ -1323,8 +1302,9 @@ class PreviewApp:
         one; the OSC 11 answer records a matching theme, so this asks once.
         """
         reported = terminal_background()
-        if self._appearance is not None and (reported is None or reported[1] != detected):
-            self._appearance.refresh()
+        appearance = self.chrome.appearance
+        if appearance is not None and (reported is None or reported[1] != detected):
+            appearance.refresh()
         if detected != self.transcript.detected_theme:
             self.transcript.detected_theme = detected
             if self.transcript.theme == "auto":
@@ -1481,23 +1461,6 @@ class PreviewApp:
         session.default_buffer.cursor_position = len(draft)
         return True
 
-    def background_finished(self, entry) -> None:
-        """A turn ended in another session: say so on the desktop.
-
-        Nothing is written to this transcript: another session's turn is not
-        this conversation. Every finished turn is announced, watched or not,
-        and once per turn however many terminals notice it.
-        """
-        from pcode.host_protocol import claim
-        from pcode.terminal_notify import notification
-
-        what = {"failed": "failed", "cancelled": "was cancelled"}.get(entry.outcome, "finished")
-        title = plain(entry.label(), 60)
-        if self._emulator is None:
-            return
-        if claim(f"{entry.id}-{entry.turns}"):
-            self._emulator(notification(f"pcode: {title} — {what}"))
-
     def restart(self, argument: str) -> None:
         if argument == "all":
             self.run_next(self.session_hosts.restart_stale_hosts)
@@ -1526,8 +1489,7 @@ class PreviewApp:
             note += f" · {FORK_DRAFT_NOTE}"
         self._attach_note = note
         self.activity.reset()
-        if self._progress is not None:
-            self._progress.switched()
+        self.chrome.progress.switched()
         self.reconcile_terminal()
         self.conversation_pickers.forget_changes()
         for name, value in welcome["activity"].items():
@@ -1542,7 +1504,7 @@ class PreviewApp:
                 self.activity.begin_startup("Starting agent")
             elif self.activity.startup_label:
                 self.activity.finish_startup(ok=controller.startup_error is None)
-            self.watch_hosts()
+            self.host_watch.start()
             self.redraw()
 
     def _draw_settled(self, journal, welcome: dict, note: str, preserve_welcome: bool) -> None:
@@ -1563,11 +1525,6 @@ class PreviewApp:
 
     def session_ended(self) -> None:
         self.connection.session_ended()
-
-    def watch_hosts(self) -> None:
-        """Look at the other hosts from now on, for the footer and notices."""
-        if self._host_watch is not None:
-            self._host_watch()
 
     def select_tree(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.choose_tree)
@@ -1696,8 +1653,8 @@ class PreviewApp:
                 btw_model_override = True
             segments = [("btw", "btw reply")]
         else:
-            once = " (once)" if self.send_mode_once else ""
-            segments = [("mode", f"{self.next_send_mode}{once}")]
+            once = " (once)" if self.typed.send_mode_once else ""
+            segments = [("mode", f"{self.typed.next_send_mode}{once}")]
         if self._sandbox_enabled():
             segments.extend([("sep", " · "), ("activity", "sandbox")])
         if mcp_count := self._mcp_enabled_count():
@@ -1872,6 +1829,14 @@ class PreviewApp:
             restore_signal_handler(loop, signal.SIGUSR2, previous)
 
     async def _run_editor(self) -> None:
+        """Build the editor, run the session behind it, and close all of it however it ends.
+
+        The order is a contract (`tests/test_editor_lifecycle.py`). Typing can begin
+        the moment the editor runs, so what takes it is in place before; the session
+        starts only then, and nothing drawn needs it. On the way out each part is
+        closed while what it writes to still works: the host connection after the
+        exit is settled on it, the output last.
+        """
         # This frontend owns the terminal; suppress the framework's unsolicited banner.
         os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
         # A brand-new session shows the welcome banner; attaching to an existing
@@ -1887,222 +1852,80 @@ class PreviewApp:
         if self._host_launch:
             self.connection.expect_host()
 
-        async def refresh_metadata():
-            refresh = getattr(self.runtime, "refresh_context", None)
-            if refresh is not None:
-                try:
-                    await refresh()
-                except Exception:
-                    # Optional metadata must not take down a usable editor.
-                    pass
-                finally:
-                    session.app.invalidate()
-
-        async def initialize_host():
-            try:
-                await connect_host()
-            finally:
-                self.connection.started.set()
-
-        async def connect_host():
-            async with self.connection.lock:
-                await connect_first_host()
-
-        async def connect_first_host():
-            launch, self._host_launch = self._host_launch, None
-            try:
-                controller, welcome = await self.session_hosts.connect_or_respawn(launch)
-            except Exception as error:
-                self._startup_error = error
-                self._startup_pending = False
-                self.activity.finish_startup(ok=False)
-                self.transcript.error(error_message(error), title="Session host failed")
-                self.connection.not_attached()
-                session.app.invalidate()
-                return
-            note = f"Attached to session host {controller.id}"
-            await self.connection.adopt_controller(
-                controller, welcome, note, preserve_welcome=fresh_launch
-            )
-
-        async def initialize():
-            # Replaying is a journal read of a few milliseconds, while the
-            # provider stack below takes a second or two to import. Draw the
-            # conversation first: waiting for a backend you have not used yet
-            # to see what was already said is a wait for nothing.
-            controller = self.controller
-            replayed = self.resuming and self._saved_session is not None
-            if replayed:
-                resumed = self._saved_session
-                # Offered once; the replay's note mentions it only if it went in.
-                if not self.offer_fork_draft(resumed.fork_draft):
-                    resumed.fork_draft = ""
-                self.replay(resumed)
-                resumed.fork_draft = ""
-                controller.conversation_shown = True
-            try:
-                await self._initialize_runtime()
-                controller.show_startup_context()
-                controller.warn_without_credentials()
-                saved = getattr(self.runtime, "session", None)
-                if self.model and saved:
-                    self.transcript.retained_note(f"Saving session: {saved.info.id}")
-                if self.resuming and not replayed:
-                    self.replay()
-            except Exception as error:
-                self._startup_error = error
-                self.transcript.error(error_message(error), title="Agent startup failed")
-                controller.clear_queue()
-                self.activity.busy = False
-            else:
-                session.app.create_background_task(refresh_metadata())
-                session.app.create_background_task(controller.warn_outdated())
-                controller.mcp_servers.start_defaults()
-            finally:
-                self._startup_pending = False
-                if self.activity.startup_label:
-                    self.activity.finish_startup(ok=self._startup_error is None)
-                controller.ready.set()
-                for command in controller.startup_commands:
-                    controller.commands.put_nowait(command)
-                controller.startup_commands.clear()
-                self.connection.started.set()
-                session.app.invalidate()
-
-        async def watch_hosts() -> None:
-            """Track other sessions for notifications, and say when one finishes."""
-            from pcode.host_protocol import HostWatchCache, list_hosts
-
-            cache: HostWatchCache = {}
-            # Finished-turn counts, not states: a turn shorter than the poll
-            # interval goes working-idle-working unseen but still counts.
-            turns: dict[str, int] = {}
-            while self.running:
-                entries = await asyncio.to_thread(list_hosts, watch_cache=cache)
-                current = self.runtime.id if self.hosted else None
-                for entry in entries:
-                    seen = turns.get(entry.id)
-                    if entry.id != current and seen is not None and entry.turns > seen:
-                        self.background_finished(entry)
-                turns = {entry.id: entry.turns for entry in entries}
-                others = [entry for entry in entries if entry.id != current]
-                key = [(e.id, e.state, e.unseen) for e in others]
-                if key != [(e.id, e.state, e.unseen) for e in self.hosts]:
-                    self.hosts = others
-                    session.app.invalidate()
-                await asyncio.sleep(HOST_POLL_SECONDS)
-
-        def start_host_watch() -> None:
-            # Only once a host is involved: a plain session never polls for them.
-            if self._host_watch_task is None:
-                self._host_watch_task = session.app.create_background_task(watch_hosts())
-
-        self._host_watch = start_host_watch
-
-        def emulator(sequence: str) -> None:
-            from pcode.terminal_notify import send
-
-            if load_preferences().get("desktop_notifications", "on") == "on":
-                send(session.app.output, sequence)
-
-        self._emulator = emulator
-
-        local: asyncio.Queue = asyncio.Queue()
-
-        async def run_local_commands():
-            """In a hosted session, the terminal's own commands run here, not in the host."""
-            while True:
-                text, tag = await local.get()
-                try:
-                    await self.run_command(text, idle=True, tag=tag)
-                except Exception as error:
-                    self.transcript.error(error_message(error, unexpected=f"{text} failed"))
-                await self.after_command()
-
-        def run_in_terminal(text, tag):
-            local.put_nowait((text, tag))
-
-        self.connection.run_in_terminal = run_in_terminal
-
-        # The unanswered cancel the "has not stopped" warning was shown for.
-        warned_cancel: float | None = None
-
-        def cancel():
-            """Ctrl+C. Before the host answers, it drops what was typed ahead for it."""
-            nonlocal warned_cancel
-            if not self.connection.typed_ahead:
-                sent = self.controller.cancel_sent if self.connection.host_unresponsive() else None
-                if sent is not None and sent != warned_cancel:
-                    warned_cancel = sent
-                    self.transcript.warning(
-                        f"The session host {self.runtime.id} has not stopped. "
-                        "Ctrl+D detaches this terminal and leaves it running."
-                    )
-            self.cancel()
-
-        def busy_exit():
-            """Ctrl+D while busy: cancels, or leaves a host that ignored the last cancel."""
-            if self.connection.typed_ahead or not self.connection.host_unresponsive():
-                cancel()
-                return
-            self.connection.detach("")
-            session.app.exit()
-
-        def submit(text, *, mode_override: str | None = None):
-            text = text.strip()
-            # Ctrl+Enter interrupts the conversation's turn: never a thread's reply.
-            if (
-                text
-                and mode_override is None
-                and (kept := self.side_threads.submit(text)) is not None
-            ):
-                return kept
-            if text and mode_override is not None:
-                self.side_threads.close()
-            connecting = self.connection.state is State.CONNECTING
-            ready = getattr(self.controller, "ready", None)
-            if (connecting or (ready and not ready.is_set())) and text in {"/quit", "/exit"}:
-                # Do not strand exit behind a command waiting for initialization.
-                self.running = False
-                session.app.exit()
-                return
-            if text.startswith("/"):
-                self.connection.command(text, self.popups.stamp())
-                return
-            if shell_command(text) is not None:
-                mode = "shell"
-            elif text:
-                # One send consumes a Ctrl+S pick; the saved default returns.
-                mode = mode_override or self.next_send_mode
-                self.send_mode_once = None
-            else:
-                return
-            self.connection.submit(text, mode)
-
+        commands: asyncio.Queue = asyncio.Queue()
+        self.connection.run_in_terminal = lambda text, tag: commands.put_nowait((text, tag))
         drafts = Drafts(default_dir())
-        self._kitty_spinners = KittySpinners.from_preferences(
-            load_preferences(),
-            supported=self.transcript.console.is_terminal and kitty_graphics_supported(),
-        )
+        session = self._create_prompt(drafts)
+        output = self._show_in(session)
+        self.host_watch.open(session.app)
+        self.chrome.open(session.app)
+        stalls = self._stall_watch()
+
+        def start() -> None:
+            run = session.app.create_background_task
+            restore_stdin()
+            replay_pending_input(session.app, self.follow_appearance)
+            if initial_row is not None:
+                start_below(session.app, initial_row + welcome_rows)
+            if stalls is not None:
+                run(stalls.heartbeat())
+            run(self._watch_branch())
+            run(output.run())
+            run(self._run_terminal_commands(commands))
+            run(drafts.run())
+            self.chrome.run(session.app)
+            self._start_session(fresh_launch=fresh_launch)
+            if self.initial_prompt:
+                # Queued like a typed message: it waits for the backend the same
+                # way, and Ctrl+C clears it the same way.
+                self.typed.submit(self.initial_prompt)
+            self.app_restart.editor_started()
+
+        try:
+            await session.app.run_async(pre_run=start)
+            # Before `leave_controller` closes the connection the stop goes out on.
+            self.connection.stop_host_on_exit()
+        finally:
+            # Whatever is still unsent, without waiting for the next save.
+            drafts.save()
+            if stalls is not None:
+                stalls.stop()
+            self.chrome.close(session.app)
+            await self.connection.leave_controller(self.controller, flush=True)
+            if (thread_view := getattr(session, "btw_view", None)) is not None:
+                # Close any open thread, and with it the drawer.
+                self.side_threads.close()
+                thread_view.sync()
+                # The editor no longer renders, so a drawer's close goes out now.
+                output.app.output.flush()
+            await output.flush(drain=True)
+            self.transcript.output = None
+        self.print_resume_hint()
+
+    # What the editor is made of
+
+    def _create_prompt(self, drafts: Drafts):
+        """The editor's session, with what each of its keys does."""
+        typed = self.typed
         session = create_prompt(
             self.registry,
             activity=self.activity,
             transcript=self.transcript,
             workspace=lambda: self.workspace,
-            on_submit=submit,
-            on_interrupt_submit=lambda text: submit(text, mode_override="interrupt"),
-            on_command=submit,
-            on_cancel=cancel,
-            on_busy_exit=busy_exit,
+            on_submit=typed.submit,
+            on_interrupt_submit=typed.interrupt,
+            on_command=typed.submit,
+            on_cancel=typed.cancel,
+            on_busy_exit=typed.busy_exit,
             on_panel=self.set_show_activity,
             on_thinking=self.show_thinking,
             on_commands=lambda: self.show_commands(""),
             on_effort=self.adjust_effort,
-            on_send_mode=self.cycle_send_mode,
-            on_model=lambda: submit("/model"),
-            on_previous_session=lambda: submit("/attach -"),
-            on_copy_response=lambda: submit("/copy"),
-            on_paste_image=lambda: submit("/paste-image"),
+            on_send_mode=typed.cycle_send_mode,
+            on_model=lambda: typed.submit("/model"),
+            on_previous_session=lambda: typed.submit("/attach -"),
+            on_copy_response=lambda: typed.submit("/copy"),
+            on_paste_image=lambda: typed.submit("/paste-image"),
             on_btw=self.side_threads.toggle,
             on_btw_next=self.side_threads.show_next,
             on_btw_close=self.side_threads.close,
@@ -2111,14 +1934,17 @@ class PreviewApp:
             session_title=lambda: self.controller.session_title(),
             session_tips=lambda: self.controller.capability_tips(),
             drafts=drafts,
-            kitty_spinners=self._kitty_spinners,
+            kitty_spinners=self.chrome.load_spinners(),
             vi_mode=load_preferences().get("editing_mode", "emacs") == "vi",
         )
         # A thread shown in the drawer is read: a host's other terminals stop calling it ready.
-        thread_view = getattr(session, "btw_view", None)
-        if thread_view is not None:
+        if (thread_view := getattr(session, "btw_view", None)) is not None:
             thread_view.on_read = self.side_threads.seen
             thread_view.drawer_host = self.side_threads.drawer_host
+        return session
+
+    def _show_in(self, session) -> TerminalOutput:
+        """Draw the transcript and the turns above this editor from now on."""
         output = TerminalOutput(
             self.transcript.console,
             session.app,
@@ -2133,134 +1959,146 @@ class PreviewApp:
                 self.activity.task_style, self.activity.frame_style
             )
         )
+        return output
+
+    def _stall_watch(self):
+        """A log of the event loop's stalls, when the `stall_log` setting asks for one."""
+        if load_preferences().get("stall_log", SETTINGS["stall_log"].default) != "on":
+            return None
+        from pcode.stall_log import StallWatch
+
+        # Read from the watcher thread: plain attribute reads only.
+        return StallWatch(
+            context=lambda: {"busy": self.activity.busy, "status": self.activity.status}
+        )
+
+    async def _watch_branch(self) -> None:
+        """Keep the footer's branch current without a Git process every 2 s.
+
+        A branch moves because the session moved it, so the turn boundary
+        (`after_turn`) is the moment that matters and this loop only has to notice
+        a checkout made in another terminal. Polling faster ran `git` ~1800
+        times an hour and repainted the whole layout each time, for a value
+        that changes once a session.
+        """
+        while True:
+            if await asyncio.to_thread(self.refresh_branch):
+                self.prompt_session.app.invalidate()
+            await asyncio.sleep(BRANCH_POLL_SECONDS)
+
+    async def _run_terminal_commands(self, commands: asyncio.Queue) -> None:
+        """In a hosted session, the terminal's own commands run here, not in the host."""
+        while True:
+            text, tag = await commands.get()
+            try:
+                await self.run_command(text, idle=True, tag=tag)
+            except Exception as error:
+                self.transcript.error(error_message(error, unexpected=f"{text} failed"))
+            await self.after_command()
+
+    # The session behind it
+
+    def _start_session(self, *, fresh_launch: bool) -> None:
+        """Connect to the session's host, or run the session here."""
+        run = self.prompt_session.app.create_background_task
+        if self.connection.state is State.CONNECTING:
+            label = (
+                "Resuming session"
+                if self.resuming
+                else "Starting session"
+                if self._host_launch and self._host_launch.process
+                else "Connecting to session"
+            )
+            self.activity.begin_startup(label)
+            run(self._connect_first_host(preserve_welcome=fresh_launch))
+            return
+        if self._startup_pending:
+            self.activity.begin_startup("Resuming session" if self.resuming else "Starting pcode")
+        elif fresh_launch and self.transcript.console.is_terminal:
+            # Preview mode has no backend wait: run just the brief settle sweep.
+            self.activity.finish_startup(ok=True)
+        self.connection.run_controller(self.controller)
+        run(self._initialize())
+
+    async def _connect_first_host(self, *, preserve_welcome: bool) -> None:
         try:
-            terminal = session.app.output.fileno()
-        except NotImplementedError, OSError, ValueError:
-            terminal = None
-        if terminal is not None:
-            mode = load_preferences().get("terminal_progress", "auto")
-            self._progress = TabProgress(self.activity, terminal, mode)
-            # Any key here means the failed turn's red bar has been seen.
-            session.app.key_processor.before_key_press += self._progress.key_pressed
-            title_mode = load_preferences().get(
-                "terminal_title", SETTINGS["terminal_title"].default
-            )
-            # Whichever controller is on screen: /attach replaces it.
-            from pcode import drawer, theme
-
-            items: list[Reconcilable] = []
-            tab_title = TabTitle(lambda: self.controller.session_title(), terminal, title_mode)
-            if tab_title.enabled:
-                items.append(tab_title)
-            # Over ssh the session is the remote machine's: a restored local pane can't reopen it.
-            if theme.drawer_supported() and not os.environ.get("SSH_CONNECTION"):
-                items.append(drawer.PaneSession(self.connection.active_session_id, terminal))
-                items.append(drawer.PaneHost(self.connection.active_host_id, terminal))
-            self._reconciler = Reconciler(items)
-            self._appearance = AppearanceWatch(
-                terminal, active=lambda: self.transcript.theme == "auto"
-            )
-
-        async def watch_branch():
-            """Keep the footer's branch current without a Git process every 2 s.
-
-            A branch moves because the session moved it, so the turn boundary
-            below is the moment that matters and this loop only has to notice a
-            checkout made in another terminal. Polling faster ran `git` ~1800
-            times an hour and repainted the whole layout each time, for a value
-            that changes once a session.
-            """
-            while True:
-                if await asyncio.to_thread(self.refresh_branch):
-                    session.app.invalidate()
-                await asyncio.sleep(BRANCH_POLL_SECONDS)
-
-        stalls = None
-        if load_preferences().get("stall_log", SETTINGS["stall_log"].default) == "on":
-            from pcode.stall_log import StallWatch
-
-            # Read from the watcher thread: plain attribute reads only.
-            stalls = StallWatch(
-                context=lambda: {"busy": self.activity.busy, "status": self.activity.status}
-            )
-
-        def start():
-            restore_stdin()
-            replay_pending_input(session.app, self.follow_appearance)
-            if initial_row is not None and session.app.output.responds_to_cpr:
-                total_rows = session.app.output.get_size().rows
-                if total_rows > 0:
-                    row = min(total_rows, initial_row + welcome_rows)
-                    session.app.renderer._min_available_height = max(0, total_rows - row + 1)
-            if stalls is not None:
-                session.app.create_background_task(stalls.heartbeat())
-            session.app.create_background_task(watch_branch())
-            session.app.create_background_task(output.run())
-            session.app.create_background_task(run_local_commands())
-            session.app.create_background_task(drafts.run())
-            if self._progress is not None:
-                session.app.create_background_task(self._progress.run())
-            if self._reconciler is not None:
-                session.app.create_background_task(self._reconciler.run())
-            if self._appearance is not None:
-                session.app.create_background_task(self._appearance.run())
-            if self.connection.state is State.CONNECTING:
-                label = (
-                    "Resuming session"
-                    if self.resuming
-                    else "Starting session"
-                    if self._host_launch and self._host_launch.process
-                    else "Connecting to session"
+            async with self.connection.lock:
+                launch, self._host_launch = self._host_launch, None
+                try:
+                    controller, welcome = await self.session_hosts.connect_or_respawn(launch)
+                except Exception as error:
+                    self._startup_error = error
+                    self._startup_pending = False
+                    self.activity.finish_startup(ok=False)
+                    self.transcript.error(error_message(error), title="Session host failed")
+                    self.connection.not_attached()
+                    self.prompt_session.app.invalidate()
+                    return
+                await self.connection.adopt_controller(
+                    controller,
+                    welcome,
+                    f"Attached to session host {controller.id}",
+                    preserve_welcome=preserve_welcome,
                 )
-                self.activity.begin_startup(label)
-                session.app.create_background_task(initialize_host())
-            else:
-                if self._startup_pending:
-                    self.activity.begin_startup(
-                        "Resuming session" if self.resuming else "Starting pcode"
-                    )
-                elif fresh_launch and self.transcript.console.is_terminal:
-                    # Preview mode has no backend wait: run just the brief settle sweep.
-                    self.activity.finish_startup(ok=True)
-                self.connection.run_controller(self.controller)
-                session.app.create_background_task(initialize())
-            if self.initial_prompt:
-                # Queued like a typed message: it waits for the backend the same
-                # way, and Ctrl+C clears it the same way.
-                submit(self.initial_prompt)
-            self.app_restart.editor_started()
-
-        try:
-            await session.app.run_async(pre_run=start)
-            # Before `leave_controller` closes the connection the stop goes out on.
-            self.connection.stop_host_on_exit()
         finally:
-            # Whatever is still unsent, without waiting for the next save.
-            drafts.save()
-            if stalls is not None:
-                stalls.stop()
-            if self._progress is not None:
-                self._progress.close()
-                self._progress = None
-            if self._reconciler is not None:
-                self._reconciler.close()
-                self._reconciler = None
-            if self._appearance is not None:
-                self._appearance.close()
-                self._appearance = None
-            if self._kitty_spinners is not None:
-                self._kitty_spinners.close(session.app.output.write_raw, session.app.output.flush)
-                self._kitty_spinners = None
-            await self.connection.leave_controller(self.controller, flush=True)
-            if thread_view is not None:
-                # Close any open thread, and with it the drawer.
-                self.side_threads.close()
-                thread_view.sync()
-                # The editor no longer renders, so a drawer's close goes out now.
-                output.app.output.flush()
-            await output.flush(drain=True)
-            self.transcript.output = None
-        self.print_resume_hint()
+            self.connection.started.set()
+
+    async def _initialize(self) -> None:
+        """Bring up the agent behind the session here, then let what was typed through."""
+        # Replaying is a journal read of a few milliseconds, while the
+        # provider stack below takes a second or two to import. Draw the
+        # conversation first: waiting for a backend you have not used yet
+        # to see what was already said is a wait for nothing.
+        app = self.prompt_session.app
+        controller = self.controller
+        replayed = self.resuming and self._saved_session is not None
+        if replayed:
+            resumed = self._saved_session
+            # Offered once; the replay's note mentions it only if it went in.
+            if not self.offer_fork_draft(resumed.fork_draft):
+                resumed.fork_draft = ""
+            self.replay(resumed)
+            resumed.fork_draft = ""
+            controller.conversation_shown = True
+        try:
+            await self._initialize_runtime()
+            controller.show_startup_context()
+            controller.warn_without_credentials()
+            saved = getattr(self.runtime, "session", None)
+            if self.model and saved:
+                self.transcript.retained_note(f"Saving session: {saved.info.id}")
+            if self.resuming and not replayed:
+                self.replay()
+        except Exception as error:
+            self._startup_error = error
+            self.transcript.error(error_message(error), title="Agent startup failed")
+            controller.clear_queue()
+            self.activity.busy = False
+        else:
+            app.create_background_task(self._refresh_metadata())
+            app.create_background_task(controller.warn_outdated())
+            controller.mcp_servers.start_defaults()
+        finally:
+            self._startup_pending = False
+            if self.activity.startup_label:
+                self.activity.finish_startup(ok=self._startup_error is None)
+            controller.ready.set()
+            for command in controller.startup_commands:
+                controller.commands.put_nowait(command)
+            controller.startup_commands.clear()
+            self.connection.started.set()
+            app.invalidate()
+
+    async def _refresh_metadata(self) -> None:
+        refresh = getattr(self.runtime, "refresh_context", None)
+        if refresh is not None:
+            try:
+                await refresh()
+            except Exception:
+                # Optional metadata must not take down a usable editor.
+                pass
+            finally:
+                self.prompt_session.app.invalidate()
 
     def cancel(self) -> None:
         """Ctrl+C, for whichever controller this terminal is showing now."""

@@ -1531,7 +1531,7 @@ def test_switch_leaves_a_running_turn_in_its_host_and_comes_back_to_it(tmp_path,
                     await seen("Switched to session bbbb2222")
                     assert app.runtime.id == "bbbb2222"
                     assert host_a.busy, "switching away must not stop A's turn"
-                    await until(lambda: [e.id for e in app.hosts] == ["aaaa1111"])
+                    await until(lambda: [e.id for e in app.host_watch.hosts] == ["aaaa1111"])
                     pipe.send_text("hello b\r")
                     await seen("Echo: hello b")
                     # Ctrl+^ is `/switch -`: back to the session shown before.
@@ -1909,7 +1909,7 @@ async def hang_with_a_queued_message(app, script, pipe, seen) -> None:
     pipe.send_text("hello here\r")  # Saves the session.
     await seen("Echo: hello here")
     await until(lambda: not app.activity.busy)
-    app.send_mode = "queue"
+    app.typed.send_mode = "queue"
     pipe.send_text("hang here\r")
     await until(lambda: "hang here" in script.gates)
     pipe.send_text("queued after\r")
@@ -3043,12 +3043,12 @@ def test_background_finish_notifies_once_per_turn(tmp_path, host_dir):
     output = StringIO()
     app = PreviewApp(console=Console(file=output, width=200), workspace=tmp_path)
     sent = []
-    app._emulator = sent.append
+    app.host_watch.open(SimpleNamespace(output=SimpleNamespace(write_raw=sent.append)))
     watched = HostEntry("aaaa1111", 1, "m", "/", title="fix auth", turns=1, attached=1)
     unwatched = HostEntry("bbbb2222", 1, "m", "/", title="add tests", turns=2, outcome="failed")
-    app.background_finished(watched)
-    app.background_finished(unwatched)
-    app.background_finished(unwatched)  # Another terminal, or a second look: no repeat.
+    app.host_watch.announce(watched)
+    app.host_watch.announce(unwatched)
+    app.host_watch.announce(unwatched)  # Another terminal, or a second look: no repeat.
     # Another session's turn never lands in this transcript.
     assert "Background session" not in output.getvalue()
     # A watched session is announced too; the same turn is not announced twice.

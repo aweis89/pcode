@@ -268,7 +268,7 @@ def prompt_session(prefix, app, pipe, output):
         activity=app.activity,
         transcript=app.transcript,
         on_submit=lambda text: None,
-        on_send_mode=app.cycle_send_mode,
+        on_send_mode=app.typed.cycle_send_mode,
         on_effort=app.adjust_effort,
         key_prefix=prefix,
         input=pipe,
@@ -290,14 +290,14 @@ def test_the_prompt_takes_its_shortcuts_after_a_leader():
                 async with asyncio.timeout(5):
                     while not session.app.is_running:
                         await asyncio.sleep(0.01)
-                assert app.next_send_mode == "steering"
+                assert app.typed.next_send_mode == "steering"
                 # Ctrl+S alone is no longer the send-mode key.
                 pipe.send_text("draft\x13")
                 await asyncio.sleep(0.05)
-                assert app.next_send_mode == "steering"
+                assert app.typed.next_send_mode == "steering"
                 pipe.send_text("\x10s")
                 await asyncio.sleep(0.05)
-                assert app.next_send_mode == "queue"
+                assert app.typed.next_send_mode == "queue"
                 pipe.send_text("\x10n")
                 await asyncio.sleep(0.05)
                 assert app.current_effort() == "high"

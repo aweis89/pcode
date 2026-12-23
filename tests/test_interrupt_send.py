@@ -60,7 +60,7 @@ def test_ctrl_enter_interrupts_regardless_of_selected_mode(editing_mode, mode):
 
         runtime = Runtime()
         app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
-        app.send_mode = mode
+        app.typed.send_mode = mode
         with create_pipe_input() as pipe:
             session = None
 
@@ -83,15 +83,15 @@ def test_ctrl_enter_interrupts_regardless_of_selected_mode(editing_mode, mode):
                     assert calls == ["first"]
                     assert not cancelled
                     # Even a one-shot queue/steering pick cannot override this chord.
-                    app.send_mode_once = "queue" if mode == "steering" else "steering"
+                    app.typed.send_mode_once = "queue" if mode == "steering" else "steering"
                     session.default_buffer.text = "second"
                     press(session, Keys.ControlF24)
                     await wait(lambda: calls == ["first", "second"] and not app.activity.busy)
                     assert cancelled == ["first"]
                     assert session.default_buffer.text == ""
                     assert "second" in session.default_buffer.history.get_strings()
-                    assert app.send_mode == mode
-                    assert app.send_mode_once is None
+                    assert app.typed.send_mode == mode
+                    assert app.typed.send_mode_once is None
                     # Idle uses the same path without a cancellation or special turn.
                     session.default_buffer.text = "third"
                     press(session, Keys.ControlF24)
