@@ -124,6 +124,7 @@ struct PCodeComposerModelPillLabel: View {
             if let provider = display.provider {
                 if showsLogo, let logo = PCodeProviderLogo(provider: provider) {
                     PCodeProviderLogoView(logo: logo, size: Self.logoSize)
+                        .foregroundStyle(.secondary)
                 }
                 Text(PCodeComposerCompaction.providerLabel(provider))
                     .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
