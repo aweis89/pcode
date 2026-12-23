@@ -114,7 +114,11 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
 
     /// See `dev/response-boundaries.md`: no calls to run means the model stopped here.
     mutating func noteResponseEnd(toolCalls: Int) {
-        if toolCalls == 0 { replies += openReplies }
+        if toolCalls == 0 {
+            replies += openReplies
+            // The model stopped, so what was asked has had its reply.
+            (askedText, askedSource) = (nil, "")
+        }
         openReplies = []
     }
 

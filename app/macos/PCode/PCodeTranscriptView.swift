@@ -3351,7 +3351,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func resumeFollowingIfHeldAnswerBecameNarration() {
         guard let scrollView = enclosingScrollView,
               following.resumeFromHeldAnswer(
-                  isPaneActive: isPaneActive, stillAnswers: { PCodeNarration.latestAnswerStart(in: items) != nil })
+                  isPaneActive: isPaneActive,
+                  // A message sent to the user is never narration, whatever follows it.
+                  stillAnswers: {
+                      PCodeNarration.isToUser(messageID: $0) || PCodeNarration.latestAnswerStart(in: items) != nil
+                  })
         else { return }
         guard following.mode == .pinnedToBottom else {
             // A background pane stays paused; returning to it dwells, then glides down.

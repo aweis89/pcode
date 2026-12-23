@@ -4167,6 +4167,14 @@ def test_host_buffer_mid_stream_catch_up_and_reset(streaming_host):
         TextDelta("hi!"),
         Message("hi!"),
     ]
+    # A blank text part has no `Message` to end it; what follows keeps its own label.
+    host.view.turn_event(TextDelta(""))
+    host.view.turn_event(TextDelta("for ", "to_user"))
+    host.view.turn_event(TextDelta("you", "to_user"))
+    assert [args[0] for _, args, _ in host.buffer][-2:] == [
+        TextDelta(""),
+        TextDelta("for you", "to_user"),
+    ]
     host.view.turn_event(TextDelta("discard"))
     host.view.turn_event(TextDelta(" me"))
     host.reset_buffer()

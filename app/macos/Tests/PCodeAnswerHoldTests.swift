@@ -154,6 +154,22 @@ extension PCodeTranscriptTests {
         }
     }
 
+    /// `message_user` text is never narration, so the reader keeps their place in a long one.
+    @Test @MainActor func toolCallAfterAHeldMessageToTheUserKeepsTheHold() {
+        let (scrollView, doc) = Self.holdDoc()
+        doc.demoteNotes = true
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "host-told-1")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
+        doc.finishStreamingMessage()
+        #expect(doc.following.mode == .userScrolledUp)
+        let heldY = scrollView.contentView.bounds.origin.y
+
+        doc.upsertItem(Self.tool("call-1"))
+        #expect(doc.following.mode == .userScrolledUp)
+        #expect(abs(scrollView.contentView.bounds.origin.y - heldY) < 0.5)
+    }
+
     @Test @MainActor func holdIsOffUnlessEnabled() {
         let (_, doc) = Self.holdDoc()
         doc.following.holdsAtAnswers = false

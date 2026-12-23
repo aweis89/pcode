@@ -348,7 +348,7 @@ struct PCodeScrollFollowingTests {
         let page = Self.answering()
         page.place(1300, mayGlide: false)
         func resume(stillAnswers: Bool = false, isPaneActive: Bool = true) -> Bool {
-            page.following.resumeFromHeldAnswer(isPaneActive: isPaneActive, stillAnswers: { stillAnswers })
+            page.following.resumeFromHeldAnswer(isPaneActive: isPaneActive, stillAnswers: { _ in stillAnswers })
         }
         #expect(!resume(stillAnswers: true))
         #expect(resume())

@@ -1046,6 +1046,8 @@ extension PCodeTranscriptTests {
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.message(markdown: "Looking."), reveal: false)
         run("a")
+        // A provider can open a text part and leave it blank.
+        reducer.apply(.textDelta(""), reveal: false)
         reducer.apply(.textDelta("The cache is ", toUser: true), reveal: false)
         reducer.apply(.textDelta("the cause.", toUser: true), reveal: false)
         reducer.apply(.message(markdown: "The cache is the cause.", toUser: true), reveal: false)

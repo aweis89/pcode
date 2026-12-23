@@ -1520,6 +1520,7 @@ final class PCodeTranscriptEventReducer {
         let thinkingCounter: Int
         let noteCounter: Int
         let streamedTextInCurrentMessage: Bool
+        let streamedTextIsToUser: Bool
         let turnAlreadyTerminated: Bool
         let emittedErrorNoteInCurrentTurn: Bool
         let failureNoteIDs: [String]
@@ -1556,6 +1557,7 @@ final class PCodeTranscriptEventReducer {
     private var thinkingCounter = 0
     private var noteCounter = 0
     private var streamedTextInCurrentMessage = false
+    private var streamedTextIsToUser = false
     private var turnAlreadyTerminated = false
     private var emittedErrorNoteInCurrentTurn = false
     /// Error notes since the last turn began, and those of a failure a running retry
@@ -1641,6 +1643,7 @@ final class PCodeTranscriptEventReducer {
             thinkingCounter: thinkingCounter,
             noteCounter: noteCounter,
             streamedTextInCurrentMessage: streamedTextInCurrentMessage,
+            streamedTextIsToUser: streamedTextIsToUser,
             turnAlreadyTerminated: turnAlreadyTerminated,
             emittedErrorNoteInCurrentTurn: emittedErrorNoteInCurrentTurn,
             failureNoteIDs: failureNoteIDs,
@@ -1672,6 +1675,7 @@ final class PCodeTranscriptEventReducer {
         thinkingCounter = state.thinkingCounter
         noteCounter = state.noteCounter
         streamedTextInCurrentMessage = state.streamedTextInCurrentMessage
+        streamedTextIsToUser = state.streamedTextIsToUser
         turnAlreadyTerminated = state.turnAlreadyTerminated
         emittedErrorNoteInCurrentTurn = state.emittedErrorNoteInCurrentTurn
         failureNoteIDs = state.failureNoteIDs
@@ -1919,10 +1923,12 @@ final class PCodeTranscriptEventReducer {
 
         case .textDelta(let delta, let toUser):
             settleActiveThinking(in: doc, reveal: reveal)
-            if !streamedTextInCurrentMessage {
+            // Text left open by a blank part or an abandoned request has no `Message` to end it.
+            if !streamedTextInCurrentMessage || streamedTextIsToUser != toUser {
                 messageCounter += 1
                 doc.beginStreamingMessage(id: Self.messageID(messageCounter, toUser: toUser))
                 streamedTextInCurrentMessage = true
+                streamedTextIsToUser = toUser
             }
             doc.appendStreamingDelta(delta, reveal: reveal)
 
