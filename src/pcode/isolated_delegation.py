@@ -694,9 +694,10 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         """The checked `model` to continue `handle` on: the one named, else its own."""
         named = (model or "").strip() or None
         model = named or continued_model(handle, getattr(ctx, "model", None))
+        sub_agent = self._agents.get(agent_name)
         try:
             model = await self._add_model(ctx, agent_name, model)
-            if (sub_agent := self._agents.get(agent_name)) is not None:
+            if sub_agent is not None:
                 self._resolve_model_key(agent_name, sub_agent, model)
         except ModelRetry as error:
             if named:

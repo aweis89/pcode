@@ -71,7 +71,8 @@ SAVED_FIELDS = (
     "supersedes",
     "tokens",
 )
-# What a continued worker's claim replaces, put back if the call is refused.
+# What a continued worker's claim replaces, put back if the call is refused. Not
+# `stop_requested`: `BackgroundDelegation` still reads it after the release.
 CLAIMED_FIELDS = (
     "status",
     "review",
@@ -82,7 +83,6 @@ CLAIMED_FIELDS = (
     "purpose",
     "plan_step",
     "model",
-    "stop_requested",
 )
 WORKER_ID = re.compile(r"w(\d+)")
 # A report included in another brief is cut here; the worker's full output stays
@@ -600,6 +600,7 @@ class WorkerHub:
         self._unmap(handle)
         handle.resume_from = None
         handle.model_changed_from = ""
+        handle.inbox.clear()  # Messages for the refused call, not for a later one.
         if handle.previous is None:
             self._handles.pop(handle.id, None)
             return

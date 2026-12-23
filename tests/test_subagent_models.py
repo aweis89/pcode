@@ -814,3 +814,32 @@ def test_a_worker_saved_before_its_model_was_kept_separately_still_keeps_it(tmp_
     fresh = WorkerHub()
     fresh.attach(tmp_path)
     assert continued_model(fresh.claim("c2", {"continue_worker": "w1"}), None) == "openai-codex:big"
+
+
+def test_stopping_a_continue_while_its_model_is_checked_reports_the_stop(tmp_path, monkeypatch):
+    from pcode.isolated_delegation import WorkspaceSubAgentToolset
+
+    h = ContinueHarness(tmp_path, monkeypatch)
+    hubs = []
+
+    async def checking(self, ctx, agent_name, handle, model):
+        hubs.append(self.hub)
+        while handle.cancel is None:  # Until the call has moved to the background.
+            await asyncio.sleep(0.01)
+        handle.inbox.append("for this call only")
+        self._stop_worker("w1")
+        await asyncio.Event().wait()
+
+    async def scenario():
+        await h.delegate(model="openai-codex:big")
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkspaceSubAgentToolset, "_continue_on", checking)
+            text = await h.delegate(continue_worker="w1", run_in_background=True)
+        assert "was stopped as requested" in text
+        assert h.runtime.context.abandoned_delegations == []
+        worker = hubs[0].require("w1")
+        assert worker.status == "done" and worker.inbox == []
+        await h.delegate(continue_worker="w1")
+        assert h.ran == ["openai-codex:big", "openai-codex:big"]
+
+    asyncio.run(scenario())
