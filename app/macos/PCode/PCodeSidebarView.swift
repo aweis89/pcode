@@ -795,6 +795,7 @@ private struct PCodeSidebarHistoryButton: View {
 /// all the room the list leaves empty; when both overflow, each keeps half and scrolls.
 struct PCodeSidebarFooterLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        if let width = proposal.width, let height = proposal.height { return CGSize(width: width, height: height) }
         let ideals = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
         return proposal.replacingUnspecifiedDimensions(by: CGSize(
             width: ideals.map(\.width).max() ?? 0, height: ideals.map(\.height).reduce(0, +)))

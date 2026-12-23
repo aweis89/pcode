@@ -948,8 +948,15 @@ private struct PCodeActivePaneUsageCard: View {
         guard !workspace.spaceLayout.isSplit else { return 0 }
         let outerInset = PCodeChromeStyle.panelOuterInset
         let available = detailSize.width - max(inspectorReserve, outerInset)
-        let columnWidth = workspace.sessionSplit.isSplit
-            ? workspace.sessionColumnLayout(in: available).width : available
+        var columnWidth = available
+        if workspace.sessionSplit.isSplit {
+            let columns = workspace.sessionColumnLayout(in: available)
+            // That column's own side panel takes its margin. Opening one selects its pane,
+            // so the selection change that brings us back here re-reads this.
+            if let last = workspace.panes.first(where: { $0.id == columns.shown.last?.paneID }),
+               last.inspectorState.isOpen || last.composer.btwDrawer.isOpen { return 0 }
+            columnWidth = columns.width
+        }
         let margin = PCodeUsagePanelLayout.margin(
             columnWidth: columnWidth,
             proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose)
