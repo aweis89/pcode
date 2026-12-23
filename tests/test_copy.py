@@ -265,7 +265,7 @@ def test_copy_command_opens_the_picker_for_a_quote_from_earlier_in_the_turn(monk
 
         monkeypatch.setattr(app.popups, "open", popup)
         app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
-        await app.choose_copy()
+        await app.conversation_pickers.choose_copy()
 
     asyncio.run(run())
     assert len(opened) == 1 and copied == ["Thanks Kade."]

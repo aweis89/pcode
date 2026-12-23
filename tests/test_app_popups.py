@@ -5,6 +5,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -45,7 +46,8 @@ STEPS = {
 
 
 def owner_of(app, step):
-    return app
+    owners = (app.conversation_pickers, app.session_pickers, app)
+    return next(owner for owner in owners if hasattr(owner, step))
 
 
 def show_popups_on(monkeypatch, app, surface, opened=None) -> None:
@@ -71,6 +73,10 @@ def full_screen_on(monkeypatch, app, surface) -> None:
 
 def open_popup(app, **options):
     return app.popups.open(**options)
+
+
+def set_action(app, **actions) -> None:
+    app.session_pickers.actions = replace(app.session_pickers.actions, **actions)
 
 
 def popup_stamp(app):
@@ -572,7 +578,7 @@ def test_starting_a_task_starts_a_host_session_on_it(board, monkeypatch):
     board.picks.append("start")
     monkeypatch.setattr("pcode.worktree.project_checkout", lambda _: None)
     start = AsyncMock()
-    monkeypatch.setattr(board.app, "start_host_session", start)
+    set_action(board.app, start_host_session=start)
     run(board.app, "/todo")
     start.assert_awaited_once_with("Ship it", task_id=board.task.id, worktree_flag=False)
 

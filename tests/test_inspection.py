@@ -267,7 +267,9 @@ def test_narrow_call_list_keeps_its_rows_beside_a_long_payload():
 def test_slash_commands_dispatch_and_complete():
     app = PreviewApp(console=Console(file=StringIO()))
     app.handle("/tools")
-    assert app.next_step.func == app.inspect_tools and app.next_step.args == ("",)
+    assert app.next_step.func == app.conversation_pickers.inspect_tools and app.next_step.args == (
+        "",
+    )
     app.handle("/tools failed")
     assert app.next_step.args == ("failed",)
     app.next_step = None

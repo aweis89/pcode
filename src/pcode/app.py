@@ -50,6 +50,7 @@ from pcode.controller import (
     mcp_enable,
     runs_in_terminal,
 )
+from pcode.conversation_pickers import ConversationPickers
 from pcode.drafts import Drafts, default_dir
 from pcode.error_report import error_message, workspace_gone
 from pcode.kitty_spinner import KittySpinners
@@ -79,13 +80,14 @@ from pcode.preferences import (
 )
 from pcode.prefix_keys import PrefixKeys, shortcut_label
 from pcode.runtime import (
-    EditCompleted,
     Message,
     PlanUpdated,
     PreviewRuntime,
     RunWarning,
     ToolSummary,
+    in_host,
 )
+from pcode.session_pickers import SessionActions, SessionPickers
 from pcode.shell_mode import shell_command
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
 from pcode.terminal_notify import Reconcilable, Reconciler, TabProgress, TabTitle
@@ -360,10 +362,28 @@ class PreviewApp:
             appearance=lambda: self._appearance,
             follow_appearance=self.follow_appearance,
         )
-        # The checkpoint last marked reviewed, for a session with no saved id to key it by.
-        self.reviewed_checkpoint = None
-        # Unsaved conversations have no journal to re-read, so keep their changes.
-        self.edits: list[EditCompleted] = []
+        self.conversation_pickers = ConversationPickers(
+            self.transcript,
+            self.activity,
+            self.popups,
+            prompt=lambda: self.prompt_session,
+            controller=lambda: self.controller,
+        )
+        self.session_pickers = SessionPickers(
+            self.transcript,
+            self.activity,
+            self.popups,
+            prompt=lambda: self.prompt_session,
+            controller=lambda: self.controller,
+            actions=SessionActions(
+                active_session_id=self.active_session_id,
+                check_leaving=self.check_leaving,
+                open_saved_session=self.open_saved_session,
+                start_host_session=self.start_host_session,
+                submit=lambda text: self.controller.submit(text, self.send_mode),
+                apply_config=self.apply_config,
+            ),
+        )
         # The viewer follows answers that settle while it is open, so auto-open
         # has nothing to do then.
         self.aside_view_open = False
@@ -708,8 +728,7 @@ class PreviewApp:
     def conversation_reset(self, title: str) -> None:
         """A new conversation: clear the screen and the live panel, and say so."""
         self.activity.reset()
-        self.edits.clear()
-        self.reviewed_checkpoint = None
+        self.conversation_pickers.forget_changes()
         self.transcript.clear()
         self.transcript.print(Rule(title, style="pcode.muted"))
         self.reconcile_terminal()
@@ -866,47 +885,10 @@ class PreviewApp:
         self.popups.command_finished()
 
     async def choose_model(self, values, providers, current):
-        """The model picker; returns the choice, or None when dismissed."""
-        from pcode import model_ui
-
-        session = self.prompt_session
-        try:
-            async with self.popups.open(layout="sheet", title=model_ui.TITLE, pick=True) as surface:
-                picked = await surface.pick(
-                    model_ui.model_items(values, current),
-                    title=model_ui.TITLE,
-                    header=model_ui.HEADER,
-                    empty=model_ui.EMPTY,
-                    custom=model_ui.custom_pattern(),
-                    # The chord that opens it closes it too.
-                    cancel_keys=("c-l",),
-                    style=session.app.style,
-                )
-        except PopupSuperseded:
-            return None
-        return picked.id if picked is not None else None
+        return await self.session_pickers.choose_model(values, providers, current)
 
     async def browse_jobs(self) -> None:
-        from pcode.jobs_ui import JobBrowser
-
-        session = self.prompt_session
-        try:
-            async with self.popups.open(title="Jobs") as surface:
-                browser = JobBrowser(
-                    self.runtime.jobs,
-                    stop=lambda job: self.controller.stop_jobs([job.id]),
-                    watch=lambda job: self.controller.watch_job(job.id if job else None),
-                    watched=lambda: self.activity.watched_job,
-                    rich_theme=self.transcript.rich_theme,
-                    code_theme=self.transcript.code_theme,
-                    color_system=self.transcript.console.color_system,
-                    input=surface.input,
-                    output=surface.output,
-                    style=session.app.style,
-                )
-                await browser.run()
-        except PopupSuperseded:
-            pass
+        await self.conversation_pickers.browse_jobs()
 
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
         """Masked single-line secret popup; returns the value, or None when dismissed."""
@@ -1024,25 +1006,9 @@ class PreviewApp:
 
     def config(self, argument: str) -> None:
         if not argument.strip():
-            self.run_next(self.browse_config)
+            self.run_next(self.session_pickers.browse_config)
             return
         self.transcript.note(self.apply_config(shlex.split(argument)))
-
-    async def browse_config(self) -> None:
-        from pcode.config_ui import ConfigBrowser
-
-        session = self.prompt_session
-        try:
-            async with self.popups.open(title="Settings") as surface:
-                browser = ConfigBrowser(
-                    save=self.apply_config,
-                    input=surface.input,
-                    output=surface.output,
-                    style=session.app.style,
-                )
-                await browser.run()
-        except (ValueError, OSError) as error:
-            self.transcript.warning(f"Could not open configuration: {error}")
 
     def apply_config(self, args: list[str]) -> str:
         """One write and immediate-layout path for commands and the browser."""
@@ -1319,83 +1285,22 @@ class PreviewApp:
             self.transcript.warning("Could not update defaults; this change applies only here.")
 
     def tools(self, argument: str) -> None:
-        self.run_next(self.inspect_tools, argument)
-
-    async def inspect_tools(self, argument: str = "") -> None:
-        from pcode.inspection import ToolArchive
-        from pcode.inspector_ui import ToolInspector
-
-        session = self.prompt_session
-        if self.hosted:
-            # A host's journal is re-read when a turn ends (or on an edit), so
-            # mid-turn the tree could still end at the previous turn, and the branch filter
-            # below would drop every call the running turn has made.
-            self.runtime.refresh()
-        saved = getattr(self.runtime, "session", None)
-        if saved is not None or hasattr(self.runtime, "inspections"):
-            # The browser owns a snapshot, never the archive streaming mutates.
-            # File indexing can then run off-thread, including saved history.
-            from copy import deepcopy
-
-            archive = deepcopy(getattr(self.runtime, "inspections", None) or ToolArchive())
-            if saved is not None:
-                await asyncio.to_thread(archive.update, saved.directory / "transcript.jsonl")
-            self.add_running_tools(archive)
-        else:
-            archive = ToolArchive()
-            for call in self.activity.tools.calls:
-                archive.event(call.event)
-            for change in self.edits:
-                archive.event(change)
-            archive.settle("unknown")
-        tree = getattr(self.runtime, "tree", None)
-        if tree is not None:
-            selected = set(tree.path(tree.active))
-            archive.calls = [call for call in archive.calls if call.run_id in selected]
-        async with self.popups.open(title="Tools") as surface:
-            inspector = ToolInspector(
-                archive,
-                failed=argument == "failed",
-                edits=argument == "edits",
-                rich_theme=self.transcript.rich_theme,
-                code_theme=self.transcript.code_theme,
-                delta=self.transcript.delta,
-                dedent=self.transcript.diff_dedent,
-                color_system=self.transcript.console.color_system,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-            )
-            await inspector.run()
-
-    def add_running_tools(self, archive) -> None:
-        """The journal says what finished; the tools panel, what still runs.
-
-        A journal read mid-turn cannot tell a running call from an abandoned one,
-        so it marks both `unknown`.
-        """
-        running = [call.event for call in self.activity.tools.calls if call.settled is None]
-        listed = {call.call_id: call for call in archive.calls}
-        for event in running:
-            if (call := listed.get(event.call_id)) is None:
-                archive.event(event)
-            elif call.state == "unknown":
-                call.state = "running"
+        self.run_next(self.conversation_pickers.inspect_tools, argument)
 
     def diffs(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /diffs")
-        self.run_next(self.browse_diffs)
+        self.run_next(self.conversation_pickers.browse_diffs)
 
     def links(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /links")
-        self.run_next(self.choose_link)
+        self.run_next(self.conversation_pickers.choose_link)
 
     def copy(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /copy")
-        self.run_next(self.choose_copy)
+        self.run_next(self.conversation_pickers.choose_copy)
 
     def paste_image(self, argument: str) -> None:
         """Save the clipboard's image and name it in the draft, which sends it along.
@@ -1431,198 +1336,16 @@ class PreviewApp:
             self.prompt_session.app.invalidate()
         self.transcript.flash(f"Pasted an image: {reference(path)}")
 
-    async def choose_copy(self) -> None:
-        from pcode.clipboard import copy as copy_to_clipboard
-        from pcode.copy_ui import answers
-        from pcode.tree_ui import copy_dialog
-
-        session = self.prompt_session
-        tree = getattr(self.runtime, "tree", None)
-        if thread := self.btw_thread():
-            from pcode.aside_ui import thread_tree
-
-            # With a /btw thread open, /copy reads that thread.
-            tree = thread_tree(thread)
-        history = answers(tree) if tree is not None else []
-        if not history:
-            self.transcript.note("No response to copy yet.")
-            return
-        choices = history[0].snippets()
-        choice = choices[0]
-        if len(history) > 1 or len(choices) > 1:
-            async with self.popups.open(title="Copy") as surface:
-                dialog = copy_dialog(
-                    tree,
-                    rich_theme=self.transcript.rich_theme,
-                    code_theme=self.transcript.code_theme,
-                    color_system=self.transcript.console.color_system,
-                    input=surface.input,
-                    output=surface.output,
-                    style=session.app.style,
-                )
-                choice = await dialog.run_async()
-            if choice is None:
-                return
-        copied, truncated = copy_to_clipboard(choice.text, session.app.output if session else None)
-        name = choice.kind
-        limit = " (truncated)" if truncated else ""
-        if copied:
-            self.transcript.flash(f"Copied {name}{limit}.")
-        else:
-            self.transcript.error(f"Could not copy {name}.")
-
-    async def choose_link(self) -> None:
-        from pcode import links_ui
-        from pcode.links import conversation_links, link_editor_command, open_link
-
-        session = self.prompt_session
-        tree = getattr(self.runtime, "tree", None)
-        if thread := self.btw_thread():
-            from pcode.aside_ui import thread_links
-
-            # With a /btw thread open, /links reads that thread.
-            links = message_links = thread_links(thread)
-        else:
-            has_tree = tree is not None and tree.nodes
-            links = conversation_links(tree) if has_tree else []
-            message_links = conversation_links(tree, include_tools=False) if has_tree else []
-        if not links:
-            self.transcript.note(
-                "No links in this side thread yet."
-                if thread
-                else "No links in this conversation yet."
-            )
-            return
-        url: str | None = None
-        command: list[str] | None = None
-        editor_error: str | None = None
-        # ExitStack keeps appearance queries paused until the popup restores raw mode.
-        with ExitStack() as stack:
-            async with self.popups.open(layout="sheet", title=links_ui.TITLE, pick=True) as surface:
-                url = await links_ui.pick_link(surface, links, message_links, session.app.style)
-                if url is not None:
-                    try:
-                        command = link_editor_command(url)
-                    except RuntimeError as error:
-                        editor_error = str(error)
-                if command is not None and surface.full_screen is not None:
-                    # A native list has no terminal: $EDITOR takes pcode's own, as
-                    # on the full screen, while this popup still holds the lock.
-                    surface.leave_native()
-                    async with surface.full_screen():
-                        editor_error = await self.popups.run_editor(command, stack)
-                elif command is not None:
-                    editor_error = await self.popups.run_editor(command, stack)
-        if url is None:
-            return
-        if editor_error is not None:
-            self.transcript.error(f"Could not open {url}: {editor_error}")
-            return
-        if command is not None:
-            self.transcript.flash(f"Opened {url}")
-            return
-        try:
-            open_link(url)
-        except (OSError, RuntimeError) as error:
-            self.transcript.error(f"Could not open {url}: {error}")
-            return
-        self.transcript.flash(f"Opened {url}")
-
-    def recorded_edits(self) -> list[EditCompleted]:
-        """Prefer the saved journal on the active branch; fall back to this process."""
-        from pcode.edits import change_from_record
-
-        saved = getattr(self.runtime, "session", None)
-        if saved is None:
-            return list(self.edits)
-        return [
-            change_from_record(record)
-            for record in saved.active_records()
-            if record.get("kind") == "EditCompleted"
-        ]
-
-    def review_key(self) -> str | None:
-        """The session id its review checkpoint is kept under; None for an unsaved one."""
-        info = getattr(getattr(self.runtime, "session", None), "info", None)
-        return getattr(info, "id", None)
-
-    def load_review(self):
-        """The session's git review for /diffs, or None outside a git repository."""
-        from pcode import git_diff
-
-        info = getattr(getattr(self.runtime, "session", None), "info", None)
-        key = self.review_key()
-        reviewed = git_diff.reviewed(self.workspace, key) if key else self.reviewed_checkpoint
-        return git_diff.load_review(
-            self.workspace,
-            [edit.path for edit in self.recorded_edits()],
-            getattr(info, "start_commit", None),
-            getattr(info, "created", None),
-            reviewed,
-        )
-
-    def mark_reviewed(self, checkpoint) -> None:
-        """Record a checkpoint: in git for a saved session, else for this process."""
-        from pcode import git_diff
-
-        if (key := self.review_key()) is not None:
-            git_diff.mark_reviewed(self.workspace, key, checkpoint)
-        self.reviewed_checkpoint = checkpoint
-
-    async def browse_diffs(self) -> None:
-        from pcode.edit_ui import DIFF_CHROME, DiffBrowser, notes_prompt, render_review
-        from pcode.git_diff import GitDiffError
-
-        session = self.prompt_session
-        delta, dedent = self.transcript.delta, self.transcript.diff_dedent
-        # The diff pane's width: the screen less its frame and scrollbar. A
-        # popup on an overlay of another width lays it out again (`rewidth`).
-        width = max(1, session.app.output.get_size().columns - DIFF_CHROME)
-
-        def load():
-            review = self.load_review()
-            return review, render_review(review, delta, width, dedent=dedent) if review else {}
-
-        try:
-            review, rendered = await asyncio.to_thread(load)
-        except GitDiffError as error:
-            self.transcript.error(f"git diff unavailable: {plain(str(error), limit=160)}")
-            return
-        if review is None:
-            self.transcript.note(
-                "/diffs reviews git changes, and this workspace is not in a git repository."
-                " Each file tool's edits are in /tools edits."
-            )
-            return
-        async with self.popups.open(title="Diffs") as surface:
-            browser = DiffBrowser(
-                review,
-                reload=self.load_review,
-                mark=self.mark_reviewed,
-                code_theme=self.transcript.code_theme,
-                delta=delta,
-                rendered=rendered,
-                width=width,
-                dedent=dedent,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-                handoff=self.popups.appearance_paused,
-            )
-            await browser.run()
-        if prompt := notes_prompt(browser.notes):
-            buffer = session.default_buffer
-            draft = buffer.text.rstrip()
-            buffer.text = f"{draft}\n\n{prompt}" if draft else prompt
-            buffer.cursor_position = len(buffer.text)
-            count = len(browser.notes)
-            self.transcript.flash(f"Added {count} review note{'s' * (count != 1)} to the prompt.")
-
     def help(self, argument: str) -> None:
         self.transcript.help(self.registry, self.shortcut)
 
     def present_events(self, events) -> None:
-        present_events(events, activity=self.activity, transcript=self.transcript, edits=self.edits)
+        present_events(
+            events,
+            activity=self.activity,
+            transcript=self.transcript,
+            edits=self.conversation_pickers.edits,
+        )
 
     def theme_preview(self, argument: str) -> None:
         self.present_events(self.preview.demo())
@@ -1686,19 +1409,19 @@ class PreviewApp:
         if argument:
             raise ValueError("Usage: /status")
         if self.transcript.output is not None:
-            self.run_next(self.show_session_info)
+            self.run_next(self.session_pickers.show_session_info)
             return
         for label, value in self.controller.overview.rows():
             self.transcript.note(f"{label}: {value}")
 
     def select_session(self, argument: str) -> None:
-        self.run_next(self.choose_session)
+        self.run_next(self.session_pickers.choose_session)
 
     def todo(self, argument: str) -> None:
         """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task board picker."""
         text = argument.strip()
         if not text:
-            self.run_next(self.browse_todos)
+            self.run_next(self.session_pickers.browse_todos)
             return
         from pcode.tasks import TaskError, TaskStore
 
@@ -1713,8 +1436,7 @@ class PreviewApp:
 
     @property
     def hosted(self) -> bool:
-        # `is True`: a Mock runtime in tests answers every attribute.
-        return getattr(self.runtime, "remote", False) is True
+        return in_host(self.runtime)
 
     def switch(self, argument: str) -> None:
         """`/attach` (once `/attach`): show another running session in this terminal."""
@@ -2606,8 +2328,7 @@ class PreviewApp:
         if self._progress is not None:
             self._progress.switched()
         self.reconcile_terminal()
-        self.edits.clear()
-        self.reviewed_checkpoint = None
+        self.conversation_pickers.forget_changes()
         for name, value in welcome["activity"].items():
             controller.apply_field(name, value)
         self.commands_changed()
@@ -2635,7 +2356,7 @@ class PreviewApp:
         self.redraw()
 
     def select_tree(self, argument: str) -> None:
-        self.run_next(self.choose_tree)
+        self.run_next(self.conversation_pickers.choose_tree)
 
     def auto_open_asides(self) -> bool:
         """Whether a settled side answer should open the viewer by itself."""
@@ -2901,109 +2622,7 @@ class PreviewApp:
         if not self.activity.workers.items:
             self.transcript.note("No sub-agents yet. They appear once the model delegates a task.")
             return
-        self.run_next(self.read_workers)
-
-    async def read_workers(self) -> None:
-        from pcode.worker_ui import WorkerBrowser
-
-        session = self.prompt_session
-        async with self.popups.open(title="Sub-agents") as surface:
-            browser = WorkerBrowser(
-                self.activity.workers,
-                rich_theme=self.transcript.rich_theme,
-                code_theme=self.transcript.code_theme,
-                color_system=self.transcript.console.color_system,
-                show_thinking=self.activity.show_thinking,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-            )
-            prefill = await browser.run()
-        if prefill:
-            # "Answer for w2: " and friends: the user finishes it, the parent
-            # relays it. A draft already typed is kept after it.
-            buffer = session.default_buffer
-            draft = buffer.text
-            buffer.text = f"{prefill}{draft}"
-            buffer.cursor_position = len(prefill)
-
-    async def choose_tree(self) -> None:
-        from pcode.tree_ui import tree_dialog
-
-        session = self.prompt_session
-        tree = getattr(self.runtime, "tree", None)
-        if tree is None or not tree.nodes:
-            self.transcript.note("No conversation turns yet. Send a message to start a tree.")
-            return
-        # Reading the tree is safe at any time; switching context is not, because
-        # a running turn owns the history it would be replaced with. Browse now,
-        # fork when the turn ends — or ask the branch a side question with /btw.
-        navigable = not (self.activity.busy or self.activity.queued)
-        async with self.popups.open(title="Conversation tree") as surface:
-            dialog = tree_dialog(
-                tree,
-                navigable=navigable,
-                rich_theme=self.transcript.rich_theme,
-                code_theme=self.transcript.code_theme,
-                color_system=self.transcript.console.color_system,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-            )
-            selection = await dialog.run_async()
-        if selection is not None:
-            identity, edit = selection
-            draft = await self.controller.navigate_tree(identity, edit=edit)
-            # A cancelled picker leaves the editor alone. Only user selection prefills it.
-            if edit:
-                session.default_buffer.text = draft
-                session.default_buffer.cursor_position = len(draft)
-
-    async def choose_session(self) -> None:
-
-        session = self.prompt_session
-
-        def load():
-            # Off the event loop: the first import of pcode.sessions pulls in the
-            # agent stack, and grouping by repository can still run git for an
-            # unusual checkout, so the browser gets every workspace's scope ready.
-            from pcode.sessions import list_sessions
-            from pcode.worktree import repo_scope
-
-            # Archived ones too: the browser hides them until asked to show them.
-            records = list_sessions(self.session_dir, include_archived=True)
-            spaces = {Path(info.workspace).resolve() for info in records}
-            scopes = {space: repo_scope(space) for space in spaces}
-            scope = repo_scope(self.workspace)
-            return records, scopes, any(found == scope for found in scopes.values())
-
-        with self.activity.waiting("Loading saved sessions"):
-            records, scopes, any_here = await asyncio.to_thread(load)
-        from pcode.session_ui import SessionBrowser
-        from pcode.sessions import session_root
-
-        if not any_here:
-            self.transcript.note("No saved sessions for this workspace.")
-            return
-        active_id = self.active_session_id()
-        async with self.popups.open(title="Sessions") as surface:
-            browser = SessionBrowser(
-                records,
-                root=self.session_dir or session_root(),
-                workspace=self.workspace,
-                active_id=active_id,
-                scopes=scopes,
-                rich_theme=self.transcript.rich_theme,
-                code_theme=self.transcript.code_theme,
-                color_system=self.transcript.console.color_system,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-            )
-            identity = await browser.run()
-        if identity is None:
-            return
-        await self.open_saved_session(identity, active_id)
+        self.run_next(self.conversation_pickers.read_workers)
 
     def active_session_id(self) -> str | None:
         if self.hosted:
@@ -3028,31 +2647,6 @@ class PreviewApp:
             await self.start_host_session(resume=identity)
         else:
             await self.controller.resume_session(identity)
-
-    async def show_session_info(self) -> None:
-        from pcode.session_ui import session_info_dialog
-
-        session = self.prompt_session
-        rows = await self.controller.query("session_overview")
-        if self.hosted:
-            from pcode.host_protocol import find_host
-            from pcode.host_ui import status_rows
-
-            try:
-                entry = await asyncio.to_thread(find_host, self.runtime.id)
-            except LookupError:
-                host = [("Host", f"{self.runtime.id} (pid {self.runtime.pid}) · not running")]
-            else:
-                host = status_rows(entry)
-            rows = [*host, *rows]
-        async with self.popups.open(layout="sheet", title="Session") as surface:
-            dialog = session_info_dialog(
-                rows,
-                input=surface.input,
-                output=surface.output,
-                style=session.app.style,
-            )
-            await dialog.run_async()
 
     def replay(self, saved=None, *, note: str | None = None, end: int | None = None) -> None:
         """Redraw a saved conversation. `saved` names one the runtime does not hold yet.
@@ -3114,150 +2708,6 @@ class PreviewApp:
                     self.transcript.events((Message(strip_controls(record["markdown"])),))
                     if kind == "partial":
                         self.transcript.warning("[Partial output from an interrupted run]")
-
-    async def browse_todos(self) -> None:
-        """The terminal's task board: pick a task from any column and act on it.
-
-        Rows follow Pcode.app's board columns, most in need of attention first:
-        Inbox (a task's session waits, failed, or finished unseen), Running,
-        Backlog, then the newest Done.
-        """
-        from pcode import todo_ui
-        from pcode.host_protocol import list_hosts, list_stopped
-        from pcode.tasks import TaskError, TaskStore, board_status
-
-        session = self.prompt_session
-        store = TaskStore(self.workspace)
-        # Archived tasks still block (`active_blockers`), but are not listed.
-        known = store.list(include_done=True, include_archived=True)
-        all_tasks = [task for task in known if not task.archived]
-        if not all_tasks:
-            self.transcript.note("No tasks yet. Add one with `/todo <title>`.")
-            return
-        hosts = {}
-        if any(task.session_id and not task.done for task in all_tasks):
-            # Stopped first, so a session's running host wins over a remembered one.
-            entries = await asyncio.to_thread(
-                lambda: list_stopped(session_dir=self.session_dir) + list_hosts()
-            )
-            hosts = {entry.session_id: entry for entry in entries if entry.session_id}
-        blockers = {task.id: store.active_blockers(task, known) for task in all_tasks}
-        statuses = {
-            task.id: board_status(task, hosts.get(task.session_id), bool(blockers[task.id]))
-            for task in all_tasks
-        }
-        items = [
-            todo_ui.item(task, statuses[task.id], blockers[task.id])
-            for task in todo_ui.order(all_tasks, statuses)
-        ]
-
-        try:
-            async with self.popups.open(title="Tasks") as surface:
-                picked = await surface.pick(
-                    items,
-                    title=f"Tasks ({store.project.name})",
-                    empty="No matching tasks.",
-                    style=session.app.style,
-                )
-        except PopupSuperseded:
-            return
-        if picked is None:
-            return
-        try:
-            task = store.get(picked.id)
-        except TaskError as error:
-            self.transcript.error(str(error))
-            return
-
-        status = statuses.get(task.id, "")
-        actions = todo_ui.actions(task, blocked=bool(store.active_blockers(task, known)))
-        try:
-            async with self.popups.open(title=task.title) as surface:
-                chosen = await surface.pick(
-                    actions,
-                    title=f"{task.id}: {task.title}",
-                    style=session.app.style,
-                )
-        except PopupSuperseded:
-            return
-        if chosen is None:
-            return
-
-        try:
-            await self._todo_action(chosen.id, task, status, store)
-        except (OSError, TaskError, ValueError) as error:
-            self.transcript.error(str(error))
-
-    async def _todo_action(self, action: str, task, status: str, store) -> None:
-        """Carry out one `/todo` action on `task` (`todo_ui.actions` lists them)."""
-        from pcode import todo_ui, worktree
-        from pcode.host_protocol import forget_stopped
-
-        if action == "details":
-            self.transcript.note(todo_ui.details(task, status))
-        elif action == "edit":
-            await self._edit_task(task, store)
-        elif action == "open":
-            if task.session_id != self.active_session_id():
-                self.check_leaving("/todo")
-                # A host that stopped before anyone saw its result is listed until opened.
-                forget_stopped(task.session_id)
-            await self.open_saved_session(task.session_id, self.active_session_id())
-        elif action == "done":
-            updated = store.update(task.id, done=True)
-            self.transcript.note(f"Marked {updated.id} done: {updated.title}")
-        elif action == "reopen":
-            updated = store.update(task.id, done=False)
-            self.transcript.note(f"Reopened {updated.id}: {updated.title}")
-        elif action == "delete":
-            removed = store.delete(task.id)
-            self.transcript.note(f"Deleted task {removed.id}: {removed.title}")
-        elif action == "take":
-            claimed = store.claim(task.id)
-            try:
-                self.controller.bind_task(claimed.id)
-                self.controller.submit(claimed.prompt_text(), self.send_mode)
-            except BaseException:
-                store.release_claim(claimed.id)
-                raise
-        elif action == "start":
-            if not self.model:
-                raise ValueError("Starting a task session needs a model.")
-            in_git = worktree.project_checkout(self.workspace) is not None
-            claimed = store.claim(task.id)
-            await self.start_host_session(
-                claimed.prompt_text(),
-                task_id=claimed.id,
-                worktree_flag=in_git,
-            )
-
-    async def _edit_task(self, task, store) -> None:
-        """Open the task's Markdown file in $EDITOR, then check it still parses."""
-        from pcode.links import editor_command
-        from pcode.tasks import TaskError
-
-        path = store.task_path(task.id)
-        try:
-            command = editor_command(path, None)
-        except RuntimeError as error:
-            self.transcript.error(f"Could not edit {task.id}: {error}")
-            return
-        with ExitStack() as stack:
-            try:
-                async with self.popups.open(title=task.title):
-                    error = await self.popups.run_editor(command, stack)
-            except PopupSuperseded:
-                return
-        if error is not None:
-            self.transcript.error(f"Could not edit {task.id}: {error}")
-            return
-        try:
-            edited = store.get(task.id)
-        except TaskError as error:
-            # `TaskStore.list` skips a file that does not parse: say where it is.
-            self.transcript.error(f"{error} Fix it in {path} or `/todo` will not list it.")
-            return
-        self.transcript.note(f"Saved {edited.id}: {edited.title}")
 
     def quit(self, argument: str) -> None:
         self.running = False

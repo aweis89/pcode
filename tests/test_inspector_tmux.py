@@ -15,12 +15,14 @@ from pcode.app import PreviewApp
 from pcode.inspection import ToolArchive
 from pcode.runtime import ToolStarted, ToolSummary
 
-class App(PreviewApp):
-    async def inspect_tools(self, argument):
-        self.prompt_session.default_buffer.text = "draft must survive"
-        await super().inspect_tools(argument)
+app = PreviewApp()
+inspect_tools = app.conversation_pickers.inspect_tools
 
-app = App()
+async def with_a_draft(argument):
+    app.prompt_session.default_buffer.text = "draft must survive"
+    await inspect_tools(argument)
+
+app.conversation_pickers.inspect_tools = with_a_draft
 app.runtime.inspections = archive = ToolArchive()
 for i in range(30):
     archive.event(ToolStarted("run_command", f"command {i}", str(i), arguments=f"command {i}"))

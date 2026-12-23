@@ -116,7 +116,7 @@ def test_bare_agents_stays_terminal_viewer_in_app_and_dispatch(tmp_path):
 
     app.activity.workers.items.append(Worker(call_id="c1", agent="worker", task="check"))
     app.handle("/agents")
-    assert app.next_step.func == app.read_workers
+    assert app.next_step.func == app.conversation_pickers.read_workers
 
     app.next_step = None
     seen: list[str] = []
@@ -128,7 +128,7 @@ def test_bare_agents_stays_terminal_viewer_in_app_and_dispatch(tmp_path):
     app.run_command = fake_run_command
     asyncio.run(app.controller.dispatch("/agents", idle=True))
     assert seen == ["/agents"]
-    assert app.next_step.func == app.read_workers
+    assert app.next_step.func == app.conversation_pickers.read_workers
 
 
 def test_agents_global_and_session_usage_overrides_persist_and_inherit(tmp_path):

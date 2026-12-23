@@ -478,8 +478,8 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
 
         monkeypatch.setattr("pcode.links_ui.pick_link", fake_pick)
 
-        await app.choose_link()
-        await app.choose_link()
+        await app.conversation_pickers.choose_link()
+        await app.conversation_pickers.choose_link()
 
     popups: list[dict] = []
     asyncio.run(run())

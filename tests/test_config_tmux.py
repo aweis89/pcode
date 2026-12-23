@@ -22,18 +22,21 @@ from tempfile import TemporaryDirectory
 from pcode.app import PreviewApp
 from pcode.preferences import project_preferences_path, set_project_root
 
-class App(PreviewApp):
-    async def browse_config(self):
-        self.prompt_session.default_buffer.text = "draft must survive"
-        previous = project_preferences_path()
-        try:
-            with TemporaryDirectory() as root:
-                set_project_root(Path(root))
-                await super().browse_config()
-        finally:
-            set_project_root(previous.parent.parent if previous is not None else None)
+app = PreviewApp()
+browse_config = app.session_pickers.browse_config
 
-App().run()
+async def in_a_project():
+    app.prompt_session.default_buffer.text = "draft must survive"
+    previous = project_preferences_path()
+    try:
+        with TemporaryDirectory() as root:
+            set_project_root(Path(root))
+            await browse_config()
+    finally:
+        set_project_root(previous.parent.parent if previous is not None else None)
+
+app.session_pickers.browse_config = in_a_project
+app.run()
 """
 
 

@@ -500,12 +500,12 @@ def test_slash_command_dispatches_and_collects_changes():
     app = PreviewApp(console=Console(file=StringIO()))
     assert app.next_step is None
     app.handle("/diffs")
-    assert app.next_step.func == app.browse_diffs
+    assert app.next_step.func == app.conversation_pickers.browse_diffs
     edit = change("kept.py")
     app.present_events((edit,))
-    assert app.recorded_edits() == [edit]
+    assert app.conversation_pickers.recorded_edits() == [edit]
     app.controller.new("")
-    assert app.recorded_edits() == []
+    assert app.conversation_pickers.recorded_edits() == []
 
 
 def test_only_the_newest_reload_lands_and_a_stale_rerender_is_dropped():
