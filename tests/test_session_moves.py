@@ -1470,7 +1470,6 @@ def test_an_app_restart_signal_while_switching_from_a_session_here_loses_neither
     play(scenario)
 
 
-@bug("a switch does not take the move lock: it swaps the controller under a move that is not done")
 def test_a_switch_that_finishes_under_an_app_restart_move_does_not_break_it(play):
     async def scenario(stage):
         await stage.host(B)
@@ -1597,6 +1596,25 @@ def test_an_app_restart_signal_before_the_host_answers_still_delivers_what_was_t
         await stage.left()
         await stage.until(lambda: stage.asked() == {A: ["typed early"]})
         assert not host.stopped.is_set() and not tidies_worktree(app)
+
+    play(scenario)
+
+
+def test_attaching_elsewhere_before_the_first_host_answers_waits_for_it(play):
+    """What was typed first is the first host's, not whichever is shown soonest."""
+
+    async def scenario(stage):
+        await stage.host(A)
+        await stage.host(B)
+        hold = stage.hold_step("connect")
+        app = await stage.open(on=A)
+        await stage.moving(hold)
+        await stage.type("typed early", f"/attach {B}")
+        await stage.settled()
+        hold.go()
+        await stage.seen(f"Switched to session {B}")
+        await stage.has_run(A, "typed early")
+        assert shows(app) == B and stage.asked() == {A: ["typed early"]}
 
     play(scenario)
 

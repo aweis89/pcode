@@ -3174,7 +3174,7 @@ def test_restart_stops_keeping_the_worktree_and_resumes_the_session(tmp_path):
         async def start_host_session(prompt="", *, resume=None, note=None):
             started.append((prompt, resume, note))
 
-        app.session_hosts.start_host_session = start_host_session
+        app.session_hosts._start_host = start_host_session
         app.restart("")
         # An async function patches as an AsyncMock, awaitable as it is.
         with patch("pcode.remote.wait_for_exit") as waited:
@@ -3479,7 +3479,7 @@ def test_restart_lets_the_host_start_its_successor_and_attaches_to_it(monkeypatc
         runtime = Host()
         app = PreviewApp(model="m", runtime=runtime, console=Console(file=output, width=200))
         app.connection.adopt_controller = adopt_controller
-        app.session_hosts.start_host_session = start_host_session
+        app.session_hosts._start_host = start_host_session
         await app.session_hosts.restart_host()
         assert adopted == [("controller bbbb2222", "Restarted on the current pcode (bbbb2222)")]
         assert runtime.stopped_with is None and app.connection.state is State.HOSTED

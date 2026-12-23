@@ -164,8 +164,19 @@ class SessionHosts:
         else:
             await self.attach_host(entry)
 
+    # Each takes the connection's lock; `_open_saved`, `_attach` and `_start_host` are
+    # for a caller that holds it, as they lead to each other.
+
     async def open_saved_session(self, identity: str, active_id: str | None) -> None:
         """Show a saved session here: where it runs, else resumed in a host or this process."""
+        async with self.connection.switching():
+            await self._open_saved(identity, active_id)
+
+    async def attach_host(self, entry) -> None:
+        async with self.connection.switching():
+            await self._attach(entry)
+
+    async def _open_saved(self, identity: str, active_id: str | None) -> None:
         from pcode.host_protocol import list_hosts
 
         running = [entry for entry in list_hosts() if entry.session_id == identity]
@@ -173,13 +184,15 @@ class SessionHosts:
             self.transcript.note("This session is already active.")
         elif running:
             # Shown where it runs: resuming the saved session would continue a copy.
-            await self.attach_host(running[0])
+            await self._attach(running[0])
         elif self.connection.hosted:
-            await self.start_host_session(resume=identity)
+            await self._start_host(resume=identity)
         else:
+            # In this process, where stopping half way would leave it neither session.
+            await self.connection.commit_switch()
             await self.controller.resume_session(identity)
 
-    async def attach_host(self, entry) -> None:
+    async def _attach(self, entry) -> None:
         from pcode.host_protocol import list_hosts
         from pcode.remote import HostError, HostLaunch
 
@@ -192,7 +205,7 @@ class SessionHosts:
             gone = all(other.id != entry.id for other in list_hosts())
             if not (gone and entry.session_id):
                 raise
-            await self.open_saved_session(entry.session_id, connection.active_session_id())
+            await self._open_saved(entry.session_id, connection.active_session_id())
             return
         await connection.adopt_controller(controller, welcome, f"Switched to session {entry.id}")
 
@@ -293,6 +306,28 @@ class SessionHosts:
         With a prompt it is left working in the background; without, this
         terminal switches to it.
         """
+        connection = self.connection
+        # One with a prompt is not called off: the host is to have it first.
+        async with connection.lock if prompt else connection.switching():
+            await self._start_host(
+                prompt,
+                resume=resume,
+                note=note,
+                fork=fork,
+                task_id=task_id,
+                worktree_flag=worktree_flag,
+            )
+
+    async def _start_host(
+        self,
+        prompt: str = "",
+        *,
+        resume: str | None = None,
+        note: str | None = None,
+        fork: bool = False,
+        task_id: str | None = None,
+        worktree_flag: bool | None = None,
+    ) -> None:
         from pcode import worktree
         from pcode.remote import spawn_host, wait_for_host
 
@@ -456,11 +491,9 @@ class SessionHosts:
             with self.activity.waiting("Stopping the session host"):
                 await wait_for_exit(runtime.pid)
         if runtime.session_id:
-            await self.start_host_session(
-                resume=runtime.session_id, note="Restarted on the current pcode"
-            )
+            await self._start_host(resume=runtime.session_id, note="Restarted on the current pcode")
         else:
-            await self.start_host_session("")
+            await self._start_host("")
 
     async def restart_stale_hosts(self) -> None:
         """`/restart all`: every host on older pcode restarts, this terminal's own last.

@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
@@ -147,8 +147,11 @@ class SessionConnection:
         # The step between two settled states, if one is under way.
         self._transit: State | None = None
         self.exit: Exit | None = None
-        # One change of process at a time: a `/detach` and the app-restart signal.
+        # One change of process at a time, starting a host included. Not `/attach`'s
+        # list: it is taken once something is picked.
         self.lock = asyncio.Lock()
+        # The switch under way, while it can still be called off (`switching`).
+        self._switch: asyncio.Timeout | None = None
         # Set once the session this terminal starts with is up (or failed to start).
         self.started = asyncio.Event()
         self.previous = Previous()
@@ -283,7 +286,7 @@ class SessionConnection:
 
     def check_leaving(self, command: str) -> None:
         """Refuse to show another session while leaving would stop this one's turn."""
-        if self.hosted:
+        if self.hosted or self.state is State.CONNECTING:
             return
         if self.move_when_idle and not self._can_move_now():
             # Not just a turn: a side question would end here too.
@@ -533,7 +536,7 @@ class SessionConnection:
         if interrupted:
             controller.continue_interrupted()
         unrun: list[str] = []
-        self._carry_typed(self.controller, controller, unrun)
+        self._carry_typed(previous, controller, unrun)
         where = (
             f"Moved mid-turn; continuing in the background host {identity}"
             if interrupted
@@ -581,6 +584,38 @@ class SessionConnection:
 
     # Turning to another controller
 
+    @asynccontextmanager
+    async def switching(self) -> AsyncIterator[None]:
+        """Hold `lock` to show another session, which `call_off_switch` ends at once.
+
+        Called off, the body stops where it waits and the session shown stays:
+        an app restart moves that one, and would wait on this for nothing.
+        """
+        async with self.lock:
+            try:
+                async with asyncio.timeout(None) as switch:
+                    self._switch = switch
+                    try:
+                        yield
+                    finally:
+                        self._switch = None
+            except TimeoutError:
+                if not switch.expired():
+                    raise  # The body's own.
+
+    def call_off_switch(self) -> None:
+        if self._switch is not None and not self._switch.expired():
+            self._switch.reschedule(asyncio.get_running_loop().time())
+
+    async def commit_switch(self) -> None:
+        """Past here the switch goes through: nothing calls it off half done."""
+        switch, self._switch = self._switch, None
+        if switch is None:
+            return
+        if switch.expired():
+            await asyncio.sleep(0)  # Called off this instant: stops here.
+        switch.reschedule(None)
+
     async def adopt_controller(
         self,
         controller,
@@ -613,6 +648,7 @@ class SessionConnection:
                 self.previous = Previous()
             try:
                 await self.leave_controller(previous)
+                await self.commit_switch()
             except BaseException:
                 if handed_over:
                     # Cancelled (a quit) or failed: the host has the session all the same.
@@ -625,6 +661,8 @@ class SessionConnection:
                     # Leaving it running, once what was sent to it has gone out.
                     with suppress(Exception, asyncio.CancelledError):
                         await asyncio.wait_for(controller.detach(), 2.0)
+                else:
+                    controller.close()  # Never shown.
                 raise
             close = getattr(previous.runtime, "close", None)
             if close is not None:
@@ -636,6 +674,7 @@ class SessionConnection:
             else:
                 previous.clear_queue()  # Says what was dropped, as leaving it always has.
         else:
+            await self.commit_switch()
             if not previous.runtime.lost:
                 self.previous = Previous(previous.id, previous.runtime.session_id or None)
             previous.close()

@@ -2146,6 +2146,10 @@ class PreviewApp:
                 self.connection.started.set()
 
         async def connect_host():
+            async with self.connection.lock:
+                await connect_first_host()
+
+        async def connect_first_host():
             launch, self._host_launch = self._host_launch, None
             try:
                 controller, welcome = await self.session_hosts.connect_or_respawn(launch)

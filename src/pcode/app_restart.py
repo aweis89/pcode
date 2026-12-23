@@ -72,6 +72,7 @@ class AppRestart:
         try:
             # A host still starting has nothing to move or restart yet.
             await connection.started.wait()
+            connection.call_off_switch()
             async with connection.lock:
                 if not connection.hosted:
                     await self._first_prompt_saved()
