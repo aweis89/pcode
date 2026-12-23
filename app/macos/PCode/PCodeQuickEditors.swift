@@ -35,6 +35,7 @@ struct PCodeQuickEditors {
             guard visible.width >= Self.minimumSize.width, visible.height >= Self.minimumSize.height,
                   !view.isInputCovered() else { return }
             var frame = area.convert(visible, to: nil)
+            guard Self.reaches(area, at: NSPoint(x: frame.midX, y: frame.midY), in: content) else { return }
             frame.origin.y = content.frame.maxY - frame.maxY
             found.append((view, frame))
         }
@@ -46,6 +47,13 @@ struct PCodeQuickEditors {
             PCodeQuickEditorTag(
                 number: index + 1, frame: editor.frame, focused: window.firstResponder === editor.view)
         }
+    }
+
+    /// Whether a click at `point` (in the window) lands in `area`, not on a scrim, an expanded
+    /// inspector or anything else lying over it.
+    private static func reaches(_ area: NSView, at point: NSPoint, in content: NSView) -> Bool {
+        let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        return hit.map { $0.isDescendant(of: area) } ?? false
     }
 
     func view(numbered number: Int) -> PCodeComposerTextView? {

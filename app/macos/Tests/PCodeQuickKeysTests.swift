@@ -232,6 +232,14 @@ struct PCodeQuickKeysTests {
             #expect(keys.state == nil)
             #expect(keys.editors.tags.isEmpty)
 
+            // One under a scrim can't be picked.
+            let scrim = NSView(frame: right.frame)
+            window.contentView?.addSubview(scrim)
+            keys.begin(in: workspace)
+            #expect(keys.editors.tags.isEmpty)
+            keys.end()
+            scrim.removeFromSuperview()
+
             // No third editor: nothing moves and the panel stays.
             keys.begin(in: workspace)
             #expect(keys.press(.character("3")))

@@ -298,11 +298,10 @@ extension PCodeWorkspace {
         let owner = visibleSessionColumns.lazy
             .compactMap { column in self.panes.first { $0.id == column.paneID } }
             .first { $0.ownsEditor(editor) }
-        if let owner {
-            if spaceLayout.focused != .sessions, spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
-            // As a click there would: the keyboard goes to this editor, not the column's main one.
-            focusSessionColumn(owner, clicked: true)
-        }
+        if owner != nil || conductorPane?.ownsEditor(editor) == true,
+           spaceLayout.focused != .sessions, spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
+        // As a click there would: the keyboard goes to this editor, not the column's main one.
+        if let owner { focusSessionColumn(owner, clicked: true) }
         editor.window?.makeFirstResponder(editor)
     }
 

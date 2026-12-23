@@ -123,7 +123,7 @@ On macOS 26 or later, you can talk instead of type. Start in whichever way suits
 
 Your draft stays in view. A pulsing caret that swells with your voice shows where the words are going, and they appear there as you speak, tinted, and dimmed until the recogniser is sure of them. A live waveform takes over the row of controls so you can see the microphone is picking you up. You can start talking straight away: what you say while the speech model loads is kept. The very first time, macOS may have to download the model; wait until the bar says Listening.
 
-With several editors on screen, you talk into the one with the cursor. Tap `⌃` to see a number on each, press the number to move there, then hold `⌃`.
+With several editors on screen, you talk into the one with the cursor. Tap `⌃` to see a number on each, press the number to move there, then hold `⌃`. (A sub-agent's message box takes typing only.)
 
 Holding `⌃` works in Sessions; in Terminal, Browser and other apps it's left alone, since shells use it constantly. To talk from any app, choose Option, Right Command or Fn as the hold key in **Settings → Speech** and turn on **Use it in any app**.
 
