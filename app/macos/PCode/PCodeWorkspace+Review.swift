@@ -206,7 +206,7 @@ extension PCodeWorkspace {
         }
         if changed {
             monitor.policies[project] = policy
-            objectWillChange.send()
+            sidebarList.objectWillChange.send()
         }
         let columns = boardColumns(for: project)
         var decisions = PCodeBoardDecision.load(project)

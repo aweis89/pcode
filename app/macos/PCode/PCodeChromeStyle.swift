@@ -19,7 +19,7 @@ enum PCodeChromeStyle {
 
     /// Unified outer frame color for the title bar, sidebar backdrop, and panel channels.
     ///
-    /// Matches `PCodeSidebarView.sidebarBackground` so the sidebar, title bar, and panel
+    /// Matches `PCodeSurfaceColors.sidebarBackground` so the sidebar, title bar, and panel
     /// gutters form one seamless surface across both dark and light Ghostty themes.
     static func frameNSColor(for base: NSColor) -> NSColor {
         let tint: NSColor = base.isLightColor ? .black : .white
