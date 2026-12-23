@@ -329,7 +329,7 @@ final class PCodeTranscriptMenus: NSObject, NSUserInterfaceValidations {
         if link.opensInPcode, link.hasSession {
             add("Open in Background Tab", .background, key: "⌘-click")
             add("Open in Browser", .fullWidth, key: "⇧-click")
-            add("Open in Session Sidepanel", .sessionPreview, key: "⌥-click")
+            add("Open Beside Session", .besideSessions, key: "⌥-click")
         }
         if link.opensInPcode {
             menu.addItem(makeItem("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url))

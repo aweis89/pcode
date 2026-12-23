@@ -293,4 +293,5 @@ extension PCodeBtwInput: PCodeDictationTarget {
     var dictationTextView: NSTextView? { textView }
     func dictationToast(_ text: String, seconds: TimeInterval) { session?.showToast(text, seconds: seconds) }
     func submitCurrentDraft() { submit() }
+    var spokenCommands: PCodeCommandCatalog? { session?.btwCompletion.catalog }
 }

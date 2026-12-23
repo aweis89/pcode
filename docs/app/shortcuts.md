@@ -20,6 +20,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `p` | New session in another project |
 | `⌃` then `c` | Show or hide Conductor |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
+| `⌃` then `1`–`9` | Move to another message editor: sessions side by side, [`/btw`](../side-questions.md), Conductor. With more than one on screen, each shows its number |
 | `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
 | `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
@@ -91,8 +92,8 @@ first use of the gesture.
 | --- | --- |
 | `⌘`-click a sidebar session | Open it [alongside the current session](sessions.md#put-sessions-side-by-side) |
 | Drag a session's name in a split | Move it to another column |
-| Swipe left or right over the sidebar above the footer or over the top tabs | Step to the next or previous surface (Sessions, Browser, Board and Terminal) in the order the tabs are shown. Reverse before lifting to cancel. |
-| Swipe sideways over the sidebar footer | Switch [Spaces](sessions.md#spaces-and-windows) |
+| Swipe left or right over the sidebar | Switch [Spaces](sessions.md#spaces-and-windows) when you have multiple Spaces, or step to the next or previous surface (Sessions, Browser, Board and Terminal) in tab order when you have only one Space. Reverse before lifting to cancel. |
+| Swipe sideways over the compact title-bar surface tabs | Step to the next or previous surface when the sidebar is hidden |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
 | Double-tap with two fingers on code or a diff | Expand it for reading |
@@ -107,7 +108,7 @@ first use of the gesture.
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
-| `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Open inspector to **Files**, **Activity**, or **Browser** |
+| `⌥⌘1` / `⌥⌘2` | Open inspector to **Files** or **Activity** |
 | `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
 | `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
 | `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |

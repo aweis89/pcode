@@ -24,7 +24,7 @@ enum PCodeQuickAction: String, CaseIterable {
     // Session
     case sideChat
     // Terminal
-    case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal, pinTerminal
+    case newTerminalTab, nextTerminalTab, previousTerminalTab, closeTerminalTab, findInTerminal
     // Browser
     case newBrowserTab, findOnPage, reloadPage, pageBack, pageForward, editAddress, copyAddress, openExternally
     case closeBrowserTab, reopenBrowserTab
@@ -56,7 +56,7 @@ extension PCodeQuickCommand {
         case .quick(let action):
             return [
                 .zoomPane, .onlyPane, .closePane, .swapPanes, .equalPanes, .widerPane, .narrowerPane, .nextWindow,
-                .previousSpace, .nextTerminalTab, .previousTerminalTab, .pinTerminal, .boardNextProject,
+                .previousSpace, .nextTerminalTab, .previousTerminalTab, .boardNextProject,
                 .boardPreviousProject,
             ].contains(action)
         case .space, .custom: return false
@@ -201,7 +201,6 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan", savedAs: "v"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
-        .init(.surface(.sessions), "ib", .app(.inspectorBrowser), "Browser"),
         .init(.surface(.sessions), "io", .app(.quickOpenFile), "Open file by name…"),
         .init(.surface(.sessions), "it", .app(.conversationTree), "Conversation tree"),
         .init(.surface(.sessions), "ie", .app(.expandInspector), "Expand"),
@@ -216,7 +215,6 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.terminal), "[", .quick(.previousTerminalTab), "Previous tab"),
         .init(.surface(.terminal), "f", .quick(.findInTerminal), "Find in output"),
         .init(.surface(.terminal), "d", .app(.toggleShell), "Dock or hide"),
-        .init(.surface(.terminal), "m", .quick(.pinTerminal), "Pin to this session"),
         .init(.surface(.terminal), "q", .quick(.closeTerminalTab), "Close tab"),
     ]
 
@@ -304,6 +302,7 @@ struct PCodeQuickKeyMap: Equatable {
         }
         if let used = keys.first(where: Self.reserved.contains) { return "\(used) is used by the panel" }
         if keys.last?.isNumber == true, ["g", "wn"].contains(keys.dropLast()) { return "Digits there choose a Space" }
+        if keys.count == 1, keys.first?.isNumber == true { return "Digits choose an editor" }
         // Another scope matters only if both can be live at once.
         let overlapping = PCodeQuickScope.all.filter {
             $0 == binding.scope || $0 == .workspace || binding.scope == .workspace

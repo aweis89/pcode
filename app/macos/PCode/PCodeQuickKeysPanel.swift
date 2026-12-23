@@ -52,6 +52,9 @@ struct PCodeQuickKeysOverlay: View {
             // Hung from a fixed line, so the title stays put while groups differ in height.
             let top = max(56, min(proxy.size.height * 0.2, proxy.size.height - 420))
             ZStack(alignment: .top) {
+                if let state, state.visible, state.path.isEmpty {
+                    PCodeQuickEditorTags(tags: keys.editors.tags).transition(.opacity)
+                }
                 if let state, state.visible {
                     PCodeQuickKeysPanel(
                         state: state, menu: menu(state), store: store, workspace: workspace,

@@ -11,11 +11,11 @@ Right-click a session and choose **Work Types…** to [start tracking an outcome
 
 ## Spaces and windows
 
-Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal); drag a surface's icon sideways to reorder them, and swiping follows your order. Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
+Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal); drag a surface's icon sideways to reorder them (surface swiping follows your order). Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
 
 If you already used Browser Spaces, they're now available across all four surfaces. They keep their order, names, icons, colours, tabs, favourites, and new-tab profiles. Each starts with **All Projects**, so no projects disappear on upgrade.
 
-Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers over the footer. Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
+Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers on the sidebar (when you have only one Space, swiping the sidebar switches surfaces instead). Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
 
 With the sidebar hidden, use **Window > Spaces** to create, edit, or switch Spaces, or choose **Open Space in New Window** from the same menu.
 
@@ -59,11 +59,11 @@ Sessions in a split are always the same width. Three show when each has room for
 
 Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
-**Use the same shell below, beside, or instead of a session.** Press `⌘J` for the drawer below your session. Press `⌃⌥⌘4` to move the live shell beside it, or `⌃⌘4` from an unsplit session to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below its session. Moving the shell preserves running commands and scrollback.
+**Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
 
-**Open more terminal tabs with the `+` in the shell's header.** Each session keeps its own tabs, and they sit in the header itself so they take no extra room. A new tab starts in the current tab's directory. Closing the last tab hides the shell.
+**Open more terminal tabs with the `+` in the header.** Terminals belong to the Space, not to an individual session, so switching sessions keeps your active terminal right where you left it and closing a session leaves its terminals running. A new tab starts in the current tab's directory (or the active session's directory for the first tab); when your selected session is in a different worktree or folder, click its directory chip in the terminal header to open a new tab straight into it. Open terminal tabs are also searchable in `⌘K`. Closing the last tab hides the terminal.
 
-In a Sessions and Terminal split, selecting another session shows that session’s shell. Click the pin in Terminal to keep watching the same shell instead. Closing the Terminal pane leaves the shell running; closing its owning session ends it.
+Closing the Terminal pane leaves the shells running; use `⌘W` while focused inside a terminal (or click a tab's `×`) to close a tab.
 
 To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
@@ -93,11 +93,11 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. Pinned sessions come first, then **To Do** and **Running**, with finished ones in **Done** at the bottom of the sidebar.
+**To Do** treats sessions as a list to work through. **Pinned** and **To Do** stay at the top, **Running** sits near the bottom, directly above **Done**, and finished sessions tuck into **Done**.
 
 - **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
-- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens into whatever room the list above leaves free. Marking a session done also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days in **Settings > General > Move to Done after**.
 

@@ -7,37 +7,35 @@ import Testing
 struct PCodeSessionLinkRoutingTests {
     private func context(
         browser: Bool = false, poppedOut: Bool = false, sessions: Bool = true,
-        inspector: Bool = false, narrow: Bool = false, canActivate: Bool = true
+        narrow: Bool = false, canActivate: Bool = true
     ) -> PCodeLinkLayoutContext {
         PCodeLinkLayoutContext(
             browserVisible: browser || poppedOut, browserPoppedOut: poppedOut, sessionsVisible: sessions,
-            inspectorShowsBrowser: inspector, narrow: narrow, canActivate: canActivate)
+            narrow: narrow, canActivate: canActivate)
     }
 
     @Test func automaticRespectsTheLayoutAlreadyThere() {
         #expect(PCodeLinkPresentation.resolve(.automatic, in: context()) == .besideSessions)
         #expect(PCodeLinkPresentation.resolve(.automatic, in: context(browser: true)) == .visibleBrowser)
         #expect(PCodeLinkPresentation.resolve(.automatic, in: context(poppedOut: true)) == .visibleBrowser)
-        // A visible Browser pane wins over the session's own inspector.
-        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(browser: true, inspector: true)) == .visibleBrowser)
-        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(inspector: true)) == .inspector)
         #expect(PCodeLinkPresentation.resolve(.automatic, in: context(narrow: true)) == .fullWidth)
         #expect(PCodeLinkPresentation.resolve(.automatic, in: context(sessions: false)) == .fullWidth)
     }
 
     @Test func explicitChoicesAndBusyBrowsers() {
         #expect(PCodeLinkPresentation.resolve(.background, in: context(browser: true)) == .background)
-        #expect(PCodeLinkPresentation.resolve(.sessionPreview, in: context(browser: true)) == .inspector)
+        #expect(PCodeLinkPresentation.resolve(.besideSessions, in: context(browser: true)) == .besideSessions)
+        #expect(PCodeLinkPresentation.resolve(.besideSessions, in: context(poppedOut: true)) == .visibleBrowser)
+        #expect(PCodeLinkPresentation.resolve(.besideSessions, in: context(narrow: true)) == .fullWidth)
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(browser: true)) == .fullWidth)
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(poppedOut: true)) == .visibleBrowser)
         // From the setting, a Browser already on screen is used as is.
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(browser: true), explicit: false) == .visibleBrowser)
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(), explicit: false) == .fullWidth)
-        // The agent is driving: the link can't become the active tab, so it's listed in the
-        // session's sidepanel instead of vanishing.
-        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(browser: true, canActivate: false)) == .inspector)
-        #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(canActivate: false)) == .inspector)
-        #expect(PCodeLinkPresentation.resolve(.sessionPreview, in: context(canActivate: false)) == .inspector)
+        // The agent is driving: the link can't become the active tab, so it opens in the background.
+        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(browser: true, canActivate: false)) == .background)
+        #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(canActivate: false)) == .background)
+        #expect(PCodeLinkPresentation.resolve(.besideSessions, in: context(canActivate: false)) == .background)
         #expect(PCodeLinkPresentation.resolve(.background, in: context(canActivate: false)) == .background)
     }
 
@@ -45,12 +43,12 @@ struct PCodeSessionLinkRoutingTests {
         #expect(PCodeLinkDisposition.forClick([]) == nil)
         #expect(PCodeLinkDisposition.forClick(.command) == .background)
         #expect(PCodeLinkDisposition.forClick(.shift) == .fullWidth)
-        #expect(PCodeLinkDisposition.forClick(.option) == .sessionPreview)
+        #expect(PCodeLinkDisposition.forClick(.option) == .besideSessions)
         #expect(PCodeLinkDisposition.forClick([.command, .shift]) == .fullWidth)
         #expect(PCodeLinkDisposition.forClick(.capsLock) == nil)
         // The terminal needs ⌘ just to click a link.
         #expect(PCodeLinkDisposition.forClick(.command, inTerminal: true) == nil)
-        #expect(PCodeLinkDisposition.forClick([.command, .option], inTerminal: true) == .sessionPreview)
+        #expect(PCodeLinkDisposition.forClick([.command, .option], inTerminal: true) == .besideSessions)
     }
 
     @Test func placingBrowserBesideSessionsKeepsSessionsAndFocus() {
@@ -185,13 +183,14 @@ struct PCodeSessionLinkRoutingTests {
     @Test func sessionLinksSettingRoundTripsAndDefaults() throws {
         var settings = PCodeBrowserSettings()
         #expect(settings.sessionLinks == .automatic)
-        settings.sessionLinks = .sidepanel
+        settings.sessionLinks = .browser
         let data = try JSONEncoder().encode(settings)
-        #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: data).sessionLinks == .sidepanel)
+        #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: data).sessionLinks == .browser)
+        let legacySidepanel = Data(#"{"openLinksIn":"pcode","sessionLinks":"sidepanel"}"#.utf8)
+        #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: legacySidepanel).sessionLinks == .automatic)
         let legacy = Data(#"{"openLinksIn":"pcode","sessionLinks":"bogus"}"#.utf8)
         #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: legacy).sessionLinks == .automatic)
         #expect(PCodeSessionLinkMode.automatic.disposition == .automatic)
         #expect(PCodeSessionLinkMode.browser.disposition == .fullWidth)
-        #expect(PCodeSessionLinkMode.sidepanel.disposition == .sessionPreview)
     }
 }

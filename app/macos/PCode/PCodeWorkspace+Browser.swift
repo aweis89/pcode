@@ -47,7 +47,7 @@ extension PCodeWorkspace {
             shownPanes: { [weak self] in
                 guard let self else { return [] }
                 let peeked = peek.target?.paneID.flatMap { id in self.panes.first { $0.id == id } }
-                return splitPanes + [selectedPane, terminalPane, peeked].compactMap { $0 }
+                return splitPanes + [selectedPane, peeked].compactMap { $0 }
             },
             // Every window's titles come from the first one: the window that lists a session's
             // tabs may close before the list is next refreshed.
@@ -62,8 +62,9 @@ extension PCodeWorkspace {
                 DispatchQueue.main.async { [weak pane] in pane?.focusInput() }
             },
             newSession: { [weak self] in self?.newSession(directory: $0, reuseDraft: false) },
-            openInspector: { [weak self] in self?.openBrowser(for: $0) },
-            promoteInspectorTab: { [weak self] in self?.promoteInspectorTab($0, from: $1) })
+            showBrowserBesideSessions: { [weak self] focus, requireSplit in
+                self?.showBrowserBesideSessions(focusBrowser: focus, requireSplit: requireSplit)
+            })
     }
 
     /// The publishers behind what Browser views read through `browserHost`. Left out: what only

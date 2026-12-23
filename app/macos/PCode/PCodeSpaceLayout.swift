@@ -196,12 +196,13 @@ extension PCodeSpaceLayout: Codable {
 
 extension PCodeWorkspace {
     @MainActor func activateSurface(_ space: PCodeSurface) {
-        guard space != .terminal || !focusOtherTerminalOwner(), space != spaceLayout.focused else { return }
+        guard space != spaceLayout.focused else { return }
         switch space {
         case .board: openBoard(for: effectiveBoardProjectPath)
         case .browser: browser.open()
         case .terminal:
             if showingBoard { leaveNavigationLocation() }
+            ensureTerminal()
             spaceLayout.activate(.terminal)
         case .sessions:
             if showingBoard { leaveNavigationLocation() }
@@ -211,8 +212,7 @@ extension PCodeWorkspace {
     }
 
     @MainActor func splitWith(_ space: PCodeSurface, onLeft: Bool? = nil) {
-        guard space != .terminal || !focusOtherTerminalOwner(),
-              space != .board || PCodeTaskBoardVisibility.shared.enabled else { return }
+        guard space != .board || PCodeTaskBoardVisibility.shared.enabled else { return }
         var next = spaceLayout
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }

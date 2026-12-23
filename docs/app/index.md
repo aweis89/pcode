@@ -29,8 +29,8 @@ browser).
   and see its shortcut.
 - **Side-by-side observability:** live diffs render in **Files** (`⌥⌘1`) as the
   agent writes them, sub-agent streams and command outputs run live in
-  **Activity** (`⌥⌘2`), and a docked **Browser** (`⌥⌘3`) handles localhost
-  testing with private login handoff.
+  **Activity** (`⌥⌘2`), and the shared **Browser** (`⌥⌘G`, split `⌃⌥⌘2`)
+  handles localhost testing with private login handoff.
 - **Cross-provider orchestration:** run Claude, Antigravity, and ChatGPT
   subscriptions together with a slim Plan Usage panel (`⇧⌘U`), cross-provider
   sub-agents, side threads, [Conductor](conductor.md), and the
@@ -72,11 +72,10 @@ attaches the window to it.
   - **Activity (`⌥⌘2`):** live plan progress, cross-provider sub-agents you can
     answer or steer directly, and full shell/job output. See
     [activity and sub-agents](activity.md).
-  - **Browser (`⌥⌘3`):** browse beside a session. Run `/browser` to share a tab
-    or stop sharing. See [the built-in browser](browser.md).
-- **Shell under the session (`⌘J`):** a per-session Ghostty shell opened in the
-  session's worktree for running your own commands without leaving the window
-  (`⌘J` hides and shows it without ending it; `⌘W` inside it closes the shell).
+- **Shared terminal (`⌘J` / `⌃⌘4`):** Space-scoped Ghostty terminal tabs that
+  stay put as you switch sessions and survive closing a session (`⌘J` toggles
+  the bottom drawer under Sessions without ending it; `⌃⌘4` or `⌃⌥⌘4` shows it
+  full width or side by side; `⌘W` inside it closes the active tab).
 - **Quick access:** [Conductor](conductor.md) (`⌥⌘K`),
   [Task Board](board.md) (`⌥⌘B`), and [Browser](browser.md) (`⌥⌘G`).
 

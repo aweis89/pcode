@@ -588,11 +588,10 @@ struct PCodeBrowserPaletteView: View {
         case .load(let url, newTab: true):
             let assistantScoped = browser.assistant.isTabScoped(current.id)
             let canReuse: Bool
-            if let pane {
-                canReuse = pane.browserPreviewID == nil
-                    && PCodeBrowserPalette.canReuseBlankTab(
-                        current, in: store, registry: registry, isGlobalBrowser: false,
-                        hasExplicitProject: false, isAssistantScoped: assistantScoped)
+            if pane != nil {
+                canReuse = PCodeBrowserPalette.canReuseBlankTab(
+                    current, in: store, registry: registry, isGlobalBrowser: false,
+                    hasExplicitProject: false, isAssistantScoped: assistantScoped)
             } else {
                 canReuse = (browser.isFullWidth || browser.presentation.isPoppedOut)
                     && store === browser.globalStore

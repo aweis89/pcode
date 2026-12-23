@@ -250,7 +250,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
         GeometryReader { geometry in
             let wantsHideComposer = state.mode == .docked && !state.composerVisibleWhileDocked
             let size = PCodeAgentOverviewSize(
-                height: geometry.size.height, shell: pane.shellVisible,
+                height: geometry.size.height, shell: false,
                 fraction: fraction, composerHidden: wantsHideComposer)
             let expanded = state.mode == .expanded
             let docked = state.mode == .docked && size.fits

@@ -134,10 +134,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                         self.workspace.browser.showPalette()
                         return true
                     }
-                    guard self.workspace.spaceLayout.focused == .sessions, let pane = self.workspace.selectedPane,
-                          pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
-                    self.workspace.browser.newContextualTab(beside: pane)
-                    return true
+                    return false
                 }
                 if handled { return nil }
             }
@@ -338,20 +335,20 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             return
         }
         if workspace.spaceLayout.focused == .terminal {
-            if let surface = workspace.terminalPane?.shell?.surface {
+            if let surface = workspace.activeTerminalSurface?.surface {
                 workspace.ghostty.requestClose(surface: surface)
             } else {
                 workspace.spaceLayout.remove(.terminal)
             }
             return
         }
-        guard let pane = workspace.selectedPane else { return }
-        if pane.shellVisible, let shell = pane.shell, let surface = shell.surface,
+        if workspace.isTerminalDrawerMounted, let shell = workspace.activeTerminalSurface, let surface = shell.surface,
            let responder = window?.firstResponder as? NSView,
            responder === shell || responder.isDescendant(of: shell) {
             workspace.ghostty.requestClose(surface: surface)
             return
         }
+        guard let pane = workspace.selectedPane else { return }
         // A split gives up one column at a time; its session keeps running in the sidebar.
         if workspace.sessionSplit.isSplit {
             MainActor.assumeIsolated { workspace.closeFocusedColumn() }

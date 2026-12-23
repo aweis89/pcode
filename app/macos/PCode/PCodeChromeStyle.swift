@@ -69,13 +69,14 @@ enum PCodeChromeStyle {
 /// The gutter stays clear until the pointer reaches the resize target.
 struct PCodeResizeGrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var orientation: Axis = .horizontal
     let hovered: Bool
     let dragging: Bool
 
     var body: some View {
         Capsule(style: .continuous)
             .fill(dragging ? PCodeChromeStyle.activeResizeIndicatorColor() : Color.primary.opacity(0.28))
-            .frame(width: 3, height: 36)
+            .frame(width: orientation == .horizontal ? 3 : 36, height: orientation == .horizontal ? 36 : 3)
             .opacity(hovered || dragging ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered || dragging)
             .allowsHitTesting(false)
