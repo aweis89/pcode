@@ -235,6 +235,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `autocompact` | `on` | `on`, `off` |
 | `autocompact_tokens` | unset | Token cap (e.g. `200k`, minimum `50k`) for automatic compaction; unset compacts near 90% of window |
 | `autocompact_in_context` | `on` | `on`, `off`: write automatic summaries from the conversation's warm prompt cache (see [Context compaction](context.md#context-compaction)) |
+| `compact_tool` | `off` | `on`, `off`: let the model ask for compaction when it finishes a phase of work (next launch) |
 
 ### Sessions and worktrees
 

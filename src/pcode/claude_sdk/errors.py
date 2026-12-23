@@ -31,6 +31,14 @@ class ClaudeStartError(ModelAPIError):
     """The CLI process could not be started or resumed."""
 
 
+class NoWarmTranscript(Exception):
+    """Continuing a history would resend it, and the request asked not to.
+
+    Deliberately not a `ModelAPIError`: neither a retry nor another model in a
+    fallback chain should send the whole history instead.
+    """
+
+
 class ClaudeSDKMissing(ValueError):
     """pcode was installed without its `claude` extra."""
 

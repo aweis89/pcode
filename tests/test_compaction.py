@@ -1,6 +1,7 @@
 """Context rewrites must survive restart/checkout without replaying tool effects."""
 
 import asyncio
+import json
 from copy import deepcopy
 
 import pytest
@@ -960,19 +961,127 @@ def test_auto_compaction_falls_back_when_the_model_writes_no_record(monkeypatch)
     asyncio.run(run())
 
 
-def test_cli_backed_models_never_compact_in_context():
+def test_agents_with_their_own_context_never_compact_in_context():
     from types import SimpleNamespace
 
-    from pcode.compaction import serves_through_cli
+    from pcode.antigravity import AcpModel
+    from pcode.compaction import owns_context
 
     api = FunctionModel(function=lambda messages, info: ModelResponse(parts=[TextPart("x")]))
-    cli = type("ClaudeModel", (), {"__module__": "pcode.claude_sdk.model"})()
-    assert not serves_through_cli(api)
-    assert serves_through_cli(cli)
+    acp = AcpModel("some-model")
+    assert not owns_context(api)
+    assert owns_context(acp)
     # Behind a fallback chain's candidates or a wrapper too.
-    assert serves_through_cli(SimpleNamespace(models=[api, cli]))
-    assert serves_through_cli(SimpleNamespace(wrapped=SimpleNamespace(models=[cli])))
-    assert not serves_through_cli(SimpleNamespace(models=[api], wrapped=api))
+    assert owns_context(SimpleNamespace(models=[api, acp]))
+    assert owns_context(SimpleNamespace(wrapped=SimpleNamespace(models=[acp])))
+    assert not owns_context(SimpleNamespace(models=[api], wrapped=api))
+
+
+def requesting_runtime(records, summaries, main, *, focus="keep the plan", record=None):
+    """A runtime whose model calls `compact_context` once, then finishes."""
+    from pcode.compaction import compact_tool
+
+    def answer(messages, info):
+        records.append(deepcopy(messages))
+        return ModelResponse(parts=[TextPart(record or IN_CONTEXT_RECORD)])
+
+    async def stream(messages, info):
+        if "context summarization assistant" in (info.instructions or ""):
+            summaries.append(messages)
+            yield SUMMARY if record is None else ""
+            return
+        main.append(deepcopy(messages))
+        if len(main) == 1:
+            args = json.dumps({"focus": focus})
+            yield {0: DeltaToolCall(name="compact_context", json_args=args, tool_call_id="c-1")}
+        else:
+            yield "finished"
+
+    model = FunctionModel(function=answer, stream_function=stream)
+    runtime = AgentRuntime(Agent(model, capabilities=[compact_tool()]))
+    runtime.auto_compact = True
+    runtime.history = history()
+    return runtime
+
+
+def tool_answer(messages):
+    return next(p.content for p in messages[-1].parts if isinstance(p, ToolReturnPart))
+
+
+def test_the_model_can_ask_for_compaction_well_under_the_threshold(monkeypatch):
+    # The history is about 50k tokens: over half of what a 100k window triggers
+    # at, so allowed, and under the trigger itself.
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
+
+    async def run():
+        records, summaries, main = [], [], []
+        runtime = requesting_runtime(records, summaries, main)
+        notices = []
+        runtime.compaction_notice = notices.append
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert len(records) == 1 and summaries == []
+        assert "keep the plan" in records[0][-1].parts[-1].content
+        before, after = main
+        assert "important failure" in str(before)
+        assert "important failure" not in str(after)
+        # The call and its answer stay, so the model sees that it asked.
+        assert "Compaction scheduled" in tool_answer(after)
+        assert is_provider_valid(runtime.history)
+        assert "at the model's request" in notices[0]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "window,auto,reason",
+    [("1000000", True, "only about"), ("100000", False, "turned automatic compaction off")],
+)
+def test_a_compaction_request_that_would_not_help_is_refused(monkeypatch, window, auto, reason):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", window)
+
+    async def run():
+        records, summaries, main = [], [], []
+        runtime = requesting_runtime(records, summaries, main)
+        runtime.auto_compact = auto
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert records == [] and summaries == []
+        assert reason in tool_answer(main[1])
+
+    asyncio.run(run())
+
+
+def test_a_failed_compaction_request_does_not_fail_the_turn(monkeypatch):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
+
+    async def run():
+        records, summaries, main = [], [], []
+        runtime = requesting_runtime(records, summaries, main, record="no record here")
+        notices = []
+        runtime.compaction_notice = notices.append
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert records and summaries
+        assert "important failure" in str(main[1])
+        assert not notices[-1].startswith("Compacting")
+
+    asyncio.run(run())
+
+
+def test_only_the_conversations_own_agent_gets_the_compaction_tool(tmp_path):
+    from pcode.preferences import save_preferences
+
+    def offered(**kwargs):
+        found = []
+        create_coder(tmp_path, **kwargs).apply(lambda capability: found.append(capability.id))
+        return "compact_tool" in found
+
+    assert not offered()
+    save_preferences(compact_tool="on")
+    assert offered()
+    assert not offered(delegation=False)
+    assert not offered(delegation_depth=1)
 
 
 def test_in_context_spend_is_metered_whether_or_not_the_record_is_used():

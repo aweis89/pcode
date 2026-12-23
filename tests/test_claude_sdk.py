@@ -2375,3 +2375,75 @@ def test_compaction_summarize_opts_out_of_keep_warm_and_parent_run_id(world):
     assert remaining == [parent_parked]
     assert not parent_interrupted and not parent_disconnected
     assert summary_disconnected
+
+
+RECORD = "<compaction><summary>The assistant looked up a.</summary></compaction>"
+
+
+def compact_claude_in_context(history):
+    """Compact `history` as automatic compaction would on the conversation's `claude:` model."""
+    from types import SimpleNamespace
+
+    from pydantic_ai import RunContext
+    from pydantic_ai.usage import RunUsage
+
+    from pcode.compaction import compact_in_context
+
+    async def compact():
+        model = claude.claude_model(f"claude:{MODEL}")
+        request = SimpleNamespace(
+            model=model,
+            model_settings=None,
+            model_request_parameters=ModelRequestParameters(function_tools=[lookup_definition()]),
+        )
+        ctx = RunContext(deps=None, model=model, usage=RunUsage())
+        return await compact_in_context(ctx, request, history, usage=RunUsage())
+
+    return run(compact)
+
+
+def long_claude_history(world):
+    """A turn whose newest step is a second tool call, after a long first result."""
+    agent = Agent(claude.claude_model(f"claude:{MODEL}"), instructions="Be terse.")
+
+    @agent.tool_plain
+    def lookup(key: str) -> str:
+        """Look up a value."""
+        return f"value-{key} " * 4_000
+
+    world.replies = [
+        [("tool", "lookup", {"key": "a"})],
+        [("tool", "lookup", {"key": "b"})],
+        [("text", "done")],
+    ]
+    return run(lambda: agent.run("look up a, then b")).all_messages()[:5]
+
+
+def test_in_context_compaction_forks_the_transcript(world):
+    history = long_claude_history(world)
+    restart()
+    world.replies = [[("text", RECORD)]]
+    result = compact_claude_in_context(history)
+    assert result is not None and result.changed
+    # Only the newest step stays word for word.
+    assert "value-a" not in str(result.messages) and "value-b" in str(result.messages)
+    old, fork = world.clients
+    assert fork.options.resume == old.session_id and fork.options.fork_session
+    # Results stay structured, with the instruction beside them: nothing is replayed.
+    [content] = fork.requests
+    assert [block["type"] for block in content] == ["tool_result", "text"]
+    assert "<summary>" in content[1]["text"] and "<conversation>" not in content[1]["text"]
+    assert fork.disconnected
+
+
+@pytest.mark.parametrize("reason", ["never recorded", "transcript gone"])
+def test_in_context_compaction_never_replays_a_history_it_cannot_fork(world, reason):
+    history = long_claude_history(world)
+    restart()
+    if reason == "never recorded":
+        claude_pool._index = claude_pool.ResumeIndex(Path("/nonexistent/index.jsonl"))
+    else:
+        world.missing = {world.clients[0].session_id}
+    world.replies = [[("text", RECORD)]]
+    assert compact_claude_in_context(history) is None
+    assert all(client.requests == [] for client in world.clients[1:])

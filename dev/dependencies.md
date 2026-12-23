@@ -551,6 +551,18 @@ Never use synthetic agent runs to install summaries or overwrite original snapsh
 Keep tests for immediate restart, branch isolation, failure/cancellation, safe tool
 pairs, mid-tool-loop compaction, and stale usage anchors after rewriting history.
 
+`claude:` compacts in context by forking the CLI transcript. `session_pool.one_shot(warm_only=True)`
+makes a request that would replay the history as text raise `NoWarmTranscript`, which is not a
+`ModelAPIError` so no retry or fallback model resends it. Measured with the CLI on a 57k-token
+history: Opus 5.6 read 56,392 tokens from cache and wrote 304. Haiku 5.5 read 28,808 and wrote
+28,003, so it missed the newest tool result.
+
+ACP agents are left out on purpose. `agy` 1.6.3 supports `session/fork`, also mid-turn, and the
+fork keeps its memory without touching the original, but in five of five tries its first prompt
+read nothing from cache, in the same process or another, while the original session's next prompt
+did. A forked `/btw` would resend the whole context at full price, where the replay sends at most
+`REPLAY_MAX_BYTES`. Re-measure before adopting it. Grok's fork was not tried.
+
 ### Tool output limits
 
 `tool_output_limits.py` composes the pinned Harness `ToolOutputLimits`, `Band`,
