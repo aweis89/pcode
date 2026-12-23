@@ -856,10 +856,19 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             return model, settings
         from pcode import agent_policy
         from pcode.agent import with_effort
+        from pcode.teams import NestedPolicyGuard
 
         try:
             lead = getattr(ctx, "model", None)
-            policy = agent_policy.load_policy(self.hub.session_directory)
+            # A nested run's hub belongs to no session; the guard it was handed does.
+            guard = next(
+                (c for c in self._shared_capabilities if isinstance(c, NestedPolicyGuard)), None
+            )
+            policy = (
+                guard.policy()
+                if guard is not None
+                else agent_policy.load_policy(self.hub.session_directory)
+            )
             effort = agent_policy.worker_effort(lead, key, policy=policy)
         except Exception:
             # A worker never fails over an unreadable effort; it runs as it would have.

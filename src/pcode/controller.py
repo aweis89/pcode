@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
+from filelock import Timeout
+
 from pcode import agent_policy, claude_notices
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
@@ -1704,8 +1706,6 @@ class SessionController:
 
     def set_sandbox_default(self, enabled: bool) -> None:
         """Persist the default sandbox mode for future sessions."""
-        from filelock import Timeout
-
         from pcode import sandbox
 
         try:
@@ -3908,7 +3908,7 @@ class SessionController:
             return
         for option, meta in (
             ("same", "Use this session's model for workers"),
-            ("inherit", "Clear this session's worker model override"),
+            ("inherit", "Go back to your default workers"),
         ):
             if option.startswith(needle):
                 yield Completion(option, start_position=-len(fragment), display_meta=meta)
@@ -4222,6 +4222,7 @@ class SessionController:
             adopt_advisor(self.advisor, self._saved_session.info)
         if self._saved_session is not None:
             self.effort.adopt(self._saved_session.info)
+            self._pin_workers(self._saved_session)
         agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         runtime = AgentRuntime(
             create_agent(
@@ -4245,6 +4246,12 @@ class SessionController:
         record_advisor(self.advisor, info)
         info.team = self.team.as_dict() if self.team else None
 
+    def _pin_workers(self, session) -> None:
+        """Give `session` its own workers if it has none, so a new default leaves it alone."""
+        if not self.conductor_mode:
+            with suppress(OSError, ValueError, Timeout):
+                agent_policy.pin(session.directory)
+
     def _create_session(self, model: str | None = None):
         from pcode.sessions import SavedSession
 
@@ -4252,10 +4259,7 @@ class SessionController:
         session = SavedSession.create(
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
-        if not self.conductor_mode:
-            # Its own copy, so changing the default later leaves these workers alone.
-            with suppress(OSError, ValueError):
-                agent_policy.snapshot(session.directory)
+        self._pin_workers(session)
         if self.rate_limit_fallback_from or self.team or self.effort.recorded:
             session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
             self._record_settings(session.info)
@@ -4876,7 +4880,11 @@ class SessionController:
             effort = saved.info.effort or self.effort.saved(saved.info.model)
             apply_effort(agent, saved.info.model, effort)
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
-            runtime = AgentRuntime(agent, saved)
+            runtime = AgentRuntime(
+                agent,
+                saved,
+                session_factory=self._create_session if self.save_sessions else None,
+            )
             await runtime.restore()
             await runtime.refresh_context()
         except BaseException:
@@ -4912,6 +4920,7 @@ class SessionController:
         self.effort.forget()  # a task's effort belongs to the conversation left
         self.session_model.conversation_opened(saved.info, retired=retired is not None)
         self.effort.adopt(saved.info)
+        self._pin_workers(saved)
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""

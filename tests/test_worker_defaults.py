@@ -14,15 +14,15 @@ from pcode.agent_policy import (
     effective_worker_model,
     global_policy_path,
     load_policy,
+    pin,
     set_global,
-    snapshot,
     update_session,
     worker_effort,
 )
 from pcode.implementation_routing import clear_caches as clear_routing_caches
 from pcode.implementation_routing import routing_path
 from pcode.preferences import save_preferences
-from pcode.teams import TeamCapability
+from pcode.teams import NestedPolicyGuard, TeamCapability
 
 FABLE = "claude:claude-fable-5-2"
 OPUS = "claude:claude-opus-5-5"
@@ -79,7 +79,7 @@ async def _delegate(cap: TeamCapability, lead: str, args: dict | None = None) ->
 def test_a_new_session_keeps_the_workers_it_started_with(tmp_path):
     set_global("model", OPUS)
     set_global("worker_effort", "low")
-    snapshot(tmp_path)
+    pin(tmp_path)
     set_global("model", SONNET)
     set_global("worker_effort", None)
     policy = load_policy(tmp_path)
@@ -89,10 +89,20 @@ def test_a_new_session_keeps_the_workers_it_started_with(tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     set_global("model", None)
-    snapshot(other)
+    pin(other)
     set_global("model", SONNET)
     assert load_policy(other).model == "same"
     assert effective_worker_model(FABLE, directory=other).model == FABLE
+
+
+def test_pinning_leaves_a_sessions_own_choice_and_keeps_a_lone_effort(tmp_path):
+    set_global("model", OPUS)
+    update_session(tmp_path, {"worker_effort": "high"})
+    pin(tmp_path)
+    set_global("model", SONNET)
+    pin(tmp_path)
+    policy = load_policy(tmp_path)
+    assert (policy.model, policy.worker_effort) == (OPUS, "high")
 
 
 def test_a_sessions_model_does_not_take_the_default_workers_effort(tmp_path):
@@ -103,7 +113,7 @@ def test_a_sessions_model_does_not_take_the_default_workers_effort(tmp_path):
 
 
 def test_recorded_defaults_alone_tell_the_lead_nothing(tmp_path):
-    snapshot(tmp_path)
+    pin(tmp_path)
     assert not load_policy(tmp_path).has_explicit_settings
     assert update_session(tmp_path, {"model": OPUS}).has_explicit_settings
 
@@ -144,6 +154,7 @@ def test_a_worker_runs_at_its_sessions_effort(monkeypatch, tmp_path):
     toolset = object.__new__(WorkspaceSubAgentToolset)
     toolset.hub = WorkerHub()
     toolset.hub.attach(tmp_path)
+    toolset._shared_capabilities = ()
     ctx = SimpleNamespace(model=FABLE)
 
     def run(name: str, key: str | None, *, is_self: bool = False):
@@ -155,6 +166,10 @@ def test_a_worker_runs_at_its_sessions_effort(monkeypatch, tmp_path):
     assert run("worker", SONNET) == (SONNET, {"a": 1})
     assert run("reviewer", OPUS) == (OPUS, {"a": 1})
     assert run("worker", OPUS, is_self=True) == (OPUS, {"a": 1})
+    # A worker's own workers: their hub has no session, so the guard names it.
+    toolset.hub = WorkerHub(prefix="w1.")
+    toolset._shared_capabilities = (NestedPolicyGuard(session_dir=tmp_path),)
+    assert run("worker", OPUS)[1]["effort"] == "low"
 
 
 # --- Choosing the worker ---
@@ -185,8 +200,22 @@ def _raw() -> dict:
     return json.loads(global_policy_path().read_text())
 
 
-def test_the_default_leads_pairing_becomes_the_default_worker_once():
-    save_preferences(model=FABLE)
+@pytest.fixture
+def default_lead(monkeypatch):
+    """Save the default lead for everyone, then go back to the active profile."""
+
+    def save(model: str) -> None:
+        with monkeypatch.context() as patch:
+            patch.delenv("PCODE_PROFILE_ID")
+            save_preferences(model=model)
+
+    return save
+
+
+def test_the_default_leads_pairing_becomes_the_default_worker_once(default_lead):
+    default_lead(FABLE)
+    # A profile's own lead doesn't decide what is written for every profile.
+    save_preferences(model=OPUS)
     old = {"workers": {FABLE: OPUS, OPUS: SONNET}, "worker_efforts": {FABLE: "low"}, "x": 1}
     _write_global({"model": "same", **old})
     policy = load_policy(None)
@@ -205,8 +234,8 @@ def test_the_default_leads_pairing_becomes_the_default_worker_once():
         (FABLE, SPILL, SPILL),  # A default worker is already set.
     ],
 )
-def test_which_pairing_is_kept(lead, model, expected):
-    save_preferences(model=lead)
+def test_which_pairing_is_kept(default_lead, lead, model, expected):
+    default_lead(lead)
     _write_global({"model": model, "workers": {FABLE: OPUS}})
     assert load_policy(None).model == expected
 

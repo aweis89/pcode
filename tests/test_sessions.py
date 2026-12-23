@@ -1309,6 +1309,21 @@ def test_fork_from_turn_clears_stale_context(tmp_path) -> None:
         turn_fork.close()
 
 
+def test_a_fork_keeps_the_sessions_workers(tmp_path) -> None:
+    from pcode import agent_policy
+
+    source = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    choices = {"usage": "off", "model": "claude:claude-opus-5-5", "worker_effort": "low"}
+    agent_policy.update_session(source.directory, choices)
+    source.close()
+    fork = SavedSession.fork(source.directory)
+    try:
+        policy = agent_policy.load_policy(fork.directory)
+        assert (policy.usage, policy.model, policy.worker_effort) == tuple(choices.values())
+    finally:
+        fork.close()
+
+
 def test_compaction_checkpoints_stay_in_the_journal_until_read(tmp_path):
     from pydantic_ai.messages import ModelMessagesTypeAdapter
 

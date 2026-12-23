@@ -73,7 +73,7 @@ Use `/agents` subcommands to inspect or override policy for the current session:
 ```
 
 - `/agents off|auto|prefer|inherit` sets the session's usage policy, or clears the session override (`inherit`) so it falls back to global defaults.
-- `/agents model same|SPEC` sets this session's workers, and `/agents model inherit` goes back to your default.
+- `/agents model same|SPEC` sets this session's workers, and `/agents model inherit` goes back to what new sessions use now.
 - `/agents effort low|medium|high|xhigh|default` sets how hard they think.
 - Add `--save` to `model` or `effort` to also make it the default for new sessions. With no value, `/agents model --save` saves the workers this session has now.
 - `/agents status` prints the effective policy for the session (usage, the worker model and why, concurrency, token budget, and any `allowed_models` list) along with where each value comes from.

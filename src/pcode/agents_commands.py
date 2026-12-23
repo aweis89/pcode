@@ -60,7 +60,10 @@ class AgentsCommands:
             # Nothing of this session's is saved, so it follows the default.
             policy = agent_policy.load_policy(None)
         elif changes:
-            policy = self._change(**changes)
+            # Both keys, so the one not named can't follow a later default.
+            now = agent_policy.load_policy(directory)
+            kept = {key: getattr(now, key) for key in agent_policy.WORKER_KEYS}
+            policy = self._change(**(kept if now.invalid_model is None else {}) | changes)
         else:
             policy = agent_policy.load_policy(directory)
         if save:
@@ -205,10 +208,12 @@ class AgentsCommands:
         if values[0].lower() in ("inherit", "auto"):
             if save:
                 raise ValueError(f"Use /agents model same|MODEL {SAVE_FLAG} to set the default.")
-            policy = self._change(model=None, worker_effort=None)
-            self.view.note(
-                f"Workers in this session follow the default for new sessions ({policy.model})."
-            )
+            default = agent_policy.load_policy(None)
+            if default.invalid_model is not None:
+                raise ValueError(f"The default worker model is invalid: {default.invalid_model}.")
+            if self.controller._session_directory_for_policy(create=False) is not None:
+                self._change(model=default.model, worker_effort=default.worker_effort)
+            self._workers_note(saved=False)
             return
         spec = values[0].lower() if values[0].lower() == "same" else None
         spec = spec or self._worker_spec(values[0])

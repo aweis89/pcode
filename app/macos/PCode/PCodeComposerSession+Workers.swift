@@ -52,7 +52,9 @@ extension PCodeComposerSession {
     /// Start new sessions on what this one uses now.
     func saveForNewSessions(_ role: PCodeModelPickerRole) {
         switch role {
-        case .lead: deliverChoice("/model --save")
+        case .lead:
+            // Named once it is sent (`flushPendingConfig`), as a later pick replaces it.
+            if let pendingModel { pendingSavedModel = pendingModel } else { deliverChoice("/model --save") }
         case .workers: deliverChoice("/agents model --save")
         }
     }
@@ -60,10 +62,12 @@ extension PCodeComposerSession {
     /// ⌥Return: pick the highlighted row and make it the default for new sessions.
     func acceptForNewSessions(_ picker: PCodePicker) {
         let role: PCodeModelPickerRole = picker.layerTag == nil ? .lead : .workers
+        let picked = picker.current?.id
         savesPick = true
         picker.accept()
         savesPick = false
-        // A list the host is waiting on takes the pick itself; the save follows it.
-        if picker.busy, role == .lead { saveForNewSessions(.lead) }
+        // A list the host is waiting on takes the pick itself. The save follows and names the
+        // model, so a pick that failed can't save the old one.
+        if picker.busy, role == .lead, let picked { deliverChoice("/model \(picked) --save") }
     }
 }

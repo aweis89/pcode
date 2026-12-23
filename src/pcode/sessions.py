@@ -1190,6 +1190,12 @@ class SavedSession(SessionJournal):
             workers = source / "workers"
             if workers.is_dir() and not workers.is_symlink():
                 shutil.copytree(workers, directory / "workers", ignore=_unsaved_workers)
+            # Its sub-agent choices. A source without any follows the default until
+            # the copy is opened, which pins it.
+            policy = source / "agents.json"
+            if policy.is_file() and not policy.is_symlink():
+                private_file(directory / policy.name)
+                shutil.copyfile(policy, directory / policy.name)
             stamp = now()
             updates: dict[str, object] = {
                 "id": identity,

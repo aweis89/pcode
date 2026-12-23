@@ -65,7 +65,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from pcode.preferences import config_dir, load_preferences
+from pcode.preferences import config_dir, load_preferences, load_user_preferences
 
 logger = logging.getLogger(__name__)
 
@@ -575,11 +575,15 @@ def set_global(key: str, value: Any | None) -> AgentPolicy:
     return update_global({key: value})
 
 
-def snapshot(directory: Path) -> None:
-    """Give a new session its own copy of the default worker model and effort."""
-    defaults = load_policy(None)
-    if defaults.invalid_model is None:
-        update_session(directory, {key: getattr(defaults, key) for key in WORKER_KEYS})
+def pin(directory: Path) -> None:
+    """Write the workers a session has now into its own file, unless they are there already.
+
+    A new session starts on a copy of the defaults, and one from before sessions kept
+    their own gets it when opened, so a default changed later reaches neither.
+    """
+    policy = load_policy(directory)
+    if policy.sources["model"] != "session" and policy.invalid_model is None:
+        update_session(directory, {key: getattr(policy, key) for key in WORKER_KEYS})
 
 
 def _migrate_pairings(path: Path) -> None:
@@ -594,7 +598,7 @@ def _migrate_pairings(path: Path) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or "workers" not in data or data.get("pairings_migrated"):
             return
-        lead = str(load_preferences().get("model") or "")
+        lead = str(load_user_preferences().get("model") or "")
         with FileLock(str(path) + ".lock", timeout=5):
             current = _read_for_update(path)
             if current.get("pairings_migrated"):

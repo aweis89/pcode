@@ -513,6 +513,43 @@ def test_a_choice_stays_in_its_session_until_saved(session):
     session.run(work)
 
 
+def test_defaults_saved_elsewhere_reach_no_open_or_resumed_session(session):
+    async def work():
+        from pcode import agent_policy
+
+        def workers():
+            return agent_policy.load_policy(session.controller.runtime.session.directory).model
+
+        other = SavedSession.create(CLAUDE, session.workspace, session.root)
+        other.close()
+        await session.controller.resume_session(other.info.id)
+        assert session.state["effort"] == "default"
+        agent_policy.set_global("model", CODEX)
+        save_model_effort(CLAUDE, "xhigh")
+        assert workers() == "same"
+        assert session.controller.effort.for_model(CLAUDE) != "xhigh"
+        # A resumed session's /new starts on the defaults, or what was picked, as any does.
+        await session.command("/new")
+        await session.turn()
+        assert session.controller.runtime.session.info.id != other.info.id
+        agent_policy.set_global("model", GEMINI)
+        assert workers() == "same"
+        assert session.controller.runtime.session.info.effort == "default"
+
+    session.run(work)
+
+
+def test_saving_the_model_saves_the_effort_in_use(tmp_path, monkeypatch):
+    session = Session(tmp_path, monkeypatch, effort="low")
+    save_model_effort(CLAUDE, "high")
+
+    async def work():
+        await session.command("/model --save")
+        assert model_efforts() == {CLAUDE: "low"}
+
+    session.run(work)
+
+
 def test_a_tasks_effort_ends_with_a_switch_but_not_with_a_failed_one(tmp_path, monkeypatch):
     session = Session(tmp_path, monkeypatch, effort="xhigh")
 
@@ -585,6 +622,9 @@ def test_a_switch_that_cannot_be_saved_changes_nothing(session):
         def full(**_kwargs):
             raise OSError("disk full")
 
+        await session.command("/effort low")
+        effort = session.saved.info.effort
+        assert effort == "low"
         with session.monkeypatch.context() as patch:
             patch.setattr(session.saved, "save_info", full)
             with pytest.raises(OSError, match="disk full"):
@@ -592,6 +632,7 @@ def test_a_switch_that_cannot_be_saved_changes_nothing(session):
         session.settled_on(CODEX, CLAUDE)
         assert session.saved.info.model == CODEX
         assert session.saved.info.rate_limit_fallback_from == CLAUDE
+        assert session.saved.info.effort == effort
 
     session.run(work)
 

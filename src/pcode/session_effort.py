@@ -55,6 +55,9 @@ class SessionEffort:
         self.controller = controller
         # Dropped by /effort, by another model, and by another conversation.
         self._own = OwnEffort()
+        # The saved levels as first read here: another session saving a new one
+        # must not reach this session when its agent is rebuilt.
+        self._saved: dict[str | None, str | None] = {}
 
     @property
     def view(self):
@@ -95,8 +98,17 @@ class SessionEffort:
 
     @property
     def recorded(self) -> str | None:
-        """What the session's manifest keeps, so a resume runs at it again."""
-        return self._own.level if self._own.chosen else None
+        """What the session's manifest keeps, so a resume runs at it again.
+
+        None for a started task's level, which was for its conversation, and for a
+        Conductor, which has one saved effort of its own.
+        """
+        if self._own.chosen:
+            return self._own.level
+        if self._own.level or self.controller.conductor_mode:
+            return None
+        level = self.current()
+        return level if level in EFFORTS else None
 
     def adopt(self, info: SessionInfo) -> None:
         """Take back the level picked in a saved session; one set for this start wins."""
@@ -134,7 +146,17 @@ class SessionEffort:
     def saved(self, model: str | None) -> str | None:
         if self.controller.conductor_mode:
             return load_preferences().get("conductor_effort") or "default"
-        return effort_for(model)
+        if model not in self._saved:
+            self._saved[model] = effort_for(model)
+        return self._saved[model]
+
+    def save_default(self) -> None:
+        """Start new sessions on this model at the level in use, if that isn't so already."""
+        level = self.current()
+        if self.controller.conductor_mode or level not in EFFORTS:
+            return
+        if level != (effort_for(self.model) or "default"):
+            save_model_effort(self.model, level)
 
     def tune(self, agent, model: str | None) -> None:
         """Set a newly built agent for `model` to its effort and the session's thinking mode."""
@@ -257,6 +279,7 @@ class SessionEffort:
                 else:
                     # Per model: raising effort on one must not raise it on the next.
                     save_model_effort(self.model, value)
+                    self._saved[self.model] = value
             except OSError, ValueError:
                 self.view.warning("Could not save defaults; this selection applies only here.")
                 save = False

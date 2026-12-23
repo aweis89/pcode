@@ -297,9 +297,12 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             assert controller.session_state()["agents"]["model"] == "openai:gpt-custom"
 
             await controller.run_command("/agents model inherit")
+            # A copy of the default, which a later default does not change.
             assert json.loads((saved.directory / "agents.json").read_text()) == {
                 "version": 1,
                 "usage": "prefer",
+                "model": "same",
+                "worker_effort": "default",
             }
             assert controller.session_state()["agents"]["model"] == "same"
 
@@ -309,11 +312,10 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             assert controller.session_state()["agents"]["model"] == "same"
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-5"
-            # `auto` clears the session override, the same as inherit.
+            # `auto` goes back to the default, the same as inherit.
             await controller.run_command("/agents model auto")
             assert controller.session_state()["agents"]["model"] == "same"
-            assert controller.session_state()["agents"]["sources"]["model"] == "global"
-            assert "model" not in json.loads((saved.directory / "agents.json").read_text())
+            assert controller.session_state()["agents"]["sources"]["model"] == "session"
 
             # Malformed allowed_models fails closed.
             (config_dir() / "agents.json").write_text(
@@ -321,7 +323,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             )
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "same"
-            assert controller.session_state()["agents"]["sources"]["model"] == "default"
+            assert controller.session_state()["agents"]["sources"]["model"] == "session"
 
         asyncio.run(run())
         out = stream.getvalue()
@@ -331,7 +333,6 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         assert "Unknown fallback chain: chain:nope" in out
         assert "not in allowed_models (openai:gpt-5)" in out
         assert "allowed_models) in agents.json is malformed" in out
-        assert "follow the default for new sessions (same)." in out
     finally:
         saved.close()
 

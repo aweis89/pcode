@@ -204,6 +204,22 @@ extension PCodeComposerTests {
         #expect(session.pendingChoiceCommands.last == "/model --save")
     }
 
+    @MainActor @Test func aSavedLeadPickedBeforeTheHostAttachesKeepsItsName() {
+        let (picker, session, _) = openCard(on: Self.fable)
+        defer {
+            picker.cancel()
+            session.stop()
+        }
+        session.savesPick = true
+        session.selectModel(Self.opus)
+        session.savesPick = false
+        // Another pick for this session alone must not become the default in its place.
+        session.selectModel(Self.neon)
+        #expect(session.pendingSavedModel == Self.opus && session.pendingModel == Self.neon)
+        session.saveForNewSessions(.lead)
+        #expect(session.pendingSavedModel == Self.neon && session.pendingChoiceCommands.isEmpty)
+    }
+
     @MainActor @Test func aNewWorkerModelDropsTheOldOnesEffort() {
         let (picker, session, _) = openCard(on: Self.fable)
         defer {

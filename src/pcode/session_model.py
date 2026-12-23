@@ -29,7 +29,6 @@ from pcode.preferences import (
     apply_thinking,
     load_preferences,
     record_recent_provider,
-    save_model_effort,
 )
 
 if TYPE_CHECKING:
@@ -329,7 +328,7 @@ class SessionModel:
         if saved is None:
             return
         info = saved.info
-        before = info.model, info.rate_limit_fallback_from, info.served_model
+        before = info.model, info.rate_limit_fallback_from, info.served_model, info.effort
         if choice.model != info.model:
             info.effort = None  # It was the level for the model left.
         info.model, info.rate_limit_fallback_from = choice.model, choice.fallback_from
@@ -337,7 +336,7 @@ class SessionModel:
         try:
             saved.save_info()
         except OSError:
-            info.model, info.rate_limit_fallback_from, info.served_model = before
+            info.model, info.rate_limit_fallback_from, info.served_model, info.effort = before
             raise
 
     def save_default(self) -> None:
@@ -347,9 +346,8 @@ class SessionModel:
         if not self.controller.conductor_mode and (self._team or load_preferences().get("team")):
             updates["team"] = self._team.name if self._team else None
         self.controller.persist_defaults(**updates)
-        if level := self.controller.effort.recorded:
-            with suppress(OSError, ValueError):
-                save_model_effort(self.model, level)
+        with suppress(OSError, ValueError):
+            self.controller.effort.save_default()
 
     def _note(self, model: str) -> str:
         team = self._team

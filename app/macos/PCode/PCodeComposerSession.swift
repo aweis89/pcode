@@ -238,6 +238,8 @@ final class PCodeComposerSession: ObservableObject {
     /// Commands for picks made before the host attached that no field above carries: workers,
     /// and saving a choice for new sessions.
     private(set) var pendingChoiceCommands: [String] = []
+    /// A model picked before the host attached that new sessions should start on too.
+    var pendingSavedModel: String?
     /// Set while ⌥Return's pick is taken, which also becomes the default for new sessions.
     var savesPick = false
     /// Pre-attach or startup-pending model/effort commands already sent to the host; held
@@ -1152,10 +1154,17 @@ final class PCodeComposerSession: ObservableObject {
     ) {
         guard let client, connection == .attached else { return }
         let stillBooting = state.startupPending
+        let savedModel = pendingSavedModel
+        pendingSavedModel = nil
+        // Another pick followed the one to save, so this session only passes through it.
+        let replaced = savedModel != nil && savedModel != pendingModel
+        if replaced, let savedModel {
+            deliver(.command("/model \(savedModel) --save", marksSent: false), to: client)
+        }
         if let chosenModel = pendingModel {
             pendingModel = nil
             let welcomeChoice = welcomeTeam?.spec ?? welcomeModel
-            if chosenModel != welcomeChoice || !welcomeFallback.isEmpty {
+            if replaced || chosenModel != welcomeChoice || !welcomeFallback.isEmpty {
                 if stillBooting {
                     let resolved = resolveModelChoice(chosenModel)
                     holdAwaitingConfig(model: resolved.model, team: resolved.team, trackTeam: true)
@@ -1167,6 +1176,10 @@ final class PCodeComposerSession: ObservableObject {
             pendingEffort = nil
             if stillBooting { holdAwaitingConfig(effort: chosenEffort) }
             deliver(.command("/effort \(chosenEffort)", marksSent: false), to: client)
+        }
+        // After the effort, which it saves too.
+        if !replaced, let savedModel {
+            deliver(.command("/model \(savedModel) --save", marksSent: false), to: client)
         }
         let commands = pendingChoiceCommands
         pendingChoiceCommands = []
@@ -1893,7 +1906,7 @@ final class PCodeComposerSession: ObservableObject {
             deliver(.command("/model \(choice)\(savesPick ? " --save" : "")", marksSent: false), to: client)
         } else {
             pendingModel = choice
-            if savesPick { saveForNewSessions(.lead) }
+            if savesPick { pendingSavedModel = choice }
         }
     }
 

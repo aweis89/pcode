@@ -474,12 +474,12 @@ class NestedPolicyGuard(AbstractCapability):
             ancestor_hubs=self.ancestor_hubs,
         )
 
-    def _policy(self) -> agent_policy.AgentPolicy:
+    def policy(self) -> agent_policy.AgentPolicy:
         return agent_policy.load_policy(_resolve_dir(self.session_dir))
 
     def _run_slots(self) -> agent_policy.DynamicWorkerSlots:
         if self._slots is None:
-            self._slots = agent_policy.DynamicWorkerSlots(lambda: self._policy().max_concurrent)
+            self._slots = agent_policy.DynamicWorkerSlots(lambda: self.policy().max_concurrent)
         return self._slots
 
     def _spent(self, ctx) -> int:
@@ -539,7 +539,7 @@ class NestedPolicyGuard(AbstractCapability):
             return await handler(args)
         if self._sync_nested(ctx):
             return await handler(args)
-        policy = self._policy()
+        policy = self.policy()
         if _will_refuse_delegate(ctx, policy, args, spent_fn=lambda: self._spent(ctx)):
             return await handler(args)
         async with self._run_slots():
@@ -549,12 +549,12 @@ class NestedPolicyGuard(AbstractCapability):
         if not isinstance(args, dict):
             return args
         if tool_def.name == WORKFLOW:
-            _check_workflow(ctx, self._policy(), spent_fn=lambda: self._spent(ctx))
+            _check_workflow(ctx, self.policy(), spent_fn=lambda: self._spent(ctx))
             return args
         if tool_def.name != DELEGATE:
             return args
         self._sync_nested(ctx)
-        policy = self._policy()
+        policy = self.policy()
         if policy.usage == "off":
             raise ModelRetry(
                 "Sub-agent delegation is disabled for this session (usage=off). "
