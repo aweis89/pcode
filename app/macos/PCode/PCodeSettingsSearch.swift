@@ -194,7 +194,7 @@ enum PCodeSettingsSearch {
                 Entry(.editor, "editor.keyBindings", "Key bindings", in: "Editing",
                       ["vi", "vim", "emacs", "keymap", "modal editing", "editing mode", "composer"]),
                 Entry(.editor, "editor.composerStyle", "Style", in: "Composer",
-                      ["composer", "look", "theme", "classic", "slim", "studio", "line", "minimal", "compact"]),
+                      ["composer", "look", "theme", "classic", "slim", "pill", "studio", "line", "minimal", "compact"]),
                 Entry(.editor, "editor.modelPlacement", "Model and effort", in: "Composer",
                       ["placement", "above editor", "title bar", "provider", "reasoning", "composer"]),
                 Entry(.editor, "editor.leader", "Leader key", in: "Vi Mode", ["vi", "vim", "prefix", "bind"]),

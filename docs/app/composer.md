@@ -15,6 +15,7 @@ Pick a look in **Settings > Editor > Composer**. Open composers change right awa
 
 - **Classic** (default): controls and text share one card.
 - **Slim:** a thin pill that grows as you type, with the controls floating above it.
+- **Pill:** the same thin pill with the controls tucked under it, which keeps them apart from the live status line and still while your draft grows.
 - **Studio:** a roomy raised card with a toolbar under the text.
 - **Line:** no card, just your text under a fine rule with the controls below.
 

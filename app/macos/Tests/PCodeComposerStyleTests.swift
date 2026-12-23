@@ -15,8 +15,9 @@ struct PCodeComposerStyleTests {
         #expect(Style.classic.minEditorHeight == 44)
     }
 
-    @Test func onlySlimAlwaysKeepsTheControlsOffTheEditor() {
+    @Test func slimAndPillAlwaysKeepTheControlsOffTheEditor() {
         for above in [true, false] {
+            #expect(!Style.pill.isUnified(controlsAboveEditor: above))
             #expect(!Style.slim.isUnified(controlsAboveEditor: above))
             #expect(Style.studio.isUnified(controlsAboveEditor: above))
             #expect(Style.line.isUnified(controlsAboveEditor: above))
@@ -29,6 +30,40 @@ struct PCodeComposerStyleTests {
         let slim = Style.slim.oneLineHeight(font: font)
         #expect(slim < Style.classic.oneLineHeight(font: font))
         #expect(abs(slim / 2 - Style.slim.cornerRadius) <= 1)
+    }
+
+    /// Pill is Slim with the controls under it: same shape, same buttons beside the text.
+    @Test func pillIsSlimWithTheControlsUnderIt() {
+        #expect(Style.pill.cornerRadius == Style.slim.cornerRadius)
+        #expect(Style.pill.minEditorHeight == Style.slim.minEditorHeight)
+        #expect(Style.pill.verticalInset == Style.slim.verticalInset)
+        #expect(!Style.slim.toolbarBelow)
+        let pill = PCodeComposerPlacement(style: .pill, scale: 1, buttonsFit: true)
+        #expect(pill.toolbarBelow && !pill.unified && !pill.buttonsInToolbar)
+        #expect(!PCodeComposerPlacement(style: .pill, scale: 1, buttonsFit: true, hasEditor: false).toolbarBelow)
+    }
+
+    /// The row under Pill comes and goes with the draft, which must not move the text.
+    @Test func pillKeepsItsControlsRowWhileEmpty() {
+        func height(_ style: Style, showsControls: Bool, hasEditor: Bool = true) -> CGFloat {
+            let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+            return NSHostingView(rootView: PCodeComposerFrame(
+                placement: PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true, hasEditor: hasEditor),
+                surface: PCodeComposerSurface(style: style, theme: theme, background: .black, focused: false),
+                showsControls: showsControls, showsEditor: hasEditor
+            ) {
+                Color.clear.frame(height: 10)
+            } leading: {
+            } trailing: {
+            } editor: {
+                Color.clear.frame(height: 40)
+            }.frame(width: 600)).fittingSize.height
+        }
+        #expect(height(.pill, showsControls: false) == height(.pill, showsControls: true))
+        #expect(height(.slim, showsControls: false) == 40)
+        // With no editor the row is laid out as Slim's is.
+        #expect(height(.pill, showsControls: true, hasEditor: false) == height(.slim, showsControls: true, hasEditor: false))
+        #expect(height(.pill, showsControls: false, hasEditor: false) == 0)
     }
 
     /// The editor view outlives a style change, so its height must follow the new inset.
@@ -49,7 +84,9 @@ struct PCodeComposerStyleTests {
             #expect(style.buttonsInToolbar(cardWidth: PCodeNativeSessionPaneContent.minFullCardWidth))
             #expect(!style.buttonsInToolbar(cardWidth: 328))
         }
-        #expect(!Style.classic.buttonsInToolbar(cardWidth: 700) && !Style.slim.buttonsInToolbar(cardWidth: 700))
+        for style in [Style.classic, .slim, .pill] {
+            #expect(!style.buttonsInToolbar(cardWidth: 700))
+        }
     }
 
     @Test func aToolbarAloneKeepsRoomAboveIt() {
@@ -110,7 +147,7 @@ struct PCodeComposerStyleTests {
     @Test func buttonsAppearInExactlyOneRow() {
         for style in Style.allCases {
             let roomy = PCodeComposerPlacement(style: style, scale: 1, buttonsFit: true)
-            #expect(roomy.buttonsInToolbar == style.toolbarBelow)
+            #expect(roomy.buttonsInToolbar == style.buttonsJoinToolbar)
             #expect(roomy.toolbarBelow == style.toolbarBelow)
             #expect(!PCodeComposerPlacement(style: style, scale: 1, buttonsFit: false).buttonsInToolbar)
             // With the editor tucked away only the controls row is left, on no surface.
