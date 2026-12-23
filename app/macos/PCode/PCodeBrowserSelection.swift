@@ -108,6 +108,20 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
         return became
     }
 
+    /// Gives up keyboard focus before leaving a window (tab switch or close, agent staging).
+    /// WebKit turns on macOS Secure Input while a password field has focus and releases it in
+    /// `resignFirstResponder`, which AppKit doesn't send to a view removed while focused. The
+    /// hold then outlives even an app switch, hiding every keystroke from Hammerspoon and
+    /// other event taps until the tab closes.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window, window !== newWindow,
+           let focused = window.firstResponder as? NSView, focused.isDescendant(of: self)
+        {
+            window.makeFirstResponder(nil)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil, #available(macOS 15.4, *), let tab = browserTab {
