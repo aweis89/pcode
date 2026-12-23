@@ -35,7 +35,6 @@ struct PCodeSidebarView: View {
                 if showsConductor { conductorButton }
             } else {
                 HStack(spacing: 2) {
-                    newConversationButton
                     if showsConductor {
                         conductorButton
                     } else {
@@ -49,6 +48,8 @@ struct PCodeSidebarView: View {
                         .padding(.leading, PCodeSidebarActionRow.horizontalPadding)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    newConversationButton
+                        .padding(.trailing, 8)
                     PCodeSidebarSessionControls(
                         workspace: workspace, list: workspace.sidebarList, resources: workspace.resources,
                         searching: workspace.sessionSearch.isActive)
@@ -92,7 +93,6 @@ struct PCodeSidebarView: View {
         .accessibilityValue(workspace.isConductorRunning ? "Running" : "")
     }
 
-    /// First on the line: apart from the list's controls, and still when the sidebar resizes.
     private var newConversationButton: some View {
         PCodeSidebarIconButton("square.and.pencil", help: newConversationHelp) { workspace.newSession() }
             .accessibilityLabel(newConversationLabel)
