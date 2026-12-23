@@ -94,6 +94,7 @@ def test_a_turn_reads_as_pcodes_own_tools_and_counts_tokens_once(fake_grok, tmp_
     assert cached_models() == ()  # Antigravity's list is its own.
     start = fake_grok()[0]
     assert start["keys"] == []  # An API key would bill instead of the plan.
+    assert start["asks"] == "0"  # Its question form has nowhere to show.
     assert "--no-leader" in start["argv"]
     changes = [e["params"] for e in fake_grok("session/set_config_option")]
     assert [(c["configId"], c["value"]) for c in changes] == [
