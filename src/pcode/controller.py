@@ -1866,6 +1866,10 @@ class SessionController:
 
     # --- Stopping ---
 
+    def _drop_messages(self) -> None:
+        if count := self.queue.drop_messages():
+            self.view.note(f"Cleared {count} queued message(s).")
+
     def clear_queue(self) -> None:
         """Drop every waiting message and slash command, saying what went."""
         commands = self.queue.drop_commands()
@@ -1873,8 +1877,7 @@ class SessionController:
             self.view.warning("Pending MCP enable command cancelled.")
         if any(model_command(command.text) for command in commands):
             self.view.warning("Pending model command cancelled.")
-        if count := self.queue.drop_messages():
-            self.view.note(f"Cleared {count} queued message(s).")
+        self._drop_messages()
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
@@ -2163,11 +2166,11 @@ class SessionController:
             self.view.redraw()
 
     def turn_ended(self, success: bool, *, preserve_queue: bool = False) -> None:
-        """A failed interactive turn drops follow-ups that may depend on it."""
+        """A failed interactive turn drops follow-ups that may depend on it, not commands."""
         turn = self.turns.current
         asked_to_stop = turn is not None and turn.stop is not None
         if not success and not asked_to_stop and not preserve_queue:
-            self.clear_queue()
+            self._drop_messages()
         self.refresh_busy()
 
     async def consume_commands(self) -> None:

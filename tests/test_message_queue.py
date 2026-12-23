@@ -1344,7 +1344,6 @@ async def test_a_command_ctrl_c_drops_is_named():
         assert any("/mark" in line or "command" in line for line in stage.told())
 
 
-@bug("The clear after a failed turn makes stale the commands waiting behind a slow one.")
 @scenario
 async def test_a_failed_turn_keeps_the_commands_that_were_waiting():
     """As docs/commands.md says: only the messages may have depended on it."""
