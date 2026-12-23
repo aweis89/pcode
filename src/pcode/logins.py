@@ -415,6 +415,12 @@ class Logins:
         self.view.note(
             "Signed in to Grok Build. Next turn uses the new login; pcode stores nothing."
         )
+        from pcode import grok_models
+
+        # The account may have changed, and with it the models it offers. Last, so
+        # cancelling the wait can't leave the old account's process in use.
+        await asyncio.to_thread(grok_models.refresh, force=True)
+        self.controller._model_suggestions = None
         return True
 
     async def perform_logout(self) -> None:

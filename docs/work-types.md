@@ -10,7 +10,7 @@ A **work type** is the reusable brief behind that item. It's a `WORK.md` file th
 
 ## Choose a type
 
-Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, click the list icon beside **Sessions** for the selected session, or right-click any session and choose **Work Types…**. Select a type, enter the request and click **Start Work**.
+Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, right-click a session and choose **Work Types…**. Select a type, enter the request and click **Start Work**.
 
 | Built-in | Example request |
 | --- | --- |

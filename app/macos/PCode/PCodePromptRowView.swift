@@ -42,6 +42,14 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     private static let actionPillInsetY: CGFloat = 2
     static let siblingBarGap: CGFloat = 4
     static let siblingBarHeight: CGFloat = 20
+    // The pill's shape, shared with the pending prompt that lands as one.
+    static let pillPadX: CGFloat = 18
+    static let pillPadY: CGFloat = 10
+    static let pillCornerRadius: CGFloat = 18
+
+    static func maxPillWidth(rowWidth: CGFloat) -> CGFloat {
+        min(rowWidth, max(200, floor(rowWidth * 0.75)))
+    }
 
     let itemKind: PCodeTranscriptItem.Kind = .prompt
     let textView = PCodeTextKit2BlockView()
@@ -292,6 +300,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        if lastStyle == .rightPill { applyLayerColors() }
         guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
         let scale = max(1.0, PCodeDisplayScale.of(self))
         let hairline = 1.0 / scale
@@ -366,22 +375,26 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         let indentPadding = Self.horizontalIndentPadding(in: attributedText)
         switch style {
         case .rightPill:
-            let padX: CGFloat = min(16, floor(width * 0.25))
-            let padY: CGFloat = 10
-            let maxPillWidth = min(width, max(200, floor(width * 0.75)))
+            let padX: CGFloat = min(Self.pillPadX, floor(width * 0.25))
+            let padY = Self.pillPadY
+            let maxPillWidth = Self.maxPillWidth(rowWidth: width)
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
-            let pillWidth = min(width, textWidth + padX * 2)
-            let pillX = max(0, width - pillWidth)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: pillX + padX, y: padY, width: textWidth, height: textHeight)
+            promptHeight = textHeight + padY * 2
+            // Hug the text as laid out, not the measured width with its slack, so both sides
+            // get the same padding. Indented blocks (fenced code) fill the width they were given.
+            let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
+            let pillWidth = min(width, hugWidth + padX * 2)
+            let pillX = max(0, width - pillWidth)
+            // Line spacing sits above the glyphs, so even padding reads a point low.
+            textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            promptHeight = textHeight + padY * 2
             surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
             contentMinX = pillX
             contentMaxX = width
@@ -789,9 +802,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                     ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.20 : 0.14)
                     : theme.foreground.withAlphaComponent(theme.isDark ? 0.065 : 0.08)
                 surfaceLayer.backgroundColor = fill.cgColor
-                surfaceLayer.cornerRadius = 16
+                surfaceLayer.cornerRadius = min(Self.pillCornerRadius, surfaceLayer.bounds.height * 0.5)
                 surfaceLayer.cornerCurve = .continuous
-                surfaceLayer.borderWidth = 1
+                surfaceLayer.borderWidth = 1.0 / max(1.0, PCodeDisplayScale.of(self))
                 surfaceLayer.borderColor = border.cgColor
             case .leftWash:
                 let fill: NSColor = lastIsSide

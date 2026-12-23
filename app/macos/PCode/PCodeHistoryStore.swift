@@ -538,8 +538,21 @@ final class PCodeHistoryStore: ObservableObject {
         }
     }
 
+    static var savedDoneAfterDays: Int {
+        PCodeSessionDone.quietDays(UserDefaults.standard.integer(forKey: doneAfterDaysKey))
+    }
+
+    /// Settings' choice: `open` is the running app's store, nil before it has one.
+    static func saveDoneAfterDays(_ days: Int, open: PCodeHistoryStore?) {
+        if let open {
+            open.doneAfterDays = days
+        } else {
+            UserDefaults.standard.set(days, forKey: doneAfterDaysKey)
+        }
+    }
+
     /// Days without activity before the To Do view counts a session as done.
-    @Published var doneAfterDays = PCodeSessionDone.quietDays(UserDefaults.standard.integer(forKey: doneAfterDaysKey)) {
+    @Published var doneAfterDays = savedDoneAfterDays {
         didSet {
             guard doneAfterDays != oldValue else { return }
             UserDefaults.standard.set(doneAfterDays, forKey: Self.doneAfterDaysKey)

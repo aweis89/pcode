@@ -1391,8 +1391,14 @@ enum PCodeSidebarMotion {
 
 // MARK: - Sidebar UI pieces
 
-/// Shared geometry for the full-width action rows at the top of the sidebar
-/// (New Conversation, Conductor), so their icons, labels and edges line up.
+/// The size every icon control at the top of the sidebar shares.
+enum PCodeSidebarHeaderIcon {
+    static let width: CGFloat = 24
+    static let height: CGFloat = 24
+    static let font = Font.system(size: 12.5, weight: .medium)
+}
+
+/// Geometry for the labelled action row at the top of the sidebar (Conductor).
 enum PCodeSidebarActionRow {
     static let height: CGFloat = 28
     static let horizontalPadding: CGFloat = 8
@@ -1455,99 +1461,27 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
     }
 }
 
-/// Full-width `+ New Conversation` button pinned at the top of the sidebar.
-/// `project` names where ⌘N will start the session, so the target is never a guess;
-/// nil means no session is selected and ⌘N falls back to choosing a project.
-/// The label never truncates: the project name shrinks first and drops out entirely
-/// when the sidebar is too narrow to show a useful part of it. The ⌘N hint always
-/// holds its space and only appears on hover, so hovering never shifts the name.
-struct PCodeSidebarNewConversationButton: View {
-    let workspace: PCodeWorkspace
-    var project: String? = nil
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                PCodeSidebarActionRow.icon("plus")
-                Text("New Conversation")
-                    .font(PCodeSidebarActionRow.labelFont)
-                    .foregroundStyle(Color.primary.opacity(0.9))
-                    .fixedSize()
-                    .quickBadge(.quick(.newSession), in: workspace)
-                Spacer(minLength: 4)
-                if let project {
-                    // Full name if it fits, else a middle-truncated one at least 40pt
-                    // wide, else nothing: a bare "…" tells the reader nothing.
-                    ViewThatFits(in: .horizontal) {
-                        projectText(project).fixedSize()
-                        projectText(project)
-                            .frame(minWidth: 40, idealWidth: 40, maxWidth: .infinity, alignment: .trailing)
-                        Color.clear.frame(width: 0, height: 0)
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    Text("⌘N")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize()
-                        .opacity(hovering ? 1 : 0)
-                    Color.clear.frame(width: 0, height: 0)
-                }
-                .accessibilityHidden(true)
-            }
-        }
-        .buttonStyle(PCodeSidebarActionRowStyle())
-        .onHover { hovering = $0 }
-        .help(project.map { "New conversation in \($0) (⌘N)" } ?? "Choose a project for a new conversation (⌘N)")
-        .accessibilityLabel(project.map { "New Conversation in \($0 == "~" ? "Home" : $0)" } ?? "New Conversation")
-        .accessibilityHint("Command N")
-    }
-
-    private func projectText(_ project: String) -> some View {
-        Text(project)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-    }
-}
-
-/// The sidebar header's view options: Sidebar View, plus Sort Within Projects when grouped by project
-/// (status and ungrouped lists set their own order).
-struct PCodeSidebarSortControl: View {
+/// The sidebar's ⋯ menu: how the session list is laid out, and adding a project to it.
+/// Sort Within Projects shows only for Projects (the other views set their own order).
+struct PCodeSidebarOptionsControl: View {
     let groupMode: PCodeSidebarGroupMode
     let sortMode: PCodeSidebarSortMode
-    @Binding var unreadOnly: Bool
+    let unreadOnly: Bool
     @Binding var hideInactive: Bool
-    @Binding var doneAfterDays: Int
-    let unreadCount: Int
     let onSelectGroup: (PCodeSidebarGroupMode) -> Void
     let onSelectSort: (PCodeSidebarSortMode) -> Void
-    @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
+    let onAddProject: () -> Void
 
     var body: some View {
         Menu {
-            Toggle("Unread Only (\(unreadCount))", isOn: $unreadOnly)
-                .disabled(!unreadOnly && unreadCount == 0)
-            Divider()
             Picker("Sidebar View", selection: Binding(get: { groupMode }, set: onSelectGroup)) {
                 ForEach(PCodeSidebarGroupMode.allCases, id: \.self) { option in
                     Text(option.title).tag(option)
                 }
             }
-            .pickerStyle(.menu)
-            if groupMode == .todo {
-                Picker("Move to Done After", selection: $doneAfterDays) {
-                    ForEach(PCodeSessionDone.quietDayOptions, id: \.self) { days in
-                        Text(PCodeSessionDone.title(quietDays: days)).tag(days)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
+            .pickerStyle(.inline)
             if groupMode == .project {
+                Divider()
                 Toggle("Hide Inactive Projects", isOn: $hideInactive)
                     .disabled(unreadOnly)
                 Picker("Sort Within Projects", selection: Binding(get: { sortMode }, set: onSelectSort)) {
@@ -1557,23 +1491,17 @@ struct PCodeSidebarSortControl: View {
                 }
                 .pickerStyle(.menu)
             }
+            Divider()
+            Button("Open or Add Project…", action: onAddProject)
         } label: {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+            Image(systemName: "ellipsis")
+                .font(PCodeSidebarHeaderIcon.font)
+                .foregroundStyle(Color.secondary)
+                .sidebarHeaderIconFrame()
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 24, height: 22)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .fixedSize()
-        .onHover { hovering = $0 }
+        .sidebarHeaderMenu(active: false)
         .help(Self.help(groupMode: groupMode, sortMode: sortMode))
-        .accessibilityLabel("Sidebar View")
+        .accessibilityLabel("Sidebar Options")
         .accessibilityValue(Self.help(groupMode: groupMode, sortMode: sortMode))
     }
 
@@ -1583,17 +1511,20 @@ struct PCodeSidebarSortControl: View {
     }
 }
 
-/// The sidebar header's project filter: tick one or more projects to list only their sessions.
-struct PCodeSidebarProjectFilterControl: View {
+/// The sidebar's filter: tick one or more projects to list only their sessions, and
+/// Unread Only on top of that. The icon turns into the project's initials (or how many
+/// projects) while projects are ticked, and gets a dot while Unread Only is on.
+struct PCodeSidebarFilterControl: View {
     let projects: [PCodeProjectGroup]
     let filter: Set<String>
+    @Binding var unreadOnly: Bool
+    let unreadCount: Int
     let onChange: (Set<String>) -> Void
-    @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let title = Self.title(projects: projects, filter: filter)
-        let help = title.map { "Filtered to \($0)" } ?? "Filter by project"
+        let badge = Self.badge(projects: projects, filter: filter)
+        let active = badge != nil || unreadOnly
+        let summary = Self.summary(projects: projects, filter: filter, unreadOnly: unreadOnly)
         Menu {
             Toggle("All Projects", isOn: Binding(get: { filter.isEmpty }, set: { _ in onChange([]) }))
             Divider()
@@ -1602,31 +1533,58 @@ struct PCodeSidebarProjectFilterControl: View {
                     get: { filter.contains(option.path) },
                     set: { _ in onChange(filter.symmetricDifference([option.path])) }))
             }
+            Divider()
+            Toggle("Unread Only (\(unreadCount))", isOn: $unreadOnly)
+                .disabled(!unreadOnly && unreadCount == 0)
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(title != nil ? Color.accentColor : hovering ? Color.primary.opacity(0.9) : Color.secondary)
+            Group {
+                if let badge {
+                    Text(badge).font(.system(size: 10, weight: .bold))
+                } else {
+                    Image(systemName: "line.3.horizontal.decrease").font(PCodeSidebarHeaderIcon.font)
+                }
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            .sidebarHeaderIconFrame()
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 24, height: 22)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(title != nil ? Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10)
-                    : hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .fixedSize()
-        .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel("Filter by project")
-        .accessibilityValue(title ?? "All Projects")
+        .sidebarHeaderMenu(active: active)
+        .overlay(alignment: .topTrailing) {
+            if unreadOnly {
+                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                    .offset(x: 1, y: -1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .help(active ? "Filtered to \(summary)" : "Filter by project or unread")
+        .accessibilityLabel("Filter Sessions")
+        .accessibilityValue(summary)
     }
 
     /// What the list is limited to: the project's name, or how many. Nil when unfiltered.
     static func title(projects: [PCodeProjectGroup], filter: Set<String>) -> String? {
         let shown = projects.filter { filter.contains($0.path) }
         return shown.count > 1 ? "\(shown.count) projects" : shown.first?.name
+    }
+
+    /// The whole filter in words, for the tooltip and VoiceOver.
+    static func summary(projects: [PCodeProjectGroup], filter: Set<String>, unreadOnly: Bool) -> String {
+        let title = title(projects: projects, filter: filter)
+        guard unreadOnly else { return title ?? "All Projects" }
+        return title.map { "\($0), unread only" } ?? "unread only"
+    }
+
+    /// What stands in for the icon while projects are ticked. Nil when unfiltered.
+    static func badge(projects: [PCodeProjectGroup], filter: Set<String>) -> String? {
+        let shown = projects.filter { filter.contains($0.path) }
+        return shown.count > 1 ? "\(shown.count)" : shown.first.map { initials($0.name) }
+    }
+
+    /// The first letters of a name's first two words, or of its only word.
+    static func initials(_ name: String) -> String {
+        let words = name.split { !$0.isLetter && !$0.isNumber }
+        guard let first = words.first else { return String(name.prefix(2)) }
+        return (words.count > 1 ? "\(first.prefix(1))\(words[1].prefix(1))" : String(first.prefix(2))).uppercased()
     }
 
     /// Projects in sidebar order; ones sharing a name also show their path.
@@ -1637,6 +1595,22 @@ struct PCodeSidebarProjectFilterControl: View {
             return (project.path, shared
                 ? "\(project.name) (\((project.path as NSString).abbreviatingWithTildeInPath))" : project.name)
         }
+    }
+}
+
+extension View {
+    /// Make a menu look and hover like the icon buttons beside it. The borderless menu
+    /// style would ignore the label's colour.
+    fileprivate func sidebarHeaderMenu(active: Bool) -> some View {
+        menuStyle(.button)
+            .buttonStyle(PCodeChromeToggleStyle(active: active))
+            .menuIndicator(.hidden)
+            .fixedSize()
+    }
+
+    func sidebarHeaderIconFrame() -> some View {
+        frame(width: PCodeSidebarHeaderIcon.width, height: PCodeSidebarHeaderIcon.height)
+            .contentShape(Rectangle())
     }
 }
 

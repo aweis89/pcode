@@ -2,18 +2,23 @@
 
 import asyncio
 import json
+import os
 import sys
+from io import StringIO
 from pathlib import Path
 
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import NativeToolCallPart, NativeToolReturnPart, UserPromptPart
+from rich.console import Console
 
-from pcode import antigravity
+from pcode import antigravity, grok_models
 from pcode.antigravity import AcpError, cached_models, cached_window, own_loop_model
+from pcode.app import PreviewApp
 from pcode.auth import LoginError
 from pcode.claude_sdk.workspace import CWD_SETTING
 from pcode.grok import GROK, GrokTranslator
+from pcode.models import model_catalog
 
 
 @pytest.fixture
@@ -253,6 +258,70 @@ def test_login_shows_the_link_and_reports_failure(fake_grok, monkeypatch):
     monkeypatch.setenv("FAKE_GROK_LOGIN_EXIT", "1")
     with pytest.raises(LoginError, match="did not complete"):
         asyncio.run(grok_login(notes.append, open_browser=False))
+
+
+# Before the suite stubs it out.
+FETCH = grok_models.fetch
+OFFERED = ("grok-4.7", "claude-opus-5-6", "gpt-6-luna")
+
+
+@pytest.fixture
+def new_process(monkeypatch):
+    monkeypatch.setattr(grok_models, "fetch", FETCH)
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
+
+
+def test_the_picker_offers_every_account_model_before_any_session(
+    fake_grok, new_process, monkeypatch
+):
+    app = PreviewApp(model="grok:grok-4.7", console=Console(file=StringIO()))
+    shown = []
+
+    async def choose(values, providers, current):
+        shown.extend(values)
+
+    monkeypatch.setattr(app.controller.view, "choose_model", choose)
+    assert model_catalog({"grok"}) == ["grok:grok-4.7"]
+    asyncio.run(app.controller.pick_model("grok:grok-4.7"))
+    assert {f"grok:{name}" for name in OFFERED} <= set(shown)
+    assert not fake_grok("session/new")
+
+
+def test_the_model_list_is_asked_for_again_only_when_stale_or_forced(
+    fake_grok, new_process, monkeypatch
+):
+    def asked() -> int:
+        return sum("models" in entry for entry in fake_grok())
+
+    grok_models.refresh()
+    assert cached_models("grok") == OFFERED
+    monkeypatch.setattr(grok_models, "RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
+    grok_models.refresh()
+    assert asked() == 1  # The same day.
+    os.utime(antigravity.models_cache("grok"), (0, 0))
+    grok_models.refresh()
+    assert asked() == 2
+    grok_models.refresh(force=True)
+    assert asked() == 3
+
+
+def test_signing_in_elsewhere_is_noticed_after_a_pause(fake_grok, new_process, monkeypatch):
+    monkeypatch.setenv("FAKE_GROK_SIGNED_OUT", "1")
+    grok_models.refresh()
+    monkeypatch.delenv("FAKE_GROK_SIGNED_OUT")
+    grok_models.refresh()
+    assert cached_models("grok") == ()  # Not asked again straight away.
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
+    grok_models.refresh()
+    assert cached_models("grok") == OFFERED
+
+
+def test_a_signed_out_listing_is_not_kept(fake_grok, new_process, monkeypatch):
+    monkeypatch.setenv("FAKE_GROK_SIGNED_OUT", "1")
+    grok_models.refresh()
+    assert cached_models("grok") == ()
+    assert model_catalog({"grok"}) == ["grok:grok-4.7"]
 
 
 def translate_tool(**update) -> dict:

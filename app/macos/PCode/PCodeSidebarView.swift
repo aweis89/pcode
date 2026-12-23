@@ -25,7 +25,6 @@ struct PCodeSidebarView: View {
         PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background))
     }
 
-    /// Keep workspace destinations separate from controls that change the session list.
     private var browserSidebarActive: Bool {
         workspace.browserOwnsSidebar && !workspace.sessionSearch.isActive
     }
@@ -36,13 +35,26 @@ struct PCodeSidebarView: View {
                                spaces: PCodeSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder),
                                compact: false)
             Divider()
-            // Tighter than the header's 8pt so the action rows read as one group between the dividers.
-            VStack(spacing: 2) {
-                actionRows
-            }
-            if !browserSidebarActive {
-                Divider()
-                if !workspace.sessionSearch.isActive { sidebarHeaderRow }
+            if browserSidebarActive {
+                PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
+                if showsConductor { conductorButton }
+            } else {
+                HStack(spacing: 2) {
+                    if showsConductor {
+                        conductorButton
+                    } else {
+                        PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal) {
+                            Text("Sessions")
+                                .font(PCodeSidebarActionRow.labelFont)
+                                .foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        .lineLimit(1)
+                        .padding(.leading, PCodeSidebarActionRow.horizontalPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    sessionControls
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -50,128 +62,107 @@ struct PCodeSidebarView: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder
-    private var actionRows: some View {
-        if browserSidebarActive {
-            PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
-        } else {
-            PCodeSidebarNewConversationButton(
-                workspace: workspace, project: workspace.selectedPane.map(workspace.projectName(for:))
-            ) {
-                workspace.newSession()
-            }
-        }
-        if workspace.spaceLayout.visible.contains(.sessions) {
-            Button { workspace.toggleConductor() } label: {
-                HStack(spacing: 8) {
-                    PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
-                    Text("Conductor")
-                        .font(PCodeSidebarActionRow.labelFont)
-                        .lineLimit(1)
-                        .foregroundStyle(Color.primary.opacity(0.9))
-                        .quickBadge(.app(.toggleConductor), in: workspace)
-                    Spacer()
-                    if workspace.isConductorRunning {
-                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                            .accessibilityLabel("Running")
+    private var showsConductor: Bool { workspace.spaceLayout.visible.contains(.sessions) }
+
+    /// Fills the space the session controls leave. Too narrow for its name, it keeps the
+    /// icon and the running dot instead of truncating.
+    private var conductorButton: some View {
+        Button { workspace.toggleConductor() } label: {
+            HStack(spacing: 8) {
+                PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
+                PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal) {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Conductor")
+                            .font(PCodeSidebarActionRow.labelFont)
+                            .foregroundStyle(Color.primary.opacity(0.9))
+                            .fixedSize()
+                            .quickBadge(.app(.toggleConductor), in: workspace)
+                        Color.clear.frame(width: 0, height: 0)
+                            .quickBadge(.app(.toggleConductor), in: workspace)
                     }
                 }
+                if workspace.isConductorRunning {
+                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                }
             }
-            .buttonStyle(PCodeSidebarActionRowStyle(
-                active: workspace.conductor.isShowing || workspace.conductor.isPoppedOut))
-            .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .buttonStyle(PCodeSidebarActionRowStyle(
+            active: workspace.conductor.isShowing || workspace.conductor.isPoppedOut))
+        .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
+        .accessibilityLabel("Conductor")
+        .accessibilityValue(workspace.isConductorRunning ? "Running" : "")
     }
 
-    private var sidebarHeaderRow: some View {
-        HStack(spacing: 4) {
-            if workspace.unreadFilterOn {
-                Button { workspace.unreadFilterOn = false } label: {
-                    Label("Unread", systemImage: "xmark.circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                }
-                .buttonStyle(.plain)
-                .help("Show all sessions")
-                .accessibilityLabel("Clear unread filter")
-                .quickBadge(.quick(.jump), in: workspace)
-            } else if let title = PCodeSidebarProjectFilterControl.title(
-                projects: workspace.projectGroups, filter: workspace.activeProjectFilter) {
-                Button { workspace.setProjectFilter([]) } label: {
-                    Label(title, systemImage: "xmark.circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .buttonStyle(.plain)
-                .help("Show all projects")
-                .accessibilityLabel("Clear project filter")
-                .accessibilityValue(title)
-                .quickBadge(.quick(.jump), in: workspace)
-            } else {
-                Text("Sessions")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-                    .accessibilityAddTraits(.isHeader)
-                    .quickBadge(.quick(.jump), in: workspace)
-            }
-            PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal)
-            Spacer(minLength: 4)
-            if !workspace.unreadFilterOn, workspace.spaceLayout.focused == .sessions, let pane = workspace.selectedPane {
-                sidebarIconButton("list.bullet.rectangle", help: "Work Types for this session") {
-                    showWorkTypes(.pane(pane))
-                }
-            }
-            sidebarIconButton("magnifyingglass", help: PCodeShortcutAction.findSession.help("Search sessions and open tabs")) {
-                workspace.beginSessionSearch()
-            }
-            sidebarIconButton("folder.badge.plus", help: PCodeShortcutAction.openProject.help("Open or add project…")) {
-                workspace.openDirectoryPicker()
-            }
-            PCodeSidebarProjectFilterControl(
-                projects: workspace.projectGroups,
-                filter: workspace.activeProjectFilter,
-                onChange: workspace.setProjectFilter
-            )
-            PCodeSidebarSortControl(
-                groupMode: workspace.sidebarGroupMode,
-                sortMode: workspace.sidebarSortMode,
-                unreadOnly: $workspace.unreadFilterOn,
-                hideInactive: $workspace.hideInactiveProjects,
-                doneAfterDays: Binding(
-                    get: { workspace.resources.sessionHistory.doneAfterDays },
-                    set: { workspace.resources.sessionHistory.doneAfterDays = $0 }),
-                unreadCount: workspace.sidebarUnreadCount,
-                onSelectGroup: {
-                    workspace.unreadFilterOn = false
-                    workspace.setSidebarGroupMode($0)
-                },
-                onSelectSort: {
-                    workspace.unreadFilterOn = false
-                    workspace.setSidebarSortMode($0)
-                }
-            )
-            .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
+    /// Search, filter, view options and New Conversation. The filter and options only change
+    /// the session list, so they are off while search covers it.
+    @ViewBuilder
+    private var sessionControls: some View {
+        let searching = workspace.sessionSearch.isActive
+        sidebarIconButton("magnifyingglass", help: searching ? "Close search" : PCodeShortcutAction.findSession.help("Search sessions and open tabs"),
+                          active: searching) {
+            if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
         }
+        PCodeSidebarFilterControl(
+            projects: workspace.projectGroups,
+            filter: workspace.activeProjectFilter,
+            unreadOnly: $workspace.unreadFilterOn,
+            unreadCount: workspace.sidebarUnreadCount,
+            onChange: workspace.setProjectFilter
+        )
+        .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
+        .disabled(searching)
+        PCodeSidebarOptionsControl(
+            groupMode: workspace.sidebarGroupMode,
+            sortMode: workspace.sidebarSortMode,
+            unreadOnly: workspace.unreadFilterOn,
+            hideInactive: $workspace.hideInactiveProjects,
+            onSelectGroup: {
+                workspace.unreadFilterOn = false
+                workspace.setSidebarGroupMode($0)
+            },
+            onSelectSort: {
+                workspace.unreadFilterOn = false
+                workspace.setSidebarSortMode($0)
+            },
+            onAddProject: { workspace.openDirectoryPicker() }
+        )
+        .disabled(searching)
+        sidebarIconButton("square.and.pencil", help: newConversationHelp) { workspace.newSession() }
+            .accessibilityLabel(newConversationLabel)
+            .accessibilityHint("Command N")
+            .overlay(alignment: .topTrailing) {
+                PCodeQuickBadge(workspace: workspace, command: .quick(.newSession))
+                    .fixedSize()
+                    .offset(x: 3, y: -3)
+            }
+    }
+
+    /// Names where ⌘N will start the session, so the target is never a guess.
+    private var newConversationHelp: String {
+        workspace.selectedPane.map { "New conversation in \(workspace.projectName(for: $0)) (⌘N)" }
+            ?? "Choose a project for a new conversation (⌘N)"
+    }
+
+    /// VoiceOver's name for the same button, with the home folder's "~" in words.
+    private var newConversationLabel: String {
+        guard let project = workspace.selectedPane.map(workspace.projectName(for:)) else { return "New Conversation" }
+        return "New Conversation in \(project == "~" ? "Home" : project)"
     }
 
     private func sidebarIconButton(
         _ systemName: String,
         help: String,
+        active: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
-                .frame(width: 24, height: 22)
-                .contentShape(Rectangle())
+                .font(PCodeSidebarHeaderIcon.font)
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .sidebarHeaderIconFrame()
         }
-        .buttonStyle(PCodeChromeToggleStyle(active: false))
+        .buttonStyle(PCodeChromeToggleStyle(active: active))
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }
@@ -187,6 +178,12 @@ struct PCodeSidebarView: View {
             } else if !browserSidebarActive {
                 PCodeSidebarFooterLayout {
                     sessionList
+                        .frame(maxWidth: .infinity)
+                        .overlay(alignment: .topTrailing) {
+                            PCodeQuickBadge(workspace: workspace, command: .quick(.jump))
+                                .fixedSize()
+                                .padding(.trailing, 10)
+                        }
                     VStack(spacing: 0) {
                         if workspace.sidebarGroupMode == .todo, !workspace.unreadFilterOn {
                             doneFooter
@@ -432,7 +429,7 @@ struct PCodeSidebarView: View {
     private func unreadList(now: Date) -> some View {
         let rows = workspace.unreadFilterRows
         if rows.isEmpty {
-            PCodeUnreadEmptyState(filter: PCodeSidebarProjectFilterControl.title(
+            PCodeUnreadEmptyState(filter: PCodeSidebarFilterControl.title(
                 projects: workspace.projectGroups, filter: workspace.activeProjectFilter)) {
                 workspace.unreadFilterOn = false
                 workspace.setProjectFilter([])
@@ -713,29 +710,33 @@ struct PCodeSidebarView: View {
     }
 }
 
-/// Next/Previous Unread found nothing: a short-lived "Nothing unread" beside the header
-/// title each time `trigger` changes. It shows under Reduce Motion too (fading rather
+/// Next/Previous Unread found nothing: a short-lived "Nothing unread" in place of the header's
+/// label each time `trigger` changes. It shows under Reduce Motion too (fading rather
 /// than nudging), so the cue isn't motion alone; VoiceOver hears it from the workspace.
-private struct PCodeNothingUnreadNotice: View {
+private struct PCodeNothingUnreadNotice<Label: View>: View {
     let trigger: Int
+    @ViewBuilder let label: Label
     @State private var shownFor: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .leading) {
             if shownFor != nil {
-                Label(PCodeUnread.nothingUnreadNotice, systemImage: "checkmark.circle")
-                    .labelStyle(.titleAndIcon)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .transition(.opacity)
-                    // The workspace announces it; this copy is for sight.
-                    .accessibilityHidden(true)
+                // The words fit the default sidebar width; a narrower one gets a checkmark.
+                ViewThatFits(in: .horizontal) {
+                    Text(PCodeUnread.nothingUnreadNotice)
+                        .fixedSize()
+                    Image(systemName: "checkmark.circle")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .transition(.opacity)
+                // The workspace announces it; this copy is for sight.
+                .accessibilityHidden(true)
+            } else {
+                label.transition(.opacity)
             }
         }
-        .layoutPriority(-1)
         .onChange(of: trigger) { token in
             withAnimation(reduceMotion ? nil : Animation.easeOut(duration: PCodeMotion.scaled(0.12))) { shownFor = token }
             DispatchQueue.main.asyncAfter(deadline: .now() + PCodeUnread.nothingUnreadNoticeSeconds) {

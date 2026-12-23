@@ -289,7 +289,9 @@ pcode -m grok:grok-4.7   # then /login grok if not signed in
 
 If you already use `grok` in a terminal, there is nothing to set up: pcode uses
 the same sign-in, and `/login grok` just runs `grok login`. pcode never reads or
-stores the credential. `/model` lists the models your account offered last time.
+stores the credential. `/model` lists every model your
+account offers, not just Grok: Claude, GPT, Gemini, and others show up as
+`grok:claude-opus-5-6` and so on. pcode refreshes the list daily.
 
 Grok works with its own file, shell, search, and web tools, and pcode shows its
 edits, commands, and answers like any other session's. Messages you send while it

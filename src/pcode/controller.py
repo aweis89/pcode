@@ -5413,6 +5413,7 @@ class SessionController:
         from pcode.teams import TEAM_PREFIX, list_teams
 
         providers = await asyncio.to_thread(active_providers, self.model)
+        await asyncio.to_thread(self._refresh_grok_models)
         chains = await asyncio.to_thread(list_chains)
         chain_entries = [f"{CHAIN_PREFIX}{name}" for name in chains]
         if teams:
@@ -5431,6 +5432,16 @@ class SessionController:
         if teams:
             picker_providers.add("team")
         return await self.view.choose_model(values, picker_providers, current)
+
+    def _refresh_grok_models(self) -> None:
+        """Learn what the Grok Build account offers, unless that is known. Blocks."""
+        from pcode.models import active_providers
+
+        if "grok" in active_providers(self.model):
+            from pcode import grok_models
+
+            grok_models.refresh()
+            self._model_suggestions = None
 
     def model_command_completions(self, argument: str):
         """Complete `/model` arguments: `team:NAME` and `chain:NAME` entries, then the catalog."""
@@ -5848,6 +5859,8 @@ class SessionController:
         self._loop = asyncio.get_running_loop()
         self._adopt_startup_team()
         if self._needs_runtime:
+            # Beside startup, not in it: completions pick the list up when it lands.
+            threading.Thread(target=self._refresh_grok_models, daemon=True).start()
             # A cancelled to_thread await does not stop its thread. Keep ownership
             # until it finishes so a late-created runtime cannot leak on exit.
             task = asyncio.create_task(asyncio.to_thread(self._create_runtime))

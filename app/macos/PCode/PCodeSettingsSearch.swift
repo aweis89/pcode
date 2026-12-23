@@ -130,6 +130,8 @@ enum PCodeSettingsSearch {
                        "safe mode", "composer toolbar"]),
                 Entry(.general, "general.taskBoard", "Show the Task Board", in: "Sessions",
                       ["tasks", "kanban", "backlog", "todo", "board"]),
+                Entry(.general, "general.doneAfter", "Move to Done after", in: "Sessions",
+                      ["to do", "todo", "done", "days", "inactive", "sidebar"]),
                 Entry(.general, "general.conductorModel", "Conductor model", in: "Conductor",
                       ["model", "default model", "llm", "conductor profile", "global conductor"]),
                 Entry(.general, "general.conductorEffort", "Conductor effort", in: "Conductor",

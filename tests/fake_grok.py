@@ -119,6 +119,15 @@ if sys.argv[1:2] == ["login"]:
     print("Open this URL in a browser to sign in:\n\n  https://example.test/login\n", flush=True)
     sys.exit(int(os.environ.get("FAKE_GROK_LOGIN_EXIT", "0")))
 
+if sys.argv[-1] == "models":
+    log({"models": sys.argv[1:]})
+    if os.environ.get("FAKE_GROK_SIGNED_OUT"):
+        print("You are not authenticated.\n\nAvailable models:\n  * default (default)")
+    else:
+        print("You are logged in with cursor.com.\n\nDefault model: claude-opus-5-6\n")
+        print("Available models:\n  - grok-4.7\n  * claude-opus-5-6 (default)\n  - gpt-6-luna")
+    sys.exit()
+
 log({"argv": sys.argv[1:], "keys": [k for k in ("XAI_API_KEY",) if k in os.environ]})
 for line in sys.stdin:
     message = json.loads(line)

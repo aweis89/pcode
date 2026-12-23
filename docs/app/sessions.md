@@ -81,7 +81,7 @@ With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the
 
 ## Sidebar views
 
-Use the options button above the session list to switch views. Pcode remembers your choice.
+Open the **⋯** menu above the session list to switch views or add a project. Pcode remembers your choice.
 
 **Status** (the default) shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
@@ -91,7 +91,7 @@ Use the options button above the session list to switch views. Pcode remembers y
 4. **Unread** lists unpinned replies newest first, so a reply that just arrived is at the top. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
-Use the filter button (three shrinking lines) beside the options button to show only the projects you tick. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Click the project name above the list to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
+Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
 **To Do** treats sessions as a list to work through. Pinned sessions come first, then **To Do** and **Running**, with finished ones in **Done** at the bottom of the sidebar.
 
@@ -99,7 +99,7 @@ Use the filter button (three shrinking lines) beside the options button to show 
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
 - Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens into whatever room the list above leaves free. Marking a session done also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
-- Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days with **Move to Done After** in the options menu.
+- Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days in **Settings > General > Move to Done after**.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
 
@@ -111,7 +111,7 @@ Choose **Sort Within Projects** in the sidebar options or the View menu. Forks s
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
-A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single newest-first list across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
+A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Unread Only** in the filter menu for a single newest-first list across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
 
 ## Peek and quick-reply without switching sessions
 
