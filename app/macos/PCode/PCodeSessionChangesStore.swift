@@ -6,7 +6,25 @@ import Foundation
 final class PCodeSessionChangesStore: ObservableObject {
     typealias HunkParser = @Sendable (String) -> [PCodeDiffHunk]
 
-    @Published private(set) var sessionFiles: [PCodeFileDiff] = []
+    /// What the session's edit tools reported. `files(for: .session)` has its shell edits too.
+    @Published private(set) var sessionFiles: [PCodeFileDiff] = [] {
+        didSet { sessionScopeFiles = nil }
+    }
+    /// What pcode recorded from Git of the session's own worktree, as the title counts it.
+    @Published private(set) var recorded: PCodeRecordedChanges? {
+        didSet { sessionScopeFiles = nil }
+    }
+    /// The patches of `recorded`'s files by path there, read while the Files tab shows them.
+    @Published private var recordedPatches: [String: PCodeFileDiff] = [:] {
+        didSet { sessionScopeFiles = nil }
+    }
+    /// When the edits so far were replayed. They carry that time, not the one they were made at.
+    private var replayedAt = Date.distantPast
+    private var isTurnRunning = false {
+        didSet { sessionScopeFiles = nil }
+    }
+    /// `files(for: .session)`, kept until one of its inputs changes.
+    private var sessionScopeFiles: [PCodeFileDiff]?
     /// Append-only chronological stream of individual edits (oldest → newest) for live `Stream` mode.
     @Published private(set) var sessionStreamEdits: [PCodeFileDiff] = []
     /// Uncommitted changes (`HEAD` against the working tree), fetched alongside `branchFiles`.
@@ -335,6 +353,7 @@ final class PCodeSessionChangesStore: ObservableObject {
 
         case .history(let events):
             resetSessionState()
+            replayedAt = now
             for historicalEvent in events {
                 applyInternal(historicalEvent, now: now, replayingHistory: true)
             }
@@ -403,7 +422,10 @@ final class PCodeSessionChangesStore: ObservableObject {
     func files(for scope: PCodeDiffScope, uncommittedOnly: Bool = false) -> [PCodeFileDiff] {
         switch scope {
         case .session:
-            return sessionFiles
+            if let sessionScopeFiles { return sessionScopeFiles }
+            let files = buildSessionScopeFiles()
+            sessionScopeFiles = files
+            return files
         case .branch:
             return uncommittedOnly ? workingTreeFiles : branchFiles
         case .singleEdit(let callID):
@@ -412,6 +434,51 @@ final class PCodeSessionChangesStore: ObservableObject {
             }
             return []
         }
+    }
+
+    /// The session's changes as its title counts them: Git's record of its worktree, with the
+    /// files shell commands changed, and its edits elsewhere. A file edited since the record
+    /// was saved shows that edit until the next one.
+    private func buildSessionScopeFiles() -> [PCodeFileDiff] {
+        guard let recorded, let directory = sessionDirectory else { return sessionFiles }
+        let edits = Dictionary(
+            sessionFiles.map { ($0.resolvedPath(in: directory), $0) }, uniquingKeysWith: { _, last in last })
+        let root = recorded.hasWorktree ? recorded.root : recorded.main
+        let countedUntil = max(recorded.savedAt, replayedAt)
+        let files = recorded.files.map { file in
+            let absolutePath = root + "/" + file.path
+            let edit = edits[absolutePath]
+            let patch = recordedPatches[file.path]
+            if let edit, patch == nil || (isTurnRunning && (edit.isStreaming || edit.lastModifiedAt > countedUntil)) {
+                return edit
+            }
+            return PCodeFileDiff(
+                path: normalizedPath(for: absolutePath).displayPath, absolutePath: absolutePath,
+                kind: PCodeFileChangeKind(rawValue: file.kind) ?? .modified,
+                added: patch?.added ?? file.added, removed: patch?.removed ?? file.removed,
+                hunks: patch?.hunks ?? [], rawPatch: patch?.rawPatch ?? "",
+                lastModifiedAt: edit?.lastModifiedAt ?? patch?.lastModifiedAt ?? .distantPast,
+                editCount: edit?.editCount ?? 1, callIDs: edit?.callIDs ?? [])
+        }
+        return files + recorded.unrecorded(sessionFiles, in: directory, isRunning: isTurnRunning)
+    }
+
+    /// Follow the record the title reads, so the two count the same files.
+    func setRecordedChanges(_ latest: PCodeRecordedChanges?, isRunning: Bool) {
+        if isTurnRunning != isRunning {
+            objectWillChange.send()
+            isTurnRunning = isRunning
+        }
+        guard latest != recorded else { return }
+        if latest?.root != recorded?.root { recordedPatches = [:] }
+        recorded = latest
+    }
+
+    func loadRecordedPatches() async {
+        guard let recorded else { return }
+        guard let patches = await gitProvider.recordedPatches(of: recorded),
+              !Task.isCancelled, recorded == self.recorded, patches != recordedPatches else { return }
+        recordedPatches = patches
     }
 
     func singleEdit(for callID: String) -> PCodeFileDiff? {
@@ -1173,25 +1240,7 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     private func uniquifyHunks(_ hunks: [PCodeDiffHunk], prefix: String) -> [PCodeDiffHunk] {
         hunks.enumerated().map { idx, hunk in
-            let hunkPrefix = "\(prefix)-\(idx)"
-            return PCodeDiffHunk(
-                id: "\(hunkPrefix)-\(hunk.id)",
-                header: hunk.header,
-                oldStart: hunk.oldStart,
-                oldCount: hunk.oldCount,
-                newStart: hunk.newStart,
-                newCount: hunk.newCount,
-                lines: hunk.lines.map { line in
-                    PCodeDiffLine(
-                        id: "\(hunkPrefix)-\(line.id)",
-                        kind: line.kind,
-                        oldLineNumber: line.oldLineNumber,
-                        newLineNumber: line.newLineNumber,
-                        text: line.text,
-                        intralineSpans: line.intralineSpans
-                    )
-                }
-            )
+            hunk.prefixingIDs("\(prefix)-\(idx)")
         }
     }
 }

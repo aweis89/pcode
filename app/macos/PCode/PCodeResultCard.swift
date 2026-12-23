@@ -780,14 +780,12 @@ struct PCodePaneResultView: View {
                 guard let pane else { return }
                 onLeave?()
                 pane.flushDeferredInspectorEvents()
-                let edits = pane.changesStore.sessionFiles
-                if let filePath, edits.contains(where: { $0.path == filePath }) {
-                    pane.inspectorState.openChanges(filePath: filePath, scope: .session)
-                } else if let file = changes.first(where: { $0.path == filePath }) {
-                    // Changed by a command: the Inspector has no edit of it to show.
-                    pane.openFileInInspector(path: file.resolvedPath(in: directory), line: nil, endLine: nil)
+                let shown = pane.changesStore.files(for: .session)
+                let wanted = changes.first { $0.path == filePath }?.resolvedPath(in: directory)
+                if let file = shown.first(where: { $0.path == filePath || $0.resolvedPath(in: directory) == wanted }) {
+                    pane.inspectorState.openChanges(filePath: file.path, scope: .session)
                 } else {
-                    pane.inspectorState.openChanges(scope: edits.isEmpty ? .branch : .session)
+                    pane.inspectorState.openChanges(scope: shown.isEmpty ? .branch : .session)
                 }
             }
         }

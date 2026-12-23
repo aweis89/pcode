@@ -105,4 +105,164 @@ struct PCodeRecordedChangesTests {
         #expect(try await state(head: lost) == nil)
         #expect(try await state(head: lost, merged: true) == .merged(base: "master", pushed: nil))
     }
+
+    private struct Repo {
+        let url: URL
+
+        init(branch: String) throws {
+            url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+                .appendingPathComponent("pcode-changes-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try git("init", "-q", "-b", branch)
+        }
+
+        @discardableResult func git(_ arguments: String...) throws -> String {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-c", "user.email=test@example.com", "-c", "user.name=Test"] + arguments
+            process.currentDirectoryURL = url
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func write(_ name: String, _ text: String) throws {
+            try text.write(to: url.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+
+        @discardableResult func commit(_ name: String, _ text: String) throws -> String {
+            try write(name, text)
+            try git("add", "-A")
+            try git("commit", "-q", "-m", name)
+            return try git("rev-parse", "HEAD")
+        }
+    }
+
+    private func record(in repo: Repo, commits: [String], files: [[String: Any]]) throws -> PCodeRecordedChanges {
+        let json: [String: Any] = [
+            "version": 1, "root": repo.url.path, "main": repo.url.path, "base": "master", "head": "",
+            "uncommitted": true, "merged": true, "pushed": NSNull(), "unlanded": [String](),
+            "commits": commits, "files": files,
+        ]
+        return try JSONDecoder().decode(PCodeRecordedChanges.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    @Test func theSessionListHasShellEditsAndMergedWork() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        try repo.commit("old.txt", "one\ntwo\nthree\nfour\n")
+        try repo.git("checkout", "-q", "-b", "topic")
+        let first = try repo.commit("old.txt", "one\nTWO\nthree\nfour\n")
+        try repo.git("mv", "old.txt", "new.txt")
+        let second = try repo.commit("new.txt", "one\nTWO\nthree\nFOUR\n")
+        // Merged, with someone else's commit on top.
+        try repo.git("checkout", "-q", "master")
+        try repo.git("merge", "-q", "--ff-only", "topic")
+        try repo.commit("theirs.txt", "theirs\n")
+        try repo.git("checkout", "-q", "topic")
+        try repo.git("merge", "-q", "--ff-only", "master")
+        try repo.write("new.txt", "one\nTWO\nTHREE\nFOUR\n")
+        try repo.write("made.txt", "made\n")
+
+        let recorded = try record(in: repo, commits: [first, second], files: [
+            ["path": "new.txt", "names": ["old.txt"], "kind": "renamed", "added": 3, "removed": 3],
+            ["path": "made.txt", "names": [String](), "kind": "added", "added": 1, "removed": 0],
+        ])
+        let store = PCodeSessionChangesStore(sessionDirectory: repo.url.path)
+        store.setRecordedChanges(recorded, isRunning: false)
+        // Counted as the title counts them before any patch is read.
+        #expect(store.files(for: .session).map(\.path) == ["new.txt", "made.txt"])
+        await store.loadRecordedPatches()
+        let files = store.files(for: .session)
+        #expect(files.map(\.path) == ["new.txt", "made.txt"])
+        #expect(files.map(\.added) == [3, 1])
+        #expect(files.map(\.removed) == [3, 0])
+        // Three patches in one file, each hunk under an ID of its own.
+        #expect(files[0].hunks.count == 3)
+        #expect(Set(files[0].hunks.map(\.id)).count == 3)
+        #expect(files[0].hunks.flatMap(\.lines).filter { $0.kind == .added }.map(\.text) == ["TWO", "FOUR", "THREE"])
+        #expect(store.totalStats().added == 4)
+
+        // The branch has only what isn't in master yet.
+        await store.refreshGit(for: .branch)
+        #expect(store.files(for: .branch).map(\.path) == ["made.txt", "new.txt"])
+        #expect(store.totalStats(for: .branch).added == 2)
+    }
+
+    @Test func anEditNewerThanTheRecordShowsWhileTheTurnRuns() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        try repo.commit("a.txt", "one\n")
+        try repo.write("a.txt", "two\n")
+        let store = PCodeSessionChangesStore(sessionDirectory: repo.url.path)
+        store.setRecordedChanges(
+            try record(in: repo, commits: [], files: [
+                ["path": "a.txt", "names": [String](), "kind": "modified", "added": 1, "removed": 1]
+            ]), isRunning: true)
+        await store.loadRecordedPatches()
+        #expect(store.files(for: .session).map(\.added) == [1])
+        let edit = PCodeHostEvent.editCompleted(
+            callID: "c1", parentCallID: "", path: "a.txt", operation: "edit",
+            patch: "@@ -1 +1,2 @@\n-two\n+three\n+four", added: 2, removed: 1, truncated: false)
+        // Replayed on opening the session, it is one the record has already.
+        store.apply(.history([edit]))
+        #expect(store.files(for: .session).map(\.added) == [1])
+        store.apply(edit)
+        #expect(store.files(for: .session).map(\.added) == [2])
+        store.setRecordedChanges(store.recorded, isRunning: false)
+        #expect(store.files(for: .session).map(\.added) == [1])
+    }
+
+    @Test func theEditStreamHasFilesOnlyShellCommandsChanged() {
+        func diff(_ path: String, at seconds: TimeInterval, id: String? = nil, patch: String = "p") -> PCodeFileDiff {
+            PCodeFileDiff(id: id, path: path, rawPatch: patch, lastModifiedAt: Date(timeIntervalSince1970: seconds))
+        }
+        let edits = [diff("a", at: 10, id: "e1"), diff("b", at: 20, id: "e2"), diff("a", at: 30, id: "e3")]
+        let files = [diff("late", at: 40), diff("a", at: 30), diff("b", at: 20), diff("mid", at: 15), diff("unread", at: 1, patch: "")]
+        #expect(PCodeInspectorFiles.editStream(edits, files: files).map(\.id) == ["e1", "mid", "e2", "e3", "late"])
+        #expect(PCodeInspectorFiles.editStream([], files: files).map(\.id) == ["mid", "b", "a", "late"])
+    }
+
+    @Test func theBranchIsComparedWithTheCopyOfItsBaseItStartedFrom() async throws {
+        let repo = try Repo(branch: "main")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        let provider = PCodeGitDiffProvider()
+        try repo.commit("first.txt", "first\n")
+        // Someone else's commit is on origin; the local main is behind it.
+        try repo.git("checkout", "-q", "-b", "topic")
+        try repo.commit("theirs.txt", "theirs\n")
+        try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        try repo.commit("mine.txt", "mine\n")
+        let behind = await provider.fetchBranchDiff(in: repo.url.path)
+        #expect(behind.files.map(\.path) == ["mine.txt"])
+        #expect(behind.baseBranchName == "main")
+
+        // A repository whose default branch isn't its leftover `main`.
+        try repo.git("update-ref", "refs/remotes/origin/dev", "HEAD")
+        try repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+        try repo.commit("later.txt", "later\n")
+        let dev = await provider.fetchBranchDiff(in: repo.url.path)
+        #expect(dev.files.map(\.path) == ["later.txt"])
+        #expect(dev.baseBranchName == "origin/dev")
+    }
+
+    @Test func theMainBranchIsComparedWithItsRemoteNotALeftoverBranch() async throws {
+        let repo = try Repo(branch: "master")
+        defer { try? FileManager.default.removeItem(at: repo.url) }
+        let provider = PCodeGitDiffProvider()
+        try repo.commit("first.txt", "first\n")
+        try repo.git("branch", "main")
+        try repo.commit("second.txt", "second\n")
+        #expect(await provider.fetchBranchDiff(in: repo.url.path).files.isEmpty)
+        try repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        try repo.commit("unpushed.txt", "unpushed\n")
+        let unpushed = await provider.fetchBranchDiff(in: repo.url.path)
+        #expect(unpushed.files.map(\.path) == ["unpushed.txt"])
+        #expect(unpushed.baseBranchName == "origin/master")
+    }
 }

@@ -666,6 +666,36 @@ struct PCodeGitDiffProvider: Sendable {
         }
     }
 
+    /// The patches behind a session's recorded changes, by path in its repository: its own
+    /// commits oldest first, then what is uncommitted in its worktree. They are there after a
+    /// merge, when nothing differs from the base branch any more, and after the worktree is
+    /// gone. Added up per file as `session_changes.py` counts them. Nil when Git can't say.
+    func recordedPatches(of recorded: PCodeRecordedChanges) async -> [String: PCodeFileDiff]? {
+        let directory = recorded.hasWorktree ? recorded.root : recorded.main
+        guard isExistingDirectory(directory) else { return nil }
+        var files: [String: PCodeFileDiff] = [:]
+        func add(_ diffs: [PCodeFileDiff]) {
+            for diff in diffs {
+                let earlier = renameSource(inGitDiffSection: diff.rawPatch).flatMap { files.removeValue(forKey: $0) }
+                    ?? files[diff.path]
+                files[diff.path] = earlier.map { mergeFileDiffs($0, diff) } ?? diff
+            }
+        }
+        if let commits = recorded.commits, !commits.isEmpty {
+            guard let log = try? await runGit(
+                ["-c", "core.quotepath=false", "log", "--no-walk=unsorted", "--no-merges", "--format=",
+                 "--no-show-signature", "--patch"] + Self.diffOptions + commits + ["--"],
+                in: directory), log.status == 0 else { return nil }
+            add(parseGitDiffOutput(log.stdoutString, repoRoot: directory, sessionDirectory: directory))
+        }
+        if recorded.hasWorktree {
+            let pending = await fetchWorkingTree(in: directory)
+            guard pending.error == nil else { return nil }
+            add(pending.files)
+        }
+        return Task.isCancelled ? nil : files
+    }
+
     /// Whether the given files' changes are in the branch they are meant for: uncommitted,
     /// committed but not in it, or merged. `base` is that branch where it is known for
     /// `directory`'s own repository (a pull request's target). Each file is judged in its own
@@ -795,19 +825,26 @@ struct PCodeGitDiffProvider: Sendable {
         return name.isEmpty ? nil : name
     }
 
-    /// `preferred`, else the recorded base, else `origin/HEAD`'s target, `main` or `master`:
-    /// the first that exists locally or on `origin`.
+    /// The branches this repository's work can be meant for, likeliest first: the recorded base,
+    /// `origin/HEAD`'s target, `current` where that is `main` or `master`, then those two.
+    private func baseNames(in repoRoot: String, current: String? = nil) async throws -> [String] {
+        var names = [try await recordedBase(in: repoRoot)].compactMap { $0 }
+        let originHead = try await runGit(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repoRoot)
+        let target = originHead.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if originHead.status == 0, target.hasPrefix("origin/") {
+            names.append(String(target.dropFirst("origin/".count)))
+        }
+        let usual = ["main", "master"]
+        names += usual.filter { $0 == current } + usual
+        var seen: Set<String> = []
+        return names.filter { seen.insert($0).inserted }
+    }
+
+    /// `preferred`, else the first of `baseNames` that exists locally or on `origin`.
     private func targetBranch(
         in repoRoot: String, preferred: String?
     ) async throws -> (name: String, hasLocal: Bool, hasRemote: Bool)? {
-        var names = [preferred, try await recordedBase(in: repoRoot)].compactMap { $0 }
-        let originHead = try await runGit(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repoRoot)
-        let target = originHead.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if originHead.status == 0, target.hasPrefix("origin/"), !names.contains(String(target.dropFirst("origin/".count))) {
-            names.append(String(target.dropFirst("origin/".count)))
-        }
-        for name in ["main", "master"] where !names.contains(name) { names.append(name) }
-        for name in names {
+        for name in [preferred].compactMap({ $0 }) + (try await baseNames(in: repoRoot)) {
             func exists(_ ref: String) async throws -> Bool {
                 try await runGit(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: repoRoot).status == 0
             }
@@ -895,82 +932,46 @@ struct PCodeGitDiffProvider: Sendable {
         return Self.parsePorcelainZ(output.stdout)
     }
 
+    /// The branch this one's changes are measured against, and the commit it forked from there.
     private func detectBaseBranch(in repoRoot: String) async throws -> (name: String, mergeBase: String)? {
-        let currentBranchOutput = try await runGit(["rev-parse", "--abbrev-ref", "HEAD"], in: repoRoot)
-        let currentBranch = currentBranchOutput.status == 0
-            ? currentBranchOutput.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        let current = try await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], in: repoRoot)
+            .stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Against the local and origin copies together: the worktree may start from either.
-        if let recorded = try await recordedBase(in: repoRoot), recorded != currentBranch {
-            var refs: [String] = []
+        func mergeBase(_ refs: [String]) async throws -> String? {
+            let fork = try await runGit(["merge-base", "HEAD"] + refs, in: repoRoot)
+            let sha = fork.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return fork.status == 0 && !sha.isEmpty ? sha : nil
+        }
+
+        for name in try await baseNames(in: repoRoot, current: current) {
+            try Task.checkCancellation()
+            // Against the local and remote copies together: the branch may start from either,
+            // and the one that is behind would claim other people's commits.
+            var candidates = ["refs/heads/\(name)", "refs/remotes/origin/\(name)"]
             // The branch's own upstream too: in a fork that isn't `origin`.
             let upstream = try await runGit(
-                ["rev-parse", "--symbolic-full-name", "\(recorded)@{upstream}"], in: repoRoot
+                ["rev-parse", "--symbolic-full-name", "\(name)@{upstream}"], in: repoRoot
             ).stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            for ref in ["refs/heads/\(recorded)", "refs/remotes/origin/\(recorded)"]
-                + (upstream.hasPrefix("refs/remotes/") && upstream.hasSuffix("/\(recorded)") ? [upstream] : [])
+            if upstream.hasPrefix("refs/remotes/"), upstream.hasSuffix("/\(name)"), !candidates.contains(upstream) {
+                candidates.append(upstream)
+            }
+            var refs: [String] = []
+            for ref in candidates
             where try await runGit(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: repoRoot).status == 0 {
                 refs.append(ref)
             }
-            let fork = refs.isEmpty ? nil : try await runGit(["merge-base", "HEAD"] + refs, in: repoRoot)
-            if let fork, fork.status == 0 {
-                return (recorded, fork.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
+            // On the base branch itself, what isn't pushed; without a remote, what isn't committed.
+            if name == current, refs.count > 1 { refs.removeAll { $0 == "refs/heads/\(name)" } }
+            guard let first = refs.first, let fork = try await mergeBase(refs) else { continue }
+            return (first.hasPrefix("refs/heads/") ? name : String(first.dropFirst("refs/remotes/".count)), fork)
         }
 
-        var candidates: [String] = []
-        func addCandidate(_ ref: String) {
-            let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !candidates.contains(trimmed) else { return }
-            candidates.append(trimmed)
-        }
-
-        // Prefer main/master when on another branch.
-        if currentBranch != "main" { addCandidate("main") }
-        if currentBranch != "master" { addCandidate("master") }
-
-        // Check origin's default branch if configured (e.g., origin/main).
-        let originHead = try await runGit(
-            ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-            in: repoRoot
-        )
-        if originHead.status == 0 {
-            addCandidate(originHead.stdoutString)
-        }
-
-        addCandidate("origin/main")
-        addCandidate("origin/master")
-
-        // Upstream tracking branch as fallback (e.g., when already on main with origin/main upstream).
+        // Upstream tracking branch, where the repository's main branch has another name.
         let upstream = try await runGit(
-            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-            in: repoRoot
-        )
-        if upstream.status == 0 {
-            addCandidate(upstream.stdoutString)
-        }
-
-        // If already on main/master with no remote, fall back to self so baseBranchName is still reported.
-        if currentBranch == "main" || currentBranch == "master" {
-            addCandidate(currentBranch)
-        }
-
-        for candidate in candidates {
-            try Task.checkCancellation()
-            let verify = try await runGit(["rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"], in: repoRoot)
-            guard verify.status == 0 else { continue }
-
-            let mb = try await runGit(["merge-base", candidate, "HEAD"], in: repoRoot)
-            if mb.status == 0 {
-                let sha = mb.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !sha.isEmpty {
-                    return (candidate, sha)
-                }
-            }
-        }
-
-        return nil
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: repoRoot)
+        let name = upstream.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard upstream.status == 0, !name.isEmpty, let fork = try await mergeBase([name]) else { return nil }
+        return (name, fork)
     }
 
     // MARK: - Parsing
@@ -1146,6 +1147,14 @@ struct PCodeGitDiffProvider: Sendable {
         return .modified
     }
 
+    private func renameSource(inGitDiffSection section: String) -> String? {
+        for line in section.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("@@ ") { return nil }
+            if line.hasPrefix("rename from ") { return unquoteGitPath(String(line.dropFirst("rename from ".count))) }
+        }
+        return nil
+    }
+
     private func stripDiffPrefix(_ path: String, prefix: String) -> String {
         if path.hasPrefix(prefix) {
             return String(path.dropFirst(prefix.count))
@@ -1170,24 +1179,8 @@ struct PCodeGitDiffProvider: Sendable {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         let combinedHunks = lhs.hunks + rhs.hunks.enumerated().map { idx, hunk in
-            PCodeDiffHunk(
-                id: "m-\(idx)-\(hunk.id)",
-                header: hunk.header,
-                oldStart: hunk.oldStart,
-                oldCount: hunk.oldCount,
-                newStart: hunk.newStart,
-                newCount: hunk.newCount,
-                lines: hunk.lines.map { line in
-                    PCodeDiffLine(
-                        id: "m-\(idx)-\(line.id)",
-                        kind: line.kind,
-                        oldLineNumber: line.oldLineNumber,
-                        newLineNumber: line.newLineNumber,
-                        text: line.text,
-                        intralineSpans: line.intralineSpans
-                    )
-                }
-            )
+            // Counted by edit, so a third diff's hunks don't take the second's IDs.
+            hunk.prefixingIDs("m\(lhs.editCount)-\(idx)")
         }
         return PCodeFileDiff(
             path: lhs.path,

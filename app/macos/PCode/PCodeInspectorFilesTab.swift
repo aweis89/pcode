@@ -31,6 +31,12 @@ struct PCodeInspectorFilesTabView: View {
     @State private var copiedPath = false
     @State private var suppressModeSync = false
 
+    /// When the recorded files' patches are read again: with a new record, and as a turn ends.
+    private struct RecordedLoad: Equatable {
+        let recorded: PCodeRecordedChanges?
+        let isRunning: Bool
+    }
+
     private var isDark: Bool { colorScheme == .dark }
 
     // MARK: - Derived state
@@ -80,7 +86,7 @@ struct PCodeInspectorFilesTabView: View {
 
     private var showsSessionStart: Bool {
         PCodeSessionStart.showsInViewer(
-            hasSessionEdits: !changesStore.sessionFiles.isEmpty || !changesStore.sessionStreamEdits.isEmpty,
+            hasSessionEdits: !changesStore.files(for: .session).isEmpty || !changesStore.sessionStreamEdits.isEmpty,
             filter: state.fileListFilter,
             scope: state.diffScope,
             viewerMode: viewerMode,
@@ -165,17 +171,9 @@ struct PCodeInspectorFilesTabView: View {
             let viewerWidth = showsColumn ? width - listWidth - 1 : width
 
             ZStack(alignment: .topLeading) {
+                // The list goes on the outer edge, so the code sits beside the conversation and
+                // stays put as the list comes and goes.
                 HStack(spacing: 0) {
-                    if showsColumn {
-                        fileList
-                            .frame(width: listWidth)
-                            .background(Color.primary.opacity(isDark ? 0.018 : 0.015))
-                            .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
-                        Rectangle()
-                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
-                            .frame(width: 1)
-                    }
-
                     VStack(spacing: 0) {
                         toolbar(
                             collapses: collapses,
@@ -190,11 +188,21 @@ struct PCodeInspectorFilesTabView: View {
                         viewer
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+
+                    if showsColumn {
+                        Rectangle()
+                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
+                            .frame(width: 1)
+                        fileList
+                            .frame(width: listWidth)
+                            .background(Color.primary.opacity(isDark ? 0.018 : 0.015))
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
                 .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: showsColumn)
 
                 let dropdownOpen = collapses && state.isFileListDropdownPresented
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topTrailing) {
                     if dropdownOpen {
                         Color.black.opacity(isDark ? 0.28 : 0.12)
                             .onTapGesture { state.isFileListDropdownPresented = false }
@@ -202,10 +210,10 @@ struct PCodeInspectorFilesTabView: View {
                             .transition(.opacity)
 
                         listDropdownCard(tabSize: geometry.size)
-                            .transition(PCodeMotion.popoverTransition(anchor: .topLeading, upward: false, reduceMotion: reduceMotion))
+                            .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .allowsHitTesting(dropdownOpen)
                 .animation(
                     PCodeMotion.popover(isOpen: dropdownOpen, reduceMotion: reduceMotion),
@@ -253,6 +261,9 @@ struct PCodeInspectorFilesTabView: View {
                 filesStore.revealInTree(path)
             }
         }
+        .task(id: RecordedLoad(
+            recorded: state.diffScope == .session ? changesStore.recorded : nil, isRunning: pane.isTurnInFlight)
+        ) { await changesStore.loadRecordedPatches() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if isGitScope && changesStore.activeScope == .branch {
                 changesStore.scheduleGitRefresh(for: .branch)
@@ -271,7 +282,7 @@ struct PCodeInspectorFilesTabView: View {
                 for: scopeFiles, sessionDirectory: changesStore.sessionDirectory ?? filesStore.sessionDirectory),
             selectedChangedPath: selectedChangedPath,
             isLoading: isLoading,
-            sessionFileCount: changesStore.sessionFiles.count,
+            sessionFileCount: changesStore.files(for: .session).count,
             uncommittedPaths: isGitScope && !effectiveUncommittedOnly ? changesStore.uncommittedPaths : [],
             branchState: branchState,
             onSelectScope: { setScope($0) },
@@ -286,7 +297,7 @@ struct PCodeInspectorFilesTabView: View {
             .frame(width: min(320, max(240, tabSize.width - 16)))
             .frame(height: min(440, max(200, tabSize.height * 0.72)))
             .pcodeCardSurface(.appOrDefault)
-            .padding(.leading, 8)
+            .padding(.trailing, 8)
             .padding(.top, Self.toolbarHeight + PCodeFloatingCard.gap)
     }
 
@@ -300,35 +311,9 @@ struct PCodeInspectorFilesTabView: View {
     ) -> some View {
         let isSourceWithFile = viewerMode == .source && hasOpenFile
         return HStack(spacing: 6) {
-            if collapses {
-                if isSourceWithFile {
-                    PCodeInspectorIconButton(
-                        systemImage: "sidebar.left",
-                        label: state.isFileListDropdownPresented ? "Hide file list" : "Show file list",
-                        isOn: state.isFileListDropdownPresented
-                    ) {
-                        state.isFileListDropdownPresented.toggle()
-                    }
-                } else {
-                    listDropdownButton
-                }
-            } else {
-                PCodeInspectorIconButton(
-                    systemImage: "sidebar.left",
-                    label: showsColumn ? "Hide file list" : "Show file list",
-                    isOn: showsColumn && isSourceWithFile
-                ) {
-                    if isSourceWithFile {
-                        state.showFileListInSource.toggle()
-                    } else {
-                        state.showFileList.toggle()
-                    }
-                }
-            }
-
             if let singleEditLabel {
                 singleEditPill(singleEditLabel)
-            } else if !collapses || isSourceWithFile {
+            } else {
                 title
             }
 
@@ -423,9 +408,35 @@ struct PCodeInspectorFilesTabView: View {
             }
 
             optionsMenu(viewerWidth: viewerWidth)
+
+            if collapses {
+                if isSourceWithFile {
+                    PCodeInspectorIconButton(
+                        systemImage: "sidebar.right",
+                        label: state.isFileListDropdownPresented ? "Hide file list" : "Show file list",
+                        isOn: state.isFileListDropdownPresented
+                    ) {
+                        state.isFileListDropdownPresented.toggle()
+                    }
+                } else {
+                    listDropdownButton
+                }
+            } else {
+                PCodeInspectorIconButton(
+                    systemImage: "sidebar.right",
+                    label: showsColumn ? "Hide file list" : "Show file list",
+                    isOn: showsColumn && isSourceWithFile
+                ) {
+                    if isSourceWithFile {
+                        state.showFileListInSource.toggle()
+                    } else {
+                        state.showFileList.toggle()
+                    }
+                }
+            }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: viewerMode)
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: filesStore.activeBuffer?.isDirty)
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: filesStore.markdownReaderMode)
@@ -497,7 +508,7 @@ struct PCodeInspectorFilesTabView: View {
         case .source:
             return filesStore.activeBuffer?.basename ?? "Files"
         case .diff:
-            if state.fileListFilter == .all, let diff = sourceDiff { return diff.basename }
+            if state.fileListFilter == .all { return "Files" }
             return rows.isEmpty ? "Files" : (rows.count == 1 ? "1 file" : "\(rows.count) files")
         }
     }
@@ -515,12 +526,17 @@ struct PCodeInspectorFilesTabView: View {
             } else if !rows.isEmpty {
                 let stats = changesStore.totalStats(
                     for: state.diffScope, uncommittedOnly: effectiveUncommittedOnly)
-                HStack(spacing: 6) {
-                    Text(isEditStream ? editCountTitle : "All changes")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    PCodeDiffStatText(added: stats.added, removed: stats.removed)
+                let onlyEdits = isEditStream && viewerDiffs.count == changesStore.sessionStreamEdits.count
+                let counts = PCodeDiffStatText(added: stats.added, removed: stats.removed)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Text(onlyEdits ? editCountTitle : "All changes")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        counts
+                    }
+                    counts
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(rows.count) changed files, \(stats.added) added, \(stats.removed) removed")
@@ -775,6 +791,8 @@ struct PCodeInspectorFilesTabView: View {
         if isGitScope {
             let scope = state.diffScope
             Task { await changesStore.refreshGit(for: scope) }
+        } else {
+            Task { await changesStore.loadRecordedPatches() }
         }
         filesStore.refreshTree()
         filesStore.refreshFileIndex()

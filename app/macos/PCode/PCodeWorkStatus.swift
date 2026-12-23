@@ -361,6 +361,12 @@ struct PCodeWorkWatcher: View {
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
+            .onChange(of: watch.recorded, initial: true) { _, recorded in
+                changesStore.setRecordedChanges(recorded, isRunning: pane.isTurnInFlight)
+            }
+            .onChange(of: pane.isTurnInFlight) { _, isRunning in
+                changesStore.setRecordedChanges(watch.recorded, isRunning: isRunning)
+            }
     }
 
     private func mergeCheck(review: PCodeWorkSnapshot?, changes: [PCodeFileDiff]) -> PCodeWorkWatch.MergeCheck {
