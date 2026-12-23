@@ -911,7 +911,7 @@ struct PCodeParkedTranscriptTests {
         #expect(controller.connectionState == .connected)
         #expect(hydrated?.map(\.path) == ["New.swift"])
         #expect(overview.mode == .expanded)
-        #expect(overview.focusedID == "review")
+        #expect(overview.pinnedID == "review")
         #expect(overview.input(for: "review") === input)
         #expect(overview.input(for: "review").draft == "Not yet")
         #expect(pane.agentsStore.agent(for: "review")?.pendingQuestion == "Ready?")

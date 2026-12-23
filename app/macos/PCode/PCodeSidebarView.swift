@@ -119,17 +119,20 @@ struct PCodeSidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             sidebarHeader
-            if browserSidebarActive {
-                PCodeBrowserSidebar(browser: workspace.browser, store: workspace.browser.displayedStore)
+            Group {
+                if browserSidebarActive {
+                    PCodeBrowserSidebar(browser: workspace.browser, store: workspace.browser.displayedStore)
+                }
+                if workspace.sessionSearch.isActive {
+                    PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
+                } else if !browserSidebarActive {
+                    PCodeSidebarSessionList(
+                        workspace: workspace, folderDrag: folderDrag, spaceEditor: $spaceEditor, workTarget: $workTarget,
+                        onEditProjectSettings: onEditProjectSettings)
+                        .equatable()
+                }
             }
-            if workspace.sessionSearch.isActive {
-                PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
-            } else if !browserSidebarActive {
-                PCodeSidebarSessionList(
-                    workspace: workspace, folderDrag: folderDrag, spaceEditor: $spaceEditor, workTarget: $workTarget,
-                    onEditProjectSettings: onEditProjectSettings)
-                    .equatable()
-            }
+            .modifier(PCodeSpaceSwipeOffset(swipe: workspace.activeSpaceSwipe))
             Divider()
             PCodeSpaceBar(workspace: workspace, registry: workspace.browserRegistry,
                           editor: $spaceEditor, showsArchive: browserSidebarActive)

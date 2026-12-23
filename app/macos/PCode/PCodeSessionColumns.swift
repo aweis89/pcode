@@ -299,7 +299,7 @@ extension PCodeWorkspace {
 
     @MainActor private func discardIfBlank(_ pane: PCodeSessionPane) {
         guard PCodeBlankPane.shouldDiscardOnDeselect(
-            isBlank: pane.isBlank, hasDraft: pane.hasDraft, hasShell: pane.shell != nil, restarting: false)
+            isBlank: pane.isBlank, hasDraft: pane.hasDraft, hasShell: false, restarting: false)
         else { return }
         close(pane)
     }

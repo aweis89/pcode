@@ -489,7 +489,6 @@ struct PCodeSessionRow<Actions: View>: View {
            browserPane.browserStore.hasAnyTabAgentDriving
             || browserPane.browserStore.hasAnyTabPaused
             || browserPane.composer.state.browserPaneEnabled == true
-            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
         {
             Button("Open Browser", action: onOpenBrowser)
         }

@@ -127,4 +127,55 @@ struct PCodeWindowBrowserTests {
         #expect(workspace == nil)
         #expect(browser == nil)
     }
+
+    @Test func passiveAgentRevealRespectsNonSessionsLayoutOtherOwnerAndPlaceholderStore() throws {
+        let first = try makeWorkspace()
+        let second = try makeWorkspace(sharing: first)
+        first.resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
+        let root = PCodePaths.normalize("/tmp/browser-reveal-\(UUID())")
+        let pane = PCodeSessionPane(
+            composer: PCodeComposerSession(directory: root, resumeSessionID: nil, launchHostID: "eeee0001", existingHostID: "eeee0001"),
+            directory: root, projectPath: root, sessionID: "reveal-1")
+        defer {
+            first.browserRegistry.stop()
+            pane.browserStore.teardown()
+            pane.composer.stop()
+        }
+        first.resources.panes = [pane]
+        first.presentedSpaceID = first.browserRegistry.activeSpaceID
+        first.selected = pane.id
+
+        // When Sessions is not visible (e.g. Terminal), passive reveal does not replace it;
+        // `request_human` records a pending reveal instead.
+        first.spaceLayout.activate(.terminal)
+        first.revealSessionBrowserPassively(for: pane, isRequestHuman: true)
+        #expect(first.spaceLayout.focused == .terminal)
+        #expect(!first.spaceLayout.visible.contains(.browser))
+        #expect(pane.pendingBrowserReveal)
+
+        // When another window already displays the session's browser store, passive reveal
+        // and `showInBrowser` never double-mount it in the first window.
+        first.spaceLayout.keep(.sessions)
+        second.browser.presentation.focusStore = pane.browserStore
+        first.revealSessionBrowserPassively(for: pane, isRequestHuman: false)
+        #expect(first.browser.presentation.focusStore == nil)
+        #expect(!first.showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore))
+        #expect(first.browser.presentation.focusStore == nil)
+        second.browser.presentation.focusStore = nil
+
+        // Explicit `showInBrowser` keeps a fresh placeholder session store instead of jumping
+        // to an unrelated recent tab in globalStore.
+        let otherTab = first.browser.globalStore.newTab(url: URL(string: "https://example.org"))
+        first.browserRegistry.sync(first.browser)
+        #expect(first.showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore))
+        #expect(first.browser.displayedStore === pane.browserStore)
+        #expect(first.browser.displayedStore.activeTabID != otherTab.id)
+
+        // "Open Beside Session" from full-width Browser constructs a Sessions + Browser split.
+        first.spaceLayout.keep(.browser)
+        first.showBrowserBesideSessions(focusBrowser: true, requireSplit: true)
+        #expect(first.spaceLayout.visible.contains(.sessions))
+        #expect(first.spaceLayout.visible.contains(.browser))
+        #expect(first.spaceLayout.focused == .browser)
+    }
 }

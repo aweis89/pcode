@@ -43,7 +43,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         self.windowControls = windowControls
     }
 
-    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(browser: browser, pane: nil) }
+    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(browser: browser) }
 
     var body: some View {
         // A direct Browser → Browser switch can keep the same SwiftUI view alive.

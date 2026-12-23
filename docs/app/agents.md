@@ -48,12 +48,11 @@ Click the agent count above the editor or type `/agents` to open the **Sub-agent
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)
 
 - **Read a conversation:** click **Threads** in the Sub-agents bar. Pick a worker on the left (or from the menu in a narrow pane) to read its brief, questions, replies, and reports across delegations. Expand **Activity** for tool calls and streamed output. A blue dot marks an unread thread. Direct messages you send from the app appear in the live thread but aren't saved in session history. Click **Cards** to return to the grid.
-- **Open one transcript:** choose **Full transcript** from Threads or the arrow on a card. The overview closes and the editor addresses that worker. Click **Main** to return. Your draft follows the worker between cards, threads and the full transcript.
+- **Open one transcript:** choose **Full transcript** from Threads, click the arrow on a card, or double-click an open card's title. The overview closes and the editor addresses that worker. Click **Main** to return. Your draft follows the worker between cards, threads and the full transcript.
 - **Resize or close:** drag the divider to set the split height. Pcode remembers the size. The main editor tucks away unless it has a draft. Click **Composer** to toggle it, or close the overview to return all the space to the conversation.
-- **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.
-- **Large teams:** active workers come first. Card previews adapt to the available space and finished cards fold down to their titles. Scroll the grid to see more workers, or focus one to scroll inside its card.
-- **Find a question:** click the orange waiting count to focus the worker that needs an answer, even when its card is offscreen.
-- **Expand the grid:** click the two arrows at the top right to use the conversation space. Click again to restore the conversation. When you're not editing, `Escape` leaves a focused card first, then restores the conversation.
+- **Large teams:** active workers come first. Card previews cap at a readable width and center on large displays, and finished cards fold down to their titles. Scroll the grid to see more workers, or open a card's full transcript or **Threads** to read one worker on its own.
+- **Find a question:** click the orange waiting count to scroll to the worker that needs an answer, even when its card is offscreen.
+- **Expand the grid:** click the two arrows at the top right to use the conversation space. Click again to restore the conversation. When you're not editing, `Escape` closes **Threads** first, then restores the conversation.
 
 When a worker returns a report, its card shows the report in place. Use **Show activity** to review how it got there, then **Show report** to switch back. Once the team finishes, the next turn clears the pane. Use `/agents` to reopen this session's most recent team, or [Activity](activity.md) (`⌥⌘2`) for the full history.
 

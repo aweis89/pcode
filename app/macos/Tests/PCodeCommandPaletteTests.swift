@@ -165,4 +165,15 @@ struct PCodeCommandPaletteTests {
         #expect(Palette.score(terms, title: "Billing", details: []) == nil)
         #expect(Palette.score([], title: "anything", details: []) == 0)
     }
+
+    @Test func findsOpenTerminalsByTitleOrPath() {
+        let termID = UUID()
+        var s = sources
+        s.terminals = [
+            .init(id: termID, title: "rails server", path: "~/p/acme", project: "acme"),
+        ]
+        let palette = Palette(query: "rails", sources: s)
+        #expect(palette.items.contains(.terminal(s.terminals[0])))
+        #expect(palette.action([]) == .switchToTerminal(termID))
+    }
 }

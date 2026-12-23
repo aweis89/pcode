@@ -44,13 +44,14 @@ struct PCodeAgentOverviewTests {
         pane.showAgentOverview(callID: "old")
         #expect(overview.mode == .docked)
         #expect(pane.inspectorState.isOpen) // A side-by-side file stays visible.
-        #expect(overview.focusedID == "old")
+        #expect(overview.pinnedID == "old")
+        #expect(overview.scrollRequest?.id == "old")
         // Live workers stay ahead of finished ones (creation order within each group).
         #expect(overview.cards(in: store.agents).map(\.id) == ["first", "old", "second"])
         overview.inspectorOverlays = true
         pane.showAgentOverview()
         #expect(!pane.inspectorState.isOpen)
-        #expect(overview.focusedID == nil)
+        #expect(overview.pinnedID == nil)
         #expect(overview.cards(in: store.agents).map(\.id) == ["first", "second"])
         pane.applyInspectorEvent(.turnEnded(status: .complete))
         #expect(overview.mode == .docked)
@@ -116,13 +117,14 @@ struct PCodeAgentOverviewTests {
         store.overview.toggleExpanded()
         store.apply(delegate("four"))
         #expect(store.overview.mode == .expanded)
-        #expect(store.overview.focusedID == "three")
+        #expect(store.overview.pinnedID == "three")
         store.apply(.conversationReset)
         #expect(store.overview.mode == .hidden)
-        #expect(store.overview.focusedID == nil)
+        #expect(store.overview.pinnedID == nil)
+        #expect(store.overview.scrollRequest == nil)
     }
 
-    @Test func returningToACompletedTeamKeepsFocusUntilANewMainTurn() {
+    @Test func returningToACompletedTeamKeepsPinnedWorkerUntilANewMainTurn() {
         let store = PCodeInspectorAgentsStore()
         let start = PCodeHostEvent.turnStarted(prompt: "Check", isSide: false, runID: "")
         let team = [start, delegate("a"), delegate("b"), PCodeHostEvent.turnEnded(status: .complete)]
@@ -134,7 +136,7 @@ struct PCodeAgentOverviewTests {
             for event in team { store.apply(event) }
         }
         #expect(store.overview.mode == .expanded)
-        #expect(store.overview.focusedID == "b")
+        #expect(store.overview.pinnedID == "b")
 
         // The host advanced while away. Even an identical prompt is a new turn.
         store.coalescingRebuilds {
@@ -142,7 +144,7 @@ struct PCodeAgentOverviewTests {
             store.apply(start)
         }
         #expect(store.overview.mode == .hidden)
-        #expect(store.overview.focusedID == nil)
+        #expect(store.overview.pinnedID == nil)
     }
 
     @Test func promotedOverviewUsesFirstMeasurementOnlyForExplicitOpen() {
@@ -154,7 +156,7 @@ struct PCodeAgentOverviewTests {
         state.open(callID: "w")
         state.canDock = false
         #expect(state.mode == .expanded)
-        #expect(state.focusedID == "w")
+        #expect(state.pinnedID == "w")
         state.toggleExpanded()
         state.canDock = nil
         state.open()
@@ -177,7 +179,7 @@ struct PCodeAgentOverviewTests {
         #expect(state.mode == .collapsed)
     }
 
-    @Test func threadsMountOnlyTheSelectedComposerAndKeepGridFocusAndDraft() async throws {
+    @Test func threadsMountOnlyTheSelectedComposerAndKeepPinAndDraft() async throws {
         let store = PCodeInspectorAgentsStore()
         for id in ["a", "b"] {
             store.apply(delegate(id))
@@ -210,11 +212,11 @@ struct PCodeAgentOverviewTests {
             #expect(fields(host) == ["Yes"])
         }
         state.threadID = nil
-        #expect(state.focusedID == "a")
+        #expect(state.pinnedID == "a")
         #expect(state.input(for: "b").draft == "Yes")
     }
 
-    @Test func scrollingGridKeepsNativeTranscriptsWhenFocusingAndRestoresTheRow() async throws {
+    @Test func scrollingGridScrollsToRequestedWorkerWithoutHidingSiblings() async throws {
         let store = PCodeInspectorAgentsStore()
         for id in ["a", "b", "c"] {
             store.apply(delegate(id))
@@ -222,12 +224,21 @@ struct PCodeAgentOverviewTests {
         }
         let team = store.overview.cards(in: store.agents)
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        func grid(focus: String?) -> some View {
-            PCodeOverviewGrid(items: team, focusedID: focus) { agent in
+        var handledNonces: [UUID] = []
+        func grid(target: PCodeOverviewScrollTarget<String>?, folded: Set<String> = []) -> some View {
+            PCodeOverviewGrid(
+                items: team,
+                foldedIDs: folded,
+                scrollTarget: target,
+                onScrollHandled: { nonce in
+                    handledNonces.append(nonce)
+                    store.overview.consumeScrollRequest(nonce)
+                }
+            ) { agent in
                 PCodeEventTranscriptView(feed: store.streamFeed(for: agent.id), theme: theme)
             }
         }
-        let host = NSHostingView(rootView: grid(focus: nil))
+        let host = NSHostingView(rootView: grid(target: nil))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 534, height: 267),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -248,8 +259,8 @@ struct PCodeAgentOverviewTests {
             return view.subviews.flatMap(transcripts)
         }
         try await layout { transcripts(host).count == 3 && transcripts(host).allSatisfy { $0.bounds.height == PCodeOverviewLayout.minimumRowHeight } }
-        func transcript(_ id: String) -> PCodeEventTranscriptHostView? {
-            transcripts(host).first { $0.driver.feedID == store.streamFeed(for: id).id }
+        func transcript(_ id: String, in root: NSView = host) -> PCodeEventTranscriptHostView? {
+            transcripts(root).first { $0.driver.feedID == store.streamFeed(for: id).id }
         }
         let first = try #require(transcript("a"))
         let third = try #require(transcript("c"))
@@ -260,11 +271,17 @@ struct PCodeAgentOverviewTests {
             let rect = document.convert(child.bounds, from: child)
             return scroll.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(rect)
         }
+        func isVisible(_ id: String, in root: NSView) -> Bool {
+            guard let child = transcript(id, in: root),
+                  let outer = child.enclosingScrollView,
+                  let doc = outer.documentView else { return false }
+            let rect = doc.convert(child.bounds, from: child)
+            return outer.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(rect)
+        }
         #expect(document.bounds.height > scroll.contentSize.height)
         #expect(visible(first))
         #expect(!visible(third))
-        // The scroll view inside the card hands edge gestures to this outer grid. Reveal
-        // the last row directly: macOS can discard wheel events for offscreen windows.
+        // The scroll view inside the card hands edge gestures to this outer grid.
         #expect(first.scrollView.forwardsEdgeScrollToOuter)
         #expect(first.scrollView.superview?.enclosingScrollView === scroll)
         // With a row out of view, a gesture over a card's own scroller moves the grid.
@@ -276,43 +293,58 @@ struct PCodeAgentOverviewTests {
             child.convert(NSPoint(x: child.bounds.midX, y: child.bounds.midY), to: nil)
         }
         #expect(wheel.gridScrollView(at: overCard(first)) === scroll)
-        document.scrollToVisible(document.convert(third.bounds, from: third))
+
+        // A scroll target reveals an off-screen worker while keeping all siblings mounted,
+        // and consumes the request so a later remount (e.g. session switch) does not replay it.
+        store.overview.open(callID: "c")
+        let firstTarget = try #require(store.overview.scrollRequest)
+        host.rootView = grid(target: firstTarget)
+        try await layout { visible(third) && store.overview.scrollRequest == nil }
+        #expect(transcripts(host).count == 3)
+        #expect(transcripts(host).contains { $0 === third })
+        #expect(third.bounds.height == PCodeOverviewLayout.minimumRowHeight)
+        #expect(visible(third))
+        #expect(handledNonces.contains(firstTarget.nonce))
+        #expect(store.overview.scrollRequest == nil)
+
+        // Remounting after consumption starts at the top instead of replaying the old scroll.
+        let remountHost = NSHostingView(rootView: grid(target: store.overview.scrollRequest))
+        window.contentView = remountHost
+        try await layout { isVisible("a", in: remountHost) }
+        #expect(isVisible("a", in: remountHost))
+        #expect(!isVisible("c", in: remountHost))
+
+        // Repeated requests for the same worker scroll back after the reader scrolls away.
+        window.contentView = host
+        document.scrollToVisible(document.convert(first.bounds, from: first))
+        try await layout { visible(first) && !visible(third) }
+        host.rootView = grid(target: PCodeOverviewScrollTarget(id: "c"))
         try await layout { visible(third) }
         #expect(visible(third))
 
-        host.rootView = grid(focus: "c")
-        try await layout { third.bounds.height == 267 && visible(third) }
-        #expect(transcripts(host).contains { $0 === third })
-        #expect(third.bounds.height == 267)
-        #expect(visible(third))
-        // A zoomed card fills the grid, so it scrolls its own transcript again.
-        let focusedHit = window.contentView?.superview?.hitTest(overCard(third)) ?? window.contentView?.hitTest(overCard(third))
-        #expect(focusedHit?.isDescendant(of: third) == true)
-        #expect(wheel.gridScrollView(at: overCard(third)) == nil)
-        host.rootView = grid(focus: nil)
-        try await layout { third.bounds.height < 267 && visible(third) }
-        #expect(third.bounds.height < 267)
-        #expect(transcripts(host).contains { $0 === third })
-        #expect(visible(third), "\(scroll.documentVisibleRect) / \(document.convert(third.bounds, from: third))")
+        // A freshly mounted grid opened with a target scrolls to it after first measurement.
+        let freshHost = NSHostingView(rootView: grid(target: PCodeOverviewScrollTarget(id: "c")))
+        window.contentView = freshHost
+        try await layout { isVisible("c", in: freshHost) }
+        #expect(isVisible("c", in: freshHost))
 
-        // A waiting shortcut can focus a worker from any scroll position.
-        let second = try #require(transcript("b"))
-        host.rootView = grid(focus: "b")
-        try await layout { second.bounds.height == 267 && visible(second) }
-        #expect(second.bounds.height == 267)
-        #expect(visible(second))
-        withAnimation(PCodeMotion.panel()) { host.rootView = grid(focus: nil) }
-        try await layout { second.bounds.height < 267 && visible(second) }
-        #expect(second.bounds.height < 267)
-        #expect(visible(second), "\(scroll.documentVisibleRect) / \(document.convert(second.bounds, from: second))")
+        // Unfolding a folded card that causes overflow scrolls the newly opened card into view.
+        let unfoldHost = NSHostingView(rootView: grid(target: nil, folded: ["b", "c"]))
+        window.contentView = unfoldHost
+        try await layout { transcripts(unfoldHost).count == 3 && isVisible("a", in: unfoldHost) }
+        unfoldHost.rootView = grid(target: PCodeOverviewScrollTarget(id: "c"), folded: [])
+        try await layout {
+            guard let card = transcript("c", in: unfoldHost) else { return false }
+            return card.bounds.height == PCodeOverviewLayout.minimumRowHeight && isVisible("c", in: unfoldHost)
+        }
+        #expect(isVisible("c", in: unfoldHost))
     }
 
     @Test func openCardsTileTheViewportEvenly() {
-        func layout(_ size: CGSize, open: Int, folded: Int = 0, focus: Int? = nil) -> PCodeOverviewLayout {
+        func layout(_ size: CGSize, open: Int, folded: Int = 0) -> PCodeOverviewLayout {
             PCodeOverviewLayout(
                 viewport: size,
-                folded: Array(repeating: false, count: open) + Array(repeating: true, count: folded),
-                focus: focus)
+                folded: Array(repeating: false, count: open) + Array(repeating: true, count: folded))
         }
         let wide = CGSize(width: 960, height: 600)
 
@@ -341,10 +373,10 @@ struct PCodeAgentOverviewTests {
         #expect(five.frame(at: 3).width == 475)
         #expect(five.frame(at: 4).maxX == 960)
 
-        // Finished cards form a strip along the bottom, on the open cards' edges.
+        // Finished cards form a strip along the bottom, capped at maximumCardWidth and centered.
         let mixed = layout(wide, open: 2, folded: 1)
         #expect(mixed.frame(at: 0).height == 558)
-        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 568, width: 960, height: PCodeOverviewLayout.foldedHeight))
+        #expect(mixed.frame(at: 2) == CGRect(x: 100, y: 568, width: PCodeOverviewLayout.maximumCardWidth, height: PCodeOverviewLayout.foldedHeight))
         #expect(mixed.contentSize.height == 600)
 
         // With nothing open, folded cards stay compact at the top.
@@ -355,23 +387,39 @@ struct PCodeAgentOverviewTests {
         #expect(many.rows == 3)
         #expect(many.frame(at: 0).height == PCodeOverviewLayout.minimumRowHeight)
         #expect(many.contentSize.height > 350)
-
-        // Zooming a card fills the viewport.
-        let zoom = layout(wide, open: 3, folded: 1, focus: 2)
-        #expect(zoom.frame(at: 2) == CGRect(origin: .zero, size: wide))
-        #expect(zoom.contentSize == wide)
     }
 
-    @Test func largeViewportsCapAndCenterCardsUnlessFocused() {
-        let large = CGSize(width: 2000, height: 1200)
+    @Test func largeViewportsCapAndCenterAllRows() {
+        let ultraWide = CGSize(width: 2400, height: 1200)
         let cap = PCodeOverviewLayout.maximumCardWidth
-        let preview = PCodeOverviewLayout(viewport: large, folded: [false, true])
-        #expect(preview.frame(at: 0).width == cap)
-        #expect(preview.frame(at: 0).midX == 1000)
-        #expect(preview.frame(at: 1).minX == preview.frame(at: 0).minX)
-        #expect(preview.frame(at: 1).width == cap)
-        let focused = PCodeOverviewLayout(viewport: large, folded: [false], focus: 0)
-        #expect(focused.frame(at: 0).size == large)
+        let gap = PCodeOverviewLayout.gap
+
+        // 1 open + 1 folded: both cap to 760pt and share centered edges.
+        let oneAndOne = PCodeOverviewLayout(viewport: ultraWide, folded: [false, true])
+        #expect(oneAndOne.frame(at: 0).width == cap)
+        #expect(oneAndOne.frame(at: 0).midX == 1200)
+        #expect(oneAndOne.frame(at: 1).minX == oneAndOne.frame(at: 0).minX)
+        #expect(oneAndOne.frame(at: 1).width == cap)
+
+        // 5 open (3 + 2): row 1 is 3×760, row 2 is 2×760 centered.
+        let five = PCodeOverviewLayout(viewport: ultraWide, folded: Array(repeating: false, count: 5))
+        #expect(five.frame(at: 0).width == cap)
+        #expect(five.frame(at: 3).width == cap)
+        #expect(five.frame(at: 4).width == cap)
+        let twoWidth = 2 * cap + gap
+        #expect(five.frame(at: 3).minX == (2400 - twoWidth) / 2)
+        #expect(five.frame(at: 4).maxX == 2400 - (2400 - twoWidth) / 2)
+
+        // 7 open (3 + 3 + 1): last single card caps at 760pt and centers.
+        let seven = PCodeOverviewLayout(viewport: ultraWide, folded: Array(repeating: false, count: 7))
+        #expect(seven.frame(at: 6).width == cap)
+        #expect(seven.frame(at: 6).midX == 1200)
+
+        // 3 open + 1 folded: single folded bar caps at 760pt and centers.
+        let threeAndFolded = PCodeOverviewLayout(viewport: ultraWide, folded: [false, false, false, true])
+        #expect(threeAndFolded.frame(at: 0).width == cap)
+        #expect(threeAndFolded.frame(at: 3).width == cap)
+        #expect(threeAndFolded.frame(at: 3).midX == 1200)
     }
 
     @Test func finishedCardsFoldWhileOthersRunAndComposerHidesByDefaultWhenDocked() {
@@ -387,9 +435,14 @@ struct PCodeAgentOverviewTests {
         #expect(state.folded(live) == nil)
         #expect(state.folded(done) == true)
 
-        // Manual unfold sticks until the worker is gone or starts running again.
+        // Manual unfold sticks until the worker is gone or starts running again, and requests scroll.
         state.setFolded("done", false)
         #expect(state.folded(done) == false)
+        #expect(state.scrollRequest?.id == "done")
+
+        // Opening an active worker with unfoldFinished: false does not prevent it from folding on completion.
+        state.open(callID: "live", unfoldFinished: false)
+        #expect(state.scrollRequest?.id == "live")
 
         // Toggling the composer button reveals it; collapsing resets back to hidden on next dock.
         state.composerVisibleWhileDocked = true
@@ -408,8 +461,9 @@ struct PCodeAgentOverviewTests {
         state.workersChanged(bothDone)
         #expect(state.folded(bothDone[0]) == false)
         #expect(state.folded(bothDone[1]) == true)
-        state.open(callID: "live")
-        #expect(state.folded(bothDone[1]) == nil)
+        state.open(callID: "live", unfoldFinished: true)
+        #expect(state.folded(bothDone[1]) == false)
+        #expect(state.scrollRequest?.id == "live")
     }
 
     @Test func scrollRouterHoldsUndecidedGesturesAndRoutesCleanly() {
@@ -516,5 +570,57 @@ struct PCodeAgentOverviewTests {
         state.collapse()
         #expect(!state.composerVisibleWhileDocked)
         #expect(!state.userHidComposer)
+    }
+
+    @Test func collapsePlainOpenAndWorkerRemovalClearStalePinsAndScrolls() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "pin-clear")
+        let store = pane.agentsStore
+        let overview = store.overview
+        pane.applyInspectorEvent(.turnStarted(prompt: "Run", isSide: false, runID: "1"))
+        pane.applyInspectorEvent(delegate("active"))
+        pane.applyInspectorEvent(delegate("done"))
+        store.updateWorkerState(callID: "done", status: .completed)
+
+        // Inspecting a finished worker unfolds it; inspecting an active one leaves auto-fold intact.
+        pane.showAgentOverview(callID: "done")
+        #expect(overview.pinnedID == "done")
+        #expect(overview.scrollRequest?.id == "done")
+        #expect(overview.folded(store.agent(for: "done")!) == false)
+
+        pane.showAgentOverview(callID: "active")
+        #expect(overview.pinnedID == "active")
+        #expect(overview.folded(store.agent(for: "active")!) == nil)
+        store.updateWorkerState(callID: "active", status: .completed)
+        #expect(overview.folded(store.agent(for: "active")!) == true)
+
+        // Collapse clears pin and pending scroll so a plain reopen does not replay an old jump.
+        overview.collapse()
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+        overview.open(callID: "done")
+        #expect(overview.scrollRequest?.id == "done")
+        overview.open()
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+
+        // Removing the targeted worker drops its pending scroll request too.
+        overview.open(callID: "ghost")
+        #expect(overview.scrollRequest?.id == "ghost")
+        overview.workersChanged(store.agents)
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+
+        // Threads defaults to a waiting worker ahead of any pinned worker.
+        let pinned = PCodeInspectorAgentItem(id: "pinned", role: "Done", status: .completed, createdSequence: 1)
+        let waiting = PCodeInspectorAgentItem(id: "waiting", role: "Ask", status: .waiting,
+                                              pendingQuestion: "Proceed?", createdSequence: 2)
+        #expect(PCodeAgentOverviewState.defaultThreadID(
+            cards: [pinned, waiting], waiting: [waiting], pinnedID: "pinned") == "waiting")
+        #expect(PCodeAgentOverviewState.defaultThreadID(
+            cards: [pinned], waiting: [], pinnedID: "pinned") == "pinned")
     }
 }
