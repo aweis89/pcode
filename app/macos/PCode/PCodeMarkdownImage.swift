@@ -42,13 +42,15 @@ enum PCodeMarkdownImage {
         guard file.isFileURL, (file.host ?? "").isEmpty,
               ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp"]
                 .contains(file.pathExtension.lowercased()) else { return nil }
+        var volume = statfs()
+        guard statfs(file.path, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
         let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        var volume = statfs()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_flags & UInt32(SF_DATALESS) == 0,
               info.st_size > 0, info.st_size <= 32 * 1024 * 1024,
               fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
               let data = try? handle.read(upToCount: Int(info.st_size)),
@@ -70,6 +72,7 @@ enum PCodeMarkdownImage {
 /// row drops its buttons, so a late decode can never paint a different answer.
 final class PCodeMarkdownImageButton: NSButton {
     static let height: CGFloat = 288
+    static let slotHeight = height + 6
     private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
     let file: URL
 
@@ -120,4 +123,9 @@ struct PCodeAnswerImage: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeMarkdownImageButton { PCodeMarkdownImageButton(file: file) }
     func updateNSView(_ view: PCodeMarkdownImageButton, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PCodeMarkdownImageButton, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: PCodeMarkdownImageButton.height)
+    }
 }

@@ -270,9 +270,9 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         func includingImages(_ height: CGFloat) -> CGFloat {
             var y = height
             for button in imageButtons {
-                y += 6
-                button.frame = CGRect(x: insets.left, y: y, width: textWidth, height: PCodeMarkdownImageButton.height)
-                y = button.frame.maxY
+                y += PCodeMarkdownImageButton.slotHeight
+                let height = PCodeMarkdownImageButton.height
+                button.frame = CGRect(x: insets.left, y: y - height, width: textWidth, height: height)
             }
             return y
         }

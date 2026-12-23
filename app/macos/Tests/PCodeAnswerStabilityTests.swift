@@ -44,6 +44,8 @@ extension PCodeTranscriptTests {
         let image = try #require(button.image)
         #expect(image.size == NSSize(width: 482, height: 288))
         #expect(doc.layoutEngine.entries[1].yOffset == before)
+        #expect(doc.heightEstimator.height(for: doc.items[0]) > PCodeMarkdownImageButton.height)
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Enlarge icon orders.png"))
         doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
         #expect(button.superview == nil)
         #expect(row.imageButtons.isEmpty)
@@ -64,6 +66,12 @@ extension PCodeTranscriptTests {
         }
         let literal = render("`![Example](/tmp/orders.png)`")
         #expect(PCodeMarkdownImage.files(in: literal, directory: "/tmp").isEmpty)
+        #expect(PCodeTranscriptMarkdown.localImageCount("`![](/tmp/a.png)` ![](https://example.org/b.png)",
+                                                       referenceDefinitions: "") == 0)
+        let blocks = PCodeTranscriptMarkdown.parseBlocks("| Plan |\n| --- |\n| ![Layout](/tmp/mockup.png) |")
+        guard case .table(let table) = blocks.first else { Issue.record("Expected a table"); return }
+        #expect(table.plainText.contains("/tmp/mockup.png"))
+        #expect(table.rows[0][0].markdown.contains("/tmp/mockup.png"))
         let missing = PCodeMarkdownImageButton(file: FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).png"))
         for _ in 0..<200 where !missing.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
