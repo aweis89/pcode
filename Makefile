@@ -44,6 +44,7 @@ lint: ## Check formatting and lint rules
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run python scripts/swift_boundaries.py
+	uv run python scripts/file_sizes.py
 
 fmt: ## Apply formatting and autofixes
 	uv run ruff check --fix .
