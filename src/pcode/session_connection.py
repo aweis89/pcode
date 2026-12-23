@@ -118,7 +118,7 @@ class TerminalActions:
     # Has the running command await a step once its handler returns.
     run_next: Callable[..., None]
     sandbox_enabled: Callable[[], bool]
-    # Starts looking at the other hosts, for the footer and notices.
+    # Starts looking at the other hosts, for the desktop notices.
     watch_hosts: Callable[[], None]
     # Puts text in the editor, unless something is typed there; whether it did.
     offer_draft: Callable[[str], bool]

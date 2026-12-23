@@ -1531,7 +1531,7 @@ def test_switch_leaves_a_running_turn_in_its_host_and_comes_back_to_it(tmp_path,
                     await seen("Switched to session bbbb2222")
                     assert app.runtime.id == "bbbb2222"
                     assert host_a.busy, "switching away must not stop A's turn"
-                    await until(lambda: [e.id for e in app.host_watch.hosts] == ["aaaa1111"])
+                    await until(lambda: "aaaa1111" in app.host_watch.turns)
                     pipe.send_text("hello b\r")
                     await seen("Echo: hello b")
                     # Ctrl+^ is `/switch -`: back to the session shown before.

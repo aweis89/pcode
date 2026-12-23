@@ -1,4 +1,4 @@
-"""The other sessions running in hosts: counted in the footer, announced as they finish.
+"""The other sessions running in hosts, announced on the desktop as they finish a turn.
 
 `HostWatch` is held by the terminal (`PreviewApp`) as `host_watch`. It looks at the
 hosts every few seconds once `start` was asked for, which only happens when a host is
@@ -18,14 +18,15 @@ if TYPE_CHECKING:
     from pcode.session_connection import SessionConnection
 
 HOST_POLL_SECONDS = 2
-"""How often an attached terminal looks at the other hosts, for the footer and notices."""
+"""How often an attached terminal looks at the other hosts."""
 
 
 class HostWatch:
     def __init__(self, connection: SessionConnection) -> None:
         self.connection = connection
-        # The hosts running besides the one shown, as last seen.
-        self.hosts: list[HostEntry] = []
+        # Turns each host had finished when last looked at. Counts, not states: a turn
+        # shorter than the poll interval goes working-idle-working unseen but still counts.
+        self.turns: dict[str, int] = {}
         self._app = None
         self._task: asyncio.Task | None = None
 
@@ -42,22 +43,14 @@ class HostWatch:
         from pcode.host_protocol import HostWatchCache, list_hosts
 
         cache: HostWatchCache = {}
-        # Finished-turn counts, not states: a turn shorter than the poll
-        # interval goes working-idle-working unseen but still counts.
-        turns: dict[str, int] = {}
         while self.connection.controller.running:
             entries = await asyncio.to_thread(list_hosts, watch_cache=cache)
             current = self.connection.runtime.id if self.connection.hosted else None
             for entry in entries:
-                seen = turns.get(entry.id)
+                seen = self.turns.get(entry.id)
                 if entry.id != current and seen is not None and entry.turns > seen:
                     self.announce(entry)
-            turns = {entry.id: entry.turns for entry in entries}
-            others = [entry for entry in entries if entry.id != current]
-            key = [(e.id, e.state, e.unseen) for e in others]
-            if key != [(e.id, e.state, e.unseen) for e in self.hosts]:
-                self.hosts = others
-                self._app.invalidate()
+            self.turns = {entry.id: entry.turns for entry in entries}
             await asyncio.sleep(HOST_POLL_SECONDS)
 
     def announce(self, entry: HostEntry) -> None:
