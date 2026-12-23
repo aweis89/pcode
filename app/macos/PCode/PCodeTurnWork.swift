@@ -93,7 +93,7 @@ extension PCodeToolGrouper.Projection {
                 rows += items[copied..<run.lowerBound]
                 rows.append(PCodeTranscriptItem(
                     id: id,
-                    payload: .toolGroup(Self.payload(
+                    payload: .toolGroup(Self.foldPayload(
                         for: hidden, isExpanded: isExpanded,
                         work: PCodeTurnWork(
                             turnID: turn.id, elapsed: foldCount == 1 ? elapsed[turn.id] : nil,
@@ -109,8 +109,12 @@ extension PCodeToolGrouper.Projection {
         }
         guard copied > 0 else { return self }
         rows += items[copied...]
+        return pointingHiddenRows(foldByRowID, items: rows)
+    }
 
-        // Point every raw row at the fold when what drew it is folded away.
+    /// This projection showing `items`, with every raw row pointed at the fold that hides
+    /// what drew it. `foldByRowID` names the fold of each hidden row.
+    func pointingHiddenRows(_ foldByRowID: [String: String], items: [PCodeTranscriptItem]) -> Self {
         var owners = groupIDByRawItemID
         for (raw, owner) in groupIDByRawItemID {
             if let fold = foldByRowID[owner] { owners[raw] = fold }
@@ -119,7 +123,7 @@ extension PCodeToolGrouper.Projection {
             if let fold = foldByRowID[note] { owners[raw] = fold }
         }
         owners.merge(foldByRowID) { _, fold in fold }
-        return Self(items: rows, groupIDByRawItemID: owners, narrationIDByRawItemID: narrationIDByRawItemID)
+        return Self(items: items, groupIDByRawItemID: owners, narrationIDByRawItemID: narrationIDByRawItemID)
     }
 
     /// Side questions bound a segment too: they are a turn of their own, never folded.
@@ -139,19 +143,29 @@ extension PCodeToolGrouper.Projection {
         return PCodeNarration.messageStart(key, endingAt: last, in: items)
     }
 
-    private static func isLive(_ item: PCodeTranscriptItem) -> Bool {
+    static func isLive(_ item: PCodeTranscriptItem) -> Bool {
         if case .toolGroup(let group) = item.payload { return group.runningCount > 0 }
         return PCodeToolGrouper.isActive(item) || item.isStreamingThought
     }
 
-    /// Runs of rows worth folding: more than one row, with work among them.
+    /// Top-level rows no fold ever hides: warnings, errors, and messages the user sent.
+    static func staysOutOfFolds(_ item: PCodeTranscriptItem) -> Bool {
+        switch item.payload {
+        case .prompt: return !PCodeNarration.isRoutineEvent(item)
+        case .note(_, .warning), .note(_, .error), .status, .continuation: return true
+        default: return false
+        }
+    }
+
+    /// Runs of rows worth folding: more than one row (or a section), with work among them.
     private static func foldableRuns(in items: [PCodeTranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
         let fuller = PCodeNarration.fullerReply(before: range.upperBound, in: items)?.messageID
         var runs: [Range<Int>] = []
         var runStart = range.lowerBound
         func close(at end: Int) {
             let run = runStart..<end
-            if run.count > 1, items[run].contains(where: PCodeNarration.isToolLike) { runs.append(run) }
+            let isSection = if case .toolGroup(let group)? = items[run].first?.payload { group.section != nil } else { false }
+            if run.count > 1 || isSection, items[run].contains(where: PCodeNarration.isToolLike) { runs.append(run) }
         }
         var awaitingReply = false
         var steeringReply: String?
@@ -166,16 +180,9 @@ extension PCodeToolGrouper.Projection {
                 awaitingReply = false
                 stays = key == steeringReply || key == fuller
             } else {
-                switch item.payload {
-                case .prompt:
-                    stays = !PCodeNarration.isRoutineEvent(item)
-                    if stays { awaitingReply = true }
-                case .note(_, .warning), .note(_, .error), .status, .continuation:
-                    stays = true
-                default:
-                    stays = false
-                    if PCodeNarration.isToolLike(item) { awaitingReply = false }
-                }
+                stays = Self.staysOutOfFolds(item)
+                if stays, case .prompt = item.payload { awaitingReply = true }
+                if PCodeNarration.isToolLike(item) { awaitingReply = false }
             }
             parentStays = stays
             if stays {
@@ -187,8 +194,11 @@ extension PCodeToolGrouper.Projection {
         return runs
     }
 
-    private static func payload(
-        for rows: ArraySlice<PCodeTranscriptItem>, isExpanded: Bool, work: PCodeTurnWork
+    /// What a row standing for `rows` says about them: a finished turn's (`work`) or a
+    /// section's.
+    static func foldPayload(
+        for rows: ArraySlice<PCodeTranscriptItem>, isExpanded: Bool,
+        work: PCodeTurnWork? = nil, section: PCodeWorkSection? = nil
     ) -> PCodeToolGroupPayload {
         var entries: [PCodeToolGroupEntry] = []
         var steps: [PCodeToolGroupPayload.WorkStep] = []
@@ -202,6 +212,9 @@ extension PCodeToolGrouper.Projection {
             case .diff(let diff, _):
                 entries.append(PCodeToolGroupEntry(id: item.id, content: .diff(diff), depth: 0))
                 steps.append(.entry(entries[entries.count - 1]))
+            // An open section's own rows follow it and count themselves.
+            case .toolGroup(let group) where group.section != nil && group.isExpanded:
+                continue
             case .toolGroup(let group):
                 entries += group.entries
                 notes += group.noteCount
@@ -228,7 +241,8 @@ extension PCodeToolGrouper.Projection {
             }
         }
         return PCodeToolGroupPayload(
-            entries: entries, isExpanded: isExpanded, noteCount: notes, workSteps: steps, turnWork: work)
+            entries: entries, isExpanded: isExpanded, noteCount: notes, workSteps: steps, turnWork: work,
+            section: section)
     }
 }
 

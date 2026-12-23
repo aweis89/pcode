@@ -3024,6 +3024,7 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         // Keep intermediary narration as a full prose row to verify it still gets no copy icon.
         doc.demoteNotes = false
+        doc.foldsSections = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         doc.pasteboard = pasteboard

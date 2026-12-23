@@ -173,6 +173,8 @@ enum PCodeSettingsSearch {
                       ["notes", "commentary", "fold", "quiet", "activity", "results"]),
                 Entry(.transcript, "transcript.foldFinishedWork", "Fold finished work", in: "Layout",
                       ["collapse", "worked for", "turn", "tool calls", "notes", "quiet"]),
+                Entry(.transcript, "transcript.foldSections", "Fold earlier steps while working", in: "Layout",
+                      ["collapse", "sections", "running turn", "headline", "notes", "tool calls", "quiet"]),
             ]
             rows += PCodeAutoExpand.allCases.map { category in
                 Entry(.transcript, Anchor.autoExpand(category), category.title, in: "Auto-expand tool groups",

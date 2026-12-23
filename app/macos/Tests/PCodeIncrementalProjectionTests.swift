@@ -78,6 +78,13 @@ struct PCodeIncrementalProjectionTests {
         var projector = PCodeIncrementalProjector()
         var rows: [PCodeTranscriptItem] = []
         var inputs = PCodeProjectionInputs(groupTools: true, demoteNotes: true)
+        // Half the runs fold sections and finished work instead of dimming notes.
+        let folds = seed.isMultiple(of: 2)
+        if folds {
+            inputs.demoteNotes = false
+            inputs.foldFinishedWork = true
+            inputs.foldSections = true
+        }
         var unchanged = 0
         var counter = 0
         var running: [String] = []
@@ -166,7 +173,7 @@ struct PCodeIncrementalProjectionTests {
                 switch rng.int(4) {
                 case 0: inputs.groupTools.toggle()
                 case 1: inputs.hideThinking.toggle()
-                case 2: inputs.demoteNotes.toggle()
+                case 2: if folds { inputs.foldSections.toggle() } else { inputs.demoteNotes.toggle() }
                 default:
                     inputs.expansion.automatic = inputs.expansion.automatic.isEmpty ? [.reads, .edits] : []
                 }
@@ -183,7 +190,13 @@ struct PCodeIncrementalProjectionTests {
                 }
             case 92..<96:
                 guard !rows.isEmpty else { continue }
-                inputs.heldOpenIDs.formSymmetricDifference([rows[rng.int(rows.count)].id])
+                let id = rows[rng.int(rows.count)].id
+                inputs.heldOpenIDs.formSymmetricDifference([id])
+                if folds {
+                    let section = PCodeWorkSection.id(forFirstRowID: id)
+                    if rng.oneIn(2) { inputs.heldSectionIDs.formSymmetricDifference([section]) }
+                    inputs.closedSectionIDs = rng.oneIn(2) ? [section] : []
+                }
             default:
                 let events = lastFull.items.filter { $0.id.hasPrefix("events-") }
                 if let row = events.first { inputs.openEventIDs.formSymmetricDifference([row.id]) }

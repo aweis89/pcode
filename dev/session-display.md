@@ -22,7 +22,7 @@ A session has one view: its transcript, which ends in the final answer. While a 
 The live transcript is deliberately verbose. Verbose means the investigation and the decisions are visible, not that every file read gets its own row.
 
 - Model-provided thinking is shown by default, with enough contrast and room to read.
-- Progress notes are not dimmed or clamped. While you are watching, they are the most useful thing the model writes.
+- The step in progress shows in full: its progress note is not dimmed or clamped. When the model moves on to the next step, the last one folds into a line with the note's opening words, so a long turn reads as a list of what was done with the current step under it.
 - Edits appear as they happen: files touched and line counts. Their diffs stay folded until opened, unless **Edits and writes** auto-expand is on.
 - A running command is one line, however long it runs or much it prints: purpose, spinner and clock. Its output is evidence, not narrative, so it shows only in a row the reader opened. Finished calls fold into their group almost at once.
 - The current operation is always visible: generating, running a command, waiting on CI, waiting on a worker, and for how long.

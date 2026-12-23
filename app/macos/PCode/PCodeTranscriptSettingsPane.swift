@@ -42,6 +42,15 @@ struct PCodeTranscriptSettingsPane: View {
                             + "as one line. Click it to see the work.")
                 }
                 .settingsAnchor("transcript.foldFinishedWork")
+                Toggle(isOn: $transcriptPrefs.foldSections) {
+                    PCodeSettingLabel(
+                        "Fold earlier steps while working",
+                        detail: "When the model moves on to its next step, shrinks the last one to a single "
+                            + "line. Needs Group tool calls and Fold finished work, with Dim progress notes off.")
+                }
+                .disabled(!transcriptPrefs.foldFinishedWork || !transcriptPrefs.groupTools
+                    || transcriptPrefs.demoteNotes)
+                .settingsAnchor("transcript.foldSections")
             }
 
             Section {

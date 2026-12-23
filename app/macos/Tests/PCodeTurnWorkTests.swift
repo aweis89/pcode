@@ -121,6 +121,89 @@ import Testing
         check(rows.count)
     }
 
+    // MARK: Sections
+
+    private static func projectSections(
+        _ rows: [PCodeTranscriptItem], closed: Set<String> = [], held: Set<String> = [], expanded: Set<String> = []
+    ) -> PCodeToolGrouper.Projection {
+        PCodeProjectionInputs(
+            groupTools: true, expandedGroupIDs: expanded, foldFinishedWork: true, foldSections: true,
+            closedSectionIDs: closed, heldSectionIDs: held).project(rows)
+    }
+
+    private static let runningTurn = [
+        prompt("p"), tool("0"), prose("n1", "The **601** tests pass."), tool("a"), tool("b", failed: true),
+        prose("n2", "Now the edit."), tool("c", name: "edit_file"),
+    ]
+
+    @Test func aSectionTheTurnMovedOnFromIsItsNote() throws {
+        let projection = Self.projectSections(Self.runningTurn)
+        #expect(projection.items.map(\.id) == ["p", "call-0", "work-section-n1-b0", "n2-b0", "call-c"])
+        let section = try #require(Self.group(projection.items[2]))
+        #expect(section.plainSummaryText == "The 601 tests pass.")
+        #expect(section.rowElapsedText == "2 tools · 1 failed")
+        for id in ["n1-b0", "call-a", "call-b"] {
+            #expect(projection.groupIDByRawItemID[id] == "work-section-n1-b0")
+        }
+        // The last one folds only once something is about to follow it.
+        let closed = Self.projectSections(Self.runningTurn, closed: ["work-section-n2-b0"])
+        #expect(closed.items.map(\.id) == ["p", "call-0", "work-section-n1-b0", "work-section-n2-b0"])
+        // Open, its rows follow it as they were.
+        let open = Self.projectSections(Self.runningTurn, expanded: ["work-section-n1-b0"])
+        #expect(open.items.filter { $0.id != "work-section-n1-b0" } == Self.project(Self.runningTurn).items)
+        #expect(Self.projectSections(Self.runningTurn, held: ["work-section-n1-b0"]).items
+            == Self.project(Self.runningTurn).items)
+    }
+
+    @Test func sectionsWorthReadingStay() {
+        func folded(_ rows: [PCodeTranscriptItem]) -> [String] {
+            Self.projectSections(rows).items.map(\.id).filter { $0.hasPrefix(PCodeWorkSection.idPrefix) }
+        }
+        let next = [Self.prose("n2", "Next."), Self.tool("z")]
+        #expect(folded([Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a", running: true)] + next).isEmpty)
+        #expect(folded([Self.prompt("p"), Self.prose("n1", Self.writeUp), Self.tool("a")] + next).isEmpty)
+        #expect(folded([Self.prompt("p"), Self.prompt("steer", "Why?", main: false),
+                        Self.prose("n1", "Because."), Self.tool("a")] + next).isEmpty)
+        // An agent's report is part of the section it lands in; an error is not.
+        let report = Self.prompt("report", "w1\nAll good", source: "worker", main: false)
+        let error = PCodeTranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .error))
+        let rows = [Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a"), report, error] + next
+        #expect(Self.projectSections(rows).items.map(\.id) == ["p", "work-section-n1-b0", "err", "n2-b0", "call-z"])
+    }
+
+    @Test func aFinishedTurnFoldsItsSectionsToo() throws {
+        let one = [Self.prompt("p"), Self.prose("n", "Looking."), Self.tool("a"), Self.prose("m", "Done.", answer: true)]
+        #expect(Self.projectSections(one).items.map(\.id) == ["p", "turn-work-p", "m-b0"])
+        for expanded: Set<String> in [[], ["work-section-m1-note-b0"]] {
+            let projection = Self.projectSections(Self.finishedTurn("1"), expanded: expanded)
+            #expect(projection.items.map(\.id) == ["p1", "turn-work-p1", "m1-answer-b0"])
+            let work = try #require(Self.group(projection.items[1]))
+            #expect(work.fullSummaryText == Self.group(Self.project(Self.finishedTurn("1")).items[1])?.fullSummaryText)
+            #expect(projection.groupIDByRawItemID["call-1a"] == "turn-work-p1")
+        }
+    }
+
+    @Test func incrementalSectionsMatchFull() {
+        var projector = PCodeIncrementalProjector()
+        let rows = Self.finishedTurn("1") + Self.finishedTurn("2") + Self.runningTurn
+        var inputs = PCodeProjectionInputs(groupTools: true, foldFinishedWork: true, foldSections: true)
+        func check() {
+            let joined = projector.project(rows: rows, unchangedPrefixCount: rows.count, inputs: inputs)
+            #expect(PCodeIncrementalProjector.difference(joined, inputs.project(rows)) == nil)
+        }
+        check()
+        inputs.expandedGroupIDs = ["turn-work-p1"]
+        check()
+        inputs.heldSectionIDs = ["work-section-m1-note-b0"]
+        check()
+        inputs.expandedGroupIDs.insert("work-section-m1-note2-b0")
+        check()
+        inputs.closedSectionIDs = ["work-section-n2-b0"]
+        check()
+        inputs.foldSections = false
+        check()
+    }
+
     // MARK: The fuller reply
 
     @Test func aShortLastWordLeavesTheHeadingOnTheWriteUp() throws {
@@ -161,7 +244,7 @@ import Testing
 
     // MARK: Document
 
-    @MainActor private static func document() -> (PCodeTranscriptScrollView, PCodeTranscriptDocumentView) {
+    @MainActor private static func document(sections: Bool = false) -> (PCodeTranscriptScrollView, PCodeTranscriptDocumentView) {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scroll = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
@@ -170,6 +253,7 @@ import Testing
         doc.groupTools = true
         doc.demoteNotes = false
         doc.foldsFinishedWork = true
+        doc.foldsSections = sections
         doc.minimumLiveCardSeconds = 0
         return (scroll, doc)
     }
@@ -209,6 +293,75 @@ import Testing
         doc.setItems(Self.finishedTurn("1"), pinToBottom: true)
         #expect(doc.revealItem(callID: "1a"))
         #expect(doc.indexOfItem(id: "call-1a") != nil)
+    }
+
+    @Test @MainActor func aSectionShrinksInPlaceAsTheNextNoteArrives() throws {
+        let (scroll, doc) = Self.document(sections: true)
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Go")
+        for n in 0..<30 {
+            doc.appendCompleteMessage(id: "note\(n)", markdown: "Progress note \(n) about the work so far.")
+            doc.layoutSubtreeIfNeeded()
+            let id = "work-section-note\(n)-b0"
+            #expect(doc.indexOfItem(id: id) == nil)
+            let text = try Self.screenY("note\(n)-b0", doc, scroll)
+            let above = n > 1 ? try Self.screenY("work-section-note\(n - 2)-b0", doc, scroll) : 0
+            doc.upsertItem(Self.tool("t\(n)"), reveal: false)
+            doc.upsertItem(Self.tool("u\(n)"), reveal: false)
+            doc.layoutSubtreeIfNeeded()
+            #expect(doc.indexOfItem(id: "note\(n)-b0") != nil)
+            #expect(try Self.screenY("note\(n)-b0", doc, scroll) <= text + 0.5)
+            if n > 1 { #expect(try Self.screenY("work-section-note\(n - 2)-b0", doc, scroll) <= above + 0.5) }
+        }
+        #expect(doc.items.filter { $0.id.hasPrefix(PCodeWorkSection.idPrefix) }.count == 29)
+    }
+
+    @Test @MainActor func sectionsWaitForTheReader() throws {
+        let (scroll, doc) = Self.document(sections: true)
+        defer { withExtendedLifetime(scroll) {} }
+        Self.runTurn(doc, notes: 30, answer: "Now this.")
+        // Reading further up: the section on screen stays, and so does its text.
+        doc.upsertItem(Self.tool("last"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 60))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        doc.unpinFromBottom()
+        let before = try Self.screenY("answer-b0", doc, scroll)
+        doc.appendCompleteMessage(id: "next", markdown: "And then this.")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+        #expect(abs(try Self.screenY("answer-b0", doc, scroll) - before) < 1)
+        // Back at the end, the next note folds both.
+        doc.scrollToBottomAndPin()
+        doc.upsertItem(Self.tool("more"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        doc.appendCompleteMessage(id: "third", markdown: "Third.")
+        #expect(doc.indexOfItem(id: "work-section-answer-b0") != nil)
+        #expect(doc.indexOfItem(id: "work-section-next-b0") != nil)
+    }
+
+    @Test @MainActor func aRunningSectionNeverPullsTheNextNoteUp() throws {
+        let (scroll, doc) = Self.document(sections: true)
+        defer { withExtendedLifetime(scroll) {} }
+        Self.runTurn(doc, notes: 30, answer: "Starting the build.")
+        doc.upsertItem(Self.tool("slow", running: true), reveal: false)
+        doc.appendCompleteMessage(id: "next", markdown: "Meanwhile, the docs.")
+        doc.layoutSubtreeIfNeeded()
+        let before = try Self.screenY("next-b0", doc, scroll)
+        doc.upsertItem(Self.tool("slow"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+        #expect(abs(try Self.screenY("next-b0", doc, scroll) - before) < 1)
+    }
+
+    @Test @MainActor func finishingATurnNeverUnfoldsItsSections() {
+        let (scroll, doc) = Self.document(sections: true)
+        defer { withExtendedLifetime(scroll) {} }
+        Self.runTurn(doc, notes: 3, answer: "Done.")
+        let shown = doc.items.map(\.id)
+        #expect(shown.contains("work-section-note2-b0"))
+        doc.finishStreamingTurn(status: .complete)
+        #expect(doc.items.map(\.id) == shown)
     }
 
     @Test @MainActor func otherDisplaySettingsNeverFoldWhatIsOnScreen() throws {

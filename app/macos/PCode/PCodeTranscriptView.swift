@@ -431,6 +431,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             positionAnswerRule()
         }
     }
+    /// When `true` (default), sections of a turn fold into their headlines as it moves on.
+    var foldsSections: Bool = PCodeTranscriptPreferences.shared.foldSections {
+        didSet {
+            guard foldsSections != oldValue else { return }
+            clearActiveFoldGhostLayers()
+            syncProjectedItems(
+                revealNewIDs: [], foldSnapshot: nil, animateShift: true, settlePresentationToggle: true,
+                turnFolds: .all)
+        }
+    }
+    /// Dimming progress notes already folds them in with the calls around them, and with
+    /// calls or finished work left open the reader has asked to see the work.
+    private var foldsSectionsNow: Bool {
+        foldsSections && foldsFinishedWork && groupTools && !demoteNotes && !isFinding
+    }
     /// The Find bar is up, which keeps finished work unfolded.
     var isFinding = false {
         didSet {
@@ -592,6 +607,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Finished turns kept itemized because folding them would take rows from under the
     /// reader, and the rows each fold would take (see `projectRawItemsHoldingFolds`).
     private var itemizedTurnRows: [String: [String]] = [:]
+    /// Sections kept itemized for the same reason, and the rows each fold would take.
+    private var heldSectionRows: [String: [String]] = [:]
+    /// The section a message is about to follow, only while it folds (`closeWorkSection`).
+    private var closingSectionID: String?
     /// Seconds each turn took, by `PCodeTurnWork.turnID`.
     private var turnElapsed: [String: Double] = [:]
     /// Rows the reader just expanded or collapsed: their next height change is theirs.
@@ -1301,6 +1320,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         listedSectionIDs.removeAll(keepingCapacity: false)
         tailHeldCommandIDs.removeAll(keepingCapacity: false)
         itemizedTurnRows.removeAll(keepingCapacity: false)
+        heldSectionRows.removeAll(keepingCapacity: false)
         userResizedIDs.removeAll(keepingCapacity: false)
         readerToggledDiffIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
@@ -1406,6 +1426,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         staging.autoExpand = autoExpand
         staging.demoteNotes = demoteNotes
         staging.foldsFinishedWork = foldsFinishedWork
+        staging.foldsSections = foldsSections
         replay(staging)
 
         streamingTurnCounter = staging.streamingTurnCounter
@@ -2364,7 +2385,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             openEventIDs: toggledEventIDs,
             foldFinishedWork: foldsFinishedWork && !isFinding,
             itemizedTurnIDs: Set(itemizedTurnRows.keys),
-            turnElapsed: turnElapsed)
+            turnElapsed: turnElapsed,
+            foldSections: foldsSectionsNow,
+            closedSectionIDs: closingSectionID.map { [$0] } ?? [],
+            heldSectionIDs: Set(heldSectionRows.keys))
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
@@ -2474,6 +2498,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Which finished turns on display a projection may fold.
     private enum TurnFolds {
         case none, clearOfReader
+        /// A message is about to land below everything: sections may fold in place.
+        case endOfSection
         /// The reader just asked for folding (the setting).
         case all
     }
@@ -2483,16 +2509,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewport = enclosingScrollView?.contentView.bounds ?? .zero
         return rowIDs.contains { id in
             guard let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return false }
-            if expandedGroupIDs.contains(id) || expandedNoteIDs.contains(id) { return true }
-            var item = items[index]
-            // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
-            if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(id) {
-                item = item.withPayload(.diff(diff, isExpanded: false))
-            }
-            if isInUse(rawItem: item) { return true }
+            if isRowInUse(at: index) { return true }
             let entry = layoutEngine.entries[index]
             return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > viewport.minY + 0.5
         }
+    }
+
+    /// Whether the reader opened the row at `index` or has text in it selected.
+    private func isRowInUse(at index: Int) -> Bool {
+        var item = items[index]
+        if expandedGroupIDs.contains(item.id) || expandedNoteIDs.contains(item.id) { return true }
+        // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
+        if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(item.id) {
+            item = item.withPayload(.diff(diff, isExpanded: false))
+        }
+        return isInUse(rawItem: item)
     }
 
     /// The rows on display in the turn `turnID` opened that are not among `newIDs`. Read from
@@ -2511,6 +2542,109 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) -> PCodeToolGrouper.Projection {
         switch turnFolds {
         case .none: break
+        case .clearOfReader: heldSectionRows = heldSectionRows.filter { turnFoldDisturbsReader($0.value) }
+        case .endOfSection, .all: heldSectionRows.removeAll()
+        }
+        let projection = projectRawItemsHoldingTurnFolds(
+            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
+        guard foldsSectionsNow, turnFolds != .all else { return projection }
+        let held = sectionFoldsToHold(in: projection, turnFolds: turnFolds)
+        guard !held.isEmpty else { return projection }
+        heldSectionRows.merge(held) { _, new in new }
+        return projectRawItemsHoldingTurnFolds(
+            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
+    }
+
+    /// The sections `projection` newly folds that have to wait, with the rows on display each
+    /// would take.
+    private func sectionFoldsToHold(
+        in projection: PCodeToolGrouper.Projection, turnFolds: TurnFolds
+    ) -> [String: [String]] {
+        var folding: [(id: String, rows: Range<Int>)] = []
+        var newIDs: Set<String>?
+        for item in projection.items {
+            guard case .toolGroup(let payload) = item.payload, payload.section != nil, !payload.isExpanded,
+                  itemIndexByID[item.id] == nil,
+                  let start = itemIndexByID[String(item.id.dropFirst(PCodeWorkSection.idPrefix.count))]
+            else { continue }
+            let surviving = newIDs ?? Set(projection.items.map(\.id))
+            newIDs = surviving
+            let key = PCodeNarration.messageID(for: items[start])
+            var end = start + 1
+            while end < items.count, !surviving.contains(items[end].id),
+                  PCodeNarration.messageID(for: items[end]).map({ $0 == key }) ?? true { end += 1 }
+            folding.append((item.id, start..<end))
+        }
+
+        var held: [String: [String]] = [:]
+        // Last first: a section folds in place only if the text below it goes too.
+        var leaving = IndexSet()
+        for (id, rows) in folding.reversed() {
+            let rowIDs = items[rows].map(\.id)
+            let waits = switch turnFolds {
+            case .clearOfReader: turnFoldDisturbsReader(rowIDs)
+            case .endOfSection: !canFoldInPlace(rows, below: leaving)
+            case .none, .all: true
+            }
+            if waits { held[id] = rowIDs } else { leaving.insert(integersIn: rows) }
+        }
+        return held
+    }
+
+    /// Whether `rows`, at the end of the transcript but for `leaving`, can shrink to a
+    /// headline where they stand: the reader follows the turn and isn't using them, all of
+    /// them are in view, and no answer text that stays is below. A tall section waits, since
+    /// folding it would leave much of the window blank until the turn fills it again.
+    private func canFoldInPlace(_ rows: Range<Int>, below leaving: IndexSet) -> Bool {
+        guard let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(rows.upperBound - 1),
+              !rows.contains(where: isRowInUse)
+        else { return false }
+        let viewport = scrollView.contentView.bounds
+        let top = layoutEngine.entries[rows.lowerBound].yOffset
+        if top >= viewport.maxY { return true }
+        let last = layoutEngine.entries[rows.upperBound - 1]
+        guard stickyBottom.shouldProgrammaticallyPin, top >= viewport.minY - 0.5,
+              last.yOffset + last.height - top <= viewport.height / 2
+        else { return false }
+        return !(rows.upperBound..<items.count).contains {
+            Self.isAnswerText(items[$0].kind) && !leaving.contains($0)
+        }
+    }
+
+    /// Fold the section a new message is about to follow, and any held above it, into their
+    /// headlines. The message isn't there yet, so the rows shrink at the end of the
+    /// transcript, where nothing has to move.
+    private func closeWorkSection(beforeMessage messageID: String) {
+        guard foldsSectionsNow, !isReloadingHistory else { return }
+        var scan = rawItems.count - 1
+        while scan >= 0, !PCodeToolGrouper.Projection.startsSegment(rawItems[scan]),
+              PCodeNarration.messageID(for: rawItems[scan]) == nil { scan -= 1 }
+        guard scan >= 0, let key = PCodeNarration.messageID(for: rawItems[scan]), key != messageID,
+              rawItems[(scan + 1)...].contains(where: PCodeNarration.isToolLike)
+        else { return }
+        let first = PCodeNarration.messageStart(key, endingAt: scan, in: rawItems)
+        let id = PCodeWorkSection.id(forFirstRowID: rawItems[first].id)
+        flushPendingProjection()
+        // Held sections that are out of view go first, on their own, so that the scroll
+        // position can make up for exactly them.
+        if heldSectionRows.values.contains(where: { !turnFoldDisturbsReader($0) }) { foldFinishedTurns() }
+        let rowIDs = itemIndexByID[rawItems[first].id].map { items[$0...].map(\.id) } ?? []
+        let snapshot = captureCollapseSnapshot(forGroupID: id, childIDs: rowIDs)
+        closingSectionID = id
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: snapshot, animateShift: true, turnFolds: .endOfSection)
+        closingSectionID = nil
+    }
+
+    /// True while a section the turn has moved on from is kept itemized (for tests).
+    func isHoldingSection(firstRowID: String) -> Bool {
+        heldSectionRows[PCodeWorkSection.id(forFirstRowID: firstRowID)] != nil
+    }
+
+    private func projectRawItemsHoldingTurnFolds(
+        bypassCommandSectionHolds: Bool, turnFolds: TurnFolds
+    ) -> PCodeToolGrouper.Projection {
+        switch turnFolds {
+        case .none, .endOfSection: break
         case .clearOfReader: itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value) }
         case .all: itemizedTurnRows.removeAll()
         }
@@ -2558,6 +2692,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private var canFoldHeldTurn: Bool {
         itemizedTurnRows.values.contains { !turnFoldDisturbsReader($0) }
+            || heldSectionRows.values.contains { !turnFoldDisturbsReader($0) }
     }
 
     /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
@@ -2984,7 +3119,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         case .note(let id, _, _): return expandedNoteIDs.contains(id)
                         case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
                         case .entry(let entry):
-                            let isOpen = payload.turnWork == nil
+                            let isOpen = payload.turnWork == nil && payload.section == nil
                                 ? isRawItemExpanded(entry.id) : isOpenedByReader(entry.id)
                             return (isOpen && itemIndexByID[entry.id] != nil)
                                 || expandedGroupIDs.contains("tool-group-\(entry.id)")
@@ -3880,8 +4015,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         if reveal { isTurnStreaming = true }
-        flushDeferredSettles()
-        flushHeldOpenToolFolds()
+        settleRowsAbove(messageID: id)
         notifySearchContentWillChange()
         for item in finalItems {
             let rawIdx = rawItems.count
@@ -3982,8 +4116,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             activeCodeGroupID: &stream.activeCodeGroupID)
         if isNew {
             // As in `commitSettledBlocks`: rows above settle before prose lands below them.
-            flushDeferredSettles()
-            flushHeldOpenToolFolds()
+            settleRowsAbove(messageID: stream.id)
             notifySearchContentWillChange()
             appendStreamedItem(item, reveal: true, isOpen: true)
         } else {
@@ -4291,13 +4424,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Bring every row above to its final height before text of `messageID` lands below.
+    private func settleRowsAbove(messageID: String) {
+        flushDeferredSettles()
+        flushHeldOpenToolFolds()
+        closeWorkSection(beforeMessage: messageID)
+    }
+
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
         // Rows above settle into their final height before prose lands below them: a row
         // still held in its running look or a held-open fold
         // would otherwise shrink under the answer moments later and pull it upward.
-        flushDeferredSettles()
-        flushHeldOpenToolFolds()
+        settleRowsAbove(messageID: stream.id)
         var appended: [PCodeTranscriptItem] = []
         appended.reserveCapacity(blocks.count)
         // A list with code inside settles as several rows: the words already read in the

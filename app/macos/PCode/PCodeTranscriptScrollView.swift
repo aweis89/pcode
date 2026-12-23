@@ -342,6 +342,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var autoExpandCancellable: AnyCancellable?
     private var demoteNotesCancellable: AnyCancellable?
     private var foldFinishedWorkCancellable: AnyCancellable?
+    private var foldSectionsCancellable: AnyCancellable?
 
     /// Find searches the rows on display, so finished work unfolds while its bar is up.
     /// `nonisolated` only to match how callers outside the main actor's types read the
@@ -675,6 +676,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] fold in
                     self?.transcriptDocumentView.foldsFinishedWork = fold
+                }
+            foldSectionsCancellable = PCodeTranscriptPreferences.shared.$foldSections
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] fold in
+                    self?.transcriptDocumentView.foldsSections = fold
                 }
         }
         promptStyleCancellable = PCodeTranscriptPreferences.shared.$promptStyle

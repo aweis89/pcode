@@ -17,6 +17,11 @@ struct PCodeProjectionInputs {
     var itemizedTurnIDs: Set<String> = []
     /// Seconds each turn took, by `PCodeTurnWork.turnID`.
     var turnElapsed: [String: Double] = [:]
+    var foldSections: Bool = false
+    /// Sections over although no message follows them yet, and sections left itemized for
+    /// now, both by `PCodeWorkSection.id(forFirstRowID:)`.
+    var closedSectionIDs: Set<String> = []
+    var heldSectionIDs: Set<String> = []
 
     func project(_ rows: [PCodeTranscriptItem]) -> PCodeToolGrouper.Projection {
         finishing(PCodeToolGrouper.project(
@@ -35,7 +40,11 @@ struct PCodeProjectionInputs {
     /// The passes over whole projected rows, also run on a projection prepared off the main
     /// thread (`PCodePreparedHistory`).
     func finishing(_ projection: PCodeToolGrouper.Projection) -> PCodeToolGrouper.Projection {
-        let grouped = projection.groupingEvents(open: openEventIDs)
+        var grouped = projection.groupingEvents(open: openEventIDs)
+        if foldSections {
+            grouped = grouped.foldingWorkSections(
+                closed: closedSectionIDs, held: heldSectionIDs, expanded: expandedGroupIDs)
+        }
         guard foldFinishedWork else { return grouped }
         return grouped.foldingFinishedTurns(
             itemized: itemizedTurnIDs, expanded: expandedGroupIDs, elapsed: turnElapsed)
@@ -298,6 +307,7 @@ struct PCodeIncrementalProjector {
               old.hideThinking == new.hideThinking,
               old.demoteNotes == new.demoteNotes,
               old.foldFinishedWork == new.foldFinishedWork,
+              old.foldSections == new.foldSections,
               old.expansion.automatic == new.expansion.automatic
         else { return false }
         func agree(_ a: Set<String>, _ b: Set<String>) -> Bool {
@@ -310,7 +320,9 @@ struct PCodeIncrementalProjector {
               agree(old.expansion.collapsed, new.expansion.collapsed),
               agree(old.listedSectionIDs, new.listedSectionIDs),
               agree(old.openEventIDs, new.openEventIDs),
-              agree(old.itemizedTurnIDs, new.itemizedTurnIDs)
+              agree(old.itemizedTurnIDs, new.itemizedTurnIDs),
+              agree(old.closedSectionIDs, new.closedSectionIDs),
+              agree(old.heldSectionIDs, new.heldSectionIDs)
         else { return false }
         if old.turnElapsed != new.turnElapsed {
             for key in Set(old.turnElapsed.keys).union(new.turnElapsed.keys)
