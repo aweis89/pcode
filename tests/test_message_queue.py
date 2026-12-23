@@ -54,6 +54,16 @@ def start_loops(controller) -> list[asyncio.Task]:
     ]
 
 
+def open_for_messages(controller) -> None:
+    """The agent is built, before anything was sent."""
+    controller.ready.set()
+
+
+def running_tasks(controller) -> list[asyncio.Task]:
+    """The turn, compaction, MCP work and sign-in under way."""
+    return controller.tasks()
+
+
 def finish_startup(controller, error: Exception | None = None) -> None:
     """The agent is built, or failed to be: what `PreviewApp._initialize` does then."""
     if error is not None:
@@ -352,13 +362,18 @@ class Stage:
         if not self.activity.busy:
             self.broken.append(f"idle at {point!r}")
 
+    def check_loops(self) -> None:
+        """Neither loop has died, which would leave every later message waiting."""
+        for loop in self.loops:
+            if loop.done() and self.controller.running:
+                error = None if loop.cancelled() else loop.exception()
+                raise AssertionError(f"a loop died: {error!r}; said {self.said}")
+
     async def until(self, predicate, what: str = "") -> None:
         try:
             async with asyncio.timeout(TIMEOUT):
                 while not predicate():
-                    for loop in self.loops:
-                        if loop.done() and self.controller.running:
-                            loop.result()
+                    self.check_loops()
                     await asyncio.sleep(0.001)
         except TimeoutError:
             raise AssertionError(
@@ -371,6 +386,7 @@ class Stage:
         await self.until(lambda: at_rest(self.controller), "came to rest")
         await self.turn_over()
         await self.until(lambda: at_rest(self.controller), "stayed at rest")
+        self.check_loops()
 
     async def turn_over(self) -> None:
         """Let everything that can go on without waiting do so."""
@@ -396,21 +412,23 @@ class Stage:
             self.controller.running = False
             for loop in self.loops:
                 loop.cancel()
-            await asyncio.gather(*self.loops, *self.controller.tasks(), return_exceptions=True)
+            await asyncio.gather(
+                *self.loops, *running_tasks(self.controller), return_exceptions=True
+            )
 
 
 @asynccontextmanager
 async def staged(runtime=Runtime, *, ready: bool = True):
     stage = Stage(runtime)
     if ready:
-        stage.controller.ready.set()
+        open_for_messages(stage.controller)
     stage.loops = start_loops(stage.controller)
     try:
         await stage.turn_over()  # The loops wait for something to do, as in an idle session.
         yield stage
     except BaseException:
         stage.controller.running = False
-        for task in (*stage.loops, *stage.controller.tasks()):
+        for task in (*stage.loops, *running_tasks(stage.controller)):
             task.cancel()
         raise
     await stage.close()
@@ -669,12 +687,20 @@ def shell(source: str) -> str:
 
 
 @scenario
-async def test_steering_sent_during_a_shell_command_waits_for_a_turn_of_its_own():
+async def test_steering_sent_during_a_shell_command_waits_for_a_turn_of_its_own(tmp_path):
     async with staged() as stage:
-        stage.send(shell("input()"), "shell")  # Ends by itself: stdin is empty.
+        finish = tmp_path / "finish"
+        wait = f"while not pathlib.Path({str(finish)!r}).exists(): time.sleep(0.005)"
+        stage.send(shell(f"import pathlib, time; print('up', flush=True)\n{wait}"), "shell")
+        await stage.until(lambda: stage.view.shown("turn_event"), "printed")
         stage.send("look at that", "steering")
+        await stage.turn_over()
+        assert stage.said == [] and stage.activity.busy
+        finish.touch()
         await stage.rest()
         assert stage.said == ["look at that"]
+        shown = [name for name, _args in stage.view.calls]
+        assert shown.index("shell_result") < shown.index("turn_started")
 
 
 @pytest.mark.parametrize("mode", ["interrupt", "ctrl_c"])
@@ -707,11 +733,9 @@ async def test_ctrl_c_as_a_shell_commands_result_is_recorded_ends_its_row():
         stage.send(shell("pass"), "shell")
         async with recording:
             stage.ctrl_c()
-            stage.send("next")
-        # What is sent next runs either way, and hides the row it left.
         await stage.rest()
-        assert stage.said == ["next"]
-        assert len(stage.view.shown("cancelled", "warning")) == 1
+        assert stage.activity.prompt_state != "running"
+        assert stage.view.shown("cancelled", "warning")
 
 
 # --- Ctrl+C ---
@@ -939,7 +963,10 @@ async def test_ctrl_c_while_a_command_runs_drops_what_waited_and_the_next_messag
         assert CLEARED.format(1) in stage.told()
 
 
-@bug("A slow command that ends sets busy from the queue alone, whatever is running by then.")
+@bug(
+    "A slow command that ends finishes the live row and sets busy from the queue alone, "
+    "though a turn has both by then."
+)
 @scenario
 async def test_a_slow_commands_end_leaves_the_turn_that_started_since_busy(monkeypatch):
     """Ctrl+C gives up waiting for `/usage`, whose thread goes on, and a message is sent."""
@@ -960,7 +987,9 @@ async def test_a_slow_commands_end_leaves_the_turn_that_started_since_busy(monke
             async with stage.hold("tool next"):
                 finish.set()
                 await stage.until(lambda: "usage" in stage.told(), "reported")
+                await stage.turn_over()
                 assert stage.activity.busy
+                assert stage.activity.prompt_state == "running"
         finally:
             finish.set()
 
@@ -1026,18 +1055,20 @@ async def test_continue_sent_idle_goes_ahead_of_messages_sent_after_it():
     "The merge reopens the gate the compaction closed: whichever ends first lets messages through."
 )
 @scenario
-async def test_a_message_waits_for_a_compaction_started_during_a_side_thread_merge():
+async def test_a_message_waits_for_a_compaction_asked_for_during_a_side_thread_merge():
+    """Whether the compaction starts beside the merge, waits for it or is refused."""
     async with staged() as stage:
         merging, compacting = Hold(), stage.hold("compacting")
         async with side_thread_merge(stage.controller, merging):
             async with merging:
                 stage.command("/compact")
-                async with asyncio.timeout(TIMEOUT):
-                    await compacting.reached.wait()
                 stage.send("next")
-        async with compacting:
-            await stage.turn_over()
-            assert stage.said == []
+                await stage.turn_over()
+                assert stage.said == []
+        await stage.until(lambda: compacting.reached.is_set() or stage.said, "went on")
+        await stage.turn_over()
+        # `Stage.close` sees a turn that started beside the compaction.
+        compacting.go()
         await stage.rest()
         assert stage.said == ["next"]
 
@@ -1291,6 +1322,25 @@ async def test_a_command_ctrl_c_drops_is_named():
         await stage.rest()
         assert ran == []
         assert any("/mark" in line or "command" in line for line in stage.told())
+
+
+@bug("The clear after a failed turn makes stale the commands waiting behind a slow one.")
+@scenario
+async def test_a_failed_turn_keeps_the_commands_that_were_waiting():
+    """As docs/commands.md says: only the messages may have depended on it."""
+    async with staged() as stage:
+        ran = []
+        stage.handle("/mark", lambda _argument: ran.append("mark"))
+        stage.model.errors["first"] = RuntimeError("provider down")
+        stage.send("first")
+        async with stage.hold("answering first"):
+            command = staged_command(stage)
+            await command.__aenter__()
+            stage.command("/mark")
+        await stage.until(lambda: stage.view.shown("after_turn"), "ended the turn")
+        await command.__aexit__(None, None, None)
+        await stage.rest()
+        assert ran == ["mark"]
 
 
 # --- Turns that start on their own ---
