@@ -1346,7 +1346,7 @@ final class PCodePeekController: ObservableObject {
                 // the open card until the pointer settles on the new row; otherwise the first
                 // couple of switches are instant and a longer sweep waits for rest.
                 cancelPendingOpen()
-                guard target != rowTarget else { return showMatch(of: rowTarget) }
+                guard target != rowTarget || target?.searchMatch != rowTarget.searchMatch else { return }
                 if optionPressed {
                     show(rowTarget, pinned: false)
                 } else if isMovingTowardOverlay(at: current) {
@@ -1403,12 +1403,14 @@ final class PCodePeekController: ObservableObject {
         show(menuTarget, pinned: true)
     }
 
-    /// The pointer takes over from the keyboard: an unpinned Peek follows the rows it crosses.
+    /// The pointer takes over from the keyboard: an unpinned Peek follows the row it rests on.
+    /// It may only be crossing the list on its way to the card, so no switch is free yet.
     func releasePin() {
         guard pinned else { return }
         pinned = false
         resetPointerTrail()
         syncMouseMonitor()
+        for _ in 0..<Self.freeSwitches { recordSwitch() }
     }
 
     /// Move a showing Peek to another match in the same session.
@@ -1565,6 +1567,12 @@ final class PCodePeekController: ObservableObject {
         if target?.taskTarget?.id == targetID {
             dismiss(restoreFocus: true)
         }
+    }
+
+    /// Forget the row under the pointer, and the Peek about to open for it.
+    func cancelHoverOpen() {
+        hoveredRow = nil
+        cancelPendingOpen()
     }
 
     func clearHoverAndUnpinned() {

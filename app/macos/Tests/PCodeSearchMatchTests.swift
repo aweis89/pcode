@@ -117,6 +117,19 @@ import Testing
         #expect(!doc.revealSearchMatch(Self.match("quokka", run: "run-9")))
     }
 
+    @Test @MainActor func aMatchDeepInALongPromptIsOnScreen() throws {
+        let (scroll, doc) = Self.document()
+        let long = String(repeating: "Pasted line of log output.\n", count: 80) + "the wombat failed"
+        doc.setItems(Self.turn("3", prompt: long, note: "Checking.", answer: "Done."), pinToBottom: true)
+        scroll.layoutSubtreeIfNeeded()
+        let match = Self.match("wombat", run: "run-3", role: .user)
+        #expect(doc.revealSearchMatch(match))
+        let index = try #require(doc.indexOfItem(id: "p3"))
+        let range = try #require(match.terms.ranges(in: doc.plainTextForCopy(at: index)).first)
+        let word = try #require(doc.characterRects(forItemAt: index, localRange: range).first)
+        #expect(scroll.contentView.bounds.intersects(word))
+    }
+
     @Test @MainActor func aMatchWaitsForTheViewportToHaveASize() throws {
         let (scroll, doc) = Self.document(height: 0)
         #expect(doc.revealSearchMatch(Self.match("quokka", run: "run-1", role: .assistant)))
@@ -135,10 +148,20 @@ import Testing
         target.searchMatch = Self.match("quokka", run: "run-2")
         controller.peekFromMenu(target)
         #expect(controller.target?.searchMatch?.turnID == "run-2")
-        // Handing over to the pointer: the row it is on now decides.
+        // Handing over to the pointer: rows it only crosses on its way to the card don't count.
+        var clock: TimeInterval = 100
+        var scheduled: [DispatchWorkItem] = []
+        controller.now = { clock }
+        controller.pointerLocation = { CGPoint(x: 10, y: 10) }
+        controller.scheduleAfter = { delay, work in clock += delay; scheduled.append(work) }
         controller.releasePin()
         target.searchMatch = Self.match("quokka", run: "run-3")
         controller.rowHoverChanged(target, hovering: true)
+        #expect(controller.target?.searchMatch?.turnID == "run-2")
+        // Resting on one shows it.
+        while !scheduled.isEmpty, controller.target?.searchMatch?.turnID == "run-2" {
+            scheduled.removeFirst().perform()
+        }
         #expect(controller.target?.searchMatch?.turnID == "run-3")
         controller.dismiss()
     }

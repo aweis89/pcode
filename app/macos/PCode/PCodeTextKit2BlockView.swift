@@ -375,8 +375,14 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
 
     /// Search words to mark, wherever they are in the text.
     var markedTerms: PCodeSearchTerms? {
-        didSet { if markedTerms != oldValue { needsDisplay = true } }
+        didSet {
+            guard markedTerms != oldValue else { return }
+            markedRanges = nil
+            needsDisplay = true
+        }
     }
+    /// Where `markedTerms` are in the current text, once drawn.
+    private var markedRanges: [NSRange]?
 
     override var isFlipped: Bool { true }
 
@@ -409,6 +415,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     /// to `textContentStorage.textStorage` so TextKit 2 preserves earlier layout fragments.
     @discardableResult
     func configure(attributedText: NSAttributedString, width: CGFloat) -> CGFloat {
+        markedRanges = nil
         let clampedWidth = max(1, width)
         let textChanged = lastAttributedString.map { !$0.isEqual(to: attributedText) } ?? true
         let widthChanged = abs(lastLayoutWidth - clampedWidth) > 0.25
@@ -662,7 +669,9 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
 
         // 1. Draw search marks, then model-owned selection rects, behind text fragments.
         if let markedTerms, let text = textContentStorage.attributedString?.string {
-            for range in markedTerms.ranges(in: text) {
+            let ranges = markedRanges ?? markedTerms.ranges(in: text)
+            markedRanges = ranges
+            for range in ranges {
                 fill(range, color: PCodeSearchTerms.markColor, in: context, dirtyRect: dirtyRect)
             }
         }

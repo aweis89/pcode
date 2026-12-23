@@ -5592,11 +5592,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let rowID = pendingMatchRowID, let match = searchMark, let scrollView = enclosingScrollView,
               unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1 else { return }
         pendingMatchRowID = nil
-        guard let index = itemIndexByID[rowID], items[index].turnID != match.turnID else {
+        guard let index = itemIndexByID[rowID] else {
             scrollToTurn(match.turnID)
             return
         }
-        scrollItemToVisible(at: index, localRange: match.terms.ranges(in: plainTextForCopy(at: index)).first)
+        let range = match.terms.ranges(in: plainTextForCopy(at: index)).first
+        if items[index].turnID == match.turnID {
+            // The prompt reads best from the top of its turn, unless the match is further down it.
+            scrollToTurn(match.turnID)
+            let bottom = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
+                + unobstructedViewportHeight(in: scrollView)
+            guard let range, let word = characterRects(forItemAt: index, localRange: range).first,
+                  word.maxY > bottom else { return }
+        }
+        scrollItemToVisible(at: index, localRange: range)
         refreshJumpToBottomVisibility()
     }
 

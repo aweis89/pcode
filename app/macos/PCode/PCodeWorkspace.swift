@@ -442,6 +442,8 @@ final class PCodeWorkspace: ObservableObject {
         }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
+            // Or the next result's preview would reopen what Escape is closing.
+            MainActor.assumeIsolated { self.sessionSearch.cancelPreview() }
             if let win = self.window,
                let input = win.firstResponder as? NSTextInputClient,
                input.hasMarkedText() {

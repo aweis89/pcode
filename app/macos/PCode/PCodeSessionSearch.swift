@@ -235,6 +235,8 @@ final class PCodeSessionSearchModel: ObservableObject {
     /// The row under the pointer, once the pointer itself has moved there: rows also slide
     /// under a still one while typing or stepping through the list.
     private(set) var hoveredID: String?
+    /// The hover last reported to Peek, to end it whatever the pointer goes to next.
+    var hoverTarget: PCodePeekTarget?
     private var pointerAtLastKey: NSPoint?
     private var preview: Task<Void, Never>?
     /// Holding an arrow key down passes rows without loading each one's transcript.
@@ -387,6 +389,7 @@ final class PCodeSessionSearchModel: ObservableObject {
         defer { origin = nil }
         cancelPreview()
         hoveredID = nil
+        hoverTarget = nil
         if let spaceID {
             let selected = targetIDs.indices.contains(selection) ? targetIDs[selection] : nil
             // The match opened, when it was one, rather than just its session.
@@ -776,6 +779,9 @@ struct PCodeSessionSearchPanel: View {
             keys.handler = { [weak workspace = workspace, weak search = search] event in
                 guard let workspace, let search, search.fieldFocused else { return event }
                 search.noteKey(pointer: NSEvent.mouseLocation)
+                // The keyboard has the list now: no card opens for where the pointer was.
+                search.hoverTarget = nil
+                workspace.peek.cancelHoverOpen()
                 return Self.handle(event, workspace: workspace, search: search)
             }
             keys.start()
@@ -935,16 +941,20 @@ struct PCodeSessionSearchPanel: View {
     private func hover(_ target: PCodeSessionSearchModel.Rows.Target, inside: Bool) {
         let changed = inside
             ? search.pointerEntered(target.id, at: NSEvent.mouseLocation) : search.pointerLeft(target.id)
-        guard changed, let (row, turn) = target.destination,
-              let peekTarget = workspace.searchPeekTarget(sessionID: row.id, match: search.match(for: turn))
-        else { return }
-        if inside {
-            guard workspace.searchPeekFitsBeside else { return }
-            search.cancelPreview()
-            // Not while the reader is typing in the Peek itself.
-            if search.fieldFocused { workspace.peek.releasePin() }
+        guard changed else { return }
+        // Entering a row can come before leaving the last one, which may have nothing to Peek.
+        if let left = search.hoverTarget {
+            search.hoverTarget = nil
+            workspace.peek.rowHoverChanged(left, hovering: false)
         }
-        workspace.peek.rowHoverChanged(peekTarget, hovering: inside)
+        guard inside, workspace.searchPeekFitsBeside, let (row, turn) = target.destination,
+              let entered = workspace.searchPeekTarget(sessionID: row.id, match: search.match(for: turn))
+        else { return }
+        search.cancelPreview()
+        // Not while the reader is typing in the Peek itself.
+        if search.fieldFocused { workspace.peek.releasePin() }
+        search.hoverTarget = entered
+        workspace.peek.rowHoverChanged(entered, hovering: true)
     }
 
     private func isPeeked(_ target: PCodeSessionSearchModel.Rows.Target) -> Bool {
@@ -1019,6 +1029,7 @@ struct PCodeSessionSearchPanel: View {
         case .pass:
             return event
         case .dismissPeek:
+            search.cancelPreview()
             workspace.peek.dismiss()
         case .clearQuery:
             search.query = ""
