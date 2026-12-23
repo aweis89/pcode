@@ -60,17 +60,12 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
-/// The accent that ties a peeked sidebar/board row to its preview: an outline on the row,
-/// distinct from the selected row's fill, and a quieter edge on the drawer beside it.
-/// The floating card stays borderless (a coloured card edge made the expand reveal look off).
+/// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
+/// The preview itself has no coloured edge: the drawer's sidebar-coloured surface sets it apart,
+/// and on the floating card an accent edge made the expand reveal look off.
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
-    static let drawerEdge = Color.accentColor.opacity(0.5)
     static let drawerCornerRadius: CGFloat = 16
-
-    static func drawerHeaderFill(isDark: Bool) -> Color {
-        Color.accentColor.opacity(isDark ? 0.17 : 0.11)
-    }
 }
 
 extension View {
@@ -2065,7 +2060,7 @@ struct PCodePeekOverlay: View {
     static let cardVerticalInset: CGFloat = 14
 
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.pcodeSurfaceColors) private var windowColors
     let workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
@@ -2090,6 +2085,14 @@ struct PCodePeekOverlay: View {
     let onWakeAndInteract: (PCodePeekTarget, PCodePeekWakeAction) -> Void
     let onOpen: (PCodePeekTarget) -> Void
     let onOpenAlongside: (PCodePeekTarget) -> Void
+
+    /// The drawer is a piece of the sidebar, so everything in it is drawn on the sidebar's color.
+    private var surfaceColors: PCodeSurfaceColors {
+        guard placement.splitWidth != nil else { return windowColors }
+        var colors = windowColors
+        colors.background = PCodeChromeStyle.frameBackground(for: NSColor(windowColors.background))
+        return colors
+    }
 
     private var cardBackground: Color {
         let base = NSColor(surfaceColors.background)
@@ -2222,7 +2225,17 @@ struct PCodePeekOverlay: View {
             )
             .overlay {
                 if drawer {
-                    shape.strokeBorder(PCodePeekStyle.drawerEdge, lineWidth: 1)
+                    shape.strokeBorder(PCodeChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .leading) {
+                // The outline's own leading edge is under the sidebar; this is the seam between
+                // two surfaces of the same color.
+                if tucked > 0 {
+                    PCodeChromeStyle.panelBorderColor(isDark: isDark)
+                        .frame(width: 1)
+                        .padding(.leading, tucked)
                         .allowsHitTesting(false)
                 }
             }
@@ -2238,6 +2251,7 @@ struct PCodePeekOverlay: View {
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         floatingCard {
             livePeekCard(target: target, pane: pane)
+                .environment(\.pcodeSurfaceColors, surfaceColors)
         }
     }
 
@@ -2288,8 +2302,7 @@ struct PCodePeekOverlay: View {
                 onClose: { peek.dismiss() }, title: title)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                drawer ? PCodePeekStyle.drawerHeaderFill(isDark: isDark) : Color.primary.opacity(isDark ? 0.04 : 0.025))
+            .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
 
             Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
@@ -2317,6 +2330,7 @@ struct PCodePeekOverlay: View {
                 workspace: workspace
             )
             .id(target.sessionID ?? target.title)
+            .environment(\.pcodeSurfaceColors, surfaceColors)
             .pcodeWebLinks(.init(workspace: workspace, projectPath: target.info?.normalizedProjectPath ?? target.directory))
             .pcodeGhostty(ghostty)
         }
@@ -2581,17 +2595,15 @@ private struct PCodeLivePeekTitle: View {
     }
 }
 
-/// Names the drawer for what it is, in the color of the sidebar row it previews.
+/// Names the drawer for what it is.
 struct PCodePeekBadge: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
             Text("Peek").font(.system(size: 11, weight: .semibold))
         }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 8)
-        .frame(height: 20)
-        .background(Color.accentColor.opacity(0.16), in: Capsule())
+        .foregroundStyle(.secondary)
+        .padding(.leading, 2)
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Peek")

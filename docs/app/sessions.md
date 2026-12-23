@@ -112,7 +112,7 @@ Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)
 
-When there's room, Peek slides out of the sidebar as a drawer, with a tinted **Peek** header in the same color as the outline on the row it belongs to. Your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
+When there's room, Peek slides out of the sidebar as a drawer in the sidebar's color, labeled **Peek**, while the row it belongs to is outlined. Your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
 
 Peek also stays on the session you're reading when the sidebar reorders under your pointer, for example because another session finished. Move the pointer to another row and Peek follows it again.
 
