@@ -331,7 +331,7 @@ class Stage:
         self.activity = Activity()
         self.model = runtime(self)
         self.controller = SessionController(self.view, self.activity, self.model)
-        self.controller.model = "test:local"
+        self.controller.session_model.start_on("test:local")
         self.controller.interactive = True
         self.controller.closing = lambda: not self.controller.running
         self.broken: list[str] = []  # Promises seen broken as the session ran.
