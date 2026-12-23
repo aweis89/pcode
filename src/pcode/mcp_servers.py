@@ -604,8 +604,8 @@ class McpServers:
                     self.status = ""
                     self._enabling_defaults = False
                     self._enabling_names.clear()
-                self.controller.refresh_busy()
                 self.controller.queue.mcp_ended(work)
+                self.controller.refresh_busy()
                 self.view.redraw()
                 self.view.session_changed()
 

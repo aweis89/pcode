@@ -232,8 +232,8 @@ class MessageQueue:
     @property
     def busy(self) -> bool:
         """Whether what is here makes the session busy: any message, or a command
-        that starts work."""
-        return bool(self._messages) or any(
+        that starts work, or MCP work under way."""
+        return bool(self._messages or self._mcp) or any(
             starts_work(command.text) for command in self.waiting_commands
         )
 
