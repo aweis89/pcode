@@ -2034,7 +2034,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     payload: item.payload,
                     spacingAfter: item.spacingAfter,
                     revision: bumpedRev,
-                    depth: item.depth)
+                    depth: item.depth, turnID: item.turnID,
+                    isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
                 return rawIdx
             }
             return insertRawItem(item, at: insertAt)
