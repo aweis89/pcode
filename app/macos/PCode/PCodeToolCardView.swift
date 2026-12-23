@@ -1145,7 +1145,7 @@ final class PCodeDisclosureHeaderButton: NSButton {
         // Toggle only if the row is still mounted in the same document (not recycled
         // mid-press). A click on a link opens it (the document view's mouseUp does that)
         // instead of toggling.
-        let shouldToggle = !doc.previewedLink && !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
+        let shouldToggle = !doc.textSelection.pressOpenedPreview && !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
             Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
         } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
         mouseDownLocation = nil

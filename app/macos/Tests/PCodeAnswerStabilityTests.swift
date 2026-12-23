@@ -456,7 +456,7 @@ extension PCodeTranscriptTests {
         for _ in 0..<100 where text() != thought { try await Task.sleep(for: .milliseconds(10)) }
         #expect(text() == thought)
         #expect(doc.selectedPlainText() == "First")
-        doc.setSelection(nil)
+        doc.textSelection.select(nil)
         reducer.apply(.thinkingDelta(" last"), reveal: true)
         #expect(text() == thought)
         monitor.setStateForTesting(.active)

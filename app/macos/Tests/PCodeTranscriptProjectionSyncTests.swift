@@ -239,21 +239,21 @@ extension PCodeTranscriptTests {
         doc.setItems(
             [Self.syncPrompt("p"), Self.syncThinking("t"), Self.syncProse("answer")], pinToBottom: false)
         func select(from anchor: Int, to focus: Int) {
-            doc.setSelection(PCodeTranscriptSelection(
+            doc.textSelection.select(PCodeTranscriptSelection(
                 anchor: .init(itemIndex: anchor, utf16Offset: 0), focus: .init(itemIndex: focus, utf16Offset: 4)))
         }
 
         select(from: 2, to: 2)
         doc.showThinking = false
-        #expect(doc.selection?.anchor.itemIndex == 1)
+        #expect(doc.textSelection.selection?.anchor.itemIndex == 1)
         #expect(doc.selectedPlainText() == "Some")
         doc.showThinking = true
-        #expect(doc.selection?.anchor.itemIndex == 2)
+        #expect(doc.textSelection.selection?.anchor.itemIndex == 2)
         #expect(doc.selectedPlainText() == "Some")
 
         select(from: 1, to: 2)
         doc.showThinking = false
-        #expect(doc.selection == nil)
+        #expect(doc.textSelection.selection == nil)
     }
 
     // MARK: Reveal
