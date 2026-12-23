@@ -560,15 +560,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///
     /// Cards fold as a batch, in one motion: each settle pushes the fold back to
     /// `foldQuietSeconds` after it, but never past this long after the batch's first card,
-    /// so a steady stream of calls still folds every few seconds rather than piling up.
+    /// so a steady stream of calls keeps folding rather than piling up.
     /// A card that settled less than `foldQuietSeconds` before that deadline sits it out and
-    /// starts the next batch, so the last calls of a burst are as readable as the first.
-    var minimumLiveCardSeconds: CFTimeInterval = 4
+    /// starts the next batch.
+    ///
+    /// Both are short: a call registers through `minimumRunningLookSeconds`, and this wait only
+    /// gathers calls finishing together into one motion.
+    var minimumLiveCardSeconds: CFTimeInterval = 0.6
     /// How long after its last call settles a run waits before its settled cards fold, and
     /// the least time any one card stays up (unless other rows land below its run, or the
     /// turn ends).
-    static let foldQuietSeconds: CFTimeInterval = 2
-    private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, Self.foldQuietSeconds) }
+    var foldQuietSeconds: CFTimeInterval = 0.3
+    private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, foldQuietSeconds) }
     private var groupIDByRawItemID: [String: String] = [:]
     /// Rows kept taller than their content so answer text below never moves up (see
     /// "Answers never jump upward").
@@ -652,8 +655,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var rowPeekEventMonitor: Any?
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
-    /// Running commands already redrawn with their newest output line (`showDueLiveOutput`).
-    private var liveOutputShownIDs: Set<String> = []
 
     // Settle-then-reveal streaming state
     private struct ActiveStreamingMessage {
@@ -985,36 +986,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id in runningToolIDs {
             (mountedViews[id] as? PCodeToolCardView)?.updateLiveElapsed(now: now)
         }
-        showDueLiveOutput(now: now)
     }
 
     private func stopLiveRunningTimer() {
         liveRunningTimer?.invalidate()
         liveRunningTimer = nil
-    }
-
-    /// Redraw the running commands that have now run long enough to show their newest output
-    /// line (`PCodePeekToolCall.showsLiveOutput`). The row's text depends on the clock there,
-    /// and a command that printed early and then went quiet sends nothing to redraw it.
-    private func showDueLiveOutput(now: Date) {
-        liveOutputShownIDs.formIntersection(runningToolIDs)
-        var redraw = false
-        for id in runningToolIDs where !liveOutputShownIDs.contains(id) {
-            guard let index = itemIndexByID[id],
-                  case .tool(let call, _) = items[index].payload,
-                  PCodeToolCardView.latestOutputLine(for: call, now: now) != nil
-            else { continue }
-            liveOutputShownIDs.insert(id)
-            removeAttributedCache(for: id)
-            appliedStates.removeValue(forKey: id)
-            if mountedViews[id] == nil {
-                layoutEngine.markUnmeasured(at: index)
-            }
-            redraw = true
-        }
-        if redraw {
-            mountViews(in: pcodeClipViewportRect)
-        }
     }
 
     override func updateTrackingAreas() {
@@ -1314,7 +1290,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         deferredSettles.removeAll(keepingCapacity: false)
         tickerDwellByRowID.removeAll(keepingCapacity: false)
         tickerRefreshToken &+= 1
-        liveOutputShownIDs.removeAll(keepingCapacity: false)
         cancelThinkingLayout()
         deferredThinkingID = nil
         heldShrinkIDs.removeAll(keepingCapacity: false)
@@ -6765,8 +6740,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // MARK: Answers never jump upward
     //
     // Hard rule: answer text on screen never moves up because a row above it got shorter
-    // on its own (a tool settling, a live output line going away, thinking folding). Pinned
-    // to the bottom the view holds its origin on a shrink (it never scrolls backward), so a
+    // on its own (a tool settling, an opened command's result being shorter than what it
+    // streamed, thinking folding). Pinned to the bottom the view holds its origin on a shrink (it never scrolls backward), so a
     // visible row shrinking would pull everything below it up. Instead the row keeps its
     // height, with the difference as space below its content, until it is off screen or no
     // answer text below it is in view; then it shrinks where nobody sees it, under the usual

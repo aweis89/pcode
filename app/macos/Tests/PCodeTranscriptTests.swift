@@ -2350,43 +2350,6 @@ struct PCodeTranscriptTests {
         #expect(!expanded.string.contains("`"))
     }
 
-    @Test @MainActor func liveOutputConnectorIsOneUnbrokenStroke() throws {
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let snap = PCodeTypography.shared.snapshot
-        let call = PCodePeekToolCall(
-            id: 1, name: "shell", detail: "", failed: false, elapsedSeconds: nil,
-            command: "make test", output: "one\ntwo\nthree\nfour", isRunning: true,
-            startedAt: Date().addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.5)))
-        let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        let string = text.string as NSString
-        let first = string.range(of: "│")
-        let elbow = string.range(of: "╰")
-        try #require(first.location != NSNotFound && elbow.location != NSNotFound)
-        // The glyphs stay for copy but are drawn by the layout fragment, not the font.
-        #expect((text.attribute(.foregroundColor, at: first.location, effectiveRange: nil) as? NSColor)?.alphaComponent == 0)
-        #expect(text.attribute(.pcodeTreeConnector, at: elbow.location, effectiveRange: nil) is NSColor)
-
-        let view = PCodeTextKit2BlockView()
-        let height = view.configure(attributedText: text, width: 600)
-        view.frame = CGRect(x: 0, y: 0, width: 600, height: ceil(height))
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
-        let top = try #require(view.boundingRect(forUTF16: first))
-        let bottom = try #require(view.boundingRect(forUTF16: elbow))
-        func inked(_ x: CGFloat, _ y: CGFloat) -> Bool {
-            let px = Int(x * scale)
-            return (px - 1...px + 1).contains { (rep.colorAt(x: $0, y: Int(y * scale))?.alphaComponent ?? 0) > 0.05 }
-        }
-        // Down through every row and across each boundary between them into the elbow's row.
-        let x = top.midX
-        let gaps = stride(from: top.minY + 0.5, to: bottom.minY + 2, by: 0.5).filter { !inked(x, $0) }
-        #expect(gaps.isEmpty, "connector breaks at y \(gaps)")
-        // The elbow turns right toward the output text.
-        let turn = stride(from: bottom.minY, to: bottom.maxY, by: 0.5).filter { inked(bottom.maxX - 1, $0) }
-        #expect(!turn.isEmpty)
-    }
-
     @Test @MainActor func jobWaitCardNamesTheShellCommandAndStreamsItsOutput() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
@@ -2399,19 +2362,15 @@ struct PCodeTranscriptTests {
             command: "make e2e",
             output: "checks: 1/12\nchecks: 2/12",
             isRunning: true,
-            startedAt: Date().addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.5)),
+            startedAt: Date().addingTimeInterval(-60),
             purpose: "watching CI")
 
         let compact = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
         // Collapsed, the row says what it is doing; the job id and line count trail it.
-        #expect(compact.string.hasPrefix("$ watching CI\n"))
+        #expect(compact.string == "$ watching CI")
         #expect(!compact.string.contains("async"))
         #expect(!compact.string.contains("j3"))
         #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "j3 · 2 lines")
-        // The newest lines stream on rows of their own under a dim connector, with no label.
-        #expect(compact.string.hasSuffix("\n│\tchecks: 1/12\n╰\tchecks: 2/12"))
-        #expect(!compact.string.contains("live"))
-        #expect(!compact.string.contains("wait_for_job"))
         #expect(call.canExpand)
 
         let expanded = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
@@ -2836,13 +2795,9 @@ struct PCodeTranscriptTests {
             #expect(streamingCall.isRunning)
             #expect(expanded)
             #expect(streamingCall.output.contains("line 2"))
-            // Within liveOutputDelaySeconds, collapsed row stays single-line (no height flash).
-            let collapsedEarly = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
-            #expect(!collapsedEarly.string.contains("╰"))
-            // Once past liveOutputDelaySeconds, the newest output line streams beneath the command.
-            let afterDelay = Date().addingTimeInterval(PCodePeekToolCall.liveOutputDelaySeconds + 0.1)
-            let collapsedLive = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme, now: afterDelay)
-            #expect(collapsedLive.string.hasSuffix("\n╰\tline 2"))
+            // Collapsed, the same call is one line: its output waits for a click.
+            let collapsed = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
+            #expect(!collapsed.string.contains("\n") && !collapsed.string.contains("line 2"))
             #expect(PCodeToolCardView.trailingMetaText(for: streamingCall, isExpanded: false) == "2 lines")
         } else {
             Issue.record("Expected streaming tool item for call-c1")
@@ -3917,6 +3872,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0.4
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func start() {
             reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
@@ -4114,6 +4070,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 3.0
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -4189,6 +4146,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 3.0
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -6745,6 +6703,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         // Long hold ensures only the synchronous flush (not the timer) can fold t1/t3.
         doc.minimumLiveCardSeconds = 10
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -7020,31 +6979,6 @@ struct PCodeTranscriptTests {
         #expect(jobCard.elapsedLabel.frame.maxX == clockFrame.maxX)
         #expect(jobCard.metaLabel.frame.maxX + PCodeToolRowHeader.metaGap == jobCard.elapsedLabel.frame.minX)
         #expect(jobCard.metaLabel.frame.width == metaFrame.width)
-    }
-
-    @Test @MainActor func runningRowWithALiveLineHighlightsBothLines() {
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let snap = PCodeTypography.shared.snapshot
-        let call = PCodePeekToolCall(
-            id: 1, name: "shell", detail: "make test", failed: false, elapsedSeconds: nil,
-            command: "make test", output: "compiling a\ncompiling a much longer second module name",
-            isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
-        let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(text.string.contains("\n╰\t"))
-        let card = PCodeToolCardView()
-        let height = card.configure(
-            call: call, isExpanded: false, attributedText: text, width: 600, theme: theme,
-            selectedRange: nil, onToggle: {})
-        let lines = card.textView.lineFrames(limit: 4).frames
-        #expect(lines.count == 3)
-        // Glyph through the widest line, and all live lines tall: one click target for the block.
-        #expect(card.hugRect.height > PCodeToolRowHeader.height)
-        #expect(card.hugRect.maxY >= card.textView.frame.minY + (lines.last?.maxY ?? 0))
-        #expect(card.hugRect.maxX >= card.textView.frame.minX + PCodeToolRowHeader.usedWidth(of: card.textView, lines: 3))
-        #expect(card.hugRect.maxY <= height)
-        #expect(card.headerTapButton.frame == card.hugRect)
-        // A running row doesn't peek.
-        #expect(card.peekAnchorRect == nil)
     }
 
     @Test @MainActor func longSummaryRunsToTheRowEdgeBeforeTruncating() {
@@ -8406,6 +8340,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.35
         doc.minimumLiveCardSeconds = 0.35
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Check file", isSide: false, runID: "r1"), reveal: false)
@@ -8448,6 +8383,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0
         doc.minimumLiveCardSeconds = 0.45
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -8483,6 +8419,7 @@ struct PCodeTranscriptTests {
         doc.minimumRunningLookSeconds = 0
         // Longer than `foldQuietSeconds`, so only the batch deadline can cut a card short.
         doc.minimumLiveCardSeconds = 2.5
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func call(_ id: String) {
             reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", purpose: ""), reveal: true)
@@ -8504,7 +8441,7 @@ struct PCodeTranscriptTests {
 
         // It folds by itself once it has had its time.
         try await waitForMainCondition { !doc.items.map(\.id).contains("call-t2") }
-        #expect(CACurrentMediaTime() - lateSettledAt >= PCodeTranscriptDocumentView.foldQuietSeconds - 0.1)
+        #expect(CACurrentMediaTime() - lateSettledAt >= doc.foldQuietSeconds - 0.1)
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
     }
 
@@ -8526,6 +8463,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 0.35
         doc.minimumLiveCardSeconds = 1.5
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
@@ -8685,28 +8623,6 @@ struct PCodeTranscriptTests {
         #expect(delegateRow()?.nestedSummary?.activeTicker?.contains("latest.swift") == true)
     }
 
-    @Test func liveShellOutputLineWaitsForDelayAndSuppressesFrozenClock() {
-        let now = Date()
-        let fresh = PCodePeekToolCall(
-            id: 1, name: "shell", detail: "git status", failed: false, elapsedSeconds: nil,
-            command: "git status", output: "On branch master\n", isRunning: true,
-            startedAt: now.addingTimeInterval(-0.3))
-        #expect(fresh.showsLiveOutput(now: now) == false)
-        #expect(PCodeToolCardView.latestOutputLine(for: fresh, now: now) == nil)
-
-        let longRunning = PCodePeekToolCall(
-            id: 2, name: "shell", detail: "pytest", failed: false, elapsedSeconds: nil,
-            command: "pytest", output: "running tests...\n", isRunning: true,
-            startedAt: now.addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.2)))
-        #expect(longRunning.showsLiveOutput(now: now) == true)
-        #expect(PCodeToolCardView.latestOutputLine(for: longRunning, now: now) == "running tests...")
-
-        let frozen = longRunning.withFrozenClock(elapsedSeconds: 0.4)
-        #expect(frozen.isClockFrozen == true)
-        #expect(frozen.showsLiveOutput(now: now) == false)
-        #expect(PCodeToolCardView.latestOutputLine(for: frozen, now: now) == nil)
-    }
-
     @Test @MainActor func turnEndedFlushesDeferredSettlesSoNothingStaysSpinning() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
@@ -8725,6 +8641,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 5.0
         doc.minimumLiveCardSeconds = 5.0
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Quick check", isSide: false, runID: "r1"), reveal: false)
@@ -8827,6 +8744,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumRunningLookSeconds = 5.0
         doc.minimumLiveCardSeconds = 5.0
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // 1) A non-live settle (`reveal: false`) bypasses an existing deferred settle immediately.

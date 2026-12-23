@@ -251,8 +251,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     var workerID: String?
     var workerPrompt: PCodeWorkerPrompt?
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
-    /// rather than the launch call's own result, so its newest line is worth showing under
-    /// the header while the model waits on it.
+    /// rather than the launch call's own result, so its line count is the job's progress
+    /// and opening the row shows what the job is printing.
     private(set) var streamsOutput: Bool
     /// The background job id this row refers to (`"j7"`), parsed once at construction so
     /// layout does not re-run regexes or scan `output`. Nil for non-job calls.
@@ -337,20 +337,6 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`). Its clock shows that
     /// duration rather than counting on past it.
     var isClockFrozen: Bool { isRunning && elapsedSeconds != nil }
-
-    /// How long a shell-like call must have been running before its row grows a second line
-    /// for its newest output. Most commands (`git status`, `grep`, `ls`) finish well inside
-    /// this, and a row that grew for their output only to shrink again when they settled
-    /// read as a flash. The output is on the settled row either way.
-    static let liveOutputDelaySeconds: TimeInterval = 1.0
-
-    /// Whether this running call has been going long enough to show its newest output line.
-    /// A call with no clock (replayed, not live) has no start to measure from and shows it.
-    func showsLiveOutput(now: Date = Date()) -> Bool {
-        guard isRunning, !isClockFrozen else { return false }
-        guard let startedAt else { return true }
-        return now.timeIntervalSince(startedAt) >= Self.liveOutputDelaySeconds
-    }
 
     /// Ran and exited non-zero in the ordinary way (grep found nothing, tests failed):
     /// settled, but neither a success nor a failure to run.

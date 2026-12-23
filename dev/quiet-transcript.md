@@ -2,7 +2,7 @@
 
 This note documents the transcript's compaction and stability machinery: optional mid-turn note dimming, quiet settled tool pills, one-line sub-agents, and in-place background shell jobs.
 
-Since Activity became the view for watching live work ([session-display.md](session-display.md)), mid-turn note dimming (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Dim progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running foreground commands stream up to 5 lines, and short live edits open inline when **Edits and writes** auto-expand is on (off by default). The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
+Since Activity became the view for watching live work ([session-display.md](session-display.md)), mid-turn note dimming (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Dim progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running commands stay on one line until opened, and short live edits open inline when **Edits and writes** auto-expand is on (off by default). The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
 
 ## Why the app does not read `ResponseEnd`
 
@@ -97,7 +97,7 @@ When the model actually invokes `shell(..., background=true)`, `start_command`, 
 
 ### In-place background shell jobs
 
-- In Pcode.app, a shell launch that returns a still-running job (`[jN · running · ...]`) stays running in place (`isRunning == true`, `isBackgroundJob == true`, strictly one line unless `streamsOutput` is set, which adds at most one live output line), even across `turnEnded`.
+- In Pcode.app, a shell launch that returns a still-running job (`[jN · running · ...]`) stays running in place (`isRunning == true`, `isBackgroundJob == true`, strictly one line; `streamsOutput` only makes its hover line count and opened output follow the job), even across `turnEnded`.
 - When `JobFinished` arrives, `PCodeTranscriptEventReducer` matches the launching row by job ID (or running command fallback) and flips it from running to its settled exit status (`exit 0`, `exit N`, or failed) and quiet weight in place. Nothing is appended beneath the final answer (including for orphan `JobFinished` notices).
 - If a background job exits failed or non-zero after the turn ended, `PCodeInspectorCommandsStore.postTurnFailedJobIDs` surfaces it in the status strip's `PCodeJobsStripPill` (`1 job failed`) until clicked (which opens the command in Activity) or the next turn begins.
 - Terminal sessions still append the `JobFinished` line as before because scrollback there cannot be rewritten in place.

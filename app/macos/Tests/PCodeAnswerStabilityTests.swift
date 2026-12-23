@@ -170,11 +170,13 @@ extension PCodeTranscriptTests {
             spacingAfter: 10)
     }
 
+    /// A command the reader opened (`isExpanded: true`) whose settled result is shorter than
+    /// what it streamed, so its row shrinks by itself. Collapsed, a command never changes height.
     private static func liveShell(running: Bool) -> PCodePeekToolCall {
         PCodePeekToolCall(
             id: 1, name: "shell", detail: "make test", failed: false,
             elapsedSeconds: running ? nil : 3, command: "make test",
-            output: "compiling a\ncompiling b", isRunning: running,
+            output: running ? "compiling a\ncompiling b\ncompiling c" : "ok", isRunning: running,
             startedAt: running ? Date(timeIntervalSinceNow: -60) : nil)
     }
 
@@ -503,7 +505,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func answerBelowAShrinkingRowNeverMovesUp() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<20).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
         items.append(Self.prose("answer", "The build passed and the tests are green."))
         doc.setItems(items, pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
@@ -511,9 +513,9 @@ extension PCodeTranscriptTests {
         let liveHeight = doc.layoutEngine.entries[toolIdx].height
         let answerY = try #require(Self.screenY("answer", doc, scrollView))
 
-        // The row settles to one line while the answer below it is on screen: it keeps its
+        // The row settles to a shorter result while the answer below it is on screen: it keeps its
         // height, and the answer stays exactly where it was.
-        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.isHoldingShrink(id: "call-t"))
         #expect(doc.layoutEngine.entries[toolIdx].height == liveHeight)
@@ -586,7 +588,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func turnPhaseNeverMovesUpWhenARowAboveShrinks() throws {
         let (scroll, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
         doc.setItems(items, pinToBottom: true)
         let phase = NSView()
         doc.setTurnPhaseView(phase)
@@ -601,9 +603,9 @@ extension PCodeTranscriptTests {
         let start = phaseScreenY()
         #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
 
-        // The command settles to one line with no answer below it, so it shrinks at once:
+        // The command settles to a shorter result with no answer below it, so it shrinks at once:
         // the phase stays put instead of jumping up into the space it left.
-        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
         #expect(phaseScreenY() >= start - 0.5)
@@ -618,14 +620,14 @@ extension PCodeTranscriptTests {
 
         // With a command running, a short line lands and then the command settles above it:
         // the phase never rises on screen.
-        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         var lowest = phaseScreenY()
         doc.upsertItem(Self.prose("line", "One more line."), reveal: false)
         doc.layoutSubtreeIfNeeded()
         #expect(phaseScreenY() >= lowest - 0.5)
         lowest = max(lowest, phaseScreenY())
-        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         #expect(phaseScreenY() >= lowest - 0.5)
         #expect(phase.frame.minY >= lastRowBottom())
@@ -639,7 +641,7 @@ extension PCodeTranscriptTests {
         scroll.layoutSubtreeIfNeeded()
         doc.setPaneActive(true)
         func tool(_ id: String, running: Bool) -> PCodeTranscriptItem {
-            PCodeTranscriptItem(id: id, payload: .tool(Self.liveShell(running: running), isExpanded: false), spacingAfter: 5)
+            PCodeTranscriptItem(id: id, payload: .tool(Self.liveShell(running: running), isExpanded: true), spacingAfter: 5)
         }
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
         items.append(tool("call-t", running: true))
@@ -685,7 +687,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func turnPhaseNeverMovesUpInABackgroundPane() throws {
         let (scroll, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
         doc.setItems(items, pinToBottom: true)
         let phase = NSView()
         doc.setTurnPhaseView(phase)
@@ -698,7 +700,7 @@ extension PCodeTranscriptTests {
         let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
         let liveHeight = doc.layoutEngine.entries[toolIdx].height
 
-        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
         #expect(phase.frame.minY - scroll.contentView.bounds.origin.y >= start - 0.5)
@@ -2088,19 +2090,18 @@ extension PCodeTranscriptTests {
         #expect(answerYAfter >= answerYBefore - 0.5)
     }
 
-    /// A running shell command displaying multiple live output lines that settles to a
-    /// shorter success or 3-line failure row while answer text is visible below must hold
-    /// its height so visible answer text never moves up.
-    @Test @MainActor func multiLineLiveCommandSettlingAboveVisibleAnswerNeverMovesAnswerUp() throws {
+    /// An opened shell command streaming many lines that settles to a shorter failure while
+    /// answer text is visible below must hold its height so visible answer text never moves up.
+    @Test @MainActor func openedLiveCommandSettlingAboveVisibleAnswerNeverMovesAnswerUp() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scrollView) {} }
-        let fiveLines = (1...6).map { "step \($0) compiling module" }.joined(separator: "\n")
+        let sixLines = (1...6).map { "step \($0) compiling module" }.joined(separator: "\n")
         let running = PCodePeekToolCall(
             id: 1, name: "shell", detail: "make build", failed: false,
-            elapsedSeconds: nil, command: "make build", output: fiveLines,
+            elapsedSeconds: nil, command: "make build", output: sixLines,
             isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
         var items = (0..<16).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to fill the viewport.") }
-        items.append(PCodeTranscriptItem(id: "call-cmd", payload: .tool(running, isExpanded: false), spacingAfter: 5))
+        items.append(PCodeTranscriptItem(id: "call-cmd", payload: .tool(running, isExpanded: true), spacingAfter: 5))
         items.append(Self.prose("answer", "The build completed cleanly."))
         doc.setItems(items, pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
@@ -2110,12 +2111,12 @@ extension PCodeTranscriptTests {
         #expect(liveHeight > PCodeToolRowHeader.height * 3)
         let answerYBefore = try #require(Self.screenY("answer", doc, scrollView))
 
-        // Settling into a one-line failed row (shorter than 5 live lines) must hold height.
+        // Settling to one line of output (shorter than the six it streamed) must hold height.
         let failed = PCodePeekToolCall(
             id: 1, name: "shell", detail: "make build", failed: false,
-            elapsedSeconds: 4, command: "make build", output: fiveLines + "\nFAILED target",
+            elapsedSeconds: 4, command: "make build", output: "FAILED target",
             isRunning: false, exitCode: 1)
-        doc.upsertItem(PCodeTranscriptItem(id: "call-cmd", payload: .tool(failed, isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-cmd", payload: .tool(failed, isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
 
         #expect(doc.isHoldingShrink(id: "call-cmd"))
@@ -2130,6 +2131,7 @@ extension PCodeTranscriptTests {
         defer { withExtendedLifetime(scrollView) {} }
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 5
+        doc.foldQuietSeconds = 2
         let lines = (1...6).map { "step \($0)" }.joined(separator: "\n")
         func command(running: Bool) -> PCodeTranscriptItem {
             PCodeTranscriptItem(id: "call-cmd", payload: .tool(PCodePeekToolCall(
@@ -2261,11 +2263,11 @@ extension PCodeTranscriptTests {
     @Test @MainActor func parkedTranscriptRemountsTheSameRowsInPlace() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = Self.longTranscript(30)
-        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
         items.append(Self.prose("answer", "The build passed and the tests are green."))
         doc.setItems(items, pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
-        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.isHoldingShrink(id: "call-t"))
 

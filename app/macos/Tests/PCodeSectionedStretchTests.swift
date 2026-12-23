@@ -324,7 +324,7 @@ extension PCodeTranscriptTests {
             return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
         }
 
-        // Case 1: streaming 2-line background job settling into Commands while pinned to bottom.
+        // Case 1: streaming background job (one line, whatever it prints) settling into Commands while pinned to bottom.
         let streaming = PCodeTranscriptItem(
             id: "call-j3",
             payload: .tool(PCodePeekToolCall(
@@ -341,7 +341,7 @@ extension PCodeTranscriptTests {
             pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
         let streamingIdx = try #require(doc.indexOfItem(id: "call-j3"))
-        #expect(doc.layoutEngine.entries[streamingIdx].height > PCodeToolRowHeader.height + 4)
+        #expect(doc.layoutEngine.entries[streamingIdx].height <= PCodeToolRowHeader.height)
         let beforeStreaming = try #require(screenY("answer"))
 
         doc.upsertItem(Self.sectionJob("j3", purpose: "Watch CI"), reveal: false)
@@ -693,14 +693,6 @@ extension PCodeTranscriptTests {
         #expect(card.metaLabel.stringValue == "exit 2")
         card.setHovered(true)
         #expect(card.metaLabel.stringValue == "exit 2")
-
-        // Also verify direnv preamble lines are skipped in the live output line.
-        let withDirenv = PCodePeekToolCall(
-            id: 13, name: "shell", detail: "make test", failed: false, elapsedSeconds: nil,
-            command: "make test",
-            output: "direnv: loading ~/.envrc\ndirenv: export +GH_TOKEN\nRunning tests...\ndirenv: unloading",
-            isRunning: true, startedAt: Date(timeIntervalSinceNow: -5), isBackgroundJob: false)
-        #expect(PCodeToolCardView.latestOutputLine(for: withDirenv) == "Running tests...")
     }
 
     @Test func sectioningWithDemotedNotesAndDelegateHeadings() {

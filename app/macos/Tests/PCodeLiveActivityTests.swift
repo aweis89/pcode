@@ -148,47 +148,33 @@ extension PCodeTranscriptTests {
 
     // MARK: Command output
 
-    @Test func outputTailSkipsBlankLinesPreambleAndTheStatusLine() {
-        let output = """
-        direnv: loading .envrc
-        compiling a
-
-        compiling b
-        FAILED tests/test_x.py::test_y
-        [j3 · exit 1 · 2.1s]
-
-        """
-        #expect(PCodeToolCardView.outputTail(output, limit: 5) == [
-            "compiling a", "compiling b", "FAILED tests/test_x.py::test_y",
-        ])
-        #expect(PCodeToolCardView.outputTail(output, limit: 1) == ["FAILED tests/test_x.py::test_y"])
-        #expect(PCodeToolCardView.outputTail(output, limit: 0).isEmpty)
-        #expect(PCodeToolCardView.outputTail("[j3 · exit 1 · 2.1s]\n", limit: 3).isEmpty)
-        let long = String(repeating: "x", count: 300)
-        #expect(PCodeToolCardView.outputTail(long, limit: 1).first?.count == 201)
-    }
-
-    @Test func runningCommandShowsItsNewestLinesAndABackgroundJobOne() {
+    @Test @MainActor func aRunningCommandStaysOneLineHoweverLongItRunsAndPrints() {
         let output = (1...9).map { "line \($0)" }.joined(separator: "\n")
-        let running = Self.liveCall(1, output: output, running: true)
-        #expect(PCodeToolCardView.latestOutputLines(for: running) == (5...9).map { "line \($0)" })
-        #expect(PCodeToolCardView.latestOutputLine(for: running) == "line 9")
-
-        let job = Self.liveCall(2, output: output, running: true, isBackgroundJob: true, streamsOutput: true)
-        #expect(PCodeToolCardView.latestOutputLines(for: job) == ["line 9"])
-        let quietJob = Self.liveCall(3, output: output, running: true, isBackgroundJob: true)
-        #expect(PCodeToolCardView.latestOutputLines(for: quietJob).isEmpty)
-
-        // Settled and successful, the row is one line again: its output is a click away.
-        let done = Self.liveCall(4, output: output, exitCode: 0)
-        #expect(PCodeToolCardView.latestOutputLines(for: done).isEmpty)
-
         let typography = PCodeTypography.shared.snapshot
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let text = PCodeToolCardView.attributedText(
-            for: running, isExpanded: false, typography: typography, theme: theme).string
-        #expect(text.components(separatedBy: "\n").count == 6)
-        #expect(text.contains("line 5") && text.contains("line 9") && !text.contains("line 4"))
+        func height(_ call: PCodePeekToolCall) -> CGFloat {
+            PCodeToolCardView().configure(
+                call: call, isExpanded: false,
+                attributedText: PCodeToolCardView.attributedText(
+                    for: call, isExpanded: false, typography: typography, theme: theme),
+                width: 600, theme: theme, selectedRange: nil, onToggle: {})
+        }
+        for job in [false, true] {
+            let running = Self.liveCall(
+                1, output: output, running: true, isBackgroundJob: job, streamsOutput: job)
+            let text = PCodeToolCardView.attributedText(
+                for: running, isExpanded: false, typography: typography, theme: theme).string
+            #expect(!text.contains("\n") && !text.contains("line 9"))
+            // Printing and settling never change the row's height.
+            #expect(height(running) == height(Self.liveCall(2, output: "", running: true, isBackgroundJob: job)))
+            #expect(height(running) == height(Self.liveCall(3, output: output, exitCode: 0, isBackgroundJob: job)))
+
+            // Its output is a click away, while it runs.
+            #expect(running.canExpand)
+            let opened = PCodeToolCardView.attributedText(
+                for: running, isExpanded: true, typography: typography, theme: theme).string
+            #expect(opened.contains("line 1\n") && opened.contains("line 9"))
+        }
     }
 
     // MARK: Failures

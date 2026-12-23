@@ -513,46 +513,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         call.isRunning || (call.isDelegate && (call.nestedSummary?.runningCount ?? 0) > 0)
     }
 
-    /// The last non-blank line a running shell-like call has printed, bounded for one row;
-    /// nil for delegates, background jobs nothing is streaming into (their output is the
-    /// launch result, and their height stays a fixed single line), any other call, before
-    /// output, or before the call has run long enough to be worth a second line
-    /// (`PCodePeekToolCall.showsLiveOutput`).
-    static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
-        latestOutputLines(for: call, now: now).last
-    }
-
-    /// How many of a running command's newest lines its row shows. Enough to follow a build
-    /// or a test run without opening the row; a background job keeps its single line.
-    static let liveOutputLineLimit = 5
-
-    /// The newest lines a running shell-like call has printed (`latestOutputLine` is the
-    /// last of them): up to `liveOutputLineLimit`, or one for a background job, whose row
-    /// stays a fixed two lines at most.
-    static func latestOutputLines(for call: PCodePeekToolCall, now: Date = Date()) -> [String] {
-        guard call.isRunning, call.isShellLike, !call.isDelegate,
-              !call.isBackgroundJob || call.streamsOutput,
-              call.showsLiveOutput(now: now)
-        else { return [] }
-        return outputTail(call.output, limit: call.isBackgroundJob ? 1 : liveOutputLineLimit)
-    }
-
-    /// The last `limit` lines of `output` worth a glance, each bounded for one row. Blank
-    /// lines, the shell's own preamble (direnv loading an `.envrc`) and the host's closing
-    /// status line (`[j3 · exit 1 · 2.1s]`) are not the command's output.
-    static func outputTail(_ output: String, limit: Int) -> [String] {
-        guard limit > 0 else { return [] }
-        var lines: [String] = []
-        for line in output.split(separator: "\n").reversed() {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            if text.isEmpty || text.hasPrefix("direnv: ") { continue }
-            if text.hasPrefix("["), text.hasSuffix("]"), text.contains(" · ") { continue }
-            lines.append(text.count > 200 ? String(text.prefix(200)) + "…" : text)
-            if lines.count == limit { break }
-        }
-        return lines.reversed()
-    }
-
     private static func isStoppedDelegate(_ call: PCodePeekToolCall) -> Bool {
         guard call.isDelegate else { return false }
         return ["Stopped", "Cancelled", "Canceled", "Did not complete"].contains { outcome in
@@ -585,8 +545,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         for call: PCodePeekToolCall,
         isExpanded: Bool,
         typography: PCodeTypographySnapshot,
-        theme: PCodeTranscriptTheme,
-        now: Date = Date()
+        theme: PCodeTranscriptTheme
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let lineHeight = typography.lineHeight(scale: PCodeToolRowHeader.lineScale)
@@ -691,39 +650,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
 
         // The line count and job id ride in the trailing label (`trailingMetaText`).
-        let liveLines = isExpanded ? [] : latestOutputLines(for: call, now: now)
-        if !liveLines.isEmpty {
-            // A running command's newest lines, on lines of their own so a long command on
-            // the header can't push them out of view. A dim connector sits under the `$` and the text starts on the header text's column;
-            // the spinner already says live.
-            let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: nameFont]).width)
-            let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
-            liveStyle.paragraphSpacingBefore = 2
-            liveStyle.tabStops = [NSTextTab(textAlignment: .left, location: column)]
-            liveStyle.defaultTabInterval = column
-            let laterStyle = (liveStyle.mutableCopy() as? NSMutableParagraphStyle) ?? liveStyle
-            laterStyle.paragraphSpacingBefore = 0
-            // Quieter than the header they hang under: a glimpse, not the subject.
-            let lineColor = theme.secondaryForeground.withAlphaComponent(0.78)
-            for (index, line) in liveLines.enumerated() {
-                let lineStyle = index == 0 ? liveStyle : laterStyle
-                out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
-                out.append(NSAttributedString(
-                    string: (index == liveLines.count - 1 ? "╰" : "│") + "\t",
-                    attributes: [
-                        .font: font,
-                        // The layout fragment strokes the connector so rows join across the
-                        // line spacing; the glyph stays for copy and layout but isn't drawn.
-                        .foregroundColor: NSColor.clear,
-                        .pcodeTreeConnector: PCodeToolRowHeader.separatorColor(theme),
-                        .paragraphStyle: lineStyle,
-                    ]))
-                out.append(NSAttributedString(
-                    string: line,
-                    attributes: [.font: font, .foregroundColor: lineColor, .paragraphStyle: lineStyle]))
-            }
-        }
-
         // Lazy tool output rendering: only format/append output when expanded.
         if isExpanded {
             if !call.output.isEmpty && call.isDelegate {
@@ -881,18 +807,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let pinsTrailing = !isExpanded && (durationWidth != nil || metaWidth != nil)
         let usedWidth = pinsTrailing ? textWidth : header.usedWidth(of: textView)
-        // The header and the output lines under it (`latestOutputLines`).
-        let visibleLines = isExpanded
-            ? 1
-            : textView.lineFrames(limit: 1 + Self.liveOutputLineLimit).frames.count
         let layout = header.layout(
             usedTextWidth: usedWidth,
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: header.height,
-            blockWidth: visibleLines > 1 ? header.usedWidth(of: textView, lines: visibleLines) : nil,
-            blockMaxY: visibleLines > 1 ? textView.frame.minY + textHeight : nil)
+            headerHeight: header.height)
         hugRect = layout.hugRect
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's

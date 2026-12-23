@@ -23,7 +23,8 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 
 - Model-provided thinking is shown by default, with enough contrast and room to read.
 - Progress notes are not dimmed or clamped. While you are watching, they are the most useful thing the model writes.
-- Edits appear as they happen: files touched, line counts, meaningful command output. Their diffs stay folded until opened, unless **Edits and writes** auto-expand is on.
+- Edits appear as they happen: files touched and line counts. Their diffs stay folded until opened, unless **Edits and writes** auto-expand is on.
+- A running command is one line, however long it runs or much it prints: purpose, spinner and clock. Its output is evidence, not narrative, so it shows only in a row the reader opened. Finished calls fold into their group almost at once.
 - The current operation is always visible: generating, running a command, waiting on CI, waiting on a worker, and for how long.
 - A failed turn is conspicuous. A failed tool call is not: most are retried straight away, so it is marked and counted but never opens or keeps a row by itself.
 - Understanding what is happening never requires opening the inspector. The inspector adds depth.
@@ -163,7 +164,7 @@ The live transcript (formerly "Phase 2, live Activity") is in `app/macos/PCode`:
 - **Thinking visible and readable:** `src/pcode/preferences.py` already defaults `show_thinking` to `"scrollback"`, and `PCodeThinkingVisibility.loadDefaultFromPreferences()` returns `true` unless set to `"off"`, so both the host and the app show thinking by default without changing the CLI or overriding users who turned it off. `PCodeThinkingCardView` (`PCodeTranscriptCards.swift`) uses `thinkingTheme(_:)` (`foregroundAlpha = 0.84`, `bodyScale = 0.94`, stronger left rail) instead of `mutedTheme` (`0.68`, `0.9`), which remains for opt-in dimmed notes (`PCodeNarrationRowView.swift`).
 - **Live edits, command output, and failures:**
   - `PCodeTranscriptDocumentView.opensLiveEdit(depth:lineCount:)` (`PCodeTranscriptView.swift`, called from `PCodeTranscriptEventReducer` in `PCodeHostClient.swift`) opens live top-level edit previews and short completed edits (`<= 60` lines) with their diff showing when `autoExpand` contains `.edits` (off by default, so edits arrive folded). History replay keeps diffs folded, and an open live edit stays open until the reader closes it so nothing above later prose shrinks on its own.
-  - `PCodeToolCardView.latestOutputLines` (`PCodeToolCardView.swift`) streams up to 5 newest lines (`liveOutputLineLimit`) beneath a running foreground command while keeping background jobs at 1 line.
+  - A running call's row (`PCodeToolCardView`) never shows output until opened, foreground or background. Once it has had its running look (`minimumRunningLookSeconds`), a settled call waits only `foldQuietSeconds` (at most `minimumLiveCardSeconds`) so calls finishing together fold in one motion.
   - Failed calls, non-zero exits and failed diffs fold like any other call (`PCodeToolGrouper.isGroupable`) and never show output until opened. The row's glyph and exit tag mark them, a group's summary counts failed calls, and a failed job's event card starts compact under its red title.
 - **Worker switcher and transcript:** `PCodeComposerAgentsButton` and `PCodeAgentSwitcher` use `PCodeActiveAgents` to present the team in existing composer chrome. The count opens `PCodeAgentOverviewSplit`, which occupies no space when closed.
   - The switcher lists active and current-turn workers. Opening a historical worker explicitly from Activity or Threads includes that worker too. A question links directly to the worker.

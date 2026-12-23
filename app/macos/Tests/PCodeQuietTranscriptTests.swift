@@ -513,7 +513,6 @@ extension PCodeTranscriptTests {
         }
         #expect(runningBg.isRunning)
         #expect(runningBg.isBackgroundJob)
-        #expect(PCodeToolCardView.latestOutputLine(for: runningBg) == nil)
         let bgHeightBefore = doc.layoutEngine.entries[2].height
         let answerYBefore = doc.layoutEngine.entries[3].yOffset
 
@@ -598,7 +597,6 @@ extension PCodeTranscriptTests {
             let text = PCodeToolCardView.attributedText(for: row, isExpanded: false, typography: snap, theme: theme)
             #expect(text.string == "$ building app")
             #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13")
-            #expect(PCodeToolCardView.latestOutputLine(for: row) == nil)
         } else {
             Issue.record("Expected launch row")
         }
@@ -611,7 +609,8 @@ extension PCodeTranscriptTests {
             #expect(row.isRunning)
             #expect(row.streamsOutput)
             #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13 · 2 lines")
-            #expect(PCodeToolCardView.latestOutputLine(for: row, now: Date().addingTimeInterval(5)) == "compiling b")
+            let text = PCodeToolCardView.attributedText(for: row, isExpanded: false, typography: snap, theme: theme)
+            #expect(text.string == "$ building app")
         } else {
             Issue.record("Expected launch row")
         }
@@ -623,7 +622,7 @@ extension PCodeTranscriptTests {
             isBackgroundJob: false, exitCode: 0), reveal: false)
         #expect(doc.indexOfItem(id: "call-w1") == nil)
         #expect(launchRow()?.isRunning == true)
-        // Nobody waits any more: the row is back to one line until the job settles it.
+        // Nobody waits any more, so nothing streams into the row until the job settles it.
         #expect(launchRow()?.streamsOutput == false)
         reducer.apply(.toolSummary(
             callID: "", parentCallID: "", name: "shell", detail: "building app → j13 · exit 0", command: "make build",
@@ -1564,6 +1563,7 @@ extension PCodeTranscriptTests {
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
         doc.minimumLiveCardSeconds = 0.5
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
@@ -1613,6 +1613,7 @@ extension PCodeTranscriptTests {
         doc.demoteNotes = true
         doc.minimumRunningLookSeconds = 0
         doc.minimumLiveCardSeconds = 0.5
+        doc.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
