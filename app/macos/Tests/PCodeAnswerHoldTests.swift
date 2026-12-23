@@ -11,7 +11,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: height)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
@@ -64,9 +64,9 @@ extension PCodeTranscriptTests {
             doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n")
         }
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let top = try Self.answerTopOnScreen(doc, scrollView)
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
 
         // More streams in below without moving the answer.
         let heldY = scrollView.contentView.bounds.origin.y
@@ -82,7 +82,7 @@ extension PCodeTranscriptTests {
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
         for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         let readingY = clip.bounds.origin.y + 40
         doc.handleWillStartLiveScroll()
@@ -90,7 +90,7 @@ extension PCodeTranscriptTests {
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
         for i in 0..<5 { doc.appendStreamingDelta("More \(i).\n\n") }
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(abs(clip.bounds.origin.y - readingY) < 0.5)
 
         let bottomY = PCodeStickyBottomState.bottomOriginY(
@@ -98,9 +98,9 @@ extension PCodeTranscriptTests {
             topInset: scrollView.contentInsets.top, bottomInset: scrollView.contentInsets.bottom)
         clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         for i in 0..<10 { doc.appendStreamingDelta("Even more \(i).\n\n") }
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
     }
 
     /// Once the reader has scrolled, a tool call after the answer leaves the view to them.
@@ -119,7 +119,7 @@ extension PCodeTranscriptTests {
         doc.handleDidEndLiveScroll()
 
         doc.upsertItem(Self.tool("call-1"))
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(abs(clip.bounds.origin.y - readingY) < 0.5)
     }
 
@@ -135,7 +135,7 @@ extension PCodeTranscriptTests {
         doc.handleBoundsDidChange()
         clip.scroll(to: CGPoint(x: 0, y: heldY + 30))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
     }
 
     /// A tool call after the held message makes it narration, folded or not: follow again.
@@ -147,20 +147,20 @@ extension PCodeTranscriptTests {
             doc.beginStreamingMessage(id: "msg-1")
             for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
             doc.finishStreamingMessage()
-            #expect(doc.stickyBottom.mode == .userScrolledUp)
+            #expect(doc.following.mode == .userScrolledUp)
 
             doc.upsertItem(Self.tool("call-1"))
-            #expect(doc.stickyBottom.mode == .pinnedToBottom, "demoteNotes: \(demote)")
+            #expect(doc.following.mode == .pinnedToBottom, "demoteNotes: \(demote)")
         }
     }
 
     @Test @MainActor func holdIsOffUnlessEnabled() {
         let (_, doc) = Self.holdDoc()
-        doc.holdsAtAnswers = false
+        doc.following.holdsAtAnswers = false
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
         for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
     }
 
     @Test @MainActor func unreadReopenReturnsToSavedViewport() throws {
@@ -176,7 +176,7 @@ extension PCodeTranscriptTests {
         doc.showNewDivider(after: .init(prompts: 1, complete: false), scroll: true,
                            preferAnswer: true, previous: previous)
         let top = try Self.answerTopOnScreen(doc, scroll)
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
         #expect(!scroll.returnToPreviousButton.isHidden)
         scroll.returnToPreviousButton.performClick(nil)
         doc.revealNewDivider(rescroll: true)
@@ -193,7 +193,7 @@ extension PCodeTranscriptTests {
         rows.append(Self.prose("m3-b0"))
         doc.setItems(rows, pinToBottom: true)
         doc.revealNewDivider()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scroll.returnToPreviousButton.isHidden)
         let bottom = scroll.contentView.bounds.minY
         doc.returnToPreviousPosition()
@@ -207,7 +207,7 @@ extension PCodeTranscriptTests {
         doc.setItems(rows, pinToBottom: true)
         doc.showNewDivider(after: .init(prompts: 1, complete: true), scroll: true, preferAnswer: true)
         let top = try Self.answerTopOnScreen(doc, scroll)
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
         #expect(scroll.returnToPreviousButton.isHidden)
     }
 
@@ -218,12 +218,12 @@ extension PCodeTranscriptTests {
         items += (0..<30).map { Self.row("m1-b\($0)", .prose(markdown: "Answer paragraph \($0) that wraps.", referenceDefinitions: "", copyMarkdown: nil)) }
         doc.setItems(items, pinToBottom: true)
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.revealLatestAnswer()
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let top = try Self.answerTopOnScreen(doc, scrollView)
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
     }
 
     @Test @MainActor func revealLatestAnswerStaysAtTheBottomWhenTheAnswerFits() {
@@ -234,7 +234,7 @@ extension PCodeTranscriptTests {
         doc.setItems(items, pinToBottom: true)
         doc.revealLatestAnswer()
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
     }
 
     /// A reader scrolled up in a pane keeps their place when it is peeked.
@@ -256,7 +256,7 @@ extension PCodeTranscriptTests {
         let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         let doc = scrollView.transcriptDocumentView
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         var items: [PCodeTranscriptItem] = [Self.prompt("p1")]
         items += (0..<30).map { Self.row("m1-b\($0)", .prose(markdown: "Answer paragraph \($0) that wraps.", referenceDefinitions: "", copyMarkdown: nil)) }
         doc.setItems(items, pinToBottom: true)
@@ -264,8 +264,8 @@ extension PCodeTranscriptTests {
 
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let top = try Self.answerTopOnScreen(doc, scrollView)
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
     }
 }

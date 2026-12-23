@@ -356,7 +356,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var layoutEngine = PCodeTranscriptLayoutEngine() {
         didSet { lastMountedState = nil }
     }
-    private(set) var stickyBottom = PCodeStickyBottomState()
+    /// Whether the view follows its end, and where that puts the scroll origin.
+    let following = PCodeScrollFollowing()
     private(set) lazy var textSelection = PCodeTranscriptSelectionController(view: .init(
         showSelection: { [weak self] in self?.updateMountedSelectionHighlights() },
         selectedTextChanged: { [weak self] in
@@ -477,13 +478,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard promptStyle != oldValue else { return }
             appearanceGeneration &+= 1
             clearAttributedCache()
-            if stickyBottom.shouldProgrammaticallyPin {
+            if following.followsBottom {
                 settlingAtTrueBottom {
                     layoutEngine.invalidateAllMeasurements()
                     remountVisibleViews()
                 }
             } else {
-                resetBottomSlack()
+                following.dropSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
@@ -553,13 +554,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
     private var lastReconciledClipHeight: CGFloat = 0
-    /// Blank space kept below the content so a pinned view never scrolls back up.
-    ///
-    /// When content at the bottom shrinks (a finished tool folding into its group, a new row
-    /// measuring shorter than its estimate), moving the origin up to the new bottom would drag
-    /// the whole scrollback downward on screen, against the direction it streams. Instead the
-    /// document keeps its height and later growth fills the gap before scrolling resumes.
-    private(set) var bottomSlack: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
     private var isReloadingHistory = false
     /// Inside `coalescingProjection(deferringMounts: true)`: rows mount when it ends.
@@ -573,10 +567,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Whole-transcript projections so far. Each one re-groups every row, so tests and
     /// benchmarks count them to catch per-event projection creeping back into a batch.
     private(set) var projectionCount = 0
-    /// Set while `settlingAtTrueBottom` runs: shrinks then leave no slack.
-    private var isSettlingBottom = false
-    /// Content height (without slack) at the last `applyDocumentHeight`, to tell shrink from growth.
-    private var lastAppliedContentHeight: CGFloat = 0
     private var lastMountedRange: Range<Int> = 0..<0
     private var isApplyingDocumentHeight = false
     private var hoveredItemID: String?
@@ -600,14 +590,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     let liveTurn = PCodeLiveTurn()
     /// The rows still typing out, and how fast and in what look they do.
     let reveals = PCodeTranscriptReveals()
-    private var smoothGlide = PCodeSmoothScrollGlide()
-    /// The clock the glide times arriving text by.
-    var glideClock: () -> TimeInterval = CACurrentMediaTime
     /// A running command's output is live too, and background jobs outlast their turn.
     private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
-    var followsStreamingGrowth: Bool {
-        smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
-    }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
     /// The turns, the "New" divider and the jumps still waiting to be made.
     let places = PCodeTranscriptPlaces()
@@ -619,14 +603,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var shownNestingGuides: [PCodeNestingGuides.Guide] = []
     /// The `appearanceGeneration` the guides were last coloured for.
     private var nestingGuideAppearance: UInt64?
-    /// Following the bottom stops once the turn's answer reaches the top of the viewport, so
-    /// streaming never scrolls an unread answer out of sight (see "Answer hold"). Off by
-    /// default; live panes and Peek turn it on.
-    var holdsAtAnswers = false
-    /// The answer auto-scroll last stopped at or already passed; each answer holds once.
-    private var answerHoldDoneID: String?
-    /// The answer following is paused at, until the reader scrolls past its top or it folds.
-    private var heldAnswerID: String?
     /// The session search match whose words are marked, until the reader clicks.
     private(set) var searchMark: PCodeSearchMatch? {
         didSet {
@@ -647,8 +623,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var windowActivity: PCodeWindowActivityState = .active
     private var trackingArea: NSTrackingArea?
 
-    /// True when new streaming content has arrived while the user is scrolled up or away.
-    private(set) var hasUnreadStreamingContent: Bool = false
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
     private(set) var isPaneActive: Bool = true
     /// An unfocused or partially covered pane can still be read. Only an invisible one
@@ -656,15 +630,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var isPaneOnScreen = true
     private var deferredThinkingID: String?
     private var thinkingLayoutWork: DispatchWorkItem?
-    /// Pause duration after returning to a `pausedAway` pane before gently resuming auto-scroll.
-    var resumingDwellDuration: TimeInterval = 0.8
-    private var resumingDwellTimer: Timer?
-    private var lastNotifiedJumpToBottomVisible: Bool = false
     /// Invoked whenever the floating "Jump to bottom" pill visibility should change.
     var onJumpToBottomVisibilityChanged: ((Bool) -> Void)?
     /// Invoked whenever the smooth-scroll conveyor glide starts or settles (drives bottom-edge dissolve).
     var onSmoothGlideActiveChanged: ((Bool) -> Void)?
-    private var lastNotifiedGlideActive: Bool = false
     /// The rows' total height whenever it changes, for an embedder that sizes itself to
     /// its content (an inspector card's transcript) instead of filling a pane.
     var onContentHeightChange: ((CGFloat) -> Void)?
@@ -684,13 +653,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
     /// True while either the reveal queue or the 120Hz smooth-scroll conveyor has active work.
     var isStreamingAnimationActive: Bool {
-        reveals.isActive || smoothGlide.isActive
+        reveals.isActive || following.isGliding
     }
-    /// True while gently catching up after returning to a paused pane.
-    var isResumeGlideActive: Bool {
-        smoothGlide.isResumeGlide && smoothGlide.isActive
-    }
-
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
@@ -720,7 +684,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     deinit {
         stopDisplayLink()
         stopLiveRunningTimer()
-        cancelResumingDwellTimer()
     }
 
     /// Route clicks on explicit buttons/scrollers and scroll events on horizontal code/table
@@ -756,21 +719,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             completeAllReveals()
             // Land a glide in flight rather than drop it: nothing steps it while detached, and
             // dropping it left a pinned view short of the bottom until the next growth.
-            if smoothGlide.isActive, stickyBottom.shouldProgrammaticallyPin {
+            if following.isGliding, following.followsBottom {
                 applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
             }
-            resetSmoothGlide()
+            stopGliding()
             stopDisplayLink()
             stopLiveRunningTimer()
-            cancelResumingDwellTimer()
             cancelThinkingLayout()
             widthSettleWorkItem?.cancel()
             widthSettleWorkItem = nil
             cardHolds.cancelFoldTimer()
             tickerRefreshToken &+= 1
             flushDeferredSettles()
-            if stickyBottom.mode == .resumingDwell {
-                stickyBottom.didLeavePane()
+            if following.mode == .resumingDwell {
+                following.paneLeft()
                 refreshJumpToBottomVisibility()
             }
         }
@@ -805,7 +767,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // true bottom as `setFrameSize` would have had it still been mounted.
             if isParkedUnmounted {
                 isParkedUnmounted = false
-                if isWidthSettling && stickyBottom.shouldProgrammaticallyPin {
+                if isWidthSettling && following.followsBottom {
                     settlingAtTrueBottom { mountViews(in: pcodeClipViewportRect) }
                 } else {
                     mountViews(in: pcodeClipViewportRect)
@@ -1151,7 +1113,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A wholesale replace projects everything itself.
         projectionPending = false
         rawItems = newItems
-        resetBottomSlack()
+        following.dropSlack()
         rebuildRawItemIndexMap()
         let inputs = folding.inputs(in: foldContext)
         let projection = precomputedProjection.map(inputs.finishing) ?? projectRawItems(inputs)
@@ -1164,18 +1126,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         narrationIDByRawItemID = projection.narrationIDByRawItemID
         rebuildItemIndexMap()
         find.contentDidChange()
-        // A wholesale replace is a fresh view of the conversation, not something streaming in:
-        // its answer was not watched arriving, so landing on the bottom never holds on it.
-        heldAnswerID = nil
-        answerHoldDoneID = pinToBottom ? PCodeNarration.latestAnswerStart(in: items)?.messageID : nil
         accessibilityRowProxies.removeAll(keepingCapacity: false)
         textSelection.rowsReplaced()
         hoveredItemID = nil
         liveTurn.rowsReplaced()
         reveals.rowsReplaced()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        setHasUnreadStreamingContent(false)
+        following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
+        reportGlide()
+        refreshJumpToBottomVisibility()
         clearAttributedCache()
         stopDisplayLink()
         recycleAllMountedViews()
@@ -1189,19 +1147,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         layoutEngine.reset(items: estimates)
 
         if pinToBottom {
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+            following.pin(isPaneActive: isPaneActive)
         } else {
-            stickyBottom.unpinForUserAction()
+            following.unpin()
         }
         refreshJumpToBottomVisibility()
 
         let width = max(1, enclosingScrollView?.contentSize.width ?? bounds.width)
         lastContentWidth = width
         if pinToBottom {
-            settlingAtTrueBottom {
-                applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                mountViews(in: pcodeClipViewportRect)
-            }
+            settleAtTrueBottom()
         } else {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: false, allowSmoothGlide: false)
             if let scrollView = enclosingScrollView {
@@ -1619,7 +1574,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let index = applyUpsert(item, insertAt: insertAt, reveal: reveal)
         // A tool call after a held answer makes it narration (folded or not): follow again.
-        if heldAnswerID != nil, PCodeNarration.isToolLike(item) {
+        if following.isHoldingAnswer, PCodeNarration.isToolLike(item) {
             flushPendingProjection()
             resumeFollowingIfHeldAnswerBecameNarration()
         }
@@ -1901,7 +1856,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             selectedRows: textSelection.selection.map {
                 min($0.anchor.itemIndex, $0.focus.itemIndex)...max($0.anchor.itemIndex, $0.focus.itemIndex)
             },
-            followsBottom: stickyBottom.shouldProgrammaticallyPin,
+            followsBottom: following.followsBottom,
             wouldMoveVisibleAnswer: { [unowned self] in foldWouldMoveVisibleAnswer($0) })
     }
 
@@ -1949,8 +1904,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private var isSectionFoldCheckDeferred: Bool {
-        stickyBottom.isLiveScrolling || inLiveResize || isWidthSettling
-            || isSettlingBottom || isStreamingAnimationActive
+        following.isLiveScrolling || inLiveResize || isWidthSettling
+            || following.isSettling || isStreamingAnimationActive
     }
 
     /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
@@ -2122,8 +2077,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if reveal {
             startRevealIfNeeded(for: item, estimatedHeight: estHeight)
         }
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        if following.mode == .userScrolledUp {
+            noteUnread()
         }
         mountViews(in: pcodeClipViewportRect)
         markUnreadIfOverflowedWhilePaused()
@@ -2174,16 +2129,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if change.isEmpty { return }
 
         // Bulk presentation toggles (`showThinking`, `groupTools`) are not live streaming folds:
-        // drop `bottomSlack` so hiding rows never leaves the viewport stranded in blank space,
+        // drop the slack so hiding rows never leaves the viewport stranded in blank space,
         // and settle pinned views directly at the true bottom without a multi-screen glide.
-        let wasSettling = isSettlingBottom
-        if settlePresentationToggle {
-            resetBottomSlack()
-            if stickyBottom.shouldProgrammaticallyPin {
-                isSettlingBottom = true
-            }
-        }
-        defer { isSettlingBottom = wasSettling }
+        let settles = settlePresentationToggle && following.followsBottom
+        if settlePresentationToggle { following.dropSlack() }
+        if settles { following.beginSettling() }
+        defer { if settles { following.endSettling() } }
 
         let motionStart = captureMotionStart(rowFrames: animateShift || animateExpandedGroupID != nil)
         let selectionEndpoints = textSelection.endpoints(in: items)
@@ -2206,8 +2157,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         trackChangedRows(change.newRows, revealNewIDs: revealNewIDs)
         syncLiveRunningTimer()
-        if !revealNewIDs.isEmpty && stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        if !revealNewIDs.isEmpty && following.mode == .userScrolledUp {
+            noteUnread()
         }
 
         mountViews(in: pcodeClipViewportRect)
@@ -2253,7 +2204,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         oldNarrationMap: [String: String],
         prefersAnswerText: Bool
     ) -> PCodeTranscriptAnchor? {
-        guard !stickyBottom.shouldProgrammaticallyPin,
+        guard !following.followsBottom,
               let scrollView = enclosingScrollView,
               !layoutEngine.entries.isEmpty
         else { return nil }
@@ -2280,9 +2231,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// While pinned to the bottom, a mutation wholly above the viewport shifts every
     /// visible suffix row without moving the viewport origin unless we report the shift
     /// to `applyDocumentHeight` as `pinnedShiftAbove` (otherwise a shrink turns into
-    /// `bottomSlack` and pulls visible answer text upward). This is where that suffix starts.
+    /// bottom slack and pulls visible answer text upward). This is where that suffix starts.
     private func pinnedTailTop(ifOffscreen change: PCodeTranscriptChange) -> CGFloat? {
-        guard stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView else { return nil }
+        guard following.followsBottom, let scrollView = enclosingScrollView else { return nil }
         return change.tailTop(ifAbove: scrollView.contentView.bounds.origin.y, in: layoutEngine.entries)
     }
 
@@ -2423,7 +2374,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     layoutEngine.totalHeight,
                     scrollOriginDelta: 0,
                     pinIfNeeded: true,
-                    allowSmoothGlide: !isSettlingBottom,
+                    allowSmoothGlide: !following.isSettling,
                     pinnedShiftAbove: offscreenShift)
             }
         }
@@ -2870,11 +2821,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             promptSource: promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource,
             startedAt: turnStartTime(reveal: reveal))
         if isMainTurn && !isSide { resumeLivePeekIfHeld() }
-        if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
-            cancelResumingDwellTimer()
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-            setHasUnreadStreamingContent(false)
-        }
+        if following.turnStarted(byReader: forcePin, isPaneActive: isPaneActive) { refreshJumpToBottomVisibility() }
         upsertItem(item, reveal: reveal)
     }
 
@@ -2891,11 +2838,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let item = liveTurn.beginContinuation(
             kind: kind, turnID: turnID, startedAt: turnStartTime(reveal: reveal))
         resumeLivePeekIfHeld()
-        if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
-            cancelResumingDwellTimer()
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-            setHasUnreadStreamingContent(false)
-        }
+        if following.turnStarted(byReader: forcePin, isPaneActive: isPaneActive) { refreshJumpToBottomVisibility() }
         upsertItem(item, reveal: reveal)
     }
 
@@ -3176,8 +3119,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func finishStreamedItemsUpdate() {
         find.contentDidChange()
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        if following.mode == .userScrolledUp {
+            noteUnread()
         }
         mountViews(in: pcodeClipViewportRect)
         markUnreadIfOverflowedWhilePaused()
@@ -3196,12 +3139,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         guard window != nil,
               isPaneActive,
-              stickyBottom.mode != .pausedAway,
-              stickyBottom.mode != .resumingDwell
+              following.mode != .pausedAway,
+              following.mode != .resumingDwell
         else { return }
         // With no turn streaming, a row the reader is not following and cannot see would only
         // reveal later, when they scroll to it.
-        guard followsLiveOutput || stickyBottom.mode == .pinnedToBottom || isRevealRowInView(item.id)
+        guard followsLiveOutput || following.mode == .pinnedToBottom || isRevealRowInView(item.id)
         else { return }
         if reveals.start(item, estimatedHeight: estimatedHeight, isOpen: isOpen, alreadyShown: alreadyShown) {
             ensureDisplayLinkRunning()
@@ -3358,21 +3301,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
     /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
     func scrollToBottomAndPin(byReader: Bool = false) {
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
+        stopGliding()
         // Jumping after the turn ended must not wake reveals that were waiting below the fold.
         if !followsLiveOutput { completeUnseenReveals() }
-        stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
-        setHasUnreadStreamingContent(false)
-        // Asked for the bottom: the answer on screen, or the result's top, must not stop the jump.
-        heldAnswerID = nil
-        holdsAtResultTop = false
+        following.jumpToBottom(isPaneActive: byReader || isPaneActive, passing: latestAnswerID)
+        refreshJumpToBottomVisibility()
         places.dropAnswerLanding()
-        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID
-        settlingAtTrueBottom {
-            applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-            mountViews(in: pcodeClipViewportRect)
-        }
+        settleAtTrueBottom()
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
@@ -3384,91 +3319,72 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Answer Hold
 
-    /// Gap kept above a held answer's first line.
-    static let answerHoldTopMargin: CGFloat = 12
+    private var latestAnswerID: String? { PCodeNarration.latestAnswerStart(in: items)?.messageID }
 
     /// Scroll origin that puts the row at `index` just below the top of the viewport.
     private func answerTopOriginY(index: Int, in scrollView: NSScrollView) -> CGFloat {
-        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - Self.answerHoldTopMargin
+        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - PCodeScrollFollowing.answerTopMargin
     }
 
-    /// Highest origin bottom-following may reach before the turn's answer would scroll above
-    /// the viewport, or nil when nothing limits it. An answer whose top is already above the
-    /// viewport has been passed, so it never holds.
-    private func answerHoldLimit(in scrollView: NSScrollView, pinnedShiftAbove: CGFloat = 0) -> (messageID: String, originY: CGFloat)? {
-        guard holdsAtAnswers, (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
+    /// The answer following may have to stop at. A Peek follows past it.
+    private func latestAnswer(in scrollView: NSScrollView) -> PCodeScrollFollowing.Answer? {
+        guard (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
               let answer = PCodeNarration.latestAnswerStart(in: items),
-              answer.messageID != answerHoldDoneID,
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
-        let limit = answerTopOriginY(index: answer.index, in: scrollView)
-        if scrollView.contentView.bounds.origin.y + pinnedShiftAbove > limit + 0.5 {
-            answerHoldDoneID = answer.messageID
-            return nil
-        }
-        return (answer.messageID, limit)
+        return .init(messageID: answer.messageID, originY: answerTopOriginY(index: answer.index, in: scrollView))
     }
 
-    /// Stop following with the answer's top at the top of the viewport. Content still streams
-    /// in below it; the "Jump to bottom" pill says so.
+    /// The view has reached an answer's top: stop following there.
     private func holdAtAnswer(_ messageID: String) {
-        answerHoldDoneID = messageID
-        heldAnswerID = messageID
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
-        setHasUnreadStreamingContent(true)
+        following.hold(at: messageID)
+        reportGlide()
+        refreshJumpToBottomVisibility()
         if !followsLiveOutput { completeUnseenReveals() }
     }
 
-    /// Resume following once a held answer stops being the answer: a tool call after it made
-    /// it narration (folded or not), so the model went back to work below it. Only while the
-    /// view still rests where it held; once the reader scrolls, `releaseAnswerHoldForReader`
-    /// has made it an ordinary scroll-up that re-pins at the bottom.
     private func resumeFollowingIfHeldAnswerBecameNarration() {
-        guard heldAnswerID != nil else { return }
-        guard stickyBottom.mode == .userScrolledUp else {
-            heldAnswerID = nil
-            return
-        }
-        guard !stickyBottom.isLiveScrolling,
-              PCodeNarration.latestAnswerStart(in: items) == nil,
-              let scrollView = enclosingScrollView
+        guard let scrollView = enclosingScrollView,
+              following.resumeFromHeldAnswer(
+                  isPaneActive: isPaneActive, stillAnswers: { PCodeNarration.latestAnswerStart(in: items) != nil })
         else { return }
-        heldAnswerID = nil
-        stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-        guard stickyBottom.mode == .pinnedToBottom else {
+        guard following.mode == .pinnedToBottom else {
             // A background pane stays paused; returning to it dwells, then glides down.
             markUnreadIfOverflowedWhilePaused()
             return
         }
-        setHasUnreadStreamingContent(false)
+        refreshJumpToBottomVisibility()
+        catchUpToBottom(in: scrollView)
+    }
+
+    /// Go to the bottom of a view that follows again: gently while output is arriving, else at
+    /// once, since there is nothing left to follow.
+    private func catchUpToBottom(in scrollView: NSScrollView) {
+        // Trim any stale blank slack below the real content before measuring the catch-up distance
+        // so the resume glide lands on the last line rather than scrolling into empty space.
         trimUnreachedBottomSlack(in: scrollView)
         let dist = distanceFromBottom(in: scrollView)
         guard dist > 0.5 else { return }
         if window != nil, followsLiveOutput {
-            smoothGlide.startResumeGlide(offset: dist)
+            following.glideGently(over: dist)
             ensureDisplayLinkRunning()
-            notifyGlideActiveIfNeeded()
+            reportGlide()
         } else {
-            settlingAtTrueBottom {
-                applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                mountViews(in: pcodeClipViewportRect)
-            }
+            settleAtTrueBottom()
         }
     }
 
-    /// The reader scrolled from a held answer, either way: from here it is an ordinary
-    /// scroll-up, re-pinning once they reach the bottom, so a wheel notch down to keep reading
-    /// never carries them past the rest of the answer. A reveal still waiting is dropped too.
-    private func releaseAnswerHoldForReader() {
-        heldAnswerID = nil
-        places.dropPendingJumps()
+    /// Put a pinned view at the content's true bottom, without a glide.
+    private func settleAtTrueBottom() {
+        settlingAtTrueBottom {
+            applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     /// An external prompt can arrive while an idle Peek is showing the previous answer.
     private func resumeLivePeekIfHeld() {
-        guard heldAnswerID != nil || places.isAnswerLandingPending,
+        guard following.isHoldingAnswer || places.isAnswerLandingPending,
               (enclosingScrollView as? PCodeTranscriptScrollView)?.pausePolicy == .peek else { return }
         openPeek(running: true)
     }
@@ -3477,8 +3393,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// An automatic answer hold can resume, but a reader's own scroll or selection wins.
     func openPeek(running: Bool) {
         guard running else { return revealLatestAnswer() }
-        guard stickyBottom.mode != .userScrolledUp || heldAnswerID != nil,
-              !stickyBottom.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
+        guard following.mode != .userScrolledUp || following.isHoldingAnswer,
+              !following.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
         scrollToBottomAndPin()
     }
 
@@ -3490,7 +3406,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// card (a live pane's transcript shown in Peek) measures against its new size. A view the
     /// reader has scrolled away from the bottom is theirs and stays where it is.
     func revealLatestAnswer() {
-        guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
+        guard following.mode == .pinnedToBottom || following.mode == .pausedAway else { return }
         places.awaitAnswer()
         enclosingScrollView?.needsLayout = true
     }
@@ -3506,7 +3422,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
         places.dropAnswerLanding()
-        guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
+        guard following.mode == .pinnedToBottom || following.mode == .pausedAway else { return }
         guard let answer = PCodeNarration.leadingAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else {
@@ -3525,16 +3441,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             mountViews(in: pcodeClipViewportRect)
         }
         let answerToEnd = layoutEngine.totalHeight - layoutEngine.entries[answer.index].yOffset
-        if answerToEnd + Self.answerHoldTopMargin <= viewport {
+        if answerToEnd + PCodeScrollFollowing.answerTopMargin <= viewport {
             // The whole answer fits: the bottom shows all of it and whatever led up to it.
             // Its top stays on screen there, so it can still hold if it keeps streaming.
             scrollToBottomAndPin()
-            answerHoldDoneID = nil
+            following.holdAgain()
             return
         }
-        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID ?? answer.messageID
-        heldAnswerID = answer.messageID
-        setHasUnreadStreamingContent(true)
+        following.rest(at: answer.messageID, passing: latestAnswerID ?? answer.messageID)
+        refreshJumpToBottomVisibility()
         updateVisibleTurnIfNeeded()
     }
 
@@ -3759,7 +3674,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A result can finish measuring before the turn change reaches us, or vice versa.
         // Keep measuring it, but only ever show and reserve space for one footer.
         resultFooterView?.isHidden = view != nil
-        holdsAtResultTop = view == nil && resultFooterHeight > 0
+        if view == nil && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
         updateFooterLayout()
     }
 
@@ -3784,9 +3699,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func setResultFooterHeight(_ height: CGFloat) {
         let height = layoutEngine.roundToPixel(max(0, height))
         guard abs(height - resultFooterHeight) > 0.5 else { return }
-        // A result arriving is read from its top: following stops there (`holdAtResultTop`).
-        if resultFooterHeight == 0 && height > 0 { holdsAtResultTop = true }
-        if height == 0 { holdsAtResultTop = false }
+        if resultFooterHeight == 0 && height > 0 { following.resultArrived() }
+        if height == 0 { following.resultLeft() }
         resultFooterHeight = height
         if turnPhaseView == nil { updateFooterLayout() }
     }
@@ -3797,13 +3711,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: false)
+            pinIfNeeded: following.followsBottom, allowSmoothGlide: false)
         holdAtResultTopIfNeeded()
         positionResultFooter()
     }
-
-    /// The result that just landed has not yet been read past its top.
-    private var holdsAtResultTop = false
 
     /// Where the result's top edge sits in the document.
     private var resultFooterTopY: CGFloat {
@@ -3814,18 +3725,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the top of the viewport, as at an answer, instead of being carried to its end. A
     /// result that fits below what is on screen shows whole and nothing stops.
     private func holdAtResultTopIfNeeded() {
-        guard holdsAtResultTop, resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
-        guard stickyBottom.shouldProgrammaticallyPin else {
-            // The reader took over (scrolled, or the answer hold stopped short): theirs now.
-            holdsAtResultTop = false
-            return
-        }
-        let limit = resultFooterTopY - scrollView.contentInsets.top - Self.answerHoldTopMargin
-        guard scrollView.contentView.bounds.origin.y > limit + 0.5 else { return }
-        holdsAtResultTop = false
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
+        guard resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
+        let limit = resultFooterTopY - scrollView.contentInsets.top - PCodeScrollFollowing.answerTopMargin
+        guard following.stopsAtResult(topOriginY: limit, originY: scrollView.contentView.bounds.origin.y)
+        else { return }
+        reportGlide()
         scrollClip(toY: limit, in: scrollView)
         mountViews(in: pcodeClipViewportRect)
         refreshJumpToBottomVisibility()
@@ -3854,7 +3758,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// ever moves down on screen.
     ///
     /// - A shrink above it while following the bottom (a command settling, a section folding)
-    ///   holds the scroll origin with `bottomSlack`; the phase stays at the bottom of that
+    ///   holds the scroll origin with bottom slack; the phase stays at the bottom of that
     ///   slack rather than jumping up into it, and later growth fills the gap above it first.
     /// - Growth while a glide is catching up would push it below the viewport until the glide
     ///   brought it back; it waits at its resting spot instead, as long as that keeps clear
@@ -3866,7 +3770,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///   rest of the turn, which beats bobbing. The reader scrolling or resizing lets it go.
     private func nextTurnPhaseY() -> CGFloat {
         let height = Self.turnPhaseHeight
-        let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
+        let atEnd = layoutEngine.totalHeight + following.bottomSlack - Self.baseBottomPadding - height
         guard let scrollView = enclosingScrollView else {
             turnPhaseScreenFloor = nil
             return atEnd
@@ -3876,7 +3780,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewportBottom = clip.maxY - bottomInset
         let restY = viewportBottom - Self.baseBottomPadding - height
         var y = atEnd
-        if stickyBottom.shouldProgrammaticallyPin {
+        if following.followsBottom {
             let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
             let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
             // Wait where it rests once the glide lands, so landing (or a shrink resetting the
@@ -3884,7 +3788,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             y = min(atEnd, max(restY, clearOfRows))
         }
         // The reader scrolling or resizing (the composer too) moves everything: start afresh.
-        let readerMoved = stickyBottom.mode == .userScrolledUp || stickyBottom.isLiveScrolling
+        let readerMoved = following.mode == .userScrolledUp || following.isLiveScrolling
             || inLiveResize || isWidthSettling
         if readerMoved {
             turnPhaseScreenFloor = nil
@@ -3964,7 +3868,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func navigationPosition(snapshotBottom: Bool = false) -> PCodeTranscriptPosition? {
         guard let scrollView = enclosingScrollView else { return nil }
-        if !snapshotBottom && stickyBottom.shouldProgrammaticallyPin { return .bottom }
+        if !snapshotBottom && following.followsBottom { return .bottom }
         guard let id = currentVisibleTurnID(),
               let turnTop = places.row(ofTurn: id).flatMap(rowTop(at:)) else { return nil }
         let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
@@ -3983,8 +3887,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // A jump lands on rows the settle window would mount without their overscan band.
         finishWidthSettling()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
         unpinFromBottom()
         // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
         places.dropNewLanding()
@@ -4038,8 +3940,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return false
         }
 
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
         unpinFromBottom()
         places.dropNewLanding()
 
@@ -4205,7 +4105,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func currentVisibleTurnID() -> String? {
         guard let scrollView = enclosingScrollView else { return nil }
         return places.turn(
-            isAtBottom: distanceFromBottom(in: scrollView) <= stickyBottom.bottomThreshold,
+            isAtBottom: following.isNearBottom(distanceFromBottom(in: scrollView)),
             probeY: scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top + 40,
             rowTop: rowTop(at:))
     }
@@ -4271,13 +4171,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let changed = isPaneActive
             isPaneActive = false
             guard changed || forcePause else { return }
-            cancelResumingDwellTimer()
-            let wasFollowing = (stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .resumingDwell)
-            stickyBottom.didLeavePane()
+            let wasFollowing = following.paneLeft()
             completeAllReveals()
             stopDisplayLink()
             if wasFollowing {
-                resetSmoothGlide()
+                reportGlide()
                 markUnreadIfOverflowedWhilePaused()
                 refreshJumpToBottomVisibility()
             }
@@ -4286,88 +4184,44 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isPaneActive else { return }
         isPaneActive = true
 
-        guard stickyBottom.mode == .pausedAway else { return }
+        guard following.mode == .pausedAway else { return }
         completeAllReveals()
-        if textSelection.isDragging || stickyBottom.isLiveScrolling || textSelection.hasSelectedText {
+        if textSelection.isDragging || following.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
         let dist = enclosingScrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
-        if !hasUnreadStreamingContent || !followsLiveOutput {
-            // Nothing new arrived while away; any gap from bottom is purely a viewport resize
-            // or rewrap (e.g. opening ⌘J shell or a split), so snap cleanly back without dwelling.
-            // What did arrive in a turn that has since finished is not streaming any more
-            // either: gliding through it would look like the model writing it again, so land
-            // where the glide would have ended (settling still stops at an answer's top).
-            _ = stickyBottom.didReturnToPane(distanceFromBottom: 0)
-            setHasUnreadStreamingContent(false)
-            if dist > 0.5 {
-                settlingAtTrueBottom {
-                    applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                    mountViews(in: pcodeClipViewportRect)
-                }
-            }
-            return
-        }
-        let newMode = stickyBottom.didReturnToPane(distanceFromBottom: dist)
-        switch newMode {
-        case .pinnedToBottom:
-            setHasUnreadStreamingContent(false)
-        case .resumingDwell:
-            setHasUnreadStreamingContent(true)
-            scheduleResumingDwellTimer()
-        case .pausedAway, .userScrolledUp:
+        switch following.paneReturned(distanceFromBottom: dist, isLive: followsLiveOutput) {
+        case .land:
             refreshJumpToBottomVisibility()
+            if dist > 0.5 { settleAtTrueBottom() }
+        case .follow:
+            refreshJumpToBottomVisibility()
+        case .dwell(let timer):
+            refreshJumpToBottomVisibility()
+            schedule(timer)
         }
     }
 
     /// Complete an active return-to-pane dwell immediately and begin a gentle resume glide.
     func completeResumingDwellIfNeeded() {
-        cancelResumingDwellTimer()
-        guard isPaneActive, stickyBottom.mode == .resumingDwell else { return }
-        if textSelection.isDragging || stickyBottom.isLiveScrolling || textSelection.hasSelectedText {
+        guard isPaneActive, following.mode == .resumingDwell else { return }
+        if textSelection.isDragging || following.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
-        stickyBottom.didFinishResumingDwell()
-        setHasUnreadStreamingContent(false)
-        guard let scrollView = enclosingScrollView else { return }
-        // Trim any stale blank slack below the real content before measuring the catch-up distance
-        // so the resume glide lands on the last line rather than scrolling into empty space.
-        trimUnreachedBottomSlack(in: scrollView)
-        let dist = distanceFromBottom(in: scrollView)
-        if dist > 0.5 {
-            // A turn that finished during the dwell has nothing left to follow: land at once.
-            if window != nil, followsLiveOutput {
-                smoothGlide.startResumeGlide(offset: dist)
-                ensureDisplayLinkRunning()
-                notifyGlideActiveIfNeeded()
-            } else {
-                settlingAtTrueBottom {
-                    applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                    mountViews(in: pcodeClipViewportRect)
-                }
-            }
-        }
+        following.dwellOver()
+        refreshJumpToBottomVisibility()
+        if let scrollView = enclosingScrollView { catchUpToBottom(in: scrollView) }
     }
 
-    private func scheduleResumingDwellTimer() {
-        cancelResumingDwellTimer()
-        let duration = max(0, resumingDwellDuration)
-        if duration == 0 {
+    private func schedule(_ dwell: PCodeScrollFollowing.DwellTimer) {
+        guard dwell.delay > 0 else { return completeResumingDwellIfNeeded() }
+        let timer = Timer(timeInterval: dwell.delay, repeats: false) { [weak self] _ in
+            guard let self, following.isDue(dwell) else { return }
             completeResumingDwellIfNeeded()
-            return
-        }
-        let timer = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
-            self?.completeResumingDwellIfNeeded()
         }
         RunLoop.main.add(timer, forMode: .common)
-        resumingDwellTimer = timer
-    }
-
-    private func cancelResumingDwellTimer() {
-        resumingDwellTimer?.invalidate()
-        resumingDwellTimer = nil
     }
 
     private func completeAllReveals() {
@@ -4405,26 +4259,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the answer's top) would otherwise wait there and play when they scroll down. A view
     /// following the bottom keeps its queue: the glide in flight brings those rows on screen.
     private func completeUnseenRevealsUnlessFollowing() {
-        guard stickyBottom.mode != .pinnedToBottom else { return }
+        guard following.mode != .pinnedToBottom else { return }
         completeUnseenReveals()
     }
 
     private func markUnreadIfOverflowedWhilePaused() {
-        guard stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell,
-              let scrollView = enclosingScrollView
-        else { return }
-        if contentDistanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold {
-            setHasUnreadStreamingContent(true)
-        }
+        guard following.isPaused, let scrollView = enclosingScrollView,
+              !following.isNearBottom(contentDistanceFromBottom(in: scrollView)) else { return }
+        noteUnread()
     }
 
     /// Run `body` (which measures and mounts rows) so a pinned view ends on the content's true
     /// bottom: rows that come out shorter than their estimates leave no blank slack below.
     private func settlingAtTrueBottom(_ body: () -> Void) {
-        resetBottomSlack()
-        let wasSettling = isSettlingBottom
-        isSettlingBottom = true
-        defer { isSettlingBottom = wasSettling }
+        following.dropSlack()
+        following.beginSettling()
+        defer { following.endSettling() }
         body()
     }
 
@@ -4441,23 +4291,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        guard stickyBottom.shouldProgrammaticallyPin else { return }
+        guard following.followsBottom else { return }
         applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
         mountViews(in: pcodeClipViewportRect)
     }
 
     /// Explicitly unpin sticky-bottom tracking (e.g. Find jump or programmatic scroll-up).
     func unpinFromBottom() {
-        heldAnswerID = nil
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
+        following.readerTookOver()
+        reportGlide()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
     }
 
-    private func setHasUnreadStreamingContent(_ value: Bool) {
-        hasUnreadStreamingContent = value
+    private func noteUnread() {
+        following.noteUnread()
         refreshJumpToBottomVisibility()
     }
 
@@ -4465,36 +4313,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
-        let viewportHeight = unobstructedViewportHeight(in: scrollView)
-        let distance = scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
-        let hasScrollableOverflow = scrollView != nil
-            && layoutEngine.totalHeight > viewportHeight + stickyBottom.unpinThreshold
-        if scrollView != nil,
-           hasUnreadStreamingContent,
-           !hasScrollableOverflow
-               || (stickyBottom.mode != .pausedAway && distance <= stickyBottom.unpinThreshold)
-        {
-            hasUnreadStreamingContent = false
-        }
-        // While running, Latest takes over as soon as the phase scrolls out of view.
-        // A glide can also put it below the viewport, but the reader is still following.
-        let visible: Bool
-        if turnPhaseView != nil {
-            // The phase sits at the end of any slack (`turnPhaseY`), not of the content.
-            let phaseDistance = scrollView.map { distanceFromBottom(in: $0) } ?? 0
-            visible = stickyBottom.mode != .pinnedToBottom
-                && phaseDistance >= Self.baseBottomPadding + Self.turnPhaseHeight
-        } else {
-            visible = stickyBottom.showsJumpToBottom(
-                hasUnread: hasUnreadStreamingContent,
-                distanceFromBottom: distance,
-                viewportHeight: viewportHeight,
-                currentlyVisible: lastNotifiedJumpToBottomVisible,
-                hasScrollableOverflow: hasScrollableOverflow)
-        }
-        guard visible != lastNotifiedJumpToBottomVisible else { return }
-        lastNotifiedJumpToBottomVisible = visible
-        onJumpToBottomVisibilityChanged?(visible)
+        // The phase sits at the end of any slack (`nextTurnPhaseY`), not of the content.
+        let phaseIsBelow = turnPhaseView == nil ? nil : (scrollView.map { distanceFromBottom(in: $0) } ?? 0)
+            >= Self.baseBottomPadding + Self.turnPhaseHeight
+        let change = following.jumpChange(
+            viewport: scrollView.map(PCodeTranscriptViewport.init),
+            contentHeight: layoutEngine.totalHeight,
+            distance: scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0,
+            phaseIsBelow: phaseIsBelow)
+        if let visible = change { onJumpToBottomVisibilityChanged?(visible) }
     }
 
     /// Update typography or theme, invalidating heights while preserving the top-visible scroll anchor.
@@ -4532,7 +4359,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isReloadingHistory else { return }
         let viewport = pcodeClipViewportRect
         let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
-        let targetHeight = max(layoutEngine.totalHeight + bottomSlack, unobstructedH)
+        let targetHeight = following.documentHeight(
+            contentHeight: layoutEngine.totalHeight, unobstructedHeight: unobstructedH)
         let needsHeightSync = abs(bounds.height - targetHeight) > 0.5
         if viewport.isEmpty && !needsHeightSync { return }
         let visibleRange = layoutEngine.visibleRange(in: viewport)
@@ -4555,13 +4383,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             lastContentWidth = newSize.width
             // Rewrapping is a resize, not streaming: let a pinned view settle at the true bottom
             // without yanking a scrolled-up or paused reader away from their position.
-            if stickyBottom.shouldProgrammaticallyPin {
+            if following.followsBottom {
                 settlingAtTrueBottom {
                     layoutEngine.invalidateAllMeasurements()
                     remountVisibleViews()
                 }
             } else {
-                resetBottomSlack()
+                following.dropSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
@@ -4603,34 +4431,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         mountViews(in: pcodeClipViewportRect)
     }
 
-    /// Drop the slack and forget the last content height, so the next pinned apply lands on the
-    /// content's true bottom instead of reading a reload or resize as a streaming shrink.
-    private func resetBottomSlack() {
-        bottomSlack = 0
-        lastAppliedContentHeight = 0
-    }
-
     /// Once the reader scrolls up, trim slack the viewport no longer reaches into, so the
     /// document ends at the content again and scrolling back down re-pins at the last line.
     /// Only blank space below the viewport is removed, so nothing on screen moves.
     private func trimBottomSlackAfterUserScroll(in scrollView: NSScrollView) {
-        guard stickyBottom.mode == .userScrolledUp else { return }
+        guard following.mode == .userScrolledUp else { return }
         trimUnreachedBottomSlack(in: scrollView)
     }
 
-    /// Remove the part of `bottomSlack` below the viewport, leaving what it shows.
     private func trimUnreachedBottomSlack(in scrollView: NSScrollView) {
-        guard bottomSlack > 0 else { return }
-        let clipView = scrollView.contentView
-        let contentHeight = layoutEngine.totalHeight
-        let reachedSlack = max(
-            0, clipView.bounds.origin.y + clipView.bounds.height - scrollView.contentInsets.bottom - contentHeight)
-        guard reachedSlack < bottomSlack - 0.5 else { return }
-        bottomSlack = reachedSlack
-        let targetHeight = max(contentHeight + bottomSlack, unobstructedViewportHeight(in: scrollView))
+        guard let targetHeight = following.trimUnreachedSlack(
+            contentHeight: layoutEngine.totalHeight, viewport: .init(scrollView)) else { return }
         isApplyingDocumentHeight = true
         frame.size = CGSize(width: frame.width, height: targetHeight)
-        lastClipOriginY = clipView.bounds.origin.y
+        lastClipOriginY = scrollView.contentView.bounds.origin.y
         isApplyingDocumentHeight = false
         positionResultFooter()
     }
@@ -4641,10 +4455,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Rows entering at the top must be measured in the overscan band, where the scroll
         // origin can absorb their new height, not across the edge.
         finishWidthSettling()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
+        following.readerStartedScrolling()
+        reportGlide()
         places.dropNewLanding()
-        stickyBottom.didStartLiveScroll()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
         lastClipOriginY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
@@ -4652,13 +4465,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func handleDidEndLiveScroll() {
         guard let scrollView = enclosingScrollView else { return }
-        let dist = distanceFromBottom(in: scrollView)
-        stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
-        if stickyBottom.mode == .pinnedToBottom {
-            setHasUnreadStreamingContent(false)
-        } else {
-            refreshJumpToBottomVisibility()
-        }
+        following.readerStoppedScrolling(distanceFromBottom: distanceFromBottom(in: scrollView))
+        refreshJumpToBottomVisibility()
     }
 
     /// Tracks user scroll movement for both live (trackpad) and legacy wheel scrolls.
@@ -4684,44 +4492,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 shouldFinishWidthSettling = true
             }
             let dist = distanceFromBottom(in: scrollView)
-            // dist + delta is the distance before this move. Moving up from past the bottom
-            // (negative distance) is the elastic bounce-back of an overshoot unless the move
-            // lands above `unpinThreshold`; moving up from at or above the bottom always is.
-            let movedUp = delta < 0 && (dist + delta > -0.5 || dist > stickyBottom.unpinThreshold)
-            let wasDwelling = (stickyBottom.mode == .resumingDwell)
-            if stickyBottom.isLiveScrolling {
-                stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
-            } else {
-                // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
-                // clip clamping when the window grows or a bottom shell closes.
-                let canRePin = isPaneActive || NSApp?.currentEvent?.type == .scrollWheel
-                stickyBottom.didLegacyWheelScroll(
-                    distanceFromBottom: dist,
-                    movedUpward: movedUp,
-                    isPaneActive: canRePin)
-                if !movedUp && smoothGlide.isActive {
-                    smoothGlide.clampToRemaining(dist)
-                    notifyGlideActiveIfNeeded()
-                }
-                if stickyBottom.mode == .pinnedToBottom {
-                    setHasUnreadStreamingContent(false)
-                }
-            }
-            if wasDwelling && stickyBottom.mode != .resumingDwell {
-                cancelResumingDwellTimer()
-            }
-            if movedUp && stickyBottom.mode == .userScrolledUp {
-                resetSmoothGlide()
-                if !followsLiveOutput { completeUnseenReveals() }
-            }
+            // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
+            // clip clamping when the window grows or a bottom shell closes.
+            let move = following.moved(
+                by: delta, distanceFromBottom: dist,
+                canPin: isPaneActive || NSApp?.currentEvent?.type == .scrollWheel)
+            if move.changedGlide { reportGlide() }
+            if move.reachedBottom { refreshJumpToBottomVisibility() }
+            if move.leftBottom, !followsLiveOutput { completeUnseenReveals() }
             // The reader's own move, not AppKit clamping the origin through a resize.
-            if stickyBottom.isLiveScrolling
+            if following.isLiveScrolling
                 || NSApp?.currentEvent.map({ Self.settleEndingEventTypes.contains($0.type) }) == true
             {
-                releaseAnswerHoldForReader()
+                following.releaseAnswer()
+                places.dropPendingJumps()
             }
             // Only the user's own scrolling: streaming follows the bottom by itself.
-            if !movedUp, dist <= stickyBottom.bottomThreshold, NSApp.currentEvent?.type == .scrollWheel {
+            if !move.isUp, following.isNearBottom(dist), NSApp.currentEvent?.type == .scrollWheel {
                 onUserScrolledToEnd?()
             }
             lastClipOriginY = originY
@@ -4744,12 +4531,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // MARK: - Mounting & Reuse Pool
 
     private func unobstructedViewportHeight(in scrollView: NSScrollView?) -> CGFloat {
-        guard let scrollView else { return 0 }
-        return max(
-            0,
-            scrollView.contentView.bounds.height
-                - scrollView.contentInsets.top
-                - scrollView.contentInsets.bottom)
+        scrollView.map { PCodeTranscriptViewport($0).unobstructedHeight } ?? 0
     }
 
     /// Rows are mounted (and so measured) this far beyond the visible rect on each side.
@@ -4824,8 +4606,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func mountedState(for requestedRect: NSRect) -> MountedState? {
         // Animating rows change on their own between calls; always walk them.
-        guard !items.isEmpty, !reveals.isActive, shrinkHolds.isEmpty, !isSettlingBottom,
-              !smoothGlide.isActive, !isReloadingHistory
+        guard !items.isEmpty, !reveals.isActive, shrinkHolds.isEmpty, !following.isSettling,
+              !following.isGliding, !isReloadingHistory
         else { return nil }
         return MountedState(
             range: layoutEngine.visibleRange(in: mountingRect(including: requestedRect)),
@@ -4834,8 +4616,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             appearanceGeneration: appearanceGeneration,
             selection: textSelection.selection,
             hoveredItemID: hoveredItemID,
-            bottomSlack: bottomSlack,
-            stickyMode: stickyBottom.mode,
+            bottomSlack: following.bottomSlack,
+            stickyMode: following.mode,
             inLiveResize: inLiveResize,
             isWidthSettling: isWidthSettling)
     }
@@ -4957,7 +4739,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil)
                 appliedStates[item.id] = targetState
 
-                let pinned = stickyBottom.shouldProgrammaticallyPin || (isSettlingBottom && heldAnswerID == nil)
+                let pinned = following.followsBottom || following.isSettlingAtBottom
                 let before = layoutEngine.entries[idx]
                 let holdsShrink = shrinkHolds.holds(
                     idx, measured: measured, rows: items, entries: layoutEngine.entries,
@@ -5024,22 +4806,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
-        let targetHeight = max(layoutEngine.totalHeight + bottomSlack, unobstructedH)
-        let slackNeedsConsume = bottomSlack > 0
-            && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
-            && layoutEngine.totalHeight > lastAppliedContentHeight + 0.5
-        // A settle that stopped at the answer's top stays there: measuring the rows below
-        // it must not carry the view on to the bottom.
-        let settlingPin = isSettlingBottom && heldAnswerID == nil
+        let targetHeight = following.documentHeight(
+            contentHeight: layoutEngine.totalHeight, unobstructedHeight: unobstructedH)
+        let slackNeedsConsume = following.growthFillsSlack(to: layoutEngine.totalHeight)
+        let settlingPin = following.isSettlingAtBottom
         let needsSettlingPin = settlingPin
-            && (smoothGlide.isActive || (enclosingScrollView.map { abs(distanceFromBottom(in: $0)) > 0.5 } ?? false))
+            && (following.isGliding || (enclosingScrollView.map { abs(distanceFromBottom(in: $0)) > 0.5 } ?? false))
         if abs(bounds.height - targetHeight) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || slackNeedsConsume || needsSettlingPin {
-            let pinOnApply = stickyBottom.shouldProgrammaticallyPin || settlingPin
+            let pinOnApply = following.followsBottom || settlingPin
             applyDocumentHeight(
                 layoutEngine.totalHeight,
                 scrollOriginDelta: accumulatedScrollDelta,
                 pinIfNeeded: pinOnApply,
-                allowSmoothGlide: !isSettlingBottom,
+                allowSmoothGlide: !following.isSettling,
                 pinnedShiftAbove: pinnedShiftAbove)
             if pass < 4, layoutEngine.visibleRange(in: mountingRect(including: requestedRect)) != range {
                 mountViews(in: requestedRect, pass: pass + 1)
@@ -5085,8 +4864,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
             // measured by mounting anyway.
-            if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
-                || self.isSettlingBottom || self.smoothGlide.isActive || self.displayLink != nil
+            if self.following.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
+                || self.following.isSettling || self.following.isGliding || self.displayLink != nil
                 || self.enclosingScrollView?.needsLayout == true
                 || self.enclosingScrollView?.contentView.needsLayout == true
             {
@@ -5153,21 +4932,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let visible = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let deadline = Date().addingTimeInterval(budget)
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
-        if stickyBottom.shouldProgrammaticallyPin,
-           !smoothGlide.isActive,
-           !isSettlingBottom,
+        if following.followsBottom,
+           !following.isGliding,
+           !following.isSettling,
            !inLiveResize,
            !isWidthSettling,
            let scrollView = enclosingScrollView,
            !scrollView.needsLayout,
            !scrollView.contentView.needsLayout,
            !hasUnreconciledClipHeight(in: scrollView),
-           distanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold
+           !following.isNearBottom(distanceFromBottom(in: scrollView))
         {
-            stickyBottom.unpinForUserAction()
+            following.unpin()
             refreshJumpToBottomVisibility()
         }
-        let pinned = stickyBottom.shouldProgrammaticallyPin
+        let pinned = following.followsBottom
 
         let lowerLimit = maxDistance.map { max(0, visible.lowerBound - max(0, $0)) } ?? 0
         let upperLimit = maxDistance.map { min(items.count, visible.upperBound + max(0, $0)) } ?? items.count
@@ -5182,8 +4961,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var windowExhausted = true
         // Paused-away slack is consumed by any growth, so growth above the viewport would
         // pull the clip back and move the rows on screen. Leave those rows to mounting then.
-        let skipAbove = bottomSlack > 0
-            && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
+        let skipAbove = following.growthFillsSlack
         attributedCache.isMeasuringOffscreen = true
         while above >= lowerLimit || below < upperLimit {
             if measuredCount > 0 && Date() >= deadline {
@@ -5897,11 +5675,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Atomic height + scroll-origin update wrapped in `CATransaction` (actions disabled):
     /// growing updates frame then origin; shrinking updates origin then frame to avoid clip clamping.
-    /// When `allowSmoothGlide` is true and pinned to bottom on-screen, absorbs downward growth into
-    /// `smoothGlide` so `CADisplayLink` glides `clipView.bounds.origin.y` smoothly at 120Hz.
+    /// `following` says where the origin goes. With `allowSmoothGlide`, a view pinned to the
+    /// bottom on screen glides there over the next display link ticks.
     /// `pinnedShiftAbove` is how much of the height change came from rows wholly above the
-    /// viewport: it moves what is on screen, so the slack follows it instead of absorbing it
-    /// (which left a blank gap under the last row, or nudged the rows on screen).
+    /// viewport (`PCodeScrollFollowing.Change.shiftAbove`).
     private func applyDocumentHeight(
         _ newHeight: CGFloat,
         scrollOriginDelta: CGFloat,
@@ -5918,66 +5695,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         let clipView = scrollView.contentView
+        let viewport = PCodeTranscriptViewport(scrollView)
         let oldHeight = frame.size.height
-        let unobstructedH = unobstructedViewportHeight(in: scrollView)
-        if pinIfNeeded {
-            // Slack that keeps the current origin exactly at the bottom. A shrink resets the
-            // slack to that; growth and viewport changes may only lower it, so the gap fills
-            // before the view scrolls on, and a taller viewport still reveals scrollback.
-            // Settling on a reload's or resize's true bottom keeps no slack from rows measured
-            // on the way: they shrink from estimates, not from content going away.
-            let heightHoldingOrigin = clipView.bounds.origin.y + pinnedShiftAbove
-                + clipView.bounds.height - scrollView.contentInsets.bottom
-            let holdingSlack = max(0, heightHoldingOrigin - newHeight)
-            bottomSlack = newHeight < lastAppliedContentHeight - 0.5 && !isSettlingBottom
-                ? holdingSlack
-                : min(bottomSlack, holdingSlack)
-        } else if bottomSlack > 0 && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell) {
-            let growth = max(0, newHeight - lastAppliedContentHeight)
-            bottomSlack = max(0, bottomSlack - growth)
-        }
-        lastAppliedContentHeight = newHeight
-        let targetHeight = max(newHeight + bottomSlack, unobstructedH)
-        var rawOriginY: CGFloat
-        var heldAnswer: String?
-        if pinIfNeeded {
-            let targetBottomY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: targetHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let prevBottomY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: oldHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let deltaBottom = targetBottomY - prevBottomY
-            let deltaBelow = deltaBottom - pinnedShiftAbove
-            let growthDelta = targetBottomY - (clipView.bounds.origin.y + pinnedShiftAbove)
-            // Only a streaming turn starts a glide; one in flight when it ends still lands.
-            let glides = smoothGlide.isActive || (followsLiveOutput && growthDelta > 0.5)
-            if allowSmoothGlide && window != nil && glides {
-                if deltaBelow > 0.5 {
-                    smoothGlide.addOffset(deltaBelow, at: glideClock())
-                    ensureDisplayLinkRunning()
-                } else if deltaBelow < -0.5 {
-                    smoothGlide.absorbShrink(-deltaBelow)
-                }
-                notifyGlideActiveIfNeeded()
-                let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
-                rawOriginY = round((targetBottomY - smoothGlide.remainingOffset) * scale) / scale
-            } else {
-                smoothGlide.reset()
-                notifyGlideActiveIfNeeded()
-                rawOriginY = targetBottomY
-            }
-            if let limit = answerHoldLimit(in: scrollView, pinnedShiftAbove: pinnedShiftAbove), rawOriginY > limit.originY + 0.5 {
-                rawOriginY = limit.originY
-                heldAnswer = limit.messageID
-            }
-        } else {
-            rawOriginY = clipView.bounds.origin.y + scrollOriginDelta
-        }
+        let placement = following.place(
+            .init(
+                contentHeight: newHeight, documentHeight: oldHeight, viewport: viewport,
+                pins: pinIfNeeded, originDelta: scrollOriginDelta, shiftAbove: pinnedShiftAbove,
+                mayGlide: allowSmoothGlide && window != nil, isLive: followsLiveOutput, scale: pixelScale),
+            latestAnswer: { latestAnswer(in: scrollView) })
+        if placement.extendsGlide { ensureDisplayLinkRunning() }
+        if placement.changedGlide { reportGlide() }
+        let targetHeight = placement.documentHeight
 
         let wasApplyingDocumentHeight = isApplyingDocumentHeight
         isApplyingDocumentHeight = true
@@ -5993,18 +5721,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if targetHeight >= oldHeight {
             frame.size = CGSize(width: clipView.bounds.width, height: targetHeight)
             let clamped = clipView.constrainBoundsRect(
-                CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: rawOriginY), size: clipView.bounds.size))
+                CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: placement.originY), size: clipView.bounds.size))
             if abs(clamped.origin.y - clipView.bounds.origin.y) > 0.25 {
                 clipView.scroll(to: clamped.origin)
                 scrollView.reflectScrolledClipView(clipView)
             }
         } else {
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: targetHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let clampedY = min(max(-scrollView.contentInsets.top, rawOriginY), maxOriginY)
+            let clampedY = min(
+                max(-viewport.topInset, placement.originY), viewport.bottomOriginY(documentHeight: targetHeight))
             if abs(clampedY - clipView.bounds.origin.y) > 0.25 {
                 clipView.scroll(to: CGPoint(x: clipView.bounds.origin.x, y: clampedY))
                 scrollView.reflectScrolledClipView(clipView)
@@ -6013,30 +5737,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         CATransaction.commit()
         // Unpin at the answer first, so the phase is placed for the state it ends in.
-        if let heldAnswer { holdAtAnswer(heldAnswer) }
+        if let heldAnswer = placement.heldAnswerID { holdAtAnswer(heldAnswer) }
         positionResultFooter()
     }
 
     private func distanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
-        PCodeStickyBottomState.distanceFromBottom(
-            clipOriginY: scrollView.contentView.bounds.origin.y,
-            documentHeight: frame.size.height,
-            clipHeight: scrollView.contentView.bounds.height,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
+        PCodeTranscriptViewport(scrollView).distanceFromBottom(documentHeight: frame.size.height)
     }
 
+    private var pixelScale: CGFloat { max(window?.backingScaleFactor ?? 2.0, 1.0) }
+
     /// Distance from the real content bottom (`layoutEngine.totalHeight`), excluding temporary
-    /// `bottomSlack` padding left behind by a post-fold shrink so empty slack never triggers
+    /// slack left behind by a post-fold shrink so empty slack never triggers
     /// unread / "Jump to bottom" state.
     func contentDistanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
-        let contentHeight = max(layoutEngine.totalHeight, unobstructedViewportHeight(in: scrollView))
-        return PCodeStickyBottomState.distanceFromBottom(
-            clipOriginY: scrollView.contentView.bounds.origin.y,
-            documentHeight: contentHeight,
-            clipHeight: scrollView.contentView.bounds.height,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
+        let viewport = PCodeTranscriptViewport(scrollView)
+        return viewport.distanceFromBottom(documentHeight: max(layoutEngine.totalHeight, viewport.unobstructedHeight))
     }
 
     // MARK: - DisplayLink Coalesced Streaming
@@ -6141,22 +5857,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         CATransaction.begin()
         defer { CATransaction.commit() }
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
-        if smoothGlide.isActive {
-            if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
-                let remaining = smoothGlide.step(dt: dt, speedMultiplier: reveals.speedMultiplier)
+        if following.isGliding {
+            if following.followsBottom, let scrollView = enclosingScrollView {
                 let clipView = scrollView.contentView
-                let targetBottomY = PCodeStickyBottomState.bottomOriginY(
-                    documentHeight: frame.size.height,
-                    clipHeight: clipView.bounds.height,
-                    topInset: scrollView.contentInsets.top,
-                    bottomInset: scrollView.contentInsets.bottom)
-                let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
-                var desiredY = round((targetBottomY - remaining) * scale) / scale
-                var heldAnswer: String?
-                if let limit = answerHoldLimit(in: scrollView), desiredY > limit.originY + 0.5 {
-                    desiredY = limit.originY
-                    heldAnswer = limit.messageID
-                }
+                let (desiredY, heldAnswer) = following.step(
+                    by: dt, speed: reveals.speedMultiplier, documentHeight: frame.size.height,
+                    viewport: .init(scrollView), scale: pixelScale, latestAnswer: { latestAnswer(in: scrollView) })
                 defer {
                     if let heldAnswer {
                         holdAtAnswer(heldAnswer)
@@ -6165,7 +5871,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 let clamped = clipView.constrainBoundsRect(
                     CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: desiredY), size: clipView.bounds.size))
-                if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / scale) {
+                if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / pixelScale) {
                     isApplyingDocumentHeight = true
                     isGlideScrolling = true
                     CATransaction.begin()
@@ -6185,10 +5891,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                 }
             } else {
-                smoothGlide.reset()
+                following.stopGliding()
             }
         }
-        notifyGlideActiveIfNeeded()
+        reportGlide()
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).
         let window = revealWindow
@@ -6210,7 +5916,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Pause the display link when idle OR when scrolled up with only offscreen reveals queued
         // (avoids spinning at 120Hz while scrolled up; resumes on scroll/Jump to bottom).
-        if !smoothGlide.isActive && (!reveals.isActive || !frame.madeProgress) {
+        if !following.isGliding && (!reveals.isActive || !frame.madeProgress) {
             if reveals.isActive {
                 let rest = reveals.rest(
                     in: window, span: { rowSpan($0) },
@@ -6236,21 +5942,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             "PCodeTranscript: reveal stalled on display-link pause "
             + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
             visibleMaxY,
-            "\(stickyBottom.mode)",
+            "\(following.mode)",
             reveals.pendingCount,
             details.joined(separator: ", "))
     }
 
-    private func resetSmoothGlide() {
-        smoothGlide.reset()
-        notifyGlideActiveIfNeeded()
+    private func stopGliding() {
+        following.stopGliding()
+        reportGlide()
     }
 
-    private func notifyGlideActiveIfNeeded() {
-        let active = smoothGlide.isActive && stickyBottom.mode == .pinnedToBottom
-        guard active != lastNotifiedGlideActive else { return }
-        lastNotifiedGlideActive = active
-        onSmoothGlideActiveChanged?(active)
+    private func reportGlide() {
+        if let active = following.glideChange() { onSmoothGlideActiveChanged?(active) }
     }
 
     // MARK: - Model-Owned Cross-Item Selection & Copy
@@ -6283,7 +5986,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func mouseDown(with event: NSEvent) {
         rowPeek.cancel()
         searchMark = nil
-        let wasDwelling = (stickyBottom.mode == .resumingDwell)
+        let wasDwelling = following.mode == .resumingDwell
         if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
             unpinFromBottom()
@@ -6293,7 +5996,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     override func mouseDragged(with event: NSEvent) {
         guard textSelection.dragMoved() else { return }
-        if stickyBottom.mode == .resumingDwell || stickyBottom.mode == .pausedAway {
+        if following.isPaused {
             unpinFromBottom()
         }
         if autoscroll(with: event) {

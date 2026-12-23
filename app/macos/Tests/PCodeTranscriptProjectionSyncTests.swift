@@ -226,7 +226,7 @@ extension PCodeTranscriptTests {
         fixture.scrollView.layoutSubtreeIfNeeded()
 
         doc.showThinking = false
-        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(doc.following.followsBottom)
         #expect(doc.contentDistanceFromBottom(in: fixture.scrollView) <= 1)
         #expect(doc.frame.height - doc.layoutEngine.totalHeight <= 1)
     }
@@ -279,12 +279,12 @@ extension PCodeTranscriptTests {
             [Self.syncPrompt("p"), Self.syncProse("before", paragraphs: 60), Self.syncTool("a", running: true)],
             pinToBottom: false)
         try fixture.scroll(toRow: "p")
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!doc.following.hasUnread)
         let origin = fixture.originY
 
         _ = doc.upsertItem(Self.syncTool("b", running: true), reveal: true)
         #expect(doc.items.last?.id == "call-b")
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(doc.following.hasUnread)
         #expect(fixture.originY == origin)
     }
 

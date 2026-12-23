@@ -185,7 +185,7 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
 
     static func dismantleNSView(_ view: PCodeEventTranscriptHostView, coordinator: Coordinator) {
         let scroll = view.scrollView
-        coordinator.position?.offset = scroll.transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin
+        coordinator.position?.offset = scroll.transcriptDocumentView.following.followsBottom
             ? nil : scroll.contentView.bounds.minY
         view.driver.detach()
     }

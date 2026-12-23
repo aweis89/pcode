@@ -54,7 +54,7 @@ struct PCodeScrollScenarioTests {
             doc.autoExpand = []
             doc.promptStyle = .leftWash
             doc.setShowThinking(true, animate: false)
-            doc.holdsAtAnswers = holds
+            doc.following.holdsAtAnswers = holds
             doc.reveals.paceMode = .typed
             doc.reveals.look = .init()
             doc.liveTurn.minimumDraftInterval = 0
@@ -63,7 +63,7 @@ struct PCodeScrollScenarioTests {
             doc.minimumTickerSeconds = 0
             doc.offscreenMeasureRadius = 0
             // Finished by hand, never by its timer.
-            doc.resumingDwellDuration = 1000
+            doc.following.dwellDuration = 1000
             window = RetinaWindow(
                 contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -71,7 +71,7 @@ struct PCodeScrollScenarioTests {
             window.contentView = content
             content.addSubview(scrollView)
             scrollView.layoutSubtreeIfNeeded()
-            doc.glideClock = { [unowned self] in now }
+            doc.following.clock = { [unowned self] in now }
             observe()
         }
 
@@ -143,17 +143,17 @@ struct PCodeScrollScenarioTests {
             now += 0.2
             let origin = clip.bounds.origin.y
             let mode: String
-            switch doc.stickyBottom.mode {
+            switch doc.following.mode {
             case .pinnedToBottom: mode = "pinned"
             case .pausedAway: mode = "paused"
             case .resumingDwell: mode = "dwell"
             case .userScrolledUp: mode = "up"
             }
             var state = "y=\(Self.text(origin)) h=\(Self.text(doc.frame.height))"
-                + " c=\(Self.text(doc.layoutEngine.totalHeight)) slack=\(Self.text(doc.bottomSlack)) \(mode)"
-            if doc.stickyBottom.isLiveScrolling { state += " live" }
-            if doc.isResumeGlideActive { state += " resuming" } else if doc.followsStreamingGrowth { state += " gliding" }
-            if doc.hasUnreadStreamingContent { state += " unread" }
+                + " c=\(Self.text(doc.layoutEngine.totalHeight)) slack=\(Self.text(doc.following.bottomSlack)) \(mode)"
+            if doc.following.isLiveScrolling { state += " live" }
+            if doc.following.isResuming { state += " resuming" } else if doc.following.glidesWithGrowth { state += " gliding" }
+            if doc.following.hasUnread { state += " unread" }
             if doc.isDisplayLinkRunningForTesting { state += " link" }
             state += " turn=\(doc.currentVisibleTurnID() ?? "nil")/\(doc.places.shownTurnID ?? "nil")"
             if let phase = doc.turnPhaseView { state += " phase=\(Self.text(phase.frame.minY - origin))" }

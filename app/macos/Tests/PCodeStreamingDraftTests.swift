@@ -260,7 +260,7 @@ import Testing
         doc.setPaneActive(false)
         #expect(doc.reveals.progress(of: id) == nil)
         doc.setPaneActive(true)
-        doc.resumingDwellDuration = 0
+        doc.following.dwellDuration = 0
         doc.completeResumingDwellIfNeeded()
         doc.appendStreamingDelta("and quite a few more words after coming back to it ")
         #expect(doc.reveals.progress(of: id) != nil)

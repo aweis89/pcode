@@ -319,7 +319,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     override func reflectScrolledClipView(_ clip: NSClipView) {
         super.reflectScrolledClipView(clip)
         guard clip === contentView, scrollerStyle == .overlay,
-              transcriptDocumentView.followsStreamingGrowth,
+              transcriptDocumentView.following.glidesWithGrowth,
               let thumb = verticalScroller, thumb.hitPart == .noPart,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               clip.bounds.height > contentInsets.top + contentInsets.bottom else {
@@ -543,7 +543,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomContentInsetValue, right: 0)
         }
         needsLayout = true
-        if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
+        if transcriptDocumentView.following.followsBottom {
             transcriptDocumentView.repinToBottomForInsetChange()
         } else {
             transcriptDocumentView.wakeRevealIfVisible()
@@ -980,7 +980,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if clipHeight > 0, abs(clipHeight - lastClipHeight) > 0.5 {
             let heightDelta = lastClipHeight > 0 ? clipHeight - lastClipHeight : nil
             lastClipHeight = clipHeight
-            if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
+            if transcriptDocumentView.following.followsBottom {
                 transcriptDocumentView.repinToBottomForInsetChange()
             } else {
                 // Chrome above the transcript came or went (the active agents strip, the

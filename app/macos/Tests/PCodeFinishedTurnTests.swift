@@ -80,7 +80,7 @@ extension PCodeTranscriptTests {
 
         // Nor does Jump to bottom.
         doc.scrollToBottomAndPin(byReader: true)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isStreamingAnimationActive)
         #expect(!doc.isDisplayLinkRunningForTesting)
@@ -115,7 +115,7 @@ extension PCodeTranscriptTests {
         doc.scrollToBottomAndPin(byReader: true)
         doc.upsertItem(note("note-seen"), reveal: true)
         #expect(doc.reveals.progress(of: "note-seen") != nil)
-        #expect(!doc.isResumeGlideActive)
+        #expect(!doc.following.isResuming)
         #expect(Self.distanceFromBottom(scrollView) <= 1)
     }
 
@@ -123,7 +123,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func returningToAPaneAfterTheTurnFinishedLandsAtOnce() {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        doc.resumingDwellDuration = 5
+        doc.following.dwellDuration = 5
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
@@ -131,18 +131,18 @@ extension PCodeTranscriptTests {
         doc.setPaneActive(false)
         for i in 0..<20 { doc.appendStreamingDelta("Paragraph \(i) arriving while away.\n\n") }
         doc.finishStreamingTurn(status: .complete)
-        #expect(doc.stickyBottom.mode == .pausedAway)
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(doc.following.mode == .pausedAway)
+        #expect(doc.following.hasUnread)
         #expect(scrollView.isJumpToBottomVisible)
         #expect(Self.distanceFromBottom(scrollView) > 100)
 
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(Self.distanceFromBottom(scrollView) <= 1)
-        #expect(!doc.isResumeGlideActive)
+        #expect(!doc.following.isResuming)
         #expect(!doc.isStreamingAnimationActive)
         #expect(!doc.isDisplayLinkRunningForTesting)
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!doc.following.hasUnread)
         #expect(!scrollView.isJumpToBottomVisible)
     }
 
@@ -151,7 +151,7 @@ extension PCodeTranscriptTests {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
         let clip = scrollView.contentView
-        doc.resumingDwellDuration = 5
+        doc.following.dwellDuration = 5
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
@@ -161,13 +161,13 @@ extension PCodeTranscriptTests {
         for i in 0..<20 { doc.appendStreamingDelta("Paragraph \(i) arriving while away.\n\n") }
 
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         #expect(abs(clip.bounds.origin.y - frozenY) < 0.5)
         #expect(scrollView.isJumpToBottomVisible)
 
         doc.completeResumingDwellIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        #expect(doc.isResumeGlideActive)
+        #expect(doc.following.mode == .pinnedToBottom)
+        #expect(doc.following.isResuming)
         #expect(Self.distanceFromBottom(scrollView) > 100)
     }
 
@@ -176,7 +176,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func turnFinishingDuringTheDwellLandsWithoutAGlide() {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        doc.resumingDwellDuration = 5
+        doc.following.dwellDuration = 5
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
@@ -184,12 +184,12 @@ extension PCodeTranscriptTests {
         doc.setPaneActive(false)
         for i in 0..<20 { doc.appendStreamingDelta("Paragraph \(i) arriving while away.\n\n") }
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
 
         doc.finishStreamingTurn(status: .complete)
         doc.completeResumingDwellIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        #expect(!doc.isResumeGlideActive)
+        #expect(doc.following.mode == .pinnedToBottom)
+        #expect(!doc.following.isResuming)
         #expect(!doc.isStreamingAnimationActive)
         #expect(Self.distanceFromBottom(scrollView) <= 1)
         #expect(!scrollView.isJumpToBottomVisible)
@@ -200,8 +200,8 @@ extension PCodeTranscriptTests {
     @Test @MainActor func returningAfterTheTurnFinishedLandsOnTheAnswerTop() throws {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        doc.holdsAtAnswers = true
-        doc.resumingDwellDuration = 5
+        doc.following.holdsAtAnswers = true
+        doc.following.dwellDuration = 5
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.setPaneActive(false)
@@ -210,13 +210,13 @@ extension PCodeTranscriptTests {
         doc.finishStreamingTurn(status: .complete)
 
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(!doc.isStreamingAnimationActive)
         let start = try #require(PCodeNarration.latestAnswerStart(in: doc.items))
         let top = doc.layoutEngine.entries[start.index].yOffset - scrollView.contentView.bounds.origin.y
             - scrollView.contentInsets.top
-        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(abs(top - PCodeScrollFollowing.answerTopMargin) < 1)
+        #expect(doc.following.hasUnread)
         #expect(scrollView.isJumpToBottomVisible)
     }
 
@@ -244,7 +244,7 @@ extension PCodeTranscriptTests {
         #expect(Self.distanceFromBottom(scrollView) <= 1)
 
         doc.upsertItem(block("after-turn"), reveal: false)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!doc.isStreamingAnimationActive)
         #expect(Self.distanceFromBottom(scrollView) <= 1)
     }

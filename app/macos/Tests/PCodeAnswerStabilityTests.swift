@@ -325,18 +325,18 @@ extension PCodeTranscriptTests {
         doc.finishStreamingMessage()
         doc.openPeek(running: false)
         view.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         doc.beginStreamingTurn(prompt: "Follow up", forcePin: false)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
     }
 
     @Test @MainActor func livePeekFollowsWithoutFocusUntilTheReaderScrolls() {
         let (view, doc) = Self.stabilityDoc()
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "answer")
         for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i).\n\n") }
-        #expect(doc.stickyBottom.mode == .userScrolledUp) // automatic answer hold
+        #expect(doc.following.mode == .userScrolledUp) // automatic answer hold
         view.paneActivityProvider = { [weak view] in
             (view?.pausePolicy ?? .focus).evaluate(
                 onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false)
@@ -349,7 +349,7 @@ extension PCodeTranscriptTests {
         let start = view.contentView.bounds.minY
         doc.beginStreamingMessage(id: "next")
         for i in 0..<40 { doc.appendStreamingDelta("More \(i).\n\n") }
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(view.contentView.bounds.minY > start)
 
         doc.handleWillStartLiveScroll()
@@ -358,7 +358,7 @@ extension PCodeTranscriptTests {
         doc.handleDidEndLiveScroll()
         doc.openPeek(running: true)
         doc.appendStreamingDelta("One more.\n\n")
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(abs(view.contentView.bounds.minY - start) < 0.5)
     }
 
@@ -409,7 +409,7 @@ extension PCodeTranscriptTests {
         view.refreshPaneActiveState()
         #expect(row.textContentStorage.attributedString?.string.contains("line 30") == true)
         #expect(doc.layoutEngine.entries[idx].height > oldHeight)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         #expect(!doc.reveals.isActive)
 
         // When the turn moves on while hidden, settle the thought before the answer lands.
@@ -474,7 +474,7 @@ extension PCodeTranscriptTests {
         let position = try #require(Self.screenY(answer.id, doc, view))
         // The cancelled paint must not move the answer or unpin it after settlement.
         try await Task.sleep(for: .milliseconds(150))
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(abs(try #require(Self.screenY(answer.id, doc, view)) - position) < 0.5)
     }
 
@@ -573,7 +573,7 @@ extension PCodeTranscriptTests {
         #expect(scroll.showsLatest)
         scroll.jumpToBottomPressed()
         #expect(!scroll.showsLatest)
-        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(doc.following.followsBottom)
         #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
 
         let beforeFinish = try #require(Self.screenY("row-29", doc, scroll))
@@ -695,7 +695,7 @@ extension PCodeTranscriptTests {
         // In the background the viewport stays where it was, so no slack holds a shrink.
         doc.setPaneActive(false)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         let start = phase.frame.minY - scroll.contentView.bounds.origin.y
         let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
         let liveHeight = doc.layoutEngine.entries[toolIdx].height
@@ -711,7 +711,7 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func aFinishedAnswerIsNotMovedOrMarked() throws {
         let (scroll, doc) = Self.stabilityDoc()
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         doc.foldsFinishedWork = true
         doc.installResultFooter(NSView())
         doc.beginStreamingTurn(prompt: "Explain this")
@@ -783,9 +783,9 @@ extension PCodeTranscriptTests {
         let viewportHeight = scrollView.contentView.bounds.height
         doc.setResultFooterHeight(viewportHeight * 2)
         doc.layoutSubtreeIfNeeded()
-        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(!doc.following.followsBottom)
         let footerTopOnScreen = footer.frame.minY - scrollView.contentView.bounds.origin.y
-        #expect(abs(footerTopOnScreen - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(abs(footerTopOnScreen - PCodeScrollFollowing.answerTopMargin) < 1)
         // Growing further (a PR status landing) leaves the reader where they are.
         let heldOrigin = scrollView.contentView.bounds.origin.y
         doc.setResultFooterHeight(viewportHeight * 2 + 80)
@@ -812,7 +812,7 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: 60))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         scrollView.layoutSubtreeIfNeeded()
-        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(!doc.following.followsBottom)
         let fillerY = try #require(Self.screenY("filler-3", doc, scrollView))
         doc.setResultFooterHeight(200)
         doc.layoutSubtreeIfNeeded()
@@ -1990,7 +1990,7 @@ extension PCodeTranscriptTests {
         clip.scroll(to: CGPoint(x: 0, y: bottomY * 0.5))
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         let visibleRange = doc.layoutEngine.visibleRange(in: doc.visibleRect)
         let trackedID = doc.items[visibleRange.lowerBound + 1].id
@@ -2001,8 +2001,8 @@ extension PCodeTranscriptTests {
         // back to bottom and must keep visible answer text pixel-stationary.
         let measured = doc.measureOffscreenRows(budget: 10)
         #expect(measured > 0)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
-        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+        #expect(doc.following.mode == .userScrolledUp)
+        #expect(!doc.following.isNearBottom(doc.contentDistanceFromBottom(in: scrollView)))
         #expect(abs(clip.bounds.origin.y - beforeOriginY) < bottomY * 0.4)
         let afterScreenY = try #require(Self.screenY(trackedID, doc, scrollView))
         #expect(abs(afterScreenY - beforeScreenY) <= 0.5)
@@ -2208,7 +2208,7 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: 400))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         scrollView.layoutSubtreeIfNeeded()
-        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(!doc.following.followsBottom)
 
         // Distance of a row below the window's top edge.
         func windowY(_ id: String) throws -> CGFloat {

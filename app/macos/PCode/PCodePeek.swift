@@ -2553,7 +2553,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.focusesOnClick = false
         // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
         doc.offscreenMeasureRadius = 0
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         doc.webLinks = context.environment.pcodeWebLinks
         doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         applyJournal(to: doc)

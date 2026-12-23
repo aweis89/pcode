@@ -842,13 +842,13 @@ final class PCodeTranscriptStreamReplayer {
             guard let self else { return }
             // Keep a comfortable reveal queue depth while pinned at bottom (at most 3 queued
             // items ahead). When the user scrolls up, keep advancing so replay still completes.
-            if self.documentView?.stickyBottom.mode == .pinnedToBottom,
+            if self.documentView?.following.mode == .pinnedToBottom,
                (self.documentView?.reveals.pendingCount ?? 0) > 3
             {
                 return
             }
             if !self.stepOnce() {
-                if self.documentView?.stickyBottom.mode == .pinnedToBottom,
+                if self.documentView?.following.mode == .pinnedToBottom,
                    self.documentView?.isStreamingAnimationActive == true
                 {
                     return

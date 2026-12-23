@@ -381,7 +381,7 @@ extension PCodeTranscriptTests {
                 tail: [Self.foldJob("j4", running: true), Self.foldAnswer("later", filler)]),
             pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(doc.following.followsBottom)
         #expect(try #require(Self.foldScreenY("call-j4", doc, scrollView)) < -40)
         let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
 
@@ -435,7 +435,7 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let answerBefore = try #require(Self.foldScreenY("answer", doc, scrollView))
 
         doc.upsertItem(Self.foldJob("j4"), reveal: false)
@@ -449,7 +449,7 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: pastCommandsY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
 
         try await Task.sleep(nanoseconds: 100_000_000)
