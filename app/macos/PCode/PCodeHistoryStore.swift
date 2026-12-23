@@ -152,9 +152,13 @@ final class PCodeHistoryStore: ObservableObject {
             stoppedEntries: stoppedEntries, attention: attention, gone: gone)
     }
 
+    /// The saved sessions have been read at least once.
+    private var hasLoaded = false
+
     /// Take a load's index, assigning only what changed. `publish` re-slices it, once
     /// the caller has reconciled what else the load affects.
     func accept(_ load: Load) {
+        hasLoaded = true
         if load.listed != allHistory { allHistory = load.listed }
         if load.archived != archivedHistory { archivedHistory = load.archived }
         hostedAtLastLoad = load.hosted
@@ -502,6 +506,23 @@ final class PCodeHistoryStore: ObservableObject {
 
     private static let doneMarksKey = "PCodeWorkspaceDoneMarks"
     private static let doneAfterDaysKey = "PCodeWorkspaceDoneAfterDays"
+    private static let todoStartedKey = "PCodeWorkspaceToDoStarted"
+
+    /// Whether the To Do view has had its starting marks (`PCodeSessionDone.starting`).
+    private var todoStarted = UserDefaults.standard.bool(forKey: todoStartedKey)
+    /// They need the saved sessions, and are given only once.
+    var needsToDoStart: Bool { hasLoaded && !todoStarted }
+
+    /// `open` are the sessions whose last turn may have ended since the index was loaded.
+    func startToDo(
+        read: some Sequence<PCodeSessionInfo>, needsAction: [String: Bool], open: Set<String>, now: Date = Date()
+    ) {
+        todoStarted = true
+        UserDefaults.standard.set(true, forKey: Self.todoStartedKey)
+        doneMarks = PCodeSessionDone.starting(doneMarks, read: read, needsAction: needsAction, now: now) {
+            open.contains($0.id) ? savedTurns($0.id) : $0.turns
+        }
+    }
 
     /// Sessions marked done or reopened, for the To Do view (`PCodeSessionDone`).
     @Published private(set) var doneMarks: [String: PCodeDoneMark] =
@@ -539,9 +560,15 @@ final class PCodeHistoryStore: ObservableObject {
         max(historyByID[id]?.turns ?? 0, PCodeSessionInfo.diskTurnCount(sessionID: id) ?? 0)
     }
 
-    /// Mark sessions whose change was verified as delivered.
-    func markDelivered(_ items: some Sequence<PCodeReviewItem>) {
+    /// Follow what a check of each session's change found: whether a mark's session already
+    /// needed the user, and changes verified as delivered.
+    func reviewed(_ items: some Sequence<PCodeReviewItem>) {
         var marks = doneMarks
+        for item in items {
+            if let mark = marks[item.id], mark.needsAction == nil {
+                marks[item.id]?.needsAction = item.snapshot.status.needsAction
+            }
+        }
         for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
             // Not loaded yet: the next check tries again.
             guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }

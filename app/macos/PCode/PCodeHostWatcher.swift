@@ -184,6 +184,8 @@ final class PCodeHostWatcher {
     static let shared = PCodeHostWatcher()
 
     @Published private(set) var statuses: [String: PCodeHostStatus] = [:]
+    /// `statuses` is what a scan found, even if that was nothing.
+    @Published private(set) var hasScanned = false
 
     private static let coalesce: DispatchTimeInterval = .milliseconds(30)
     private static let pollInterval: TimeInterval = 5
@@ -256,8 +258,9 @@ final class PCodeHostWatcher {
         verifiedPIDs.formIntersection(alive.map(\.pid))
         let map = PCodeHostStatus.bySession(alive)
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.statuses != map else { return }
-            self.statuses = map
+            guard let self else { return }
+            if self.statuses != map { self.statuses = map }
+            if !self.hasScanned { self.hasScanned = true }
         }
     }
 

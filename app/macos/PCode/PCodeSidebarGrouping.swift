@@ -59,8 +59,8 @@ enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case todo
     case done
 
-    /// Keep folded pins closed on restore and passive status changes. Done stays folded
-    /// around the selected row, which it shows anyway.
+    /// Keep folded pins closed on restore and passive status changes. Done stays folded:
+    /// what is in it is out of the way until the user opens it.
     func shouldRevealSelection(previousKey: String? = nil) -> Bool {
         switch self {
         case .done: return false
@@ -325,12 +325,12 @@ enum PCodeSidebarRowLayout {
     /// buttons only (Mark as Read, Pin, Archive, …). A fork pill or browser globe is
     /// picked up by the measurement a frame later.
     static func estimatedHoverControlsWidth(
-        compact: Bool, showsMarkRead: Bool, showsPin: Bool, showsArchive: Bool, showsDone: Bool = false
+        compact: Bool, showsMarkRead: Bool, showsPin: Bool, showsArchive: Bool
     ) -> CGFloat {
         let button: CGFloat = compact ? 15 : 16
         let menu: CGFloat = compact ? 14 : 15
         let spacing: CGFloat = compact ? 2 : 3
-        let buttons = [showsMarkRead, showsPin, showsArchive, showsDone].filter { $0 }.count
+        let buttons = [showsMarkRead, showsPin, showsArchive].filter { $0 }.count
         return menu + CGFloat(buttons) * (button + spacing)
     }
 

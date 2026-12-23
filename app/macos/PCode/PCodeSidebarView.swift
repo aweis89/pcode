@@ -186,7 +186,9 @@ struct PCodeSidebarView: View {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else if !browserSidebarActive {
                 sessionList
-                if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
+                if workspace.sidebarGroupMode == .todo, !workspace.unreadFilterOn {
+                    doneFooter
+                } else if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
                     PCodeArchivedSessionsFooter(count: workspace.resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
                     }
@@ -377,7 +379,40 @@ struct PCodeSidebarView: View {
     /// Status or To Do across all projects.
     @ViewBuilder
     private func flatList(now: Date) -> some View {
-        let sections = workspace.flatSidebarSections()
+        // Done has its own place, below the list (`doneFooter`).
+        flatSections(workspace.flatSidebarSections().filter { $0.kind != .done }, now: now)
+    }
+
+    /// To Do's finished sessions, where the other views have Archived.
+    private var doneFooter: some View {
+        let done = workspace.flatSidebarSections().filter { $0.kind == .done }
+        let archived = workspace.resources.sessionHistory.archivedHistory.count
+        return PCodeDoneFooter(
+            count: (done.first?.liveCount ?? 0) + workspace.olderSidebarCount,
+            listedRows: min(done.first?.entries.count ?? 0, workspace.sidebarHistoryLimit)
+        ) {
+            PCodeSidebarAgeClock { now in
+                VStack(alignment: .leading, spacing: 2) {
+                    if done.isEmpty {
+                        Text("Nothing done yet")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 8)
+                            .padding(.vertical, 4)
+                    }
+                    flatSections(done, now: now)
+                    if archived > 0 {
+                        PCodeArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
+                    }
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 8)
+                .padding(.bottom, 6)
+            }
+        }
+    }
+
+    private func flatSections(_ sections: [PCodeSidebarRowList.FlatSection], now: Date) -> some View {
         PCodeFlatSidebarSectionsView(
             workspace: workspace,
             peekTarget: workspace.peekTargetMirror,
@@ -753,6 +788,46 @@ private struct PCodeSidebarHistoryButton: View {
     }
 }
 
+/// The To Do view's Done section, pinned below the list so finished sessions leave it.
+/// Opened, it takes up to half the sidebar and scrolls by itself.
+private struct PCodeDoneFooter<Content: View>: View {
+    let count: Int
+    /// How many rows `content` lists, so a short list takes only the room it needs.
+    let listedRows: Int
+    @ViewBuilder var content: () -> Content
+    @AppStorage("PCodeSidebarDoneCollapsed") private var collapsed = true
+    @State private var hovering = false
+
+    var body: some View {
+        Divider()
+        Button { collapsed.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                Text("Done")
+                Text(count, format: .number).monospacedDigit()
+                Spacer(minLength: 0)
+                Image(systemName: collapsed ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(collapsed ? "Show done sessions" : "Hide done sessions")
+        .accessibilityLabel("Done, \(count) sessions")
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+        if !collapsed {
+            ScrollView(.vertical) { content() }
+                .frame(maxHeight: CGFloat(listedRows) * 46 + 64)
+        }
+    }
+}
+
 /// Observes Peek and pending selection here rather than invalidating the whole sidebar.
 private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
@@ -770,7 +845,6 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
     @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
     @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
-    @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
     @State private var todoLimit = PCodeHistoryStore.recentPageSize
     // Never restore a hidden request for input across launches or view switches.
     @State private var attentionCollapsed = false
@@ -786,7 +860,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         case .running: return $runningCollapsed
         case .pinned: return $pinnedCollapsed
         case .idle: return $idleCollapsed
-        case .done: return $doneCollapsed
+        case .done: return .constant(false) // `PCodeDoneFooter` folds it.
         case .todo: return .constant(false) // The list itself, and it can hold requests for input.
         }
     }
@@ -824,7 +898,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
-        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .done)]
+        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
         let titleDetails = PCodeSidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         VStack(alignment: .leading, spacing: 10) {
@@ -834,9 +908,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                 let count = section.entries.count + olderCount
                 let budget = section.kind.pagesHistory ? workspace.sidebarHistoryLimit
                     : section.kind == .todo ? todoLimit : nil
-                // Folded, Done still shows the session on screen.
                 let visible = folded
-                    ? section.entries.filter { section.kind == .done && $0.row.key == selectedKey }
+                    ? []
                     : PCodeSidebarPreview.rows(
                         section.entries, budget: budget ?? section.entries.count,
                         priority: { entry in
@@ -846,7 +919,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         selected: { $0.row.key == selectedKey }
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    header(section.kind, count: section.liveCount + olderCount)
+                    if section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))

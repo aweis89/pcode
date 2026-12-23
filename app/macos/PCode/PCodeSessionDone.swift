@@ -12,8 +12,8 @@ struct PCodeDoneMark: Codable, Equatable {
     /// Set because the session's change was delivered, not by the user.
     var automatic = false
     /// It already needed the user when they marked it done. A blocker that comes up later
-    /// brings the session back.
-    var needsAction = false
+    /// brings the session back. Nil until its first check, which settles it.
+    var needsAction: Bool? = false
     /// The delivered change last acted on, so one delivery marks a session done only once.
     var delivery: String?
 }
@@ -24,6 +24,14 @@ enum PCodeDoneAction: Equatable {
 
     var title: String { self == .markDone ? "Mark Done" : "Move to To Do" }
     var symbol: String { self == .markDone ? "checkmark.circle" : "arrow.uturn.backward" }
+
+    /// The row button's: a box to tick, or a ticked one that shows what a click undoes.
+    func symbol(hovered: Bool) -> String {
+        switch self {
+        case .markDone: return hovered ? "checkmark.circle.fill" : "checkmark.circle"
+        case .reopen: return hovered ? "arrow.uturn.backward.circle" : "checkmark.circle.fill"
+        }
+    }
 }
 
 /// The To Do view's rules, as pure functions.
@@ -48,7 +56,7 @@ enum PCodeSessionDone {
     ) -> Bool {
         guard activity == .idle, !isUnread else { return false }
         let marked = mark.map { $0.done && turns <= $0.turns } ?? false
-        if marked, let mark, !mark.automatic, !needsAction || mark.needsAction { return true }
+        if marked, let mark, !mark.automatic, !needsAction || mark.needsAction != false { return true }
         guard !isPinned, !needsAction, runningCommands == 0 else { return false }
         return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
     }
@@ -57,6 +65,28 @@ enum PCodeSessionDone {
     static func isRecent(mark: PCodeDoneMark?, lastActivity: Date?, now: Date, quietDays: Int) -> Bool {
         guard let last = [mark?.at, lastActivity].compactMap({ $0 }).max() else { return false }
         return now.timeIntervalSince(last) <= TimeInterval(quietDays) * 86_400
+    }
+
+    /// The marks the To Do view starts with the first time it is shown: every session already
+    /// `read` is done, so the list doesn't open on a backlog to clear by hand. A decision the
+    /// user has made since the session's last turn stands. Sessions older than any quiet period
+    /// are done without a mark.
+    static func starting(
+        _ marks: [String: PCodeDoneMark], read: some Sequence<PCodeSessionInfo>,
+        needsAction: [String: Bool] = [:], now: Date, turns: (PCodeSessionInfo) -> Int = \.turns
+    ) -> [String: PCodeDoneMark] {
+        var marks = marks
+        for info in read {
+            let current = marks[info.id], turns = turns(info)
+            if let current, !current.automatic, turns <= current.turns { continue }
+            guard isRecent(mark: nil, lastActivity: info.updatedDate, now: now, quietDays: quietDayOptions.max() ?? 0)
+            else { continue }
+            // Dated by its last use, so Done opens in a useful order.
+            marks[info.id] = PCodeDoneMark(
+                done: true, at: info.updatedDate ?? now, turns: turns, needsAction: needsAction[info.id],
+                delivery: current?.delivery)
+        }
+        return marks
     }
 
     /// The mark a delivered change leaves, or nil to keep `current`: this delivery was already
