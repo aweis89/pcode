@@ -1069,7 +1069,6 @@ async def test_a_message_waits_for_a_compaction_asked_for_during_a_side_thread_m
         assert stage.said == ["next"]
 
 
-@bug("The row `/continue` starts early is not finished when Ctrl+C drops its turn.")
 @scenario
 async def test_ctrl_c_before_a_continue_starts_leaves_no_row_running():
     async with staged() as stage:
@@ -1082,6 +1081,21 @@ async def test_ctrl_c_before_a_continue_starts_leaves_no_row_running():
         assert stage.said == ["first"]
         assert CLEARED.format(1) in stage.told()
         assert stage.activity.prompt_state != "running"
+
+
+@scenario
+async def test_ctrl_c_as_a_reload_holds_up_a_continue_leaves_no_row_running():
+    async with staged() as stage:
+        stage.send("first")
+        await stage.rest()
+        reload = Hold()
+        reload_before_next_message(stage.controller, reload.wait)
+        stage.controller.continue_turn("")
+        async with reload:
+            stage.ctrl_c()
+        await stage.rest()
+        assert stage.said == ["first"] and stage.told() == ["cancelled"]
+        assert stage.activity.prompt_state == "cancelled"
 
 
 # --- MCP work ---

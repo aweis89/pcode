@@ -1867,8 +1867,16 @@ class SessionController:
     # --- Stopping ---
 
     def _drop_messages(self) -> None:
+        continuing = any(message.mode == "continue" for message in self.queue.waiting)
         if count := self.queue.drop_messages():
             self.view.note(f"Cleared {count} queued message(s).")
+        if continuing:
+            self._finish_continue_row()
+
+    def _finish_continue_row(self) -> None:
+        """`/continue` shows its row before its turn starts, and now that never will."""
+        if self.turns.task is None and self.compact_task is None:
+            self.activity.finish_prompt("cancelled")
 
     def clear_queue(self) -> None:
         """Drop every waiting message and slash command, saying what went."""
@@ -2443,6 +2451,8 @@ class SessionController:
         """The message taken is not to run after all."""
         if message.owner is not None:
             message.owner.dropped()
+        if message.mode == "continue":
+            self._finish_continue_row()
         self.turns.end()
         self.refresh_busy()
         self.view.session_changed()
