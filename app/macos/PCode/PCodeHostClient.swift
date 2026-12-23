@@ -1332,7 +1332,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
         finishStreamingMessage(reveal: reveal)
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
-        let finalItems = PCodeTranscriptDocumentView.streamingItems(
+        let finalItems = PCodeMessageRows.rows(
             from: blocks, messageID: id, copyMarkdown: markdown)
         guard !finalItems.isEmpty else { return }
         for item in finalItems {
@@ -1368,7 +1368,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
         activeMessageMarkdown = ""
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
-        let finalItems = PCodeTranscriptDocumentView.streamingItems(
+        let finalItems = PCodeMessageRows.rows(
             from: blocks, messageID: id, copyMarkdown: markdown)
         guard !finalItems.isEmpty else { return }
         for item in finalItems {
@@ -1395,7 +1395,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
             } else if let lastRawIdx = rawItems.indices.last {
                 let last = rawItems[lastRawIdx]
                 failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
-                rawItems[lastRawIdx] = last.withSpacingAfter(PCodeTranscriptDocumentView.turnEndSpacing)
+                rawItems[lastRawIdx] = last.withSpacingAfter(PCodeLiveTurn.endSpacing)
             }
         } else {
             if let answer,
@@ -1480,7 +1480,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
             let lastIdx = rawItems.count - 1
             rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
             failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
-            upsertItem(item.withSpacingAfter(PCodeTranscriptDocumentView.turnEndSpacing), insertAt: nil, reveal: reveal)
+            upsertItem(item.withSpacingAfter(PCodeLiveTurn.endSpacing), insertAt: nil, reveal: reveal)
             return
         }
         upsertItem(item, insertAt: nil, reveal: reveal)

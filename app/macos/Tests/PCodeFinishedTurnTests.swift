@@ -55,12 +55,12 @@ extension PCodeTranscriptTests {
         for _ in 0..<240 where doc.isDisplayLinkRunningForTesting {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         }
-        #expect(doc.isTurnStreaming)
+        #expect(doc.liveTurn.isStreaming)
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(doc.pendingRevealCount > 0)
 
         doc.finishStreamingTurn(status: .complete)
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
         #expect(doc.pendingRevealCount == 0)
         #expect(!doc.isStreamingAnimationActive)
 
@@ -254,7 +254,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func turnStreamingStateFollowsTheTurn() {
         let (window, _, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
 
         doc.reloadHistory {
             doc.beginStreamingTurn(prompt: "Old", forcePin: false, reveal: false)
@@ -262,29 +262,29 @@ extension PCodeTranscriptTests {
             doc.finishStreamingTurn(status: .complete, reveal: false)
             doc.beginStreamingTurn(prompt: "Cut off", forcePin: false, reveal: false)
         }
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
 
         // Catch-up on a running turn: started, not finished.
         doc.beginStreamingTurn(prompt: "Running", forcePin: false, reveal: false)
-        #expect(doc.isTurnStreaming)
+        #expect(doc.liveTurn.isStreaming)
 
         // A side turn ending under it leaves the main turn streaming: its tool rows arrive
         // by upsert and would not set the flag again.
         doc.beginStreamingTurn(prompt: "Aside", isSide: true, forcePin: false)
         doc.finishStreamingTurn(status: .complete)
-        #expect(doc.isTurnStreaming)
+        #expect(doc.liveTurn.isStreaming)
         doc.finishStreamingTurn(status: .complete)
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
 
         // A side turn on its own ends as any turn does.
         doc.beginStreamingTurn(prompt: "Aside", isSide: true, forcePin: false)
         doc.finishStreamingTurn(status: .complete)
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
         doc.beginStreamingTurn(prompt: "Running", forcePin: false)
-        #expect(doc.isTurnStreaming)
+        #expect(doc.liveTurn.isStreaming)
 
         doc.setItems([], pinToBottom: true)
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
     }
 
     /// A row visibly sweeping in when the turn ends finishes normally, while rows out of sight

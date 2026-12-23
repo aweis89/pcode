@@ -113,7 +113,7 @@ import Testing
         view.layoutSubtreeIfNeeded()
         let doc = view.transcriptDocumentView
         doc.paceMode = .typed
-        doc.minimumDraftInterval = 0
+        doc.liveTurn.minimumDraftInterval = 0
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "answer")
         return (view, doc, window)
@@ -244,7 +244,7 @@ import Testing
     @Test @MainActor func newDraftRowNeverWaitsForTheUpdateInterval() {
         let (_, doc, window) = Self.liveDoc()
         defer { window.contentView = nil }
-        doc.minimumDraftInterval = 60
+        doc.liveTurn.minimumDraftInterval = 60
         doc.appendStreamingDelta("First one ")
         doc.appendStreamingDelta("goes on ")
         #expect(Self.prose(doc) == ["First one"])

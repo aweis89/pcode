@@ -599,46 +599,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
 
-    // Settle-then-reveal streaming state
-    private struct ActiveStreamingMessage {
-        let id: String
-        var settler: PCodeMarkdownSettler
-        var emittedBlockCount: Int
-        var codeGroupCounter: Int
-        var activeCodeGroupID: String? = nil
-        /// What the row for the block still being written shows (`updateStreamingDraft`). The
-        /// row takes the next block's index, so settling that block updates it in place.
-        var draftMarkdown: String? = nil
-        var draftedAt: TimeInterval = 0
-        var isDraftScheduled = false
-    }
-
-    private var activeStream: ActiveStreamingMessage?
-    private var lastTurnAnswer: (messageID: String, lastItemID: String, fullMarkdown: String)?
+    /// The turn and message being written, and the rows they become.
+    let liveTurn = PCodeLiveTurn()
     private var revealQueue = PCodeRevealQueue()
     private var smoothGlide = PCodeSmoothScrollGlide()
-    /// True from a turn's start until it finishes. Reveals and bottom glides are how the model
-    /// is seen writing, so once it is false nothing starts one for content already there:
-    /// played later (on scrolling down, or returning to the pane) they look like the model
-    /// writing its answer again. A side turn ending under a main turn leaves it set.
-    private(set) var isTurnStreaming = false
-    /// The turns `isTurnStreaming` covers: the conversation's own, and a side question open
-    /// on top of it. The reducer draws tool and thinking rows by `upsertItem`, so nothing
-    /// would set the flag again if a side turn's end cleared it mid-turn.
-    private var mainTurnStreaming = false
-    private var sideTurnOpen = false
     /// A running command's output is live too, and background jobs outlast their turn.
-    private var followsLiveOutput: Bool { isTurnStreaming || !runningToolIDs.isEmpty }
+    private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
     var followsStreamingGrowth: Bool {
         smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
     }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
-    private var streamingTurnCounter: Int = 0
-    /// The last row of a failed turn whose status badge its error note replaced, with the
-    /// spacing it had before taking the turn's closing gap (`upsertNote`).
-    private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
-    /// The gap that closes a turn that ended without an answer.
-    nonisolated static let turnEndSpacing: CGFloat = 22
     /// What the user had seen when this session was opened unread (`showNewDivider`).
     private var newDividerPosition: PCodeNewDivider.Position?
     /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
@@ -677,7 +647,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var pendingMatchRowID: String?
     /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
-    private var streamingMessageCounter: Int = 0
     private var displayLink: CADisplayLink?
     /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
     /// right after when the mounted range moved, so `prepareContent` skips its own pass,
@@ -692,8 +661,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
-    /// Shortest time between updates of the block still being written. Tests set 0.
-    var minimumDraftInterval: TimeInterval = 0.05
     /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
     /// Standalone views (tests) stay on `.feather`; `PCodeTranscriptScrollView` applies Settings.
     var revealEffect: PCodeRevealEffect = .feather {
@@ -1183,8 +1150,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         showThinking thinking: Bool? = nil,
         pinToBottom: Bool = true
     ) {
-        streamingTurnCounter = max(streamingTurnCounter, prepared.streamingTurnCounter)
-        streamingMessageCounter = max(streamingMessageCounter, prepared.streamingMessageCounter)
+        liveTurn.continueNumbering(turns: prepared.streamingTurnCounter, messages: prepared.streamingMessageCounter)
         folding.turnElapsed = prepared.turnElapsed
         let effectiveThinking = prepared.showThinkingOverride ?? thinking ?? showThinking
         if effectiveThinking != showThinking {
@@ -1210,8 +1176,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         rowPeek.cancel()
         find.contentWillChange()
-        lastTurnAnswer = nil
-        failedTurnTail = nil
         folding.reset()
         cardHolds.reset(showing: newItems, at: CACurrentMediaTime())
         tickerDwellByRowID.removeAll(keepingCapacity: false)
@@ -1244,10 +1208,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         accessibilityRowProxies.removeAll(keepingCapacity: false)
         textSelection.rowsReplaced()
         hoveredItemID = nil
-        activeStream = nil
-        isTurnStreaming = false
-        mainTurnStreaming = false
-        sideTurnOpen = false
+        liveTurn.rowsReplaced()
         revealQueue.reset()
         cancelResumingDwellTimer()
         resetSmoothGlide()
@@ -1263,7 +1224,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             (id: item.id, estimatedHeight: estimator.height(for: item), spacingAfter: item.spacingAfter)
         }
         layoutEngine.reset(items: estimates)
-        answerStartedAt = nil
 
         if pinToBottom {
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -1313,8 +1273,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let staging = PCodeTranscriptDocumentView(typography: typography, theme: theme, highlighter: highlighter)
         staging.isReloadingHistory = true
-        staging.streamingTurnCounter = streamingTurnCounter
-        staging.streamingMessageCounter = streamingMessageCounter
+        staging.liveTurn.continueNumbering(turns: liveTurn.turnCount, messages: liveTurn.messageCount)
         staging.showThinking = thinking ?? showThinking
         staging.groupTools = groupTools
         staging.autoExpand = autoExpand
@@ -1323,8 +1282,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         staging.foldsSections = foldsSections
         replay(staging)
 
-        streamingTurnCounter = staging.streamingTurnCounter
-        streamingMessageCounter = staging.streamingMessageCounter
+        liveTurn.continueNumbering(turns: staging.liveTurn.turnCount, messages: staging.liveTurn.messageCount)
         folding.turnElapsed = staging.folding.turnElapsed
         isReloadingHistory = true
         setShowThinking(staging.showThinking, animate: false)
@@ -2942,24 +2900,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             flushPendingProjection()
         }
         finishStreamingMessage(reveal: reveal)
-        isTurnStreaming = true
-        if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
-        if !isSide && isMainTurn { startAnswerClock(reveal: reveal) }
-        lastTurnAnswer = nil
-        streamingTurnCounter += 1
-        failedTurnTail = nil
+        let item = liveTurn.begin(
+            prompt: prompt, isSide: isSide, turnID: turnID, isMainTurn: isMainTurn, label: label,
+            promptSource: promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource,
+            startedAt: turnStartTime(reveal: reveal))
         if isMainTurn && !isSide { resumeLivePeekIfHeld() }
-        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
-        let resolvedLabel = !label.isEmpty
-            ? label
-            : (isSide ? "/btw" : PCodeTranscriptItem.promptLabel(forSource: resolvedSource))
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-prompt",
-            payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
-            spacingAfter: 12,
-            turnID: turnID,
-            isMainTurnPrompt: isMainTurn && !isSide,
-            promptSource: resolvedSource)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -2978,25 +2923,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
-        isTurnStreaming = true
-        mainTurnStreaming = true
-        startAnswerClock(reveal: reveal)
-        lastTurnAnswer = nil
-        streamingTurnCounter += 1
-        failedTurnTail = nil
+        let item = liveTurn.beginContinuation(
+            kind: kind, turnID: turnID, startedAt: turnStartTime(reveal: reveal))
         resumeLivePeekIfHeld()
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-continuation",
-            payload: .continuation(kind),
-            spacingAfter: 10,
-            turnID: turnID,
-            isMainTurnPrompt: false)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
             setHasUnreadStreamingContent(false)
         }
         upsertItem(item, reveal: reveal)
+    }
+
+    /// When a turn starting now began, for timing it. A turn read back was timed by its journal.
+    private func turnStartTime(reveal: Bool) -> TimeInterval? {
+        reveal && !isReloadingHistory ? CACurrentMediaTime() : nil
     }
 
     /// Append a complete assistant Markdown message in a single parse pass (used for settled
@@ -3006,58 +2946,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
-        let finalItems = Self.streamingItems(from: blocks, messageID: id, copyMarkdown: markdown)
-        guard !finalItems.isEmpty else { return }
+        let rows = PCodeMessageRows.rows(from: blocks, messageID: id, copyMarkdown: markdown)
+        guard let last = rows.last else { return }
+        let answer = PCodeLiveTurn.Answer(messageID: id, lastRowID: last.id, markdown: markdown)
         if isReloadingHistory {
-            for item in finalItems {
-                let rawIdx = rawItems.count
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = rawIdx
-            }
-            if let last = finalItems.last {
-                lastTurnAnswer = (id, last.id, markdown)
-            }
+            for row in rows { appendRawItem(row) }
+            liveTurn.messageFinished(answer)
             return
         }
-        if reveal { isTurnStreaming = true }
+        if reveal { liveTurn.outputArrived() }
         settleRowsAbove(messageID: id)
         find.contentWillChange()
-        for item in finalItems {
-            let rawIdx = rawItems.count
-            noteRawItemsMutation(from: rawItems.count)
-            rawItems.append(item)
-            rawItemIndexByID[item.id] = rawIdx
-            let estHeight = heightEstimator.height(for: item)
-            let idx = items.count
-            items.append(item)
-            itemIndexByID[item.id] = idx
-            layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
-            if reveal {
-                enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
-            }
-        }
-        if let last = finalItems.last {
-            lastTurnAnswer = (id, last.id, markdown)
-        }
-        find.contentDidChange()
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
-        }
-        mountViews(in: pcodeClipViewportRect)
-        markUnreadIfOverflowedWhilePaused()
+        for row in rows { appendStreamedItem(row, reveal: reveal, isOpen: false) }
+        liveTurn.messageFinished(answer)
+        finishStreamedItemsUpdate()
     }
 
     /// Begin streaming a new assistant Markdown message at the tail of the transcript.
     func beginStreamingMessage(id: String) {
         flushPendingProjection()
         finishStreamingMessage()
-        isTurnStreaming = true
-        activeStream = ActiveStreamingMessage(
-            id: id,
-            settler: PCodeMarkdownSettler(),
-            emittedBlockCount: 0,
-            codeGroupCounter: 0)
+        liveTurn.beginMessage(id: id)
     }
 
     /// Append a token delta to the active streaming message. Settled top-level blocks are
@@ -3066,69 +2975,36 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func appendStreamingDelta(_ delta: String, reveal: Bool = true) {
         flushPendingProjection()
         guard !delta.isEmpty else { return }
-        isTurnStreaming = true
-        if activeStream == nil {
-            streamingMessageCounter += 1
-            beginStreamingMessage(id: "stream-msg-\(streamingMessageCounter)")
-        }
-        guard var stream = activeStream else { return }
-        let settled = stream.settler.append(delta)
-        activeStream = stream
+        let message = liveTurn.currentMessage()
+        let settled = message.append(delta)
         if !settled.isEmpty {
-            commitSettledBlocks(settled, reveal: reveal)
+            commitSettledBlocks(settled, of: message, reveal: reveal)
         }
-        if reveal { updateStreamingDraft() }
+        if reveal { updateStreamingDraft(of: message) }
     }
 
-    /// Show what is certain of the block still being written, so a long paragraph or list
-    /// types out as the model writes it instead of appearing once it is finished.
-    private func updateStreamingDraft() {
-        guard paceMode == .typed, isPaneActive, !isReloadingHistory,
-              var stream = activeStream, !stream.isDraftScheduled, !stream.settler.isInsideFence
-        else { return }
-        // Each update lays the whole row out again: space them further apart as it grows. A new
-        // row never waits: callers place rows below the answer as soon as its text is fed.
-        let shownBytes = stream.draftMarkdown?.utf8.count
-        let interval = max(minimumDraftInterval, Double(shownBytes ?? 0) / 40_000)
-        let wait = stream.draftedAt + interval - CACurrentMediaTime()
-        if shownBytes != nil, wait > 0, minimumDraftInterval > 0 {
-            activeStream?.isDraftScheduled = true
-            let messageID = stream.id
-            let blockIndex = stream.emittedBlockCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, let current = self.activeStream,
-                      current.id == messageID, current.emittedBlockCount == blockIndex
-                else { return }
-                self.activeStream?.isDraftScheduled = false
+    /// Show what is certain of the block still being written.
+    private func updateStreamingDraft(of message: PCodeLiveMessage) {
+        guard paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
+        switch message.updateDraft(minimumInterval: liveTurn.minimumDraftInterval) {
+        case .unchanged:
+            return
+        case .waiting(let timer):
+            DispatchQueue.main.asyncAfter(deadline: .now() + timer.delay) { [weak self] in
+                guard let self, let message = self.liveTurn.message, message.draftDue(timer) else { return }
                 self.flushPendingProjection()
-                self.updateStreamingDraft()
+                self.updateStreamingDraft(of: message)
             }
             return
-        }
-        // Never take back text already on screen.
-        guard let markdown = PCodeMarkdownDraft.stablePrefix(of: stream.settler.unsettledTail),
-              markdown.utf8.count > (shownBytes ?? 0)
-        else { return }
-        stream.draftedAt = CACurrentMediaTime()
-        let isNew = shownBytes == nil
-        stream.draftMarkdown = markdown
-        activeStream = stream
-        let item = Self.streamingItem(
-            for: .prose(markdown: markdown, referenceDefinitions: ""),
-            messageID: stream.id,
-            blockIndex: stream.emittedBlockCount,
-            copyMarkdown: nil,
-            codeGroupCounter: &stream.codeGroupCounter,
-            activeCodeGroupID: &stream.activeCodeGroupID)
-        if isNew {
+        case .newRow(let row):
             // As in `commitSettledBlocks`: rows above settle before prose lands below them.
-            settleRowsAbove(messageID: stream.id)
+            settleRowsAbove(messageID: message.id)
             find.contentWillChange()
-            appendStreamedItem(item, reveal: true, isOpen: true)
-        } else {
+            appendStreamedItem(row, reveal: true, isOpen: true)
+        case .grown(let row):
             find.contentWillChange()
-            resumeDraftRevealIfNeeded(for: item)
-            updateStreamedItem(item)
+            resumeDraftRevealIfNeeded(for: row)
+            updateStreamedItem(row)
             ensureDisplayLinkRunning()
         }
         finishStreamedItemsUpdate()
@@ -3153,268 +3029,96 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func finishStreamingMessage(reveal: Bool = true) {
         // Every top-level tool start tries to finish prose. Without a stream this is a
         // no-op: flushing here would re-group the entire transcript per catch-up call.
-        guard var stream = activeStream else { return }
+        guard let message = liveTurn.message else { return }
         flushPendingProjection()
-        let remaining = stream.settler.finish()
-        activeStream = stream
+        let remaining = message.finish()
         if !remaining.isEmpty {
-            commitSettledBlocks(remaining, reveal: reveal)
+            commitSettledBlocks(remaining, of: message, reveal: reveal)
         }
-        // A draft no block claimed is one row too many: reconciled away below.
-        if activeStream?.draftMarkdown != nil {
-            activeStream?.draftMarkdown = nil
-            activeStream?.emittedBlockCount += 1
-        }
-        guard let finalStream = activeStream else { return }
-        // Every prose block of the finished message carries the whole answer's Markdown
-        // for right-click "Copy Answer as Markdown". The visible copy icon is attached
-        // once per turn when `finishStreamingTurn` completes so intermediate narration
-        // before tool calls stays uncluttered.
-        // Also reconcile all emitted blocks (prose, tables, code) against the authoritative
-        // final parse so a finished message can never stay diverged if incremental settling
-        // ever differed from the complete document (e.g. trailing reference definitions).
-        let fullMarkdown = finalStream.settler.fullMarkdown
-        if !fullMarkdown.isEmpty {
-            let finalBlocks = finalStream.settler.lastParsedBlocks
-            let finalItems = Self.streamingItems(
-                from: finalBlocks,
-                messageID: finalStream.id,
-                copyMarkdown: fullMarkdown)
-            let emittedCount = finalStream.emittedBlockCount
-            let commonCount = min(emittedCount, finalItems.count)
-            var mutatedContent = false
-            var mutatedStructure = false
-            func markContentMutation() {
-                if !mutatedContent {
-                    find.contentWillChange()
-                    mutatedContent = true
-                }
-            }
-            func applyUpdate(
-                rawIdx: Int?,
-                displayIdx: Int?,
-                expected: PCodeTranscriptItem,
-                useExpectedSpacing: Bool
-            ) {
-                if let rawIdx {
-                    let cur = rawItems[rawIdx]
-                    noteRawItemsMutation(from: rawIdx)
-                    rawItems[rawIdx] = PCodeTranscriptItem(
-                        id: expected.id,
-                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
-                        revision: cur.revision &+ 1,
-                        depth: cur.depth,
-                        turnID: cur.turnID)
-                }
-                if let displayIdx {
-                    let cur = items[displayIdx]
-                    items[displayIdx] = PCodeTranscriptItem(
-                        id: expected.id,
-                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
-                        revision: cur.revision &+ 1,
-                        depth: cur.depth,
-                        turnID: cur.turnID)
-                }
-            }
-
-            var touchedDemotedRow = false
-            for blockIndex in 0..<commonCount {
-                let expected = finalItems[blockIndex]
-                let itemID = expected.id
-                let rawIdx = rawItemIndexByID[itemID]
-                let idx = itemIndexByID[itemID]
-                guard let existing = idx.map({ items[$0] }) ?? rawIdx.map({ rawItems[$0] }) else { continue }
-
-                switch Self.streamingReconcileDiff(existing: existing, expected: expected) {
-                case .identical:
-                    continue
-                case .proseMetadataOnly:
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
-                case .contentChanged:
-                    markContentMutation()
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    removeAttributedCache(for: itemID)
-                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
-                    if let idx {
-                        layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
-                    }
-                }
-            }
-
-            if finalItems.count < emittedCount {
-                markContentMutation()
-                mutatedStructure = true
-                for blockIndex in (finalItems.count..<emittedCount).reversed() {
-                    let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    revealQueue.remove(itemID: itemID)
-                    removeAttributedCache(for: itemID)
-                    accessibilityRowProxies.removeValue(forKey: itemID)
-                    if let oldView = mountedViews.removeValue(forKey: itemID) {
-                        recycle(oldView)
-                    }
-                    appliedStates.removeValue(forKey: itemID)
-                    if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
-                        noteRawItemsMutation(from: rawIdx)
-                        rawItems.remove(at: rawIdx)
-                    }
-                    if let idx = items.lastIndex(where: { $0.id == itemID }) {
-                        items.remove(at: idx)
-                        layoutEngine.remove(at: idx)
-                    }
-                }
-            } else if finalItems.count > emittedCount {
-                assertionFailure("finishStreamingMessage expected settler.finish() to emit all remaining blocks")
-            }
-
-            if mutatedStructure {
-                rebuildRawItemIndexMap()
-                rebuildItemIndexMap()
-            }
-            if touchedDemotedRow {
-                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
-            }
-            if mutatedContent {
-                find.contentDidChange()
-                textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
-            }
-            if !finalItems.isEmpty {
-                let lastItemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: finalItems.count - 1)
-                lastTurnAnswer = (finalStream.id, lastItemID, fullMarkdown)
-            }
-        }
-        activeStream = nil
+        let finished = message.finalRows()
+        if let finished { reconcileRows(with: finished) }
+        liveTurn.messageFinished(finished?.answer)
         mountViews(in: pcodeClipViewportRect)
     }
 
-    private enum StreamingReconcileDiff {
-        case identical
-        case proseMetadataOnly
-        case contentChanged
-    }
-
-    private static func streamingReconcileDiff(
-        existing: PCodeTranscriptItem,
-        expected: PCodeTranscriptItem
-    ) -> StreamingReconcileDiff {
-        let spacingMatches = abs(existing.spacingAfter - expected.spacingAfter) < 0.001
-        switch (existing.payload, expected.payload) {
-        case (
-            .prose(let m1, let r1, let c1, _, let i1, let q1),
-            .prose(let m2, let r2, let c2, _, let i2, let q2)
-        ):
-            guard m1 == m2 && r1 == r2 && i1 == i2 && spacingMatches else {
-                return .contentChanged
+    /// Bring a finished message's rows (prose, tables, code) in line with the authoritative
+    /// final parse, so it can never stay diverged if incremental settling ever differed from
+    /// the complete document (e.g. trailing reference definitions).
+    private func reconcileRows(with finished: PCodeLiveMessage.Final) {
+        var mutatedContent = false
+        func markContentMutation() {
+            if !mutatedContent {
+                find.contentWillChange()
+                mutatedContent = true
             }
-            return (c1 == c2 && q1 == q2) ? .identical : .proseMetadataOnly
-        case (
-            .codeBlock(let l1, let c1, let f1, let h1, let g1, let i1),
-            .codeBlock(let l2, let c2, let f2, let h2, let g2, let i2)
-        ):
-            return (l1 == l2 && c1 == c2 && f1 == f2 && h1 == h2 && g1 == g2 && i1 == i2 && spacingMatches)
-                ? .identical
-                : .contentChanged
-        case (.table(let t1), .table(let t2)):
-            return (t1 == t2 && spacingMatches) ? .identical : .contentChanged
-        default:
-            return .contentChanged
         }
-    }
-
-    private static func reconciledPayload(
-        expected: PCodeTranscriptItem.Payload,
-        existing: PCodeTranscriptItem.Payload
-    ) -> PCodeTranscriptItem.Payload {
-        if case .prose(let md, let refDefs, let copyMD, _, let indent, let quoteCopy) = expected,
-           case .prose(_, _, _, let existingShowCopy, _, _) = existing
-        {
-            return .prose(
-                markdown: md,
-                referenceDefinitions: refDefs,
-                copyMarkdown: copyMD,
-                showCopyButton: existingShowCopy,
-                indent: indent,
-                quoteCopyText: quoteCopy)
-        }
-        return expected
-    }
-
-    nonisolated private static func streamingItem(
-        for block: PCodeMarkdownBlock,
-        messageID: String,
-        blockIndex: Int,
-        copyMarkdown: String?,
-        codeGroupCounter: inout Int,
-        activeCodeGroupID: inout String?
-    ) -> PCodeTranscriptItem {
-        let itemID = streamingItemID(messageID: messageID, blockIndex: blockIndex)
-        switch block {
-        case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
-            activeCodeGroupID = nil
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .prose(
-                    markdown: proseMD,
-                    referenceDefinitions: refDefs,
-                    copyMarkdown: copyMarkdown,
-                    indent: indent,
-                    quoteCopyText: quoteCopyText),
-                spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block))
-        case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
-            if chunkIdx == 0 {
-                activeCodeGroupID = "\(messageID)-code-\(codeGroupCounter)"
-                codeGroupCounter += 1
+        func applyUpdate(rawIdx: Int?, displayIdx: Int?, expected: PCodeTranscriptItem, useExpectedSpacing: Bool) {
+            func updated(_ current: PCodeTranscriptItem) -> PCodeTranscriptItem {
+                PCodeMessageRows.reconciled(
+                    current, to: expected,
+                    spacingAfter: useExpectedSpacing ? expected.spacingAfter : current.spacingAfter)
             }
-            let isLastChunk = (chunkIdx == totalChunks - 1)
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .codeBlock(
-                    language: lang,
-                    code: code,
-                    fullCopyCode: fullCode,
-                    showHeader: chunkIdx == 0,
-                    groupID: totalChunks > 1 ? activeCodeGroupID : nil,
-                    indent: indent),
-                spacingAfter: isLastChunk ? 10 : 0)
-        case .table(let table):
-            activeCodeGroupID = nil
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .table(table),
-                spacingAfter: 10)
-        }
-    }
-
-    nonisolated static func streamingItems(
-        from blocks: [PCodeMarkdownBlock],
-        messageID: String,
-        copyMarkdown: String
-    ) -> [PCodeTranscriptItem] {
-        var result: [PCodeTranscriptItem] = []
-        result.reserveCapacity(blocks.count)
-        var codeGroupCounter = 0
-        var activeCodeGroupID: String? = nil
-        for (blockIndex, block) in blocks.enumerated() {
-            if blockIndex > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
-                let prev = result[result.count - 1]
-                result[result.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
+            if let rawIdx {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = updated(rawItems[rawIdx])
             }
-            result.append(streamingItem(
-                for: block,
-                messageID: messageID,
-                blockIndex: blockIndex,
-                copyMarkdown: copyMarkdown,
-                codeGroupCounter: &codeGroupCounter,
-                activeCodeGroupID: &activeCodeGroupID))
+            if let displayIdx { items[displayIdx] = updated(items[displayIdx]) }
         }
-        return result
-    }
 
-    nonisolated static func streamingItemID(messageID: String, blockIndex: Int) -> String {
-        "\(messageID)-b\(blockIndex)"
+        var touchedDemotedRow = false
+        for expected in finished.rows {
+            let itemID = expected.id
+            let rawIdx = rawItemIndexByID[itemID]
+            let idx = itemIndexByID[itemID]
+            guard let existing = idx.map({ items[$0] }) ?? rawIdx.map({ rawItems[$0] }) else { continue }
+
+            switch PCodeMessageRows.difference(from: existing, to: expected) {
+            case .identical:
+                continue
+            case .proseMetadataOnly:
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
+            case .contentChanged:
+                markContentMutation()
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                removeAttributedCache(for: itemID)
+                applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
+                if let idx {
+                    layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
+                }
+            }
+        }
+
+        if !finished.extraRowIDs.isEmpty {
+            markContentMutation()
+            for itemID in finished.extraRowIDs {
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                revealQueue.remove(itemID: itemID)
+                removeAttributedCache(for: itemID)
+                accessibilityRowProxies.removeValue(forKey: itemID)
+                if let oldView = mountedViews.removeValue(forKey: itemID) {
+                    recycle(oldView)
+                }
+                appliedStates.removeValue(forKey: itemID)
+                if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
+                    noteRawItemsMutation(from: rawIdx)
+                    rawItems.remove(at: rawIdx)
+                }
+                if let idx = items.lastIndex(where: { $0.id == itemID }) {
+                    items.remove(at: idx)
+                    layoutEngine.remove(at: idx)
+                }
+            }
+            rebuildRawItemIndexMap()
+            rebuildItemIndexMap()
+        }
+        if touchedDemotedRow {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+        }
+        if mutatedContent {
+            find.contentDidChange()
+            textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
+        }
     }
 
     /// Raise a committed row's `spacingAfter` to at least `spacing` (raw item, visible item
@@ -3437,63 +3141,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         closeWorkSection(beforeMessage: messageID)
     }
 
-    private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
-        guard var stream = activeStream, !blocks.isEmpty else { return }
+    private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], of message: PCodeLiveMessage, reveal: Bool) {
         // Rows above settle into their final height before prose lands below them: a row
         // still held in its running look or a held-open fold
         // would otherwise shrink under the answer moments later and pull it upward.
-        settleRowsAbove(messageID: stream.id)
-        var appended: [PCodeTranscriptItem] = []
-        appended.reserveCapacity(blocks.count)
-        // A list with code inside settles as several rows: the words already read in the
-        // draft move into them as they are rather than typing out again.
-        let shownCount = PCodeMarkdownDraft.countShown(of: blocks, draft: stream.draftMarkdown)
-        let draftIndex = stream.draftMarkdown == nil ? nil : stream.emittedBlockCount
-        stream.draftMarkdown = nil
-        stream.isDraftScheduled = false
+        settleRowsAbove(messageID: message.id)
+        let settled = message.settle(blocks)
         find.contentWillChange()
-
-        for block in blocks {
-            let subIdx = stream.emittedBlockCount
-            stream.emittedBlockCount += 1
-            // Mirrors `flatten`: a heading pulls the previous row of the message further away.
-            // Only rows below that row (the heading itself) move, so settled text never jumps.
-            if subIdx > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
-                if let prev = appended.last {
-                    appended[appended.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
-                } else {
-                    raiseSpacingAfter(
-                        ofItemID: Self.streamingItemID(messageID: stream.id, blockIndex: subIdx - 1), to: before)
-                }
-            }
-
-            let item = Self.streamingItem(
-                for: block,
-                messageID: stream.id,
-                blockIndex: subIdx,
-                copyMarkdown: nil,
-                codeGroupCounter: &stream.codeGroupCounter,
-                activeCodeGroupID: &stream.activeCodeGroupID)
-            if subIdx == draftIndex {
-                settleDraft(as: item, reveal: reveal)
-            } else {
-                appended.append(item)
-            }
-        }
-
-        activeStream = stream
-        for (offset, item) in appended.enumerated() {
-            let wasShown = draftIndex != nil && offset + 1 < shownCount
-            appendStreamedItem(item, reveal: reveal && !wasShown, isOpen: false)
+        if let gap = settled.gapAbove { raiseSpacingAfter(ofItemID: gap.rowID, to: gap.spacing) }
+        if let row = settled.draftedRow { settleDraft(as: row, reveal: reveal) }
+        for (offset, row) in settled.newRows.enumerated() {
+            appendStreamedItem(row, reveal: reveal && offset >= settled.shownCount, isOpen: false)
         }
         finishStreamedItemsUpdate()
     }
 
-    private func appendStreamedItem(_ item: PCodeTranscriptItem, reveal: Bool, isOpen: Bool) {
+    private func appendRawItem(_ item: PCodeTranscriptItem) {
         let rawIdx = rawItems.count
-        noteRawItemsMutation(from: rawItems.count)
+        noteRawItemsMutation(from: rawIdx)
         rawItems.append(item)
         rawItemIndexByID[item.id] = rawIdx
+    }
+
+    private func appendStreamedItem(_ item: PCodeTranscriptItem, reveal: Bool, isOpen: Bool) {
+        appendRawItem(item)
         let estHeight = heightEstimator.height(for: item)
         let idx = items.count
         items.append(item)
@@ -3521,13 +3192,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Replace a streamed row's content in place.
     private func updateStreamedItem(_ item: PCodeTranscriptItem) {
         func updated(_ current: PCodeTranscriptItem) -> PCodeTranscriptItem {
-            PCodeTranscriptItem(
-                id: item.id,
-                payload: item.payload,
-                spacingAfter: item.spacingAfter,
-                revision: current.revision &+ 1,
-                depth: current.depth,
-                turnID: current.turnID)
+            PCodeMessageRows.replacing(current, payload: item.payload, spacingAfter: item.spacingAfter)
         }
         removeAttributedCache(for: item.id)
         if let rawIdx = rawItemIndexByID[item.id] {
@@ -3606,11 +3271,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Append a tool card to the live stream (settling any preceding open assistant message).
     func appendStreamingToolCall(_ call: PCodePeekToolCall) {
         finishStreamingMessage()
-        isTurnStreaming = true
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-tool-\(call.id)-\(rawItems.count)",
-            payload: .tool(call, isExpanded: false),
-            spacingAfter: 4)
+        liveTurn.outputArrived()
+        let item = liveTurn.toolRow(for: call, rowCount: rawItems.count)
         upsertItem(item, reveal: true)
     }
 
@@ -3634,31 +3296,24 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// row changes, so nothing above it moves.
     func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
         flushPendingProjection()
+        let isNew = (isReloadingHistory ? rawItemIndexByID : itemIndexByID)[item.id] == nil
+        let lastRow = (isReloadingHistory ? rawItems : items).last
+        guard isNew, let lastRow, let joined = liveTurn.joinFailedTurn(item, below: lastRow.id) else {
+            upsertItem(item, reveal: reveal)
+            return
+        }
         if isReloadingHistory {
-            if let tail = failedTurnTail,
-               rawItems.last?.id == tail.id,
-               rawItemIndexByID[item.id] == nil
-            {
-                let lastIdx = rawItems.count - 1
-                noteRawItemsMutation(from: lastIdx)
-                rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
-                failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
-                upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
-                return
-            }
-            upsertItem(item, reveal: reveal)
-            return
+            setLastRawSpacing(joined.tailSpacing)
+        } else {
+            setSpacingAfter(joined.tailSpacing, ofItemID: lastRow.id)
         }
-        guard let tail = failedTurnTail,
-              items.last?.id == tail.id,
-              itemIndexByID[item.id] == nil
-        else {
-            upsertItem(item, reveal: reveal)
-            return
-        }
-        setSpacingAfter(tail.spacingAfter, ofItemID: tail.id)
-        failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
-        upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
+        upsertItem(joined.note, reveal: reveal)
+    }
+
+    private func setLastRawSpacing(_ spacing: CGFloat) {
+        guard let index = rawItems.indices.last else { return }
+        noteRawItemsMutation(from: index)
+        rawItems[index] = rawItems[index].withSpacingAfter(spacing)
     }
 
     /// Calm the error notes of a failure a later retry got past (an expired sign-in, once
@@ -3687,175 +3342,75 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         // The turn's closing rows still arrive as part of it.
         defer {
-            let wasSide = sideTurnOpen
-            if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
-            isTurnStreaming = mainTurnStreaming
-            if !wasSide {
-                if let answerStartedAt { noteTurnElapsed(CACurrentMediaTime() - answerStartedAt) }
+            let closed = liveTurn.close()
+            if !closed.wasSide {
+                if let startedAt = closed.startedAt { noteTurnElapsed(CACurrentMediaTime() - startedAt) }
                 foldFinishedTurns()
                 positionAnswerRule()
-                answerStartedAt = nil
             }
             if !followsLiveOutput { completeUnseenRevealsUnlessFollowing() }
         }
-        let answer = lastTurnAnswer
-        lastTurnAnswer = nil
-        if isReloadingHistory {
-            if status != .complete {
-                if !suppressStatusBadge {
-                    let item = PCodeTranscriptItem(
-                        id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
-                        payload: .status(status),
-                        spacingAfter: 22)
-                    upsertItem(item, reveal: reveal)
-                } else if let lastRawIdx = rawItems.indices.last {
-                    let last = rawItems[lastRawIdx]
-                    failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = last.withSpacingAfter(Self.turnEndSpacing)
-                }
-            } else {
-                if let answer,
-                   let lastRawIdx = rawItems.indices.last,
-                   rawItems[lastRawIdx].id == answer.lastItemID
-                {
-                    if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
-                       indent.quoteDepth == 0
-                    {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = PCodeTranscriptItem(
-                            id: answer.lastItemID,
-                            payload: .prose(
-                                markdown: md,
-                                referenceDefinitions: refDefs,
-                                copyMarkdown: copyMD ?? answer.fullMarkdown,
-                                showCopyButton: true,
-                                indent: indent,
-                                quoteCopyText: nil),
-                            spacingAfter: 28,
-                            revision: rawItems[lastRawIdx].revision &+ 1,
-                            depth: rawItems[lastRawIdx].depth,
-                            turnID: rawItems[lastRawIdx].turnID)
-                        return
-                    } else {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
-                        let actionsItem = PCodeTranscriptItem(
-                            id: "\(answer.messageID)-actions",
-                            payload: .answerActions(copyMarkdown: answer.fullMarkdown),
-                            spacingAfter: 28)
-                        let rawIdx = rawItems.count
-                        noteRawItemsMutation(from: rawItems.count)
-                        rawItems.append(actionsItem)
-                        rawItemIndexByID[actionsItem.id] = rawIdx
-                        return
-                    }
-                }
-                if let lastRawIdx = rawItems.indices.last {
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
-                }
-            }
+        let ending = liveTurn.ending(
+            status: status, suppressStatusBadge: suppressStatusBadge,
+            lastRow: isReloadingHistory ? rawItems.last : items.last, rowCount: rawItems.count)
+        switch ending {
+        case .nothing:
             return
+        case .badge(let row):
+            upsertItem(row, reveal: reveal)
+        case _ where isReloadingHistory:
+            endReloadedTurn(ending)
+        case .gapBelowError:
+            if let last = items.last { setSpacingAfter(PCodeLiveTurn.endSpacing, ofItemID: last.id) }
+        case .copyButton(let payload):
+            let lastIdx = items.count - 1
+            func withCopyButton(_ row: PCodeTranscriptItem) -> PCodeTranscriptItem {
+                PCodeMessageRows.replacing(row, payload: payload, spacingAfter: PCodeLiveTurn.answerSpacing)
+            }
+            if let rawIdx = rawItemIndexByID[items[lastIdx].id] {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = withCopyButton(rawItems[rawIdx])
+            }
+            items[lastIdx] = withCopyButton(items[lastIdx])
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: PCodeLiveTurn.answerSpacing)
+            mountViews(in: pcodeClipViewportRect)
+        case .copyRow(let row):
+            let lastIdx = items.count - 1
+            if let rawIdx = rawItemIndexByID[items[lastIdx].id] {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(4)
+            }
+            items[lastIdx] = items[lastIdx].withSpacingAfter(4)
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 4)
+            find.contentWillChange()
+            appendStreamedItem(row, reveal: reveal, isOpen: false)
+            finishStreamedItemsUpdate()
+        case .gap:
+            let lastIdx = items.count - 1
+            setLastRawSpacing(PCodeLiveTurn.answerSpacing)
+            items[lastIdx] = items[lastIdx].withSpacingAfter(PCodeLiveTurn.answerSpacing)
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: PCodeLiveTurn.answerSpacing)
+            mountViews(in: pcodeClipViewportRect)
         }
-        if status != .complete {
-            if !suppressStatusBadge {
-                let item = PCodeTranscriptItem(
-                    id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
-                    payload: .status(status),
-                    spacingAfter: 22)
-                upsertItem(item, reveal: reveal)
-            } else if let last = items.last {
-                failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
-                setSpacingAfter(Self.turnEndSpacing, ofItemID: last.id)
-            }
-        } else {
-            if let answer,
-               let lastIdx = items.indices.last,
-               items[lastIdx].id == answer.lastItemID
-            {
-                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = items[lastIdx].payload,
-                   indent.quoteDepth == 0
-                {
-                    if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = PCodeTranscriptItem(
-                            id: answer.lastItemID,
-                            payload: .prose(
-                                markdown: md,
-                                referenceDefinitions: refDefs,
-                                copyMarkdown: copyMD ?? answer.fullMarkdown,
-                                showCopyButton: true,
-                                indent: indent,
-                                quoteCopyText: nil),
-                            spacingAfter: 28,
-                            revision: rawItems[lastRawIdx].revision &+ 1,
-                            depth: rawItems[lastRawIdx].depth,
-                            turnID: rawItems[lastRawIdx].turnID)
-                    }
-                    items[lastIdx] = PCodeTranscriptItem(
-                        id: answer.lastItemID,
-                        payload: .prose(
-                            markdown: md,
-                            referenceDefinitions: refDefs,
-                            copyMarkdown: copyMD ?? answer.fullMarkdown,
-                            showCopyButton: true,
-                            indent: indent,
-                            quoteCopyText: nil),
-                        spacingAfter: 28,
-                        revision: items[lastIdx].revision &+ 1,
-                        depth: items[lastIdx].depth,
-                        turnID: items[lastIdx].turnID)
-                    layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 28)
-                    mountViews(in: pcodeClipViewportRect)
-                    return
-                } else {
-                    if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
-                    }
-                    items[lastIdx] = items[lastIdx].withSpacingAfter(4)
-                    layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 4)
+    }
 
-                    find.contentWillChange()
-                    let actionsItem = PCodeTranscriptItem(
-                        id: "\(answer.messageID)-actions",
-                        payload: .answerActions(copyMarkdown: answer.fullMarkdown),
-                        spacingAfter: 28)
-                    let rawIdx = rawItems.count
-                    noteRawItemsMutation(from: rawItems.count)
-                    rawItems.append(actionsItem)
-                    rawItemIndexByID[actionsItem.id] = rawIdx
-                    let estHeight = heightEstimator.height(for: actionsItem)
-                    let idx = items.count
-                    items.append(actionsItem)
-                    itemIndexByID[actionsItem.id] = idx
-                    layoutEngine.append(
-                        id: actionsItem.id,
-                        height: estHeight,
-                        spacingAfter: actionsItem.spacingAfter,
-                        measured: false)
-                    if reveal {
-                        enqueueRevealIfNeeded(for: actionsItem, estimatedHeight: estHeight)
-                    }
-                    find.contentDidChange()
-                    if stickyBottom.mode == .userScrolledUp {
-                        setHasUnreadStreamingContent(true)
-                    }
-                    mountViews(in: pcodeClipViewportRect)
-                    markUnreadIfOverflowedWhilePaused()
-                    return
-                }
-            }
-            if let lastIdx = items.indices.last {
-                if let lastRawIdx = rawItems.indices.last {
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
-                }
-                items[lastIdx] = items[lastIdx].withSpacingAfter(28)
-                layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 28)
-                mountViews(in: pcodeClipViewportRect)
-            }
+    /// `ending` while history replays, when only `rawItems` is current.
+    private func endReloadedTurn(_ ending: PCodeLiveTurn.Ending) {
+        guard let lastIdx = rawItems.indices.last else { return }
+        switch ending {
+        case .nothing, .badge:
+            break
+        case .gapBelowError:
+            setLastRawSpacing(PCodeLiveTurn.endSpacing)
+        case .copyButton(let payload):
+            noteRawItemsMutation(from: lastIdx)
+            rawItems[lastIdx] = PCodeMessageRows.replacing(
+                rawItems[lastIdx], payload: payload, spacingAfter: PCodeLiveTurn.answerSpacing)
+        case .copyRow(let row):
+            setLastRawSpacing(4)
+            appendRawItem(row)
+        case .gap:
+            setLastRawSpacing(PCodeLiveTurn.answerSpacing)
         }
     }
 
@@ -4092,7 +3647,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewport = unobstructedViewportHeight(in: scrollView)
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
         guard viewport > 0, bounds.width > 1 else { return }
-        if preferUnreadAnswer, !isTurnStreaming,
+        if preferUnreadAnswer, !liveTurn.isStreaming,
            let answer = PCodeNarration.leadingAnswerStart(in: items),
            layoutEngine.entries.indices.contains(answer.index),
            answer.index >= (newDividerRowIndex() ?? 0) {
@@ -4204,12 +3759,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
-    private var answerStartedAt: TimeInterval?
-
-    private func startAnswerClock(reveal: Bool) {
-        guard !isReloadingHistory else { return }
-        answerStartedAt = reveal ? CACurrentMediaTime() : nil
-    }
 
     /// Marks where the latest answer starts when the turn's work is left open above it
     /// (`foldsFinishedWork` off). Folded, the answer already stands alone under the prompt.
@@ -4235,7 +3784,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Drawn in the gap the rows already have, so it never moves one.
     private func positionAnswerRule() {
-        let marksAnswer = !foldsFinishedWork && !isTurnStreaming
+        let marksAnswer = !foldsFinishedWork && !liveTurn.isStreaming
         if marksAnswer, !answerRuleRow.isKnown { answerRuleRow = (true, answerRuleRowID()) }
         guard marksAnswer, let index = answerRuleRow.id.flatMap({ itemIndexByID[$0] }), index > 0,
               layoutEngine.entries.indices.contains(index), index != newDividerRowIndex()

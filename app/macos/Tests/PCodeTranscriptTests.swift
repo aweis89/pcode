@@ -9040,10 +9040,10 @@ extension PCodeTranscriptTests {
         reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
         Self.failLive(reducer, "Example credentials expired.")
         let notes = { doc.items.filter { $0.kind == .note } }
-        #expect(notes().map(\.spacingAfter) == [PCodeTranscriptDocumentView.turnEndSpacing])
+        #expect(notes().map(\.spacingAfter) == [PCodeLiveTurn.endSpacing])
         reducer.apply(.note("Signing in to Example in the browser."), reveal: false)
         reducer.apply(.note("Signed in to Example."), reveal: false)
-        #expect(notes().map(\.spacingAfter) == [6, 4, PCodeTranscriptDocumentView.turnEndSpacing])
+        #expect(notes().map(\.spacingAfter) == [6, 4, PCodeLiveTurn.endSpacing])
 
         reducer.apply(.turnStarted(prompt: "Something else", isSide: false, runID: "r2"), reveal: false)
         reducer.apply(.message(markdown: "Done."), reveal: false)

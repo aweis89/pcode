@@ -25,7 +25,7 @@ struct PCodeLiveAnswerTests {
             doc.foldsFinishedWork = true
             doc.foldsSections = true
             doc.paceMode = pace
-            doc.minimumDraftInterval = 0
+            doc.liveTurn.minimumDraftInterval = 0
         }
 
         func step(_ frames: Int = 1) {
@@ -156,7 +156,7 @@ struct PCodeLiveAnswerTests {
     @Test @MainActor func wordsHeldBackByTheIntervalShowOnTheirOwn() async throws {
         let fixture = Fixture()
         let doc = fixture.doc
-        doc.minimumDraftInterval = 0.1
+        doc.liveTurn.minimumDraftInterval = 0.1
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "m")
         doc.appendStreamingDelta("One ")
@@ -286,7 +286,7 @@ struct PCodeLiveAnswerTests {
         #expect(live.doc.rawItems.map(\.payload) == reloaded.doc.rawItems.map(\.payload))
         #expect(live.doc.rawItems.map(\.spacingAfter) == reloaded.doc.rawItems.map(\.spacingAfter))
         #expect(live.doc.items.map(\.payload) == reloaded.doc.items.map(\.payload))
-        #expect(!live.doc.isTurnStreaming && !reloaded.doc.isTurnStreaming)
+        #expect(!live.doc.liveTurn.isStreaming && !reloaded.doc.liveTurn.isStreaming)
         live.expectConsistentRows()
         reloaded.expectConsistentRows()
     }
@@ -309,12 +309,12 @@ struct PCodeLiveAnswerTests {
     @Test @MainActor func reloadingMidAnswerForgetsItAndNumbersOn() async throws {
         let fixture = Fixture()
         let doc = fixture.doc
-        doc.minimumDraftInterval = 0.1
+        doc.liveTurn.minimumDraftInterval = 0.1
         doc.beginStreamingTurn(prompt: "Old")
         doc.appendStreamingDelta("Half ")
         doc.appendStreamingDelta("an answer ")
         doc.reloadHistory { doc.beginStreamingTurn(prompt: "Read back", reveal: false) }
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
         #expect(!doc.hasActiveReveal)
         #expect(doc.items.map(\.id) == ["stream-turn-2-prompt"])
         // The old answer's waiting words come due and belong to nothing.
@@ -322,7 +322,7 @@ struct PCodeLiveAnswerTests {
         #expect(doc.items.count == 1)
 
         doc.appendStreamingDelta("Fresh ")
-        #expect(doc.isTurnStreaming)
+        #expect(doc.liveTurn.isStreaming)
         #expect(doc.items.map(\.id) == ["stream-turn-2-prompt", "stream-msg-2-b0"])
         fixture.expectConsistentRows()
     }
@@ -336,7 +336,7 @@ struct PCodeLiveAnswerTests {
             staging.beginStreamingTurn(prompt: "Two", reveal: false)
         }
         #expect(doc.items.map(\.id) == ["stream-turn-2-prompt", "stream-turn-3-prompt"])
-        #expect(!doc.isTurnStreaming)
+        #expect(!doc.liveTurn.isStreaming)
         doc.beginStreamingTurn(prompt: "Three")
         #expect(doc.items.last?.id == "stream-turn-4-prompt")
     }
