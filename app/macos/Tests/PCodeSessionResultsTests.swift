@@ -754,6 +754,12 @@ struct PCodeSessionResultsTests {
         let merged = Self.glance((.merged, "Checks failed"), merge: .unmerged(base: "main"))
         #expect(merged?.status?.text == "#412 Merged")
         #expect(merged?.status?.tone == .good)
+        // But not for edits made since.
+        for state in [PCodeBranchPR.State.merged, .open] {
+            let dirty = Self.glance((state, "Checks passed"), merge: .uncommitted(base: "main"))
+            #expect(dirty?.status?.text == "Uncommitted")
+            #expect(dirty?.status?.help.contains("#412") == true)
+        }
         #expect(Self.glance((.open, "Checks passed"))?.status?.tone == .good)
         #expect(Self.glance((.open, "Checks pending"))?.status?.tone == .neutral)
         #expect(Self.glance((.open, "Checks: SUCCESS · Actions: FAILURE"))?.status?.tone == .bad)
@@ -785,6 +791,15 @@ struct PCodeSessionResultsTests {
         #expect(open.pr?.checks == "" && open.pr?.reviews == "")
         #expect(carried(.open, to: "refs/heads/other 2") == nil)
         #expect(carried(.merged, to: "refs/heads/topic 2") == nil)
+
+        // GitHub couldn't be asked: the open one stays up. Once it answers, that answer wins.
+        func shown(_ checkedAt: Date?) -> PCodeBranchPRs.Entry? {
+            PCodeWorkWatch.shown(
+                PCodeBranchPRs.Entry(checkout: "refs/heads/topic 2", pr: nil, checkedAt: checkedAt, attemptedAt: Date()),
+                carrying: entry(.open), from: "refs/heads/topic 1", to: "refs/heads/topic 2")
+        }
+        #expect(shown(nil)?.pr?.number == 7)
+        #expect(shown(Date())?.pr == nil)
     }
 
     @Test func theLiveLineNamesTheStepInFlight() {

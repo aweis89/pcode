@@ -72,6 +72,8 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var planPopoverShown = false
     /// The details of the session's changes, opened from the margin or the strip.
     @State private var workPopoverShown = false
+    /// There are changes to show, wherever they go (`PCodeWorkWatch.glance`).
+    @State private var hasWork = false
     /// The plan the inspector shows inline (Activity, or the Files page before the first
     /// edit), mirrored from `pane.inspectorState`; the floating copies defer to it.
     @State private var inspectorInlinePlan: PCodeInlinePlanSurface?
@@ -366,7 +368,8 @@ struct PCodeNativeSessionPaneContent: View {
                 paneWidth: geometry.size.width, typography: typography.snapshot)
             let showsWork = showsResult && workerID == nil
             let hideComposer = overviewHidesComposer
-            let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
+            let workInStrip = showsWork && hasWork && workMarginWidth == nil && !hideComposer
+            let showStrip = workInStrip || workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
                 || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
@@ -437,7 +440,9 @@ struct PCodeNativeSessionPaneContent: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
                 .background {
                     if let workspace, showsResult || peekResult {
-                        PCodeWorkWatcher(pane: pane, workspace: workspace)
+                        PCodeWorkWatcher(
+                            pane: pane, workspace: workspace, canShow: showsWork,
+                            hasWork: $hasWork, detailsShown: $workPopoverShown)
                     }
                 }
                 .overlay(alignment: .bottomLeading) {

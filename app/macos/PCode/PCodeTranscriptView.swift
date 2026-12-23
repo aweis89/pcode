@@ -427,6 +427,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             syncProjectedItems(
                 revealNewIDs: [], foldSnapshot: nil, animateShift: true, settlePresentationToggle: true,
                 turnFolds: .all)
+            // The rows may not have changed (Find already shows them all).
+            positionAnswerRule()
         }
     }
     /// The Find bar is up, which keeps finished work unfolded.
@@ -7696,6 +7698,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     let newVisible = layoutEngine.visibleRange(in: mountingRect(including: pcodeClipViewportRect))
                     if newVisible != lastMountedRange {
                         mountViews(in: pcodeClipViewportRect)
+                    } else {
+                        updateMarginCovered()
                     }
                 }
             } else {

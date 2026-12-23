@@ -30,7 +30,12 @@ struct PCodeWorkGlance: Equatable {
     /// Nil when there is nothing to show: a session that only answered a question.
     init?(work: PCodeSessionResults.Work?, trackedWork: [PCodeTrackedWorkItem] = []) {
         lines = work?.changes.map { Lines(files: $0.fileCount, added: $0.added, removed: $0.removed) }
-        if let pr = work?.pullRequest {
+        if case .uncommitted = work?.changes?.mergeState, let merge = work?.changes?.mergeState {
+            // Not in the pull request yet, however well that one is doing.
+            var uncommitted = Self.status(of: merge)
+            if let pr = work?.pullRequest.map(Self.status) { uncommitted.help += "\n\(pr.text) · \(pr.help)" }
+            status = uncommitted
+        } else if let pr = work?.pullRequest {
             status = Self.status(of: pr)
         } else if let merge = work?.changes?.mergeState {
             status = Self.status(of: merge)
@@ -192,13 +197,23 @@ final class PCodeWorkWatch: ObservableObject {
 
     private func show(_ check: PRCheck, _ checkout: String?) {
         let entry = checkout.flatMap { checkout in
-            PCodeBranchPRs.shared.entry(for: check.directory, checkout: checkout)
-                ?? Self.carriedOver(branchPR, from: self.checkout, to: checkout)
+            Self.shown(
+                PCodeBranchPRs.shared.entry(for: check.directory, checkout: checkout),
+                carrying: branchPR, from: self.checkout, to: checkout)
         }
         self.checkout = checkout
         if entry != branchPR { branchPR = entry }
         let commit = checkout?.split(separator: " ").last.map(String.init)
         if commit != head { head = commit }
+    }
+
+    /// GitHub's answer about this commit, else what still holds of the last one. A failed
+    /// request leaves an entry with no answer in it.
+    static func shown(
+        _ entry: PCodeBranchPRs.Entry?, carrying last: PCodeBranchPRs.Entry?, from old: String?, to new: String
+    ) -> PCodeBranchPRs.Entry? {
+        if let entry, entry.checkedAt != nil { return entry }
+        return carriedOver(last, from: old, to: new) ?? entry
     }
 
     /// An open pull request takes the branch's next commit, so it stays up until GitHub
@@ -227,10 +242,20 @@ extension PCodeSessionPane {
 struct PCodeWorkWatcher: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var workspace: PCodeWorkspace
+    /// The margin or the strip is on screen to show it.
+    let canShow: Bool
+    @Binding var hasWork: Bool
+    @Binding var detailsShown: Bool
     @ObservedObject private var changesStore: PCodeSessionChangesStore
     @ObservedObject private var watch: PCodeWorkWatch
 
-    init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
+    init(
+        pane: PCodeSessionPane, workspace: PCodeWorkspace, canShow: Bool,
+        hasWork: Binding<Bool>, detailsShown: Binding<Bool>
+    ) {
+        self.canShow = canShow
+        _hasWork = hasWork
+        _detailsShown = detailsShown
         self.pane = pane
         self.workspace = workspace
         changesStore = pane.changesStore
@@ -252,7 +277,14 @@ struct PCodeWorkWatcher: View {
             .accessibilityHidden(true)
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
-            .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
+            .onChange(of: glance, initial: true) { _, glance in
+                watch.show(glance)
+                hasWork = glance != nil
+            }
+            .onChange(of: canShow && glance != nil) { _, shown in
+                // Its anchor is gone: the card must not reopen by itself with the next change.
+                if !shown { detailsShown = false }
+            }
     }
 
     private func mergeCheck(review: PCodeWorkSnapshot?) -> PCodeWorkWatch.MergeCheck {
