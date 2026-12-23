@@ -268,7 +268,7 @@ Check each of these against the code before building on it.
 - The plan. The host reads it from `runtime.plan_store` for `peek()`. Nothing
   pushes it to a client yet; the terminal editor rebuilds the task list from
   transcript events.
-- Native popups. Of the 14 `.popup()` call sites in `app.py`, eight already
+- Native popups. Of the 14 popup call sites (`Popups.open`), eight already
   have a native view (Diffs, Tools, Agents, Conversation tree, Side questions,
   Sessions, Settings, Copy) and three are pick lists that `PCodePicker` can
   show (Model, Links, Hosts/Attach). Three need a small new sheet: the secret

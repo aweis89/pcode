@@ -474,7 +474,7 @@ def test_the_bridge_is_not_a_native_picker():
     terminal.join()
 
 
-# Where `App.popup(pick=True)` opens
+# Where `Popups.open(pick=True)` opens
 
 
 @pytest.mark.parametrize("protocol", [1, 2])
@@ -498,7 +498,7 @@ def make_app(monkeypatch, native: bool):
 
     app = PreviewApp(console=Console(file=StringIO()))
     opened: list[str] = []
-    monkeypatch.setattr(app, "popups_overlay", lambda: app._overlay_failures < 2)
+    monkeypatch.setattr(app.popups, "overlays_available", lambda: app.popups._overlay_failures < 2)
     monkeypatch.setattr(theme, "native_pick_supported", lambda: native)
 
     @asynccontextmanager
@@ -513,24 +513,24 @@ def make_app(monkeypatch, native: bool):
         yield "overlay"
 
     @asynccontextmanager
-    async def full_screen(output, session):
+    async def full_screen():
         opened.append("full screen")
         yield "full screen"
 
     monkeypatch.setattr(popup_surface, "pick_overlay", nowhere)
     monkeypatch.setattr(popup_surface, "overlay", terminal_overlay)
-    monkeypatch.setattr(app, "_full_screen_popup", full_screen)
-    session = SimpleNamespace(app=SimpleNamespace(output=None, input=None))
-    return app, session, opened
+    monkeypatch.setattr(app.popups, "_full_screen", full_screen)
+    app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=None, input=None))
+    return app, opened
 
 
 def test_a_native_picker_that_fails_falls_back_to_the_full_screen(monkeypatch):
-    app, session, opened = make_app(monkeypatch, native=True)
+    app, opened = make_app(monkeypatch, native=True)
 
     async def main():
         surfaces = []
         for _ in range(3):
-            async with app.popup(None, session, pick=True) as surface:
+            async with app.popups.open(pick=True) as surface:
                 surfaces.append(surface)
         return surfaces
 
@@ -540,10 +540,10 @@ def test_a_native_picker_that_fails_falls_back_to_the_full_screen(monkeypatch):
 
 
 def test_an_older_terminal_picks_in_a_terminal_overlay(monkeypatch):
-    app, session, opened = make_app(monkeypatch, native=False)
+    app, opened = make_app(monkeypatch, native=False)
 
     async def main():
-        async with app.popup(None, session, pick=True) as surface:
+        async with app.popups.open(pick=True) as surface:
             return surface
 
     assert asyncio.run(main()) == "overlay"
@@ -756,10 +756,10 @@ def test_labels_are_cut_by_display_width():
 
 
 def native_app(monkeypatch):
-    """An app whose `popup(pick=True)` opens a native picker that only records."""
+    """An app whose `popups.open(pick=True)` opens a native picker that only records."""
     from types import SimpleNamespace
 
-    app, session, opened = make_app(monkeypatch, native=True)
+    app, opened = make_app(monkeypatch, native=True)
 
     @asynccontextmanager
     async def native(*args, **kwargs):
@@ -768,21 +768,21 @@ def native_app(monkeypatch):
         yield popup_surface.PopupSurface(None, None, overlay=True, native=picker)
 
     monkeypatch.setattr(popup_surface, "pick_overlay", native)
-    return app, session, opened
+    return app, opened
 
 
 def test_a_native_surface_takes_the_full_screen_while_it_holds_the_popup(monkeypatch):
     """/links runs $EDITOR so: a popup queued meanwhile cannot supersede it."""
-    app, session, opened = native_app(monkeypatch)
-    app._command_popup_generation = app._popup_generation
+    app, opened = native_app(monkeypatch)
+    app.popups.command_started(app.popups.stamp())
 
     async def main():
-        async with app.popup(None, session, pick=True) as surface:
+        async with app.popups.open(pick=True) as surface:
             # A popup requested meanwhile moved the generation on.
-            app._popup_generation += 1
+            app.popups._generation += 1
             surface.leave_native()
             async with surface.full_screen() as screen:
-                assert app._popup_lock.locked()
+                assert app.popups._lock.locked()
                 return screen
 
     assert asyncio.run(main()) == "full screen"
@@ -790,13 +790,13 @@ def test_a_native_surface_takes_the_full_screen_while_it_holds_the_popup(monkeyp
 
 
 def test_a_failed_native_list_turns_native_lists_off(monkeypatch):
-    app, session, opened = native_app(monkeypatch)
+    app, opened = native_app(monkeypatch)
 
     async def main():
-        async with app.popup(None, session, pick=True) as surface:
+        async with app.popups.open(pick=True) as surface:
             surface.native_failed("it could not read the list")
-        assert app._overlay_failures == 1 and app._native_pick_off
-        async with app.popup(None, session, pick=True) as surface:
+        assert app.popups._overlay_failures == 1 and app.popups._native_pick_off
+        async with app.popups.open(pick=True) as surface:
             return surface
 
     assert asyncio.run(main()) == "overlay"
