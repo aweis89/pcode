@@ -68,7 +68,7 @@ enum PCodeMarkdownImage {
         var pieces: [String] = []
         var text: [Substring] = []
         func endText() {
-            if !text.isEmpty { pieces.append(text.joined(separator: "\n")) }
+            if !text.isEmpty { pieces.append(String(text.joined(separator: "\n").drop(while: \.isWhitespace))) }
             text.removeAll()
         }
         for index in first...last {
@@ -83,7 +83,12 @@ enum PCodeMarkdownImage {
             }
         }
         endText()
-        return pieces
+        // Text that only reads as a paragraph where it was ("2. Then") would turn into a list.
+        let stayParagraphs = pieces.allSatisfy { piece in
+            let document = Document(parsing: piece + "\n\n" + referenceDefinitions)
+            return document.childCount == 1 && document.child(at: 0) is Paragraph
+        }
+        return stayParagraphs ? pieces : nil
     }
 
     private static func withoutHardBreak(_ line: Substring) -> Substring {
@@ -119,15 +124,6 @@ enum PCodeMarkdownImage {
         let file: URL
         let extent: Extent
 
-        @MainActor init(file: URL) {
-            self.init(file: file, extent: PCodeMarkdownImage.extent(of: file))
-        }
-
-        init(file: URL, extent: Extent) {
-            self.file = file
-            self.extent = extent
-        }
-
         func size(fitting width: CGFloat) -> CGSize {
             switch extent {
             case .size(let natural):
@@ -141,40 +137,62 @@ enum PCodeMarkdownImage {
         }
     }
 
-    /// Whether `text` is nothing but the alt text of `images`, all of which can be shown.
+    /// The sizes each row's images were first laid out with. A file can appear, change shape or
+    /// go away later; a row already in the transcript must not change height because of it. A
+    /// later answer showing the same path measures it afresh.
+    @MainActor final class Previews {
+        private var rows: [String: [Preview]] = [:]
+
+        func callAsFunction(_ files: [URL], row: String) -> [Preview] {
+            guard !files.isEmpty else { return [] }
+            if let known = rows[row], known.map(\.file) == files { return known }
+            let measured = PCodeMarkdownImage.measure(files)
+            rows[row] = measured
+            return measured
+        }
+    }
+
+    /// Whether `text` is nothing but the alt text of `images`, all of which can be shown. A
+    /// linked image keeps its text, which is the only way to follow the link.
     static func replacesText(_ text: NSAttributedString, with images: [Preview]) -> Bool {
         guard !images.isEmpty, images.allSatisfy({ $0.extent != .unavailable }) else { return false }
         var onlyImages = true
+        var count = 0
         text.enumerateAttribute(pathKey, in: NSRange(location: 0, length: text.length)) { value, range, stop in
-            if value == nil,
-               !(text.string as NSString).substring(with: range).allSatisfy(\.isWhitespace)
-            {
-                onlyImages = false
-                stop.pointee = true
+            if value != nil {
+                count += 1
+                onlyImages = text.attribute(.link, at: range.location, effectiveRange: nil) == nil
+            } else {
+                onlyImages = (text.string as NSString).substring(with: range).allSatisfy(\.isWhitespace)
             }
+            if !onlyImages { stop.pointee = true }
         }
-        return onlyImages
+        return onlyImages && count == images.count
     }
 
     // MARK: Reading files
 
-    @MainActor private static var extents: [URL: Preview.Extent] = [:]
-
-    /// The image's size, read from its header so the row has its final height from the start.
-    /// The read runs off the main thread and the wait is capped, so a stuck volume costs one
-    /// short pause. Failures aren't remembered: the file may be written later.
-    @MainActor private static func extent(of file: URL) -> Preview.Extent {
-        if let known = extents[file] { return known }
-        final class Answer: @unchecked Sendable { var extent = Preview.Extent.unavailable }
-        let answer = Answer()
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInteractive).async {
-            if let size = naturalSize(file) { answer.extent = .size(size) }
-            done.signal()
+    /// Read the images' sizes from their headers, so the row has its final height from the
+    /// start. The reads run off the main thread and share one capped wait, so a stuck volume
+    /// costs a row one short pause.
+    fileprivate static func measure(_ files: [URL]) -> [Preview] {
+        final class Answers: @unchecked Sendable {
+            private let lock = NSLock()
+            private var extents: [Int: Preview.Extent] = [:]
+            subscript(index: Int) -> Preview.Extent? {
+                get { lock.withLock { extents[index] } }
+                set { lock.withLock { extents[index] = newValue } }
+            }
         }
-        let extent = done.wait(timeout: .now() + .milliseconds(50)) == .success ? answer.extent : .unknown
-        if extent != .unavailable { extents[file] = extent }
-        return extent
+        let answers = Answers()
+        let group = DispatchGroup()
+        for (index, file) in files.enumerated() {
+            DispatchQueue.global(qos: .userInteractive).async(group: group) {
+                answers[index] = naturalSize(file).map { .size($0) } ?? .unavailable
+            }
+        }
+        _ = group.wait(timeout: .now() + .milliseconds(50))
+        return files.enumerated().map { Preview(file: $1, extent: answers[$0] ?? .unknown) }
     }
 
     static func naturalSize(_ file: URL) -> CGSize? {
@@ -246,7 +264,8 @@ final class PCodeMarkdownImageButton: NSButton {
         self.preview = preview
         super.init(frame: .zero)
         isBordered = false
-        imageScaling = .scaleProportionallyUpOrDown
+        // A slot held before the size was known must not blow an icon up to fill it.
+        imageScaling = preview.extent == .unknown ? .scaleProportionallyDown : .scaleProportionallyUpOrDown
         alignment = .left
         lineBreakMode = .byTruncatingMiddle
         title = ""
@@ -299,7 +318,8 @@ struct PCodeAnswerImage: NSViewRepresentable {
     func updateNSView(_ view: PCodeMarkdownImageButton, context: Context) {}
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PCodeMarkdownImageButton, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        return preview.size(fitting: width)
+        // Never the button's own size, which is the decoded image's, up to 1600 points wide.
+        let width = proposal.width.flatMap { $0.isFinite ? max(1, $0) : nil }
+        return preview.size(fitting: width ?? 480)
     }
 }

@@ -375,6 +375,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
     var pathLinkBaseDirectories: [String] { pathLinkBaseDirectoriesProvider?() ?? [] }
+    private let imagePreviews = PCodeMarkdownImage.Previews()
     /// Whether a task ID written in the transcript names a task on the session's project
     /// board; with none, task IDs stay plain text.
     var taskLinkExists: ((_ taskID: String) -> Bool)?
@@ -5265,7 +5266,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
-                imageFiles: files,
+                images: imagePreviews(files, row: item.id),
                 // Offscreen measurements need the same space but must not decode anything.
                 showsImages: !attributedCache.isMeasuringOffscreen)
 

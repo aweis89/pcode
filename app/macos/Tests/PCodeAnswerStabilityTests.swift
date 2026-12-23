@@ -42,6 +42,7 @@ extension PCodeTranscriptTests {
                                        width: 482, height: 288))
         #expect(row.frame.height == 288 + PCodeProseRowView.textInsetY * 2)
         #expect(doc.plainTextForCopy(at: 0) == "Three layouts (icon orders.png)")
+        #expect(row.selectionOffset(at: CGPoint(x: 40, y: 100)) == nil)
         let before = doc.layoutEngine.entries[1].yOffset
         for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         #expect(button.image != nil)
@@ -52,6 +53,17 @@ extension PCodeTranscriptTests {
         #expect(!missing.textView.isHidden)
         #expect(missing.frame.height < 80)
         #expect(missing.imageButtons.first?.title.contains("gone.png") == true)
+        // The file turning up later, or the first one changing shape, moves nothing already shown.
+        let missingHeight = missing.frame.height
+        try FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("gone.png"))
+        doc.setItems([Self.prose("other", "Text")], pinToBottom: true)
+        doc.setItems([Self.prose("missing", "![Lost sketch](gone.png)"), Self.prose("later", "![Found](gone.png)")],
+                     pinToBottom: true)
+        #expect(doc.mountedRow(forItemID: "missing")?.frame.height == missingHeight)
+        #expect(doc.mountedRow(forItemID: "later")?.frame.height == 288 + PCodeProseRowView.textInsetY * 2)
+        doc.setItems([Self.prose("linked", "[![Demo](gone.png)](https://example.org)")], pinToBottom: true)
+        let linked = try #require(doc.mountedRow(forItemID: "linked") as? PCodeProseRowView)
+        #expect(!linked.textView.isHidden && linked.imageButtons.count == 1)
         doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
         #expect(button.superview == nil)
         #expect(row.imageButtons.isEmpty)
@@ -79,7 +91,7 @@ extension PCodeTranscriptTests {
         #expect(table.plainText.contains("/tmp/mockup.png"))
         #expect(table.rows[0][0].markdown.contains("/tmp/mockup.png"))
         let missing = PCodeMarkdownImageButton(preview: .init(file: FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).png")))
+            .appendingPathComponent("\(UUID().uuidString).png"), extent: .unavailable))
         #expect(missing.image == nil && missing.isEnabled && missing.title.contains(missing.file.path))
     }
 
@@ -98,9 +110,11 @@ extension PCodeTranscriptTests {
         }
         #expect(rows("**Before**\n![a](/a.png)\\\n**After**\n![b](/b.png)")
             == ["**Before**", "![a](/a.png)", "**After**", "![b](/b.png)"])
-        for whole in ["See ![a](/a.png) here\nand on", "One\n![a](https://example.org/a.png)", "**One\n![a](/a.png)**", "`code\n![a](/a.png)\nspan`"] {
+        for whole in ["See ![a](/a.png) here\nand on", "One\n![a](https://example.org/a.png)", "**One\n![a](/a.png)**", "`code\n![a](/a.png)\nspan`",
+                      "![a](/a.png)\n2. Second"] {
             #expect(rows(whole) == [whole])
         }
+        #expect(PCodeMarkdownDraft.stablePrefix(of: "1. One\n   ![a](/a.png)\n2. Two th") == "1. One\n   ![a](/a.png)\n2. Two")
         #expect(PCodeMarkdownDraft.stablePrefix(of: "**Before** it\n![a](/a.png)\nAfter th") == "**Before** it")
     }
 

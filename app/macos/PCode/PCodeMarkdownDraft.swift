@@ -40,6 +40,9 @@ enum PCodeMarkdownDraft {
             let indent = content - lineStart
             let line = source[content..<end]
             guard !startsOtherBlock(line) else { break }
+            // In a paragraph, an image on a line of its own settles as a row of its own.
+            guard list != nil || line.first != "!" || (line.count > 1 && line.dropFirst().first != "[")
+            else { break }
 
             if let marker = listMarker(line) {
                 let contentIndent = marker.contentStart - lineStart
@@ -111,9 +114,6 @@ enum PCodeMarkdownDraft {
         switch first {
         case "#", ">", "|", "<":
             return true
-        case "!":
-            // An image on a line of its own settles as a row of its own.
-            return line.count == 1 || line.dropFirst().first == "["
         case "`", "~":
             return line.prefix(3).allSatisfy { $0 == first }
         case "-", "=", "*", "_", "+":

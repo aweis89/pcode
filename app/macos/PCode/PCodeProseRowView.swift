@@ -66,6 +66,11 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
+    /// Alt text an image stands in for has no place on screen: a drag takes all of it or none.
+    func selectionOffset(at point: CGPoint) -> Int? {
+        textView.isHidden ? nil : textView.utf16Offset(at: textView.convert(point, from: self))
+    }
+
     private var visibleAnswerButtons: [PCodeBlockActionButton] {
         var result: [PCodeBlockActionButton] = []
         if showsCopyButton { result.append(copyButton) }
@@ -254,7 +259,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
         turnActions: PCodeTurnRowActions? = nil,
-        imageFiles: [URL] = [],
+        images: [PCodeMarkdownImage.Preview] = [],
         showsImages: Bool = true
     ) -> CGFloat {
         let insets = NSEdgeInsets(
@@ -263,7 +268,6 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         let fullTextHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
 
-        let images = imageFiles.map { PCodeMarkdownImage.Preview(file: $0) }
         // Alt text stands in for an image; it isn't a caption to print above one. It stays in
         // the row's text either way, so copying and searching the answer still find it.
         let hidesText = quoteCopyText?.isEmpty != false

@@ -718,6 +718,7 @@ struct PCodeMarkdownReaderView: View {
     var pathBaseDirectories: [String] = []
     var previewsAnswerImages = false
 
+    @State private var imagePreviews = PCodeMarkdownImage.Previews()
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
     /// `blockSpacing` for each of `cachedBlocks`: it parses heading blocks, so keep it out of `body`.
@@ -926,8 +927,8 @@ struct PCodeMarkdownReaderView: View {
             theme: theme
         )
         let images = previewsAnswerImages && markdown.contains("![")
-            ? PCodeMarkdownImage.files(in: nsAttr, directory: pathBaseDirectories.first)
-                .map { PCodeMarkdownImage.Preview(file: $0) }
+            ? imagePreviews(
+                PCodeMarkdownImage.files(in: nsAttr, directory: pathBaseDirectories.first), row: markdown)
             : []
         VStack(alignment: .leading, spacing: PCodeMarkdownImage.gap) {
             if !PCodeMarkdownImage.replacesText(nsAttr, with: images) {
