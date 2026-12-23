@@ -34,6 +34,7 @@ from mcp.client.session import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
+    DataCapabilityPart,
     ModelRequest,
     ModelResponse,
     TextPart,
@@ -61,6 +62,11 @@ WEB_RESULTS = {
     ),
     "WebFetch": "The page says hello.",
 }
+
+
+@dataclass(kw_only=True)
+class BackgroundReport(DataCapabilityPart[str], namespace="pcode_test", tag="report"):
+    """A typed part Pydantic AI renders as text for each request, like a worker's report."""
 
 
 @dataclass
@@ -669,6 +675,51 @@ def test_a_changed_prompt_forks_with_the_new_prompt_superseding_the_record(world
     assert "Be verbose." in fork.system_prompt
     # Without it the CLI keeps the transcript's first system prompt ("Be terse.").
     assert fork.options.env["CLAUDE_CODE_HOST_PROMPT_SUPERSEDES_RECORD"] == "1"
+
+
+def test_a_mid_conversation_system_message_keeps_the_system_prompt(world):
+    """Pydantic AI explains such messages in the system prompt, where a late addition
+    would make the provider write the whole conversation to its cache again."""
+    from pydantic_ai.messages import SystemPromptPart
+
+    agent, _ = make_agent()
+    world.replies = [[("text", "one")], [("text", "two")]]
+
+    async def main():
+        first = await agent.run("hi")
+        note = ModelRequest(parts=[SystemPromptPart("The plan changed.")])
+        await agent.run("again", message_history=[*first.all_messages(), note])
+
+    run(main)
+    [client] = world.clients
+    assert "The plan changed." in str(client.requests[1])
+
+
+def test_a_side_question_during_a_turn_forks_past_a_background_result(world):
+    """Its history is the running turn's: rendered copies of typed parts wouldn't match
+    the transcript, and everything after the first would be sent again as text."""
+    from types import SimpleNamespace
+
+    from pydantic_ai.messages import OperatorSource
+
+    from pcode.compaction import ContextTracking
+    from pcode.turn import TurnContext
+
+    state = TurnContext()
+    agent, _ = make_agent(capabilities=[ContextTracking(SimpleNamespace(), state)])
+    side, _ = make_agent()
+    world.replies = [[("text", "one")], [("text", "two")], [("text", "aside")]]
+
+    async def main():
+        first = await agent.run("hi")
+        report = ModelRequest(parts=[BackgroundReport(content="done", source=OperatorSource())])
+        await agent.run("again", message_history=[*first.all_messages(), report])
+        assert "BackgroundReport" in str(state.context_history)
+        await side.run("btw?", message_history=state.context_history)
+
+    run(main)
+    last = world.clients[-1].requests[-1]
+    assert "btw?" in str(last) and "<conversation>" not in str(last)
 
 
 def test_a_one_off_request_leaves_the_conversations_process_warm(world):

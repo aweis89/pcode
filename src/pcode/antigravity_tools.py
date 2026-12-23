@@ -1117,6 +1117,7 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
             + (f", such as: {offered}." if offered else ".")
             + " A bare model name (no provider:) resolves against the session's provider first."
             + default_note
+            + " With continue_worker, omitting it keeps the worker's model."
         ),
     }
     schema["required"] = list(dict.fromkeys(required))
@@ -1124,7 +1125,7 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
 
 
 def _delegation_arguments(arguments: dict) -> dict:
-    """Fill in the default agent name; an omitted model uses the session's own."""
+    """Fill in the default agent name; an omitted model stays omitted."""
     if not str(arguments.get("agent_name") or "").strip():
         arguments["agent_name"] = DEFAULT_AGENT
     if not str(arguments.get("model") or "").strip():

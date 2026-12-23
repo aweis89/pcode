@@ -13,7 +13,7 @@ Choose a worker model in the **Workers** tab of the `⌘L` picker. For session o
 
 ## Live sub-agents, direct steering, and nesting
 
-When a session delegates work, every worker gets a live row in Activity with its task title, worker ID (`w1`, `w2`), elapsed timer, and non-default metadata: custom agent type, workspace mode (`isolated` or `shared`), live phase, and cross-provider model short name (for example `gemini-4-neon` or `gpt-6-astra` when a Claude session delegates to Antigravity or Codex). For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
+When a session delegates work, every worker gets a live row in Activity with its task title, worker ID (`w1`, `w2`), elapsed timer, and non-default metadata: custom agent type, workspace mode (`isolated` or `shared`), live phase, and the provider and model it runs on (for example `Antigravity: Neon 4` or `Codex: Astra 6.3` when a Claude session delegates to Antigravity or Codex). For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
 
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-light.png#only-light)
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-dark.png#only-dark)
