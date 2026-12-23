@@ -496,7 +496,7 @@ class SessionConnection:
     async def _hand_to_host(self, interrupted: bool) -> None:
         from filelock import Timeout
 
-        from pcode.remote import HostError, spawn_host, wait_for_host
+        from pcode.remote import HostError, spawn_host_async, wait_for_host
         from pcode.sessions import SessionError, is_open
 
         previous = self.controller
@@ -517,8 +517,7 @@ class SessionConnection:
                 # A lock is per thread: one taken on another thread is still held.
                 raise SessionError("This session's lock could not be handed to a host.")
             let_go = True
-            identity, process, log = await asyncio.to_thread(
-                spawn_host,
+            identity, process, log = await spawn_host_async(
                 model=previous.model,
                 workspace=previous.workspace,
                 resume=saved.info.id,

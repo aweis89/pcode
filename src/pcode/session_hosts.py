@@ -224,7 +224,13 @@ class SessionHosts:
     async def connect_or_respawn(self, launch):
         """Connect to `launch`, spawning a fresh host if a resumed host just vanished."""
         from pcode.host_protocol import list_hosts
-        from pcode.remote import HostError, HostLaunch, app_host_id, spawn_host, wait_for_exit
+        from pcode.remote import (
+            HostError,
+            HostLaunch,
+            app_host_id,
+            spawn_host_async,
+            wait_for_exit,
+        )
 
         try:
             return await self._connect(launch)
@@ -252,8 +258,7 @@ class SessionHosts:
 
                 path = resolve_session(launch.resume, controller.session_dir, Path.cwd())
                 workspace = _resumed_workspace(read_info(path), None).resolve()
-            identity, process, log = await asyncio.to_thread(
-                spawn_host,
+            identity, process, log = await spawn_host_async(
                 identity=app_host_id(launch.directory),
                 model=controller.model,
                 workspace=workspace,
@@ -349,7 +354,7 @@ class SessionHosts:
         worktree_flag: bool | None = None,
     ) -> None:
         from pcode import worktree
-        from pcode.remote import spawn_host, wait_for_host
+        from pcode.remote import spawn_host_async, wait_for_host
 
         connection, current = self.connection, self.controller
         workspace = current.workspace
@@ -380,7 +385,7 @@ class SessionHosts:
             }
             if task_id is not None:
                 spawn_kwargs["task_id"] = task_id
-            identity, process, log = await asyncio.to_thread(spawn_host, **spawn_kwargs)
+            identity, process, log = await spawn_host_async(**spawn_kwargs)
             if task_id:
                 from pcode.tasks import TaskError, TaskStore
 

@@ -746,7 +746,6 @@ def test_quitting_before_the_host_has_the_session_leaves_it_here_alone(play, ste
     play(scenario)
 
 
-@bug("quitting while a host is being spawned never stops it: it resumes a session quit here")
 def test_quitting_while_the_host_is_being_spawned_leaves_no_host(play):
     async def scenario(stage):
         app = await stage.open()
