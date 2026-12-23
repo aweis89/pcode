@@ -903,6 +903,11 @@ SETTINGS = {
         description="Write automatic compaction summaries with the conversation's own model "
         "from its warm prompt cache, falling back to a separate summary",
     ),
+    "compact_tool": Setting(
+        "off",
+        ("on", "off"),
+        description="Let the model ask for compaction when it finishes a phase of work",
+    ),
     # On by default so the wheel scrolls popups; plain drag-to-select then needs
     # a modifier. Read when a popup opens, so no restart is needed.
     # Read as each popup opens; the main prompt picks it up on the next launch.

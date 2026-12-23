@@ -25,7 +25,7 @@ from pcode.cache_diagnostics import resolved_tools
 from pcode.claude_sdk.errors import MISSING_SDK, ClaudeSDKMissing
 from pcode.claude_sdk.messages import Lineage, _digest, normalize
 from pcode.claude_sdk.session import SessionConfig
-from pcode.claude_sdk.session_pool import current_keep_warm, current_run_id, pool
+from pcode.claude_sdk.session_pool import current_keep_warm, current_run_id, current_warm_only, pool
 from pcode.claude_sdk.web import cli_tool_names
 from pcode.claude_sdk.workspace import CWD_SETTING, KEEP_WARM_SETTING
 
@@ -202,6 +202,8 @@ class ClaudeModel(AnthropicModel):
         mapped, chain = lineage.prepare(mapped)
         keep_warm = bool(settings.get(KEEP_WARM_SETTING, True)) and current_keep_warm()
         run_id = getattr(run_context, "run_id", None) or current_run_id()
+        # Nothing continues from a throwaway request's answer.
+        throwaway = current_warm_only()
         sessions = pool()
         checkout = await sessions.checkout(
             config, mapped, chain, run_id=run_id, keep_warm=keep_warm
@@ -221,8 +223,10 @@ class ClaudeModel(AnthropicModel):
             # A whole one is a fork point even if the process has since died.
             if session.complete and session.stray_call:
                 # Resuming any of this history would show the model its own
-                # refused calls again: the next request replays it instead.
-                sessions.index.drop(chain)
+                # refused calls again: the next request replays it instead. A
+                # throwaway's calls are in its own fork, not in this history.
+                if not throwaway:
+                    sessions.index.drop(chain)
             elif session.complete:
                 _, answer = await self._map_message([stream.get()], parameters, settings)
                 answer = normalize(answer)
@@ -233,7 +237,7 @@ class ClaudeModel(AnthropicModel):
                     # request fork with pcode's error result instead of diverging.
                     ok = not session.dead and not session.unknown_tool
         finally:
-            sessions.release(session, ok=ok, keep_warm=keep_warm)
+            sessions.release(session, ok=ok and not throwaway, keep_warm=keep_warm)
 
 
 def claude_model(model: str) -> ClaudeModel:

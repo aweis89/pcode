@@ -4,12 +4,13 @@ import asyncio
 import logging
 import time
 import weakref
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 
 from pcode.claude_sdk import idle_ledger
-from pcode.claude_sdk.errors import ClaudeProcessError, ClaudeStartError
+from pcode.claude_sdk.errors import ClaudeProcessError, ClaudeStartError, NoWarmTranscript
 from pcode.claude_sdk.messages import _blocks, _result_ids, _tool_use_ids, replay
 from pcode.claude_sdk.resume import ForkPoint, ResumeIndex
 from pcode.claude_sdk.session import TOOL_PREFIX, ClaudeSession, SessionConfig, _Diverged
@@ -102,7 +103,13 @@ class SessionPool:
                 point, start = self._fork_point(config, messages, chain)
                 route = "fork" if point else "fresh"
         if session is None:
+            warm_only = current_warm_only()
+            # More than one new message would be replayed as text.
+            if warm_only and (point is None or len(messages) - start != 1):
+                raise NoWarmTranscript
             session = await self._open(config, point, run_id=run_id, keep_warm=keep_warm)
+            if session is None and warm_only:
+                raise NoWarmTranscript
             if session is None:  # the transcript to fork is gone
                 route, point, start = "fresh", None, 0
                 session = await self._open(config, None, run_id=run_id, keep_warm=keep_warm)
@@ -339,6 +346,7 @@ _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, SessionPool]" = (
 _index: ResumeIndex | None = None
 _current_run_id: ContextVar[str | None] = ContextVar("claude_sdk_run_id", default=None)
 _keep_warm: ContextVar[bool] = ContextVar("claude_sdk_keep_warm", default=True)
+_warm_only: ContextVar[bool] = ContextVar("claude_sdk_warm_only", default=False)
 
 
 def current_run_id() -> str | None:
@@ -367,6 +375,30 @@ def bind_keep_warm(keep_warm: bool):
 
 def unbind_keep_warm(token) -> None:
     _keep_warm.reset(token)
+
+
+def current_warm_only() -> bool:
+    """Whether `claude:` requests in this context are throwaway ones that must read the cache."""
+    return _warm_only.get()
+
+
+@contextmanager
+def one_shot(*, warm_only: bool = False) -> Iterator[None]:
+    """Run nested `claude:` requests outside the current run, leaving no process warm.
+
+    With `warm_only`, a request that can't continue or fork a transcript of its
+    history raises `NoWarmTranscript` instead of replaying the history as text,
+    and its process ends with it even if the model answered with a tool call.
+    """
+    run_token = _current_run_id.set(None)
+    warm_token = _keep_warm.set(False)
+    only_token = _warm_only.set(warm_only)
+    try:
+        yield
+    finally:
+        _warm_only.reset(only_token)
+        _keep_warm.reset(warm_token)
+        _current_run_id.reset(run_token)
 
 
 def pool() -> SessionPool:

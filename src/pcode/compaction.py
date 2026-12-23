@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from pydantic_ai.capabilities import (
     AbstractCapability,
+    Capability,
     CapabilityOrdering,
     CompactionModelRequest,
     CompactionRequest,
@@ -383,19 +384,16 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
 
     # Summary runs are one-shot and may be invoked from AutoCompaction inside a
     # parent request; keep them from inheriting parent run_id or staying warm.
-    run_token = session_pool.bind_run(None)
-    warm_token = session_pool.bind_keep_warm(False)
     try:
-        candidate = await compact_now(
-            strategy,
-            lift_legacy_summaries(deepcopy(messages)),
-            model=model,
-            focus=focus,
-            usage=usage,
-        )
+        with session_pool.one_shot():
+            candidate = await compact_now(
+                strategy,
+                lift_legacy_summaries(deepcopy(messages)),
+                model=model,
+                focus=focus,
+                usage=usage,
+            )
     finally:
-        session_pool.unbind_keep_warm(warm_token)
-        session_pool.unbind_run(run_token)
         if usage is not None and before_usage is not None:
             from pydantic_ai.usage import RequestUsage
 
@@ -540,17 +538,16 @@ def _models_behind(model):
     return found
 
 
-def serves_through_cli(model) -> bool:
-    """Whether `model`, or a model behind it, answers through an agent CLI rather than the API.
+def owns_context(model) -> bool:
+    """Whether `model`, or a model behind it, is an agent keeping the conversation itself.
 
-    `claude:` and `antigravity:` requests go through a CLI session, so a request
-    built from the conversation's history is not sent as the bytes it cached. One
-    such candidate in a fallback chain is enough: the record could go to it.
+    `antigravity:` and `grok:` sessions can't be asked for a record of a history
+    pcode holds without resending it. One such candidate in a fallback chain is
+    enough: the request could go to it.
     """
-    return any(
-        type(current).__module__.startswith(("pcode.claude_sdk", "pcode.antigravity"))
-        for current in _models_behind(model)
-    )
+    from pcode.antigravity import AcpModel
+
+    return any(isinstance(current, AcpModel) for current in _models_behind(model))
 
 
 class _Metered(WrapperModel):
@@ -584,23 +581,29 @@ class _Metered(WrapperModel):
         return response
 
 
-async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage):
+async def compact_in_context(
+    ctx, request_context, messages, *, usage: RunUsage, focus: str | None = None
+):
     """Compact with the conversation's own request, so the summary reads its prompt cache.
 
     Harness's `InContextCompaction` resends the prefix the last request cached,
     with the conversation's model, settings and tools and one instruction after
-    it, so only that instruction and the summary are new tokens. It keeps only
-    the turn being answered verbatim. Returns `None` when it doesn't apply, the
+    it, so only that instruction and the summary are new tokens. A `claude:`
+    request gets the same by forking the CLI's transcript; one that can't fork is
+    not made. It keeps only the latest step verbatim: a new prompt, or the last
+    response's tool calls and their results. Returns `None` when it doesn't apply, the
     cache is likely cold, or it declines or fails; the caller then summarizes as
     before. Adds what a used summary cost to `usage`.
     """
+    from pcode.claude_sdk import session_pool
+    from pcode.claude_sdk.errors import NoWarmTranscript
     from pcode.preferences import SETTINGS, load_preferences
 
     setting = load_preferences().get("autocompact_in_context")
     if (setting or SETTINGS["autocompact_in_context"].default) != "on":
         return None
     model = request_context.model
-    if serves_through_cli(model) or not warm_cache(messages, model):
+    if owns_context(model) or not warm_cache(messages, model):
         return None
     parameters = request_context.model_request_parameters
     measured = measure(messages, parameters)
@@ -608,6 +611,7 @@ async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage)
     request = CompactionRequest(
         reason="threshold",
         messages=list(messages),
+        focus=focus,
         conversation_request=CompactionModelRequest(
             model=metered, settings=request_context.model_settings, parameters=parameters
         ),
@@ -617,7 +621,11 @@ async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage)
     # on `ctx.usage`. Anything else it raises is no reason to fail the turn
     # either while the separate summary can still run.
     try:
-        result = await InContextCompaction().compact_history(ctx, request)
+        with session_pool.one_shot(warm_only=True):
+            result = await InContextCompaction().compact_history(ctx, request)
+    except NoWarmTranscript:
+        logger.info("No Claude transcript to fork; summarizing separately")
+        result = None
     except Exception:
         logger.warning("In-context compaction failed; summarizing instead", exc_info=True)
         result = None
@@ -743,6 +751,35 @@ def auto_compaction_threshold(context_window: int, max_output_tokens: int) -> in
     return min(int(context_window * 0.9), context_window - reserve)
 
 
+COMPACT_TOOL = "compact_context"
+# A model may ask for compaction only once there is this much to compact, or half
+# of the automatic threshold when that is less, and this often in one turn.
+MIN_REQUEST_TOKENS = 100_000
+MAX_REQUESTS = 5
+
+
+async def compact_context(focus: str | None = None) -> str:
+    """Replace older conversation history with a summary before your next step.
+
+    Call this when you finish a phase of work, such as exploring a codebase, and
+    no longer need its details word for word, but more work remains. Only your
+    latest step is sure to be kept as it is. Do not call it in the middle of a
+    sub-task whose details you still need, or when you are about to finish.
+
+    Args:
+        focus: What the summary must keep, such as the plan, decisions made and
+            the paths you will edit next.
+    """
+    # `AutoCompaction` answers for the turns it runs on; side questions and turns
+    # on a borrowed model have none.
+    return "Not compacted: compaction isn't available here. Continue without it."
+
+
+def compact_tool() -> Capability:
+    """The model's own way to ask for compaction, on the agent so every run declares it alike."""
+    return Capability(tools=[compact_context], id="compact_tool")
+
+
 class AutoCompaction(AbstractCapability):
     """Check every request, including requests following a settled tool batch."""
 
@@ -753,6 +790,11 @@ class AutoCompaction(AbstractCapability):
         # snapshot is what the next request continues from.
         self.context = context
         self._schemas = {}
+        # Where compaction triggers, known once a request with a known window is made.
+        self._threshold: int | None = None
+        # The focus of a compaction the model asked for ("" for none), until the next request.
+        self._requested: str | None = None
+        self._requests = 0
 
     @property
     def run_id(self) -> str:
@@ -762,11 +804,35 @@ class AutoCompaction(AbstractCapability):
         # Reserve the actual resolved output ceiling, not the adapter's fallback.
         return CapabilityOrdering(wrapped_by=[ModelOutputLimits])
 
+    async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
+        if call.tool_name != COMPACT_TOOL:
+            return result
+        if not self.runtime.auto_compact:
+            return "Not compacted: the user turned automatic compaction off."
+        if self._threshold is None:
+            return result
+        # Calls made side by side ask for one compaction, keeping every focus.
+        if self._requested is None and self._requests >= MAX_REQUESTS:
+            return f"Not compacted: the limit of {MAX_REQUESTS} requests per turn is reached."
+        minimum = min(MIN_REQUEST_TOKENS, self._threshold // 2)
+        tokens = context_estimate(ctx.messages, self.runtime.request_parameters)
+        if tokens < minimum:
+            return (
+                f"Not compacted: the context is only about {compact_tokens(tokens)} tokens "
+                f"(minimum {compact_tokens(minimum)}). Continue without it."
+            )
+        if self._requested is None:
+            self._requests += 1
+        focus = (args.get("focus") or "").strip()
+        self._requested = "\n".join(filter(None, [self._requested, focus]))
+        return "Compaction scheduled: older history is summarized before your next step."
+
     async def before_model_request(self, ctx, request_context):
         # Installed on every turn and read per request, so /autocompact applies
         # to the running turn's next request, not only the next turn.
         from pcode.antigravity import unwrap
 
+        requested, self._requested = self._requested, None
         if (native := unwrap(request_context.model)) is not None:
             # Antigravity compacts its own context: tell it when, and it sends
             # its `/compact` command before the prompt.
@@ -805,34 +871,35 @@ class AutoCompaction(AbstractCapability):
         if limit := self.runtime.auto_compact_limit:
             threshold = min(threshold, limit)
             window = min(window, limit)
+        self._threshold = threshold
         before = context_estimate(
             messages, request_context.model_request_parameters, schema_cache=self._schemas
         )
-        if before < threshold:
+        # Past the threshold the turn can't go on uncompacted; the model's own
+        # request is optional.
+        required = before >= threshold
+        if not required and requested is None:
             return request_context
-        self.runtime.compaction_notice("Compacting context automatically…")
-        # First from the warm prompt cache; `compact_in_context` counts on
-        # `ctx.usage` itself, so its usage only joins the session's totals.
-        cached = RunUsage()
+        self.runtime.compaction_notice(
+            "Compacting context automatically…"
+            if required
+            else "Compacting context at the model's request…"
+        )
         try:
-            result = await compact_in_context(ctx, request_context, messages, usage=cached)
-        finally:
-            self.context.compaction_usage.incr(cached)
+            result = await self.shorten(
+                ctx, request_context, messages, window=window, limit=threshold, focus=requested
+            )
+        except Exception:
+            if required:
+                raise
+            logger.warning("Compaction the model asked for failed", exc_info=True)
+            result = None
         if result is None or not result.changed or result.after >= threshold:
-            usage = RunUsage()
-            try:
-                result = await summarize(
-                    messages,
-                    model=request_context.model,
-                    usage=usage,
-                    window=window,
-                    parameters=request_context.model_request_parameters,
+            if not required:
+                self.runtime.compaction_notice(
+                    "Could not compact as the model asked; continuing with the full context."
                 )
-            finally:
-                ctx.usage.incr(usage)
-                self.context.compaction_usage.incr(usage)
-
-        if not result.changed or result.after >= threshold:
+                return request_context
             raise CompactionError(
                 "Automatic compaction could not make enough room. "
                 + (
@@ -867,3 +934,30 @@ class AutoCompaction(AbstractCapability):
         request_context.messages = list(result.messages)
         self.runtime.compaction_notice(result.description())
         return request_context
+
+    async def shorten(self, ctx, request_context, messages, *, window, limit, focus):
+        """A compacted history, from the warm prompt cache if that gets it under `limit`."""
+        # `compact_in_context` counts on `ctx.usage` itself, so its usage only
+        # joins the session's totals.
+        cached = RunUsage()
+        try:
+            result = await compact_in_context(
+                ctx, request_context, messages, usage=cached, focus=focus or None
+            )
+        finally:
+            self.context.compaction_usage.incr(cached)
+        if result is not None and result.changed and result.after < limit:
+            return result
+        usage = RunUsage()
+        try:
+            return await summarize(
+                messages,
+                model=request_context.model,
+                focus=focus or None,
+                usage=usage,
+                window=window,
+                parameters=request_context.model_request_parameters,
+            )
+        finally:
+            ctx.usage.incr(usage)
+            self.context.compaction_usage.incr(usage)
