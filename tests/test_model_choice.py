@@ -620,3 +620,14 @@ def test_a_failed_adoption_gives_the_sessions_own_effort_back(tmp_path, monkeypa
         assert session.controller.effort.restart_level == "xhigh"
 
     session.run(work)
+
+
+def test_delete_ends_a_tasks_effort_as_new_does(tmp_path, monkeypatch):
+    session = Session(tmp_path, monkeypatch, effort="xhigh")
+
+    async def work():
+        await session.command("/delete")
+        assert session.state["effort"] == "default"
+        assert session.controller.effort.restart_level is None
+
+    session.run(work)

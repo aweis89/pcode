@@ -4783,6 +4783,7 @@ class SessionController:
         await self.names.stop_naming()
         self.mcp_servers.clear_status()
         self.runtime.reset()
+        self.effort.conversation_ended()
         # Drain after reset so no newly-settled /btw starts recording to the old
         # session and any in-flight write finishes before the directory is removed.
         await self.side_questions.records_settled()
