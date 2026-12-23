@@ -131,7 +131,15 @@ def _snapshot_rows(
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
         for seq, run_id, raw in connection.execute(f"{query} ORDER BY seq"):
-            yield run_id or "", json.loads(snapshot_messages_json(connection, seq, raw))
+            try:
+                messages = json.loads(snapshot_messages_json(connection, seq, raw))
+            except ValueError as error:
+                # One damaged row must not hide every other session's report.
+                print(
+                    f"{database.parent.name[:8]}: skipped snapshot {seq}: {error}", file=sys.stderr
+                )
+                continue
+            yield run_id or "", messages
     except sqlite3.DatabaseError as error:
         raise SessionError(f"Unreadable step store: {error}") from None
     finally:

@@ -151,6 +151,7 @@ OWN_HELPERS = {
     "pcode.isolated_delegation.WorkspaceSubAgentToolset": {
         "_add_model",
         "_answer_worker",
+        "_continue_on",
         "_delegate",
         "_isolated",
         "_message_worker",
