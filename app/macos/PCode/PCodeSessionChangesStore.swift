@@ -39,12 +39,18 @@ final class PCodeSessionChangesStore: ObservableObject {
     @Published private(set) var hasGitRepo: Bool = false
     @Published private(set) var baseBranchName: String? = nil
 
-    private(set) var sessionDirectory: String?
+    private(set) var sessionDirectory: String? {
+        didSet { sessionScopeFiles = nil }
+    }
     private(set) var activeScope: PCodeDiffScope = .session
 
     private let parseHunks: HunkParser
     private let gitProvider: PCodeGitDiffProvider
     private let gitDebounceNanoseconds: UInt64
+    /// How long a finished turn's edits stand in for its record: pcode saves that in the
+    /// background, and `PCodeWorkWatch.followRecord` reads it within five seconds.
+    private let recordSettleNanoseconds: UInt64
+    private var recordSettleTask: Task<Void, Never>?
 
     private struct PreviewEntry {
         let callID: String
@@ -175,16 +181,19 @@ final class PCodeSessionChangesStore: ObservableObject {
         sessionDirectory: String? = nil,
         parseHunks: @escaping HunkParser = { PCodeDiffParser.parseHunks($0) },
         gitProvider: PCodeGitDiffProvider? = nil,
-        gitDebounceNanoseconds: UInt64 = 300_000_000
+        gitDebounceNanoseconds: UInt64 = 300_000_000,
+        recordSettleNanoseconds: UInt64 = 8_000_000_000
     ) {
         self.sessionDirectory = sessionDirectory
         self.parseHunks = parseHunks
         self.gitProvider = gitProvider ?? PCodeGitDiffProvider(parseHunks: parseHunks)
         self.gitDebounceNanoseconds = gitDebounceNanoseconds
+        self.recordSettleNanoseconds = recordSettleNanoseconds
     }
 
     deinit {
         tasks.cancelAll()
+        recordSettleTask?.cancel()
     }
 
     // MARK: - Configuration
@@ -465,9 +474,21 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     /// Follow the record the title reads, so the two count the same files.
     func setRecordedChanges(_ latest: PCodeRecordedChanges?, isRunning: Bool) {
-        if isTurnRunning != isRunning {
-            objectWillChange.send()
-            isTurnRunning = isRunning
+        if isRunning {
+            recordSettleTask?.cancel()
+            recordSettleTask = nil
+            if !isTurnRunning {
+                objectWillChange.send()
+                isTurnRunning = true
+            }
+        } else if isTurnRunning, recordSettleTask == nil {
+            recordSettleTask = Task { [weak self, recordSettleNanoseconds] in
+                try? await Task.sleep(nanoseconds: recordSettleNanoseconds)
+                guard !Task.isCancelled, let self else { return }
+                self.recordSettleTask = nil
+                self.objectWillChange.send()
+                self.isTurnRunning = false
+            }
         }
         guard latest != recorded else { return }
         if latest?.root != recorded?.root { recordedPatches = [:] }

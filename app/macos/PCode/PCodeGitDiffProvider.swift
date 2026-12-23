@@ -669,7 +669,8 @@ struct PCodeGitDiffProvider: Sendable {
     /// The patches behind a session's recorded changes, by path in its repository: its own
     /// commits oldest first, then what is uncommitted in its worktree. They are there after a
     /// merge, when nothing differs from the base branch any more, and after the worktree is
-    /// gone. Added up per file as `session_changes.py` counts them. Nil when Git can't say.
+    /// gone. Added up per file as `session_changes.py` counts them, less any commit Git has since
+    /// thrown away. Nil when Git can't say.
     func recordedPatches(of recorded: PCodeRecordedChanges) async -> [String: PCodeFileDiff]? {
         let directory = recorded.hasWorktree ? recorded.root : recorded.main
         guard isExistingDirectory(directory) else { return nil }
@@ -683,7 +684,7 @@ struct PCodeGitDiffProvider: Sendable {
         }
         if let commits = recorded.commits, !commits.isEmpty {
             guard let log = try? await runGit(
-                ["-c", "core.quotepath=false", "log", "--no-walk=unsorted", "--no-merges", "--format=",
+                ["-c", "core.quotepath=false", "log", "--ignore-missing", "--no-walk=unsorted", "--no-merges", "--format=",
                  "--no-show-signature", "--patch"] + Self.diffOptions + commits + ["--"],
                 in: directory), log.status == 0 else { return nil }
             add(parseGitDiffOutput(log.stdoutString, repoRoot: directory, sessionDirectory: directory))
@@ -943,6 +944,8 @@ struct PCodeGitDiffProvider: Sendable {
             return fork.status == 0 && !sha.isEmpty ? sha : nil
         }
 
+        let recorded = try await recordedBase(in: repoRoot)
+        var nearest: (name: String, mergeBase: String)?
         for name in try await baseNames(in: repoRoot, current: current) {
             try Task.checkCancellation()
             // Against the local and remote copies together: the branch may start from either,
@@ -963,8 +966,17 @@ struct PCodeGitDiffProvider: Sendable {
             // On the base branch itself, what isn't pushed; without a remote, what isn't committed.
             if name == current, refs.count > 1 { refs.removeAll { $0 == "refs/heads/\(name)" } }
             guard let first = refs.first, let fork = try await mergeBase(refs) else { continue }
-            return (first.hasPrefix("refs/heads/") ? name : String(first.dropFirst("refs/remotes/".count)), fork)
+            let label = first.hasPrefix("refs/heads/") ? name : String(first.dropFirst("refs/remotes/".count))
+            if name == recorded { return (label, fork) }
+            // The one it left last: a renamed or retired default branch stays behind, in
+            // `origin/HEAD` as well, and would claim everything since.
+            if let best = nearest {
+                guard best.mergeBase != fork, try await runGit(
+                    ["merge-base", "--is-ancestor", best.mergeBase, fork], in: repoRoot).status == 0 else { continue }
+            }
+            nearest = (label, fork)
         }
+        if let nearest { return nearest }
 
         // Upstream tracking branch, where the repository's main branch has another name.
         let upstream = try await runGit(
