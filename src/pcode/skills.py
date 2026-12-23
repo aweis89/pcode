@@ -143,13 +143,35 @@ def discover_skills(workspace: Path, *, trusted: bool | None = None) -> list[Ski
     return list(skills.values())
 
 
-def skill_prompt(skill: Skill, argument: str) -> str:
-    """Ask for the skill by path; the model reads the body itself."""
-    prompt = (
-        f'Use the "{skill.name}" skill: read {skill.path} '
-        "and follow its instructions for this request."
-    )
-    return f"{prompt}\n\n{argument}" if argument else prompt
+def load_skill(prompt: str, workspace: Path) -> tuple[Skill, str] | None:
+    """The skill `prompt` invokes and its SKILL.md text, or None for any other prompt.
+
+    Raises OSError when the file cannot be read.
+    """
+    if not prompt.startswith(PREFIX):
+        return None
+    name = prompt.removeprefix(PREFIX).split(maxsplit=1)[:1]
+    skill = next((s for s in discover_skills(workspace) if [s.name] == name), None)
+    if skill is None:
+        return None
+    return skill, (workspace / skill.path).read_text(errors="replace")
+
+
+def skill_prompt(skill: Skill, text: str, prompt: str, workspace: Path) -> str:
+    """What the model is sent for `prompt`: the instructions, then the user's request.
+
+    The path comes first and the request last, so both survive a compaction
+    clipping the middle, and the model can reach the skill's other files.
+    """
+    path = workspace / skill.path
+    parts = [
+        f'Use the "{skill.name}" skill. Follow its instructions below, from {path}. '
+        f"Relative paths to the skill's own files start at {path.parent}.",
+        f"<skill>\n{text.strip()}\n</skill>",
+    ]
+    if argument := prompt.removeprefix(PREFIX + skill.name).strip():
+        parts.append(f"The user's request for this skill:\n\n{argument}")
+    return "\n\n".join(parts)
 
 
 def skill_style() -> str:
@@ -170,6 +192,9 @@ def skill_commands(
         names = [PREFIX + skill.name] if style != "bare" else []
         if style in ("bare", "both"):
             names.append("/" + skill.name)
+        if style == "bare":
+            # The form a prompt is kept in, so a recalled one can be sent again.
+            names.append(PREFIX + skill.name)
         description = skill.description or f"Run the {skill.name} skill ({skill.path})"
         # Skill descriptions are written for a model, not for a completion menu.
         if len(description) > 96:

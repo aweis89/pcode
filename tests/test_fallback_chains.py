@@ -740,7 +740,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
     for key, value in ANTHROPIC_CACHE_SETTINGS.items():
         assert updated.model_settings[key] == value
 
-    # 3. image_support and AgentRuntime._report_images unwrap FailoverModel.
+    # 3. image_support and Attached.report unwrap FailoverModel.
     orig_public = model_metadata.catalog.public
     try:
         model_metadata.catalog.public = {
@@ -750,10 +750,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
             ),
         }
         assert images.image_support(failover) is True
-        runtime = AgentRuntime(Agent(failover))
-        warnings: list[str] = []
-        runtime.warning_notice = warnings.append
-        runtime._report_images(Attached("look", names=["shot.png"]), failover)
+        _note, warnings = Attached("look", names=["shot.png"]).report(failover)
         assert warnings == []
     finally:
         model_metadata.catalog.public = orig_public

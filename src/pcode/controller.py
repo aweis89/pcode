@@ -3058,6 +3058,8 @@ class SessionController:
             runtime.response_ended = self.session_model.response_ended
         if hasattr(runtime, "notice"):
             runtime.notice = self.view.note
+        if hasattr(runtime, "tool_notice"):
+            runtime.tool_notice = self.view.tool_result
         if hasattr(runtime, "retained_notice"):
             runtime.retained_notice = self.view.retained_note
         if hasattr(runtime, "title_notice"):
@@ -3780,11 +3782,9 @@ class SessionController:
             self.skill_command_names.append(command.name)
 
     def run_skill(self, skill, argument: str) -> None:
-        from pcode.skills import skill_prompt
-
         if not self.model:
             raise ValueError(f"/skill:{skill.name} requires a live model session.")
-        self.skill_requested = skill_prompt(skill, argument)
+        self.skill_requested = f"/skill:{skill.name} {argument}".rstrip()
         if skill.mcp_servers:
             self.skill_mcp_requested = (skill.name, skill.mcp_servers)
 
