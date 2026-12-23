@@ -1317,13 +1317,15 @@ async def test_messages_wait_for_all_mcp_work_and_run_once_the_last_is_done(docs
         servers, first, second = stage.controller.mcp_servers, Hold(), Hold()
         servers.start_task("one", first.wait(), status="", cancelled="")
         servers.start_task("two", second.wait(), status="", cancelled="")
-        stage.send("next")
         sooner, later = (first, second) if order == "in turn" else (second, first)
         async with later:
             async with sooner:
                 pass
             await stage.turn_over()
-            assert stage.said == [] and stage.activity.busy
+            assert stage.activity.busy
+            stage.send("next")
+            await stage.turn_over()
+            assert stage.said == []
         await stage.rest()
         assert stage.said == ["next"]
 
