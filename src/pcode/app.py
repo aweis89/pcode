@@ -183,6 +183,32 @@ def _controller_attribute(name: str) -> property:
     )
 
 
+def activity_from_preferences() -> Activity:
+    """The live panel, as the saved settings have it."""
+    return Activity(
+        show_activity=load_preferences().get("show_activity", "on") == "on",
+        show_tasks=load_preferences().get("show_tasks", "on") == "on",
+        autohide_tasks=load_preferences().get("autohide_tasks", SETTINGS["autohide_tasks"].default)
+        == "on",
+        attach_tasks=load_preferences().get("attach_tasks", SETTINGS["attach_tasks"].default)
+        == "on",
+        attach_activity=load_preferences().get(
+            "attach_activity", SETTINGS["attach_activity"].default
+        )
+        == "on",
+        task_style=load_preferences().get("task_style", SETTINGS["task_style"].default),
+        frame_style=load_preferences().get("frame_style", SETTINGS["frame_style"].default),
+        tool_glyphs=load_preferences().get("tool_glyphs", SETTINGS["tool_glyphs"].default),
+        tool_max_rows=tool_rows_preference(),
+        tool_linger_seconds=preference_count("tool_linger_seconds"),
+        tasks_max_height=parse_height(load_preferences().get("tasks_max_height")),
+        tasks_min_rows=preference_count("tasks_min_rows"),
+        tasks_min_columns=preference_count("tasks_min_columns"),
+        show_hints=hints_preference(),
+        thinking_mode=thinking_mode_preference(),
+    )
+
+
 class PreviewApp:
     def __init__(
         self,
@@ -203,30 +229,7 @@ class PreviewApp:
         host=None,
     ) -> None:
         terminal_color.configure(load_preferences().get("color_depth"))
-        self.activity = Activity(
-            show_activity=load_preferences().get("show_activity", "on") == "on",
-            show_tasks=load_preferences().get("show_tasks", "on") == "on",
-            autohide_tasks=load_preferences().get(
-                "autohide_tasks", SETTINGS["autohide_tasks"].default
-            )
-            == "on",
-            attach_tasks=load_preferences().get("attach_tasks", SETTINGS["attach_tasks"].default)
-            == "on",
-            attach_activity=load_preferences().get(
-                "attach_activity", SETTINGS["attach_activity"].default
-            )
-            == "on",
-            task_style=load_preferences().get("task_style", SETTINGS["task_style"].default),
-            frame_style=load_preferences().get("frame_style", SETTINGS["frame_style"].default),
-            tool_glyphs=load_preferences().get("tool_glyphs", SETTINGS["tool_glyphs"].default),
-            tool_max_rows=tool_rows_preference(),
-            tool_linger_seconds=preference_count("tool_linger_seconds"),
-            tasks_max_height=parse_height(load_preferences().get("tasks_max_height")),
-            tasks_min_rows=preference_count("tasks_min_rows"),
-            tasks_min_columns=preference_count("tasks_min_columns"),
-            show_hints=hints_preference(),
-            thinking_mode=thinking_mode_preference(),
-        )
+        self.activity = activity_from_preferences()
         self.preview = PreviewRuntime()
         # Where turns stream, and the editor; set once the prompt exists.
         self.output: TerminalOutput | None = None
@@ -374,243 +377,38 @@ class PreviewApp:
             ),
         )
         self._mcp_prompts: dict[str, asyncio.Task] = {}
-        self._session_commands: set[str] = set()
+        self._mirrored: set[str] = set()
         for command in (
-            Command(
-                "/help",
-                "List commands and keyboard shortcuts",
-                self.help,
-                aliases=("/commands",),
-                group="App",
+            *self._app_commands(),
+            *self._inspect_commands(),
+            *self._commands_of_session(
+                "/btw",
+                "/agents",
+                "/model",
+                "/chain",
+                "/effort",
+                "/persistent",
+                "/advisor",
+                "/mcp",
+                "/env",
+                "/login",
+                "/logout",
+                "/accounts",
+                "/extensions",
+                "/subagents",
+                "/reload",
+                "/new",
+                "/delete",
             ),
-            Command(
-                "/config",
-                "Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY",
-                self.config,
-                free_arguments=True,
-                argument_provider=config_arguments,
-                argument_descriptions=DeferredDescriptions(config_argument_descriptions),
-                group="App",
+            *self._session_commands(),
+            *self._commands_of_session(
+                "/compact",
+                "/autocompact",
+                "/jobs",
+                "/continue",
+                "/worktree",
             ),
-            Command(
-                "/bind",
-                "List, set, or reset prompt keybindings; bind KEY /command [args]",
-                self.bind,
-                free_arguments=True,
-                argument_completer=self.complete_bind,
-                group="App",
-            ),
-            Command(
-                "/unbind",
-                "Disable a prompt binding; /bind reset KEY restores its default",
-                self.unbind,
-                free_arguments=True,
-                group="App",
-            ),
-            Command("/quit", "Exit pcode", self.quit, aliases=("/exit",), group="App"),
-            Command(
-                "/status",
-                "Show model, workspace, session, and context usage",
-                self.status,
-                group="Inspect",
-            ),
-            Command(
-                "/tools",
-                "Browse tool calls and results; 'failed' or 'edits' narrows them",
-                self.tools,
-                ("failed", "edits"),
-                group="Inspect",
-            ),
-            Command(
-                "/diffs",
-                "Git diff of this worktree's branch, or of files edited this session",
-                self.diffs,
-                group="Inspect",
-            ),
-            Command(
-                "/links",
-                "Pick a URL from this conversation and open it in the browser",
-                self.links,
-                group="Inspect",
-            ),
-            Command(
-                "/copy",
-                "Choose a response to copy, or a quote or code block from it",
-                self.copy,
-                group="Inspect",
-            ),
-            Command(
-                "/paste-image",
-                "Save the clipboard's image and add its path to the prompt",
-                self.paste_image,
-                group="Inspect",
-            ),
-            Command(
-                "/tree",
-                "Browse the conversation tree and fork from any point",
-                self.select_tree,
-                group="Inspect",
-            ),
-            self.controller.registry.find("/btw"),
-            self.controller.registry.find("/agents"),
-            self.controller.registry.find("/model"),
-            self.controller.registry.find("/chain"),
-            self.controller.registry.find("/effort"),
-            self.controller.registry.find("/persistent"),
-            self.controller.registry.find("/advisor"),
-            self.controller.registry.find("/mcp"),
-            self.controller.registry.find("/env"),
-            self.controller.registry.find("/login"),
-            self.controller.registry.find("/logout"),
-            self.controller.registry.find("/accounts"),
-            self.controller.registry.find("/extensions"),
-            self.controller.registry.find("/subagents"),
-            self.controller.registry.find("/reload"),
-            self.controller.registry.find("/new"),
-            self.controller.registry.find("/delete"),
-            Command(
-                "/resume",
-                "Browse and search saved sessions to resume",
-                self.select_session,
-                group="Session",
-            ),
-            Command(
-                "/todo",
-                "Add a backlog task, or browse the task board: start, open, edit, finish",
-                self.todo,
-                free_arguments=True,
-                group="Session",
-            ),
-            self.controller.registry.find("/rename"),
-            Command(
-                "/attach",
-                "Show a running session here, leaving this one running if it is in a "
-                "host: HOST | - (the previous one); bare lists them",
-                self.switch,
-                aliases=("/switch",),
-                free_arguments=True,
-                group="Session",
-            ),
-            Command(
-                "/fork",
-                "Copy this conversation into a background session in its own worktree; "
-                "with PROMPT it works on that and this terminal stays here",
-                self.fork,
-                free_arguments=True,
-                group="Session",
-            ),
-            Command(
-                "/restart",
-                "Restart this background session's host on the pcode installed now, "
-                "continuing a running turn; all: every host on older code",
-                self.restart,
-                arguments=("all",),
-                group="Session",
-            ),
-            Command(
-                "/stop",
-                "End this background session's host and quit, as any exit does",
-                self.connection.stop_host,
-                group="Session",
-            ),
-            Command(
-                "/detach",
-                "Quit, leaving this session's background host running; "
-                "a session running here moves into a host instead",
-                self.connection.detach,
-                group="Session",
-            ),
-            self.controller.registry.find("/compact"),
-            self.controller.registry.find("/autocompact"),
-            self.controller.registry.find("/jobs"),
-            self.controller.registry.find("/continue"),
-            self.controller.registry.find("/worktree"),
-            Command(
-                "/show-activity",
-                "Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles",
-                self.show_activity,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-tasks",
-                "Task list in the activity panel: on / off; bare toggles",
-                self.show_tasks,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/autohide-tasks",
-                "Hide the task list when a turn ends: on / off; bare toggles",
-                self.autohide_tasks,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-thinking",
-                "Where thinking shows: off / activity-panel / scrollback; bare cycles",
-                self.show_thinking,
-                THINKING_MODES,
-                # The handler also takes the values' old names.
-                free_arguments=True,
-                group="Display",
-            ),
-            Command(
-                "/show-edits",
-                "Edit diffs and previews in scrollback: on / off; bare toggles",
-                self.show_edits,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/show-commands",
-                "Where shell command output shows: off / activity-panel / scrollback; bare cycles",
-                self.show_commands,
-                COMMAND_MODES,
-                # The handler also takes the values' old names.
-                free_arguments=True,
-                group="Display",
-            ),
-            Command(
-                "/group-tools",
-                "Fold runs of tool calls into one scrollback line: on / off; bare toggles",
-                self.group_tools,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/expand-command",
-                "Show the running command whole in the activity panel: on / off; bare toggles",
-                self.expand_command,
-                ("on", "off"),
-                group="Display",
-            ),
-            Command(
-                "/theme",
-                "Set the palette: dark / light / auto; bare toggles dark/light",
-                self.theme,
-                THEMES,
-                group="Display",
-            ),
-            Command(
-                "/syntax",
-                "Set the code, menu and prompt style for the active palette",
-                self.syntax,
-                SYNTAX_THEMES,
-                group="Display",
-            ),
-            Command(
-                "/theme-preview",
-                "Sample output plus every syntax style and how to select one",
-                self.theme_preview,
-                group="Display",
-            ),
-            Command(
-                "/redraw",
-                "Rebuild scrollback at the current width and display settings",
-                lambda _: self.transcript.regenerate(),
-                group="Display",
-            ),
+            *self._display_commands(),
         ):
             self.registry.register(command)
         # Skills (and, once the runtime exists, extension commands) come after.
@@ -693,13 +491,17 @@ class PreviewApp:
     def commands_changed(self) -> None:
         """Mirror the session's commands (skills and extensions come and go) in the editor's."""
         owned = self.controller.registry
-        for name in self._session_commands - {command.name for command in owned.commands}:
+        for name in self._mirrored - {command.name for command in owned.commands}:
             self.registry.unregister(name)
         for command in owned.commands:
             if self.registry.find(command.name) is not command:
                 self.registry.replace(command)
         self.registry.target_completer = owned.target_completer
-        self._session_commands = {command.name for command in owned.commands}
+        self._mirrored = {command.name for command in owned.commands}
+
+    def _commands_of_session(self, *names: str) -> list[Command]:
+        """The session's own commands, which `/help` lists among the terminal's."""
+        return [self.controller.registry.find(name) for name in names]
 
     def conversation_reset(self, title: str) -> None:
         """A new conversation: clear the screen and the live panel, and say so."""
@@ -940,6 +742,42 @@ class PreviewApp:
     async def workspace_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "detached": True, "error": "Workspace control requires Pcode.app."}
 
+    def _app_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/help",
+                "List commands and keyboard shortcuts",
+                self.help,
+                aliases=("/commands",),
+                group="App",
+            ),
+            Command(
+                "/config",
+                "Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY",
+                self.config,
+                free_arguments=True,
+                argument_provider=config_arguments,
+                argument_descriptions=DeferredDescriptions(config_argument_descriptions),
+                group="App",
+            ),
+            Command(
+                "/bind",
+                "List, set, or reset prompt keybindings; bind KEY /command [args]",
+                self.bind,
+                free_arguments=True,
+                argument_completer=self.complete_bind,
+                group="App",
+            ),
+            Command(
+                "/unbind",
+                "Disable a prompt binding; /bind reset KEY restores its default",
+                self.unbind,
+                free_arguments=True,
+                group="App",
+            ),
+            Command("/quit", "Exit pcode", self.quit, aliases=("/exit",), group="App"),
+        )
+
     def prompt_bindings(self):
         bindings = getattr(self.prompt_session, "command_bindings", None)
         if bindings is None:
@@ -1004,6 +842,96 @@ class PreviewApp:
         if len(edits) >= 2 and edits[0] in ("set", "unset") and edits[1] in IMMEDIATE_SETTINGS:
             result = result.replace("Applies on next launch.", "Layout settings apply immediately.")
         return result
+
+    def _display_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/show-activity",
+                "Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles",
+                self.show_activity,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-tasks",
+                "Task list in the activity panel: on / off; bare toggles",
+                self.show_tasks,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/autohide-tasks",
+                "Hide the task list when a turn ends: on / off; bare toggles",
+                self.autohide_tasks,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-thinking",
+                "Where thinking shows: off / activity-panel / scrollback; bare cycles",
+                self.show_thinking,
+                THINKING_MODES,
+                # The handler also takes the values' old names.
+                free_arguments=True,
+                group="Display",
+            ),
+            Command(
+                "/show-edits",
+                "Edit diffs and previews in scrollback: on / off; bare toggles",
+                self.show_edits,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/show-commands",
+                "Where shell command output shows: off / activity-panel / scrollback; bare cycles",
+                self.show_commands,
+                COMMAND_MODES,
+                # The handler also takes the values' old names.
+                free_arguments=True,
+                group="Display",
+            ),
+            Command(
+                "/group-tools",
+                "Fold runs of tool calls into one scrollback line: on / off; bare toggles",
+                self.group_tools,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/expand-command",
+                "Show the running command whole in the activity panel: on / off; bare toggles",
+                self.expand_command,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
+                "/theme",
+                "Set the palette: dark / light / auto; bare toggles dark/light",
+                self.theme,
+                THEMES,
+                group="Display",
+            ),
+            Command(
+                "/syntax",
+                "Set the code, menu and prompt style for the active palette",
+                self.syntax,
+                SYNTAX_THEMES,
+                group="Display",
+            ),
+            Command(
+                "/theme-preview",
+                "Sample output plus every syntax style and how to select one",
+                self.theme_preview,
+                group="Display",
+            ),
+            Command(
+                "/redraw",
+                "Rebuild scrollback at the current width and display settings",
+                lambda _: self.transcript.regenerate(),
+                group="Display",
+            ),
+        )
 
     def set_show_activity(self, shown: bool) -> None:
         self.activity.show_activity = shown
@@ -1246,6 +1174,53 @@ class PreviewApp:
         except OSError, ValueError:
             self.transcript.warning("Could not update defaults; this change applies only here.")
 
+    def _inspect_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/status",
+                "Show model, workspace, session, and context usage",
+                self.status,
+                group="Inspect",
+            ),
+            Command(
+                "/tools",
+                "Browse tool calls and results; 'failed' or 'edits' narrows them",
+                self.tools,
+                ("failed", "edits"),
+                group="Inspect",
+            ),
+            Command(
+                "/diffs",
+                "Git diff of this worktree's branch, or of files edited this session",
+                self.diffs,
+                group="Inspect",
+            ),
+            Command(
+                "/links",
+                "Pick a URL from this conversation and open it in the browser",
+                self.links,
+                group="Inspect",
+            ),
+            Command(
+                "/copy",
+                "Choose a response to copy, or a quote or code block from it",
+                self.copy,
+                group="Inspect",
+            ),
+            Command(
+                "/paste-image",
+                "Save the clipboard's image and add its path to the prompt",
+                self.paste_image,
+                group="Inspect",
+            ),
+            Command(
+                "/tree",
+                "Browse the conversation tree and fork from any point",
+                self.select_tree,
+                group="Inspect",
+            ),
+        )
+
     def tools(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.inspect_tools, argument)
 
@@ -1380,6 +1355,62 @@ class PreviewApp:
             return
         for label, value in self.controller.overview.rows():
             self.transcript.note(f"{label}: {value}")
+
+    def _session_commands(self) -> tuple[Command, ...]:
+        return (
+            Command(
+                "/resume",
+                "Browse and search saved sessions to resume",
+                self.select_session,
+                group="Session",
+            ),
+            Command(
+                "/todo",
+                "Add a backlog task, or browse the task board: start, open, edit, finish",
+                self.todo,
+                free_arguments=True,
+                group="Session",
+            ),
+            self.controller.registry.find("/rename"),
+            Command(
+                "/attach",
+                "Show a running session here, leaving this one running if it is in a "
+                "host: HOST | - (the previous one); bare lists them",
+                self.switch,
+                aliases=("/switch",),
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
+                "/fork",
+                "Copy this conversation into a background session in its own worktree; "
+                "with PROMPT it works on that and this terminal stays here",
+                self.fork,
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
+                "/restart",
+                "Restart this background session's host on the pcode installed now, "
+                "continuing a running turn; all: every host on older code",
+                self.restart,
+                arguments=("all",),
+                group="Session",
+            ),
+            Command(
+                "/stop",
+                "End this background session's host and quit, as any exit does",
+                self.connection.stop_host,
+                group="Session",
+            ),
+            Command(
+                "/detach",
+                "Quit, leaving this session's background host running; "
+                "a session running here moves into a host instead",
+                self.connection.detach,
+                group="Session",
+            ),
+        )
 
     def select_session(self, argument: str) -> None:
         self.run_next(self.session_pickers.choose_session)
