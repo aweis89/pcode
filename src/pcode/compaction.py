@@ -811,7 +811,8 @@ class AutoCompaction(AbstractCapability):
             return "Not compacted: the user turned automatic compaction off."
         if self._threshold is None:
             return result
-        if self._requests >= MAX_REQUESTS:
+        # Calls made side by side ask for one compaction, keeping every focus.
+        if self._requested is None and self._requests >= MAX_REQUESTS:
             return f"Not compacted: the limit of {MAX_REQUESTS} requests per turn is reached."
         minimum = min(MIN_REQUEST_TOKENS, self._threshold // 2)
         tokens = context_estimate(ctx.messages, self.runtime.request_parameters)
@@ -820,7 +821,6 @@ class AutoCompaction(AbstractCapability):
                 f"Not compacted: the context is only about {compact_tokens(tokens)} tokens "
                 f"(minimum {compact_tokens(minimum)}). Continue without it."
             )
-        # Calls made side by side ask for one compaction, keeping every focus.
         if self._requested is None:
             self._requests += 1
         focus = (args.get("focus") or "").strip()

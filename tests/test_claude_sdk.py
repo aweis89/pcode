@@ -2380,7 +2380,7 @@ def test_compaction_summarize_opts_out_of_keep_warm_and_parent_run_id(world):
 RECORD = "<compaction><summary>The assistant looked up a.</summary></compaction>"
 
 
-def compact_claude_in_context(history):
+async def in_context_compaction(history):
     """Compact `history` as automatic compaction would on the conversation's `claude:` model."""
     from types import SimpleNamespace
 
@@ -2389,17 +2389,14 @@ def compact_claude_in_context(history):
 
     from pcode.compaction import compact_in_context
 
-    async def compact():
-        model = claude.claude_model(f"claude:{MODEL}")
-        request = SimpleNamespace(
-            model=model,
-            model_settings=None,
-            model_request_parameters=ModelRequestParameters(function_tools=[lookup_definition()]),
-        )
-        ctx = RunContext(deps=None, model=model, usage=RunUsage())
-        return await compact_in_context(ctx, request, history, usage=RunUsage())
-
-    return run(compact)
+    model = claude.claude_model(f"claude:{MODEL}")
+    request = SimpleNamespace(
+        model=model,
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(function_tools=[lookup_definition()]),
+    )
+    ctx = RunContext(deps=None, model=model, usage=RunUsage())
+    return await compact_in_context(ctx, request, history, usage=RunUsage())
 
 
 def long_claude_history(world):
@@ -2423,7 +2420,7 @@ def test_in_context_compaction_forks_the_transcript(world):
     history = long_claude_history(world)
     restart()
     world.replies = [[("text", RECORD)]]
-    result = compact_claude_in_context(history)
+    result = run(lambda: in_context_compaction(history))
     assert result is not None and result.changed
     # Only the newest step stays word for word.
     assert "value-a" not in str(result.messages) and "value-b" in str(result.messages)
@@ -2445,5 +2442,25 @@ def test_in_context_compaction_never_replays_a_history_it_cannot_fork(world, rea
     else:
         world.missing = {world.clients[0].session_id}
     world.replies = [[("text", RECORD)]]
-    assert compact_claude_in_context(history) is None
+    assert run(lambda: in_context_compaction(history)) is None
     assert all(client.requests == [] for client in world.clients[1:])
+
+
+@pytest.mark.parametrize("tool", ["tool", "stray"])
+def test_a_compaction_fork_answering_with_a_tool_call_leaves_nothing_behind(world, tool):
+    history = long_claude_history(world)
+    restart()
+    world.replies = [[(tool, "lookup", {"key": "c"})], [("text", "no record")]]
+
+    async def compact():
+        known = dict(claude.pool().index._entries)
+        result = await in_context_compaction(history)
+        # No process waits for the call, and the history can still be forked.
+        return (
+            result,
+            list(claude.pool().sessions),
+            known.items() <= claude.pool().index._entries.items(),
+        )
+
+    result, sessions, forkable = run(compact)
+    assert result is None and sessions == [] and forkable

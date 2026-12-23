@@ -103,7 +103,7 @@ class SessionPool:
                 point, start = self._fork_point(config, messages, chain)
                 route = "fork" if point else "fresh"
         if session is None:
-            warm_only = _warm_only.get()
+            warm_only = current_warm_only()
             # More than one new message would be replayed as text.
             if warm_only and (point is None or len(messages) - start != 1):
                 raise NoWarmTranscript
@@ -377,12 +377,18 @@ def unbind_keep_warm(token) -> None:
     _keep_warm.reset(token)
 
 
+def current_warm_only() -> bool:
+    """Whether `claude:` requests in this context are throwaway ones that must read the cache."""
+    return _warm_only.get()
+
+
 @contextmanager
 def one_shot(*, warm_only: bool = False) -> Iterator[None]:
     """Run nested `claude:` requests outside the current run, leaving no process warm.
 
     With `warm_only`, a request that can't continue or fork a transcript of its
-    history raises `NoWarmTranscript` instead of replaying the history as text.
+    history raises `NoWarmTranscript` instead of replaying the history as text,
+    and its process ends with it even if the model answered with a tool call.
     """
     run_token = _current_run_id.set(None)
     warm_token = _keep_warm.set(False)

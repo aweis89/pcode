@@ -1052,6 +1052,31 @@ def test_a_compaction_request_that_would_not_help_is_refused(monkeypatch, window
     asyncio.run(run())
 
 
+def test_side_by_side_requests_at_the_limit_keep_every_focus(monkeypatch):
+    from types import SimpleNamespace
+
+    from pcode.compaction import MAX_REQUESTS, AutoCompaction
+
+    runtime = SimpleNamespace(auto_compact=True, request_parameters=None)
+    capability = AutoCompaction(runtime, None)
+    capability._threshold, capability._requests = 80_000, MAX_REQUESTS - 1
+    ctx, call = SimpleNamespace(messages=history()), SimpleNamespace(tool_name="compact_context")
+
+    async def ask(focus):
+        return await capability.after_tool_execute(
+            ctx, call=call, tool_def=None, args={"focus": focus}, result=""
+        )
+
+    async def run():
+        assert "scheduled" in await ask("the plan")
+        assert "scheduled" in await ask("the paths")
+        assert capability._requested == "the plan\nthe paths"
+        capability._requested = None  # as the next request takes it
+        assert "limit of" in await ask("more")
+
+    asyncio.run(run())
+
+
 def test_a_failed_compaction_request_does_not_fail_the_turn(monkeypatch):
     monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
 
