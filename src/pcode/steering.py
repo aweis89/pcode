@@ -63,6 +63,8 @@ class Steering(AbstractCapability):
         self.commit_messages = commit_messages
         # The turn's `HeldResults`, told of each delivery; None never cuts a wait short.
         self.held_results = held_results
+        # How many times messages were taken; see `steering_mark`.
+        self.deliveries = 0
 
     async def take(self, *, remind: bool = True) -> list:
         """The pending messages, consumed, each as the model is to be sent it.
@@ -71,6 +73,7 @@ class Steering(AbstractCapability):
         the message steers natively (the reminder describes pcode's own loop).
         """
         messages = self.take_messages()
+        self.deliveries += bool(messages)
         if messages and self.held_results is not None:
             self.held_results.message_delivered()
         if self.prepare is not None:
@@ -93,6 +96,7 @@ class Steering(AbstractCapability):
             # Fallback for callers whose `take_messages` does not support defer_commit:
             # `take()` already committed/journaled eagerly, so return a no-op commit.
             return await self.take(remind=remind), _noop
+        self.deliveries += bool(raw)
         committed = False
 
         def commit() -> None:
@@ -163,17 +167,27 @@ class WaitEnded(Exception):
     """A tool's wait gave way to the user's message; the message says so to the model."""
 
 
-async def wait_unless_steered(ctx, work, *, may_end=lambda: True):
+def steering_mark(ctx) -> int:
+    """Taken as a tool starts, so its waits notice a message already gone from pending.
+
+    An `antigravity:` turn takes messages itself while a tool runs, which can
+    fall between two looks at what is pending.
+    """
+    return sum(capability.deliveries for capability in _steering(ctx))
+
+
+async def wait_unless_steered(ctx, work, *, since: int, may_end=lambda: True):
     """Await `work`, or cancel it and raise `WaitEnded` once the user's message needs the model.
 
     Only for work that is safe to stop watching: a wait on something that carries
-    on without us. `may_end` holds the check off until that is so.
+    on without us. `may_end` holds the check off until that is so. `since` is
+    the tool's `steering_mark`.
     """
     task = asyncio.ensure_future(work)
     try:
         while not task.done():
             if may_end():
-                if steering_pending(ctx):
+                if steering_pending(ctx) or steering_mark(ctx) != since:
                     raise WaitEnded("The user sent a follow-up, so the wait ended.")
                 if holding_back_results(ctx):
                     raise WaitEnded(

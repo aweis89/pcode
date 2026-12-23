@@ -38,7 +38,7 @@ from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.notifications import publish_traffic
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
-from pcode.steering import WaitEnded, wait_unless_steered
+from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
 
 PARENT_DESCRIPTION = (
@@ -608,6 +608,7 @@ def setup(pcode) -> None:
         """
         if _in_worker(ctx):
             raise ToolFailed("send_to_host is only available to the parent session, not workers.")
+        steered_since = steering_mark(ctx)
         cleaned = prompt.strip()
         if not cleaned:
             raise ModelRetry("Provide a non-empty prompt.")
@@ -697,6 +698,7 @@ def setup(pcode) -> None:
                             mode="steering",
                             source=prompt_source,
                         ),
+                        since=steered_since,
                         # The prompt is always delivered; only its reply can wait.
                         may_end=lambda: announcement is not None,
                     )
@@ -710,8 +712,8 @@ def setup(pcode) -> None:
             queued = announcement is not None
             status = "still_running" if queued else "timed_out_before_queue"
             note = (
-                f"{ended} The host's turn is still running; "
-                "use wait_for_hosts or inspect_host to check on it."
+                f"{ended} The host's turn was not stopped; "
+                "use wait_for_hosts to check on it and read_session for its reply."
                 if isinstance(ended, WaitEnded)
                 else f"Turn is still running after {timeout:g}s; "
                 "use wait_for_hosts or inspect_host to check on it."
@@ -769,6 +771,7 @@ def setup(pcode) -> None:
         """
         if _in_worker(ctx):
             raise ToolFailed("wait_for_hosts is only available to the parent session, not workers.")
+        steered_since = steering_mark(ctx)
         if not host_ids:
             raise ModelRetry("Provide at least one host_id.")
         if not 1 <= timeout <= 1800:
@@ -891,7 +894,9 @@ def setup(pcode) -> None:
             if remaining <= 0:
                 break
             try:
-                await wait_unless_steered(ctx, asyncio.sleep(min(0.5, remaining)))
+                await wait_unless_steered(
+                    ctx, asyncio.sleep(min(0.5, remaining)), since=steered_since
+                )
             except WaitEnded as ended:
                 ended_early = f"{ended} The hosts were not stopped."
                 break
