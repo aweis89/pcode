@@ -318,10 +318,25 @@ class SessionHosts:
                 worktree_flag=worktree_flag,
             )
 
-    def _keep_prompt(self, command: str, prompt: str) -> None:
-        """The host `prompt` was for never started: offer it to send again, or name it."""
-        if not self.connection.terminal.offer_draft(f"{command} {prompt}"):
+    def _keep_prompt(self, command: str, prompt: str, error: BaseException) -> None:
+        """The host `prompt` was for never got it: offer it to send again, or name it."""
+        if not isinstance(error, Exception):  # Cancelled, by this terminal's exit.
+            self.connection.not_sent([prompt], "this terminal is exiting")
+        elif not self.connection.terminal.offer_draft(f"{command} {prompt}"):
             self.connection.not_sent([prompt], "its session host did not start")
+
+    @staticmethod
+    async def _stop_unused(process, *, resumed: bool) -> None:
+        """Stop a host started here that no terminal shows and no prompt reached."""
+        if process.poll() is not None:
+            return
+        if resumed:
+            # Killed, as stopping it would tidy a worktree its session goes on in.
+            process.kill()
+            await asyncio.to_thread(process.wait)
+        else:
+            # It removes what it made for itself, once any setup under way ends.
+            process.terminate()
 
     async def _start_host(
         self,
@@ -382,6 +397,8 @@ class SessionHosts:
                     identity, connection.terminal.view, self.activity, process, log
                 )
         except BaseException as error:
+            if process is not None:
+                await self._stop_unused(process, resumed=bool(resume) and not fork)
             # Release only if spawn never started or the child host already exited; a
             # still-running host owns the claim and will bind or release it itself.
             if task_id and (process is None or process.poll() is not None):
@@ -391,8 +408,8 @@ class SessionHosts:
                     TaskStore(base).release_claim(task_id)
                 except OSError, TaskError:
                     pass
-            if prompt and not task_id and isinstance(error, Exception):  # A task keeps its own.
-                self._keep_prompt("/fork" if fork else "/new", prompt)
+            if prompt and not task_id:  # A task keeps its own.
+                self._keep_prompt("/fork" if fork else "/new", prompt, error)
             raise
         finally:
             self.activity.end_wait(wait)
@@ -416,9 +433,14 @@ class SessionHosts:
             what = f"Resumed {resume} in session host {identity}"
         else:
             what = f"New session {identity}"
-        await connection.adopt_controller(
-            controller, welcome, f"{note} ({identity})" if note else what
-        )
+        try:
+            await connection.adopt_controller(
+                controller, welcome, f"{note} ({identity})" if note else what
+            )
+        except BaseException:
+            if connection.controller is not controller:  # Called off, or could not leave.
+                await self._stop_unused(process, resumed=bool(resume) and not fork)
+            raise
 
     # Replacing a host with one on the code now installed
 

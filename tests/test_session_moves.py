@@ -150,6 +150,8 @@ class Process:
             self.stage.loop.call_soon_threadsafe(host.stop)
         # Else it is still booting, and `Stage._boot` ends it.
 
+    terminate = kill  # Its worktree is not the stage's to make, or tidy.
+
     def wait(self) -> int:
         assert self.gone.wait(TIMEOUT), "the killed host never went"
         return self.returncode
@@ -1544,10 +1546,7 @@ def test_the_prompt_for_a_background_session_that_never_starts_is_not_lost(play)
     play(scenario)
 
 
-PROMPTLESS = "exiting while a /new PROMPT host starts leaves that host up, never given its prompt"
-
-
-@pytest.mark.parametrize("how", [pytest.param("quit", marks=bug(PROMPTLESS)), "app restart"])
+@pytest.mark.parametrize("how", ["quit", "app restart"])
 def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play, how):
     async def scenario(stage):
         app = await stage.open()
@@ -1564,6 +1563,8 @@ def test_leaving_while_a_background_session_starts_does_not_lose_its_prompt(play
             await stage.until(lambda: stage.fate("look elsewhere"))
         await stage.settled()
         assert len(stage.fate("look elsewhere")) == 1
+        # Left running only with the prompt it was started for.
+        assert stage.hosts["cccc3333"].stopped.is_set() == (how == "quit")
 
     play(scenario)
 
