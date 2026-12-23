@@ -40,7 +40,14 @@ enum PCodeSpeechCleanup {
         """
     }
 
-    /// The model's rewrite, already filtered by the guard, or nil when the model is
+    struct Cleaned {
+        /// The model's rewrite.
+        let suggested: String
+        /// What the guard let through.
+        let kept: String
+    }
+
+    /// The model's rewrite and what the guard kept of it, or nil when the model is
     /// unavailable, fails or takes longer than `timeout`.
     ///
     /// `terms` are spelled out for the model. `names` are the ones the guard lets replace
@@ -51,7 +58,7 @@ enum PCodeSpeechCleanup {
     static func clean(
         _ raw: String, terms: [String], names: [String], unknown: Set<String> = [],
         corrections: [PCodeSpeechCorrection] = [], timeout: TimeInterval = 5
-    ) async -> String? {
+    ) async -> Cleaned? {
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return nil }
         guard case .available = SystemLanguageModel.default.availability else { return nil }
@@ -63,8 +70,9 @@ enum PCodeSpeechCleanup {
             return try? await session.respond(to: "Dictated text: \(raw)").content
         }
         guard let rewrite else { return nil }
-        return PCodeSpeechGuard.merge(
+        let kept = PCodeSpeechGuard.merge(
             raw: raw, clean: rewrite, terms: names, listed: terms, unknown: unknown, corrections: corrections)
+        return Cleaned(suggested: rewrite, kept: kept)
         #else
         return nil
         #endif
