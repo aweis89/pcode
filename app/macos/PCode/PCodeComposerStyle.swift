@@ -6,9 +6,9 @@ import SwiftUI
 enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     /// One card: controls, a divider, then the text.
     case classic
-    /// A one-line pill, with the controls loose on the transcript's background above it.
+    /// A thin one-line box, with the controls loose on the transcript's background above it.
     case slim
-    /// Slim's pill, with the controls loose under it instead.
+    /// As thin as Slim but fully rounded, with the controls loose under it instead.
     case pill
     /// A raised card: the text on top, a toolbar along its bottom edge.
     case studio
@@ -32,7 +32,7 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .classic: "Controls and text share one card."
-        case .slim: "A thin pill, with the controls floating above it."
+        case .slim: "A thin box, with the controls floating above it."
         case .pill: "A thin pill, with the controls tucked under it."
         case .studio: "A roomy raised card, with a toolbar under the text."
         case .line: "No card. Just your text under a fine rule."
@@ -65,14 +65,16 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     var cornerRadius: CGFloat {
         switch self {
         case .classic: PCodeNativeSessionPaneContent.cornerRadius
-        case .slim, .pill: 18
+        // Square enough that the row above has a straight edge under its ends.
+        case .slim: 11
+        case .pill: 18
         case .studio: 20
         case .line: 0
         }
     }
 
     /// A continuous curve leaves flat nicks at the ends of a full pill.
-    var cornerStyle: RoundedCornerStyle { self == .slim || self == .pill ? .circular : .continuous }
+    var cornerStyle: RoundedCornerStyle { self == .pill ? .circular : .continuous }
 
     /// Space above and below the text.
     var verticalInset: CGFloat {
@@ -112,7 +114,7 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     var buttonInsets: (leading: CGFloat, trailing: CGFloat) {
         switch self {
         case .classic: (9, 10)
-        // The send button sits as far from the pill's end as from its top and bottom.
+        // The send button sits as far from the end as from the top and bottom.
         case .slim, .pill: (10, 6)
         case .studio: (10, 10)
         // Flush with the text, which lines up with the transcript's prose.
@@ -126,6 +128,8 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         case .studio where unified: EdgeInsets(top: 0, leading: 0, bottom: 9, trailing: 0)
         case .line where unified: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         case .classic where unified: EdgeInsets(top: 5, leading: 8, bottom: 4, trailing: 8)
+        // Stop ends where the send button under it does.
+        case .slim: EdgeInsets(top: 2, leading: 6, bottom: 0, trailing: buttonInsets.trailing)
         // The button insets already line the row up with the pill's own buttons.
         case .pill where below: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         default: EdgeInsets(top: 2, leading: 4, bottom: 0, trailing: 4)

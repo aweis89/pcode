@@ -4,13 +4,13 @@ import AppKit
 ///
 /// The toolbar is one row of pills that each keep their natural width, so a row wider
 /// than the card used to overflow both edges and push Send/Stop out of sight (a narrow
-/// split, a populated draft's command badge, a long `lead → worker` model label). Each
+/// split, a populated draft's badge, a long `lead → worker` model label). Each
 /// tier trades detail for room, and Send/Stop never leaves the row:
 ///
 /// - `wide`: everything with its label (`claude Opus 5.5`, `default`, `Full access`).
 /// - `compact`: a long model label truncates; effort, access and Clear go icon-only.
 /// - `narrow`: the model label may truncate (a paired label's worker first); send mode
-///   and context move into the overflow menu, and a recognized command's badge hides.
+///   and context move into the overflow menu.
 /// - `minimal`: the model drops its provider and a paired label shows only its lead;
 ///   effort and access move into the overflow menu too (their cards anchor on it), and
 ///   draft badges hide (the card's border still shows the draft mode).
@@ -46,8 +46,6 @@ struct PCodeComposerToolbarLayout: Equatable {
     enum Badge: Equatable {
         case none
         case shell
-        /// A recognized `/command`: it truncates, so it never needs room of its own.
-        case command
         /// An unknown or unavailable command, with the label it shows.
         case unknown(String)
     }
@@ -181,7 +179,7 @@ struct PCodeComposerToolbarLayout: Equatable {
         }
         if layout.badgeInline {
             switch content.badge {
-            case .none, .command: break
+            case .none: break
             case .shell: items.append(pillWidth(label: "Shell", padding: 7, scale: scale, weight: .semibold))
             case .unknown(let label): items.append(pillWidth(label: label, padding: 7, scale: scale, weight: .semibold))
             }
@@ -206,7 +204,7 @@ struct PCodeComposerToolbarLayout: Equatable {
         return items.reduce(0, +) + CGFloat(items.count - 1) * spacing
     }
 
-    static func preset(_ tier: PCodeComposerToolbarTier, badge: Badge) -> Self {
+    static func preset(_ tier: PCodeComposerToolbarTier) -> Self {
         switch tier {
         case .wide:
             return Self(tier: tier, showsProvider: true, showsWorker: true, effort: .full, access: .full,
@@ -216,7 +214,7 @@ struct PCodeComposerToolbarLayout: Equatable {
                         clear: .icon, contextInline: true, sendModeInline: true, badgeInline: true)
         case .narrow:
             return Self(tier: tier, showsProvider: true, showsWorker: true, effort: .icon, access: .icon,
-                        clear: .icon, contextInline: false, sendModeInline: false, badgeInline: badge != .command)
+                        clear: .icon, contextInline: false, sendModeInline: false, badgeInline: true)
         case .minimal:
             return Self(tier: tier, showsProvider: false, showsWorker: false, effort: .menu, access: .menu,
                         clear: .menu, contextInline: false, sendModeInline: false, badgeInline: false)
@@ -227,10 +225,10 @@ struct PCodeComposerToolbarLayout: Equatable {
     static func make(width: CGFloat, content: Content, scale: CGFloat = 1) -> Self {
         let available = width - 2 * horizontalPadding
         for tier in PCodeComposerToolbarTier.allCases where tier != .minimal {
-            let layout = preset(tier, badge: content.badge)
+            let layout = preset(tier)
             if requiredWidth(content, layout: layout, scale: scale) <= available { return layout }
         }
-        return preset(.minimal, badge: content.badge)
+        return preset(.minimal)
     }
 
     /// `display` as this tier shows it. The tooltip and accessibility label keep the full name.
