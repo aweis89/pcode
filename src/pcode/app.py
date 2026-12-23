@@ -362,7 +362,7 @@ class PreviewApp:
                 check_leaving=self.connection.check_leaving,
                 open_saved_session=self.session_hosts.open_saved_session,
                 start_host_session=self.session_hosts.start_host_session,
-                submit=lambda text: self.controller.submit(text, self.send_mode),
+                submit=lambda text: self.connection.submit(text, self.send_mode),
                 apply_config=self.apply_config,
             ),
         )

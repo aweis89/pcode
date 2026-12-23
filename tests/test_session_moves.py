@@ -385,6 +385,8 @@ class Stage:
         for host in list(self.hosts.values()):
             if not host.stopped.is_set():
                 await request_host(host.entry, "peek")
+        if self.app is not None and self.app.transcript.output is not None:
+            await self.app.output.flush()  # What the terminal says is printed in batches.
 
     async def finished_session(self) -> SavedSession:
         """A saved conversation nobody has open."""
@@ -1656,7 +1658,6 @@ def test_what_is_typed_before_a_host_that_never_answers_is_not_lost(play):
 # --- The host goes away ---
 
 
-@bug("a prompt sent to a host that has gone is dropped, and the terminal looks busy")
 def test_a_prompt_typed_after_the_host_has_gone_is_not_lost(play):
     async def scenario(stage):
         host = await stage.host(A)

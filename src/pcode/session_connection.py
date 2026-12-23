@@ -229,7 +229,9 @@ class SessionConnection:
         return self.state in (State.CONNECTING, State.REPLACING) or bool(self._waiting)
 
     def submit(self, text: str, mode: str) -> None:
-        if self._hold_typed():
+        if self.state is State.LOST:
+            self._not_sent([text])
+        elif self._hold_typed():
             self._waiting.append(("submit", text, mode))
             self.activity.busy = True
         else:
@@ -241,6 +243,8 @@ class SessionConnection:
         hold = self._hold_typed()
         if (self.hosted or hold) and runs_in_terminal(text):
             self.run_in_terminal(text, tag)
+        elif self.state is State.LOST:
+            self._not_sent([text])
         elif hold:
             self._waiting.append(("command", text, tag))
             if text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text):
