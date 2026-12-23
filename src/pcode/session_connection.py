@@ -562,11 +562,13 @@ class SessionConnection:
         # At once, before anything below can fail or be cancelled (a quit
         # mid-move): the host owns the session now, and nothing else would
         # continue its turn or send what was typed for it. What the host shows
-        # meanwhile waits for `controller.start`.
+        # meanwhile waits for `controller.start`. Only commands this terminal
+        # runs itself wait for the end: `/detach` or `/attach` means the session
+        # in its host, which is not shown until then.
         if interrupted:
             controller.continue_interrupted()
-        unrun: list[str] = []
-        self._carry_typed(previous, controller, unrun)
+        commands: list[str] = []
+        self._carry_typed(previous, controller, commands)
         where = (
             f"Moved mid-turn; continuing in the background host {identity}"
             if interrupted
@@ -577,32 +579,40 @@ class SessionConnection:
                 controller,
                 welcome,
                 f"{where}: /detach or closing the terminal now leaves it running",
-                unrun=unrun,
+                commands=commands,
             )
         finally:
-            # After the replay, which would redraw it away.
-            if unrun:
-                self.transcript.warning(
-                    "Not run, as this terminal is exiting; run again in the new one if "
-                    "still wanted: " + ", ".join(unrun)
-                )
+            self._run_carried(commands)
 
-    def _carry_typed(self, previous: SessionController, controller, unrun: list[str]) -> None:
+    def _carry_typed(self, previous: SessionController, controller, commands: list[str]) -> None:
         """Send what was typed for `previous` on to the host it moved into, in order.
 
-        A command the terminal runs itself queues here, as a hosted terminal's
-        always does, unless this process is exiting for an app restart, which
-        would cancel it unrun: it goes in `unrun`, for the caller to name.
+        Commands the terminal runs itself go in `commands`, for `_run_carried`.
         """
         for text, mode in previous.take_typed():
             if mode != COMMAND_MODE:
                 controller.submit(text, mode)
-            elif not runs_in_terminal(text):
-                controller.command(text, self.popups.stamp())
-            elif self.exit is Exit.APP_RESTART or self.run_in_terminal is None:
-                unrun.append(text)
+            elif runs_in_terminal(text):
+                commands.append(text)
             else:
-                self.run_in_terminal(text, self.popups.stamp())
+                controller.command(text, self.popups.stamp())
+
+    def _run_carried(self, commands: list[str]) -> None:
+        """Queue `commands` here, as a hosted terminal's always are, now the move is over.
+
+        An app restart is about to exit, and would cancel them unrun: named
+        instead, and after the replay, which would redraw that away.
+        """
+        if not commands:
+            return
+        if self.exit is Exit.APP_RESTART or self.run_in_terminal is None:
+            self.transcript.warning(
+                "Not run, as this terminal is exiting; run again in the new one if "
+                "still wanted: " + ", ".join(commands)
+            )
+            return
+        for text in commands:
+            self.run_in_terminal(text, self.popups.stamp())
 
     @staticmethod
     def _retire(previous: SessionController) -> None:
@@ -653,17 +663,17 @@ class SessionConnection:
         note: str,
         *,
         preserve_welcome: bool = False,
-        unrun: list[str] | None = None,
+        commands: list[str] | None = None,
     ) -> None:
         """Show the host behind `controller` in this terminal, leaving the current session.
 
         A session running in this process ends here (its journal keeps it for
         /resume or `pcode -c`); another host keeps running. One HANDED_OVER
         moved into that host, which has its turn and what was typed for it
-        already (`_hand_to_host`); typed since goes there too, with terminal
-        commands that will not run collected in `unrun`.
+        already (`_hand_to_host`); typed since goes there too, with commands
+        for the terminal collected in `commands`.
         """
-        unrun = [] if unrun is None else unrun
+        commands = [] if commands is None else commands
         previous = self.controller
         handed_over = self.state is State.HANDED_OVER
         if isinstance(previous, SessionController):
@@ -682,7 +692,7 @@ class SessionConnection:
             except BaseException:
                 if handed_over:
                     # Cancelled (a quit) or failed: the host has the session all the same.
-                    self._carry_typed(previous, controller, unrun)
+                    self._carry_typed(previous, controller, commands)
                     self._retire(previous)
                     self.transcript.warning(
                         f"This session carries on in the background host {controller.id}; "
@@ -700,7 +710,7 @@ class SessionConnection:
             # No await from here to the swap, so nothing typed falls between.
             if handed_over:
                 # Typed while it was let go: meant for the session, which runs there.
-                self._carry_typed(previous, controller, unrun)
+                self._carry_typed(previous, controller, commands)
             else:
                 previous.clear_queue()  # Says what was dropped, as leaving it always has.
         else:

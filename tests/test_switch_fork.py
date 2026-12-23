@@ -437,20 +437,25 @@ def test_a_move_carries_what_was_typed_in_the_order_it_was_typed(tmp_path):
         controller.command("/help")  # The terminal's own: run here, not in the host.
         controller.submit("second", "steering")
         controller.command("/compact")
-        unrun = []
-        app.connection._carry_typed(controller, Host(), unrun)
+        output = app.transcript.console.file
+        commands = []
+        app.connection._carry_typed(controller, Host(), commands)
         assert sent == [
             ("/effort high", "command"),
             ("first", "queue"),
             ("second", "steering"),
             ("/compact", "command"),
         ]
-        assert here == ["/help"] and unrun == []
-        # Exiting for an app restart, which would cancel it unrun: for the move to name.
+        assert here == []  # Not until the move is over: it may be about the session's host.
+        app.connection._run_carried(commands)
+        assert here == ["/help"] and "Not run" not in output.getvalue()
+        # Exiting for an app restart, which would cancel it unrun: named.
         app.connection.exit = Exit.APP_RESTART
-        controller.command("/help")
-        app.connection._carry_typed(controller, Host(), unrun)
-        assert here == ["/help"] and unrun == ["/help"]
+        controller.command("/links")
+        commands = []
+        app.connection._carry_typed(controller, Host(), commands)
+        app.connection._run_carried(commands)
+        assert here == ["/help"] and "wanted: /links" in output.getvalue()
     finally:
         saved.close()
 

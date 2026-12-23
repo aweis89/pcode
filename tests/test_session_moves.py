@@ -824,13 +824,6 @@ def test_an_app_restart_signal_during_a_move_waits_for_it_then_leaves_the_host_r
     play(scenario)
 
 
-COMMAND_RUN_TOO_SOON = (
-    "a terminal command typed during a move runs before the terminal shows the host, "
-    "as if the session still ran here"
-)
-
-
-@bug(COMMAND_RUN_TOO_SOON)
 def test_detaching_again_while_moving_leaves_the_host_it_moved_into(play):
     async def scenario(stage):
         app = await stage.open()
@@ -852,7 +845,6 @@ def test_detaching_again_while_moving_leaves_the_host_it_moved_into(play):
     play(scenario)
 
 
-@bug(COMMAND_RUN_TOO_SOON)
 def test_switching_away_while_moving_leaves_the_moved_session_running(play):
     async def scenario(stage):
         await stage.host(B)

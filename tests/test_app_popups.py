@@ -337,7 +337,9 @@ def test_commands_carried_into_a_host_are_sent_in_the_generation_of_the_move(mon
     asyncio.run(shown())
     app.controller.command("/compact", tag="old")
     app.controller.command("/links", tag="old")
-    app.connection._carry_typed(app.controller, host, [])
+    commands = []
+    app.connection._carry_typed(app.controller, host, commands)
+    app.connection._run_carried(commands)
     now = popup_stamp(app)
     host.command.assert_called_once_with("/compact", now)
     assert here == [("/links", now)] and now != 0
