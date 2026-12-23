@@ -633,7 +633,6 @@ struct PCodeBoardView: View {
                                 review: card.sessionID.flatMap { workspace.reviewItems[$0]?.snapshot },
                                 canRetry: workspace.canRetryBoardCard(card),
                                 sourceTitle: card.task.flatMap { workspace.sessionTitle(forID: $0.discoveredFrom) },
-                                age: card.updatedDate.flatMap { PCodeTime.relative($0) },
                                 background: cardBackground,
                                 dividerColor: surfaceColors.divider
                             )
@@ -927,12 +926,14 @@ private struct PCodeBoardCardView: View {
     let canRetry: Bool
     /// The name of the session that filed the card's task.
     let sourceTitle: String?
-    let age: String?
     let background: Color
     let dividerColor: Color
 
     @State private var hovered = false
     @State private var showingOutcomes = false
+
+    /// A connection can drop without the board redrawing, so hovering the card asks again.
+    private var offersRetry: Bool { canRetry || workspace.canRetryBoardCard(card) }
 
     private var work: PCodeWorkSnapshot? {
         guard card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
@@ -1238,11 +1239,13 @@ private struct PCodeBoardCardView: View {
                     .lineLimit(1)
                     .layoutPriority(-1)
             }
-            if let age {
-                Text(age)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if let date = card.updatedDate, PCodeTime.relative(date) != nil {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(PCodeTime.relative(date, now: context.date) ?? "")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 4)
@@ -1272,7 +1275,7 @@ private struct PCodeBoardCardView: View {
                         workspace.showReview(sessionID: work.sessionID)
                     }.controlSize(.small).buttonStyle(.borderedProminent)
                 }
-                if case .failed = card.needsYouReason, canRetry {
+                if case .failed = card.needsYouReason, offersRetry {
                     Button("Retry") {
                         workspace.retryBoardCard(card)
                     }
@@ -1323,7 +1326,7 @@ private struct PCodeBoardCardView: View {
                     workspace.openBoardCard(card)
                 }
             }
-            if canRetry {
+            if offersRetry {
                 Button("Retry Session Host") {
                     workspace.retryBoardCard(card)
                 }
@@ -1351,7 +1354,7 @@ private struct PCodeBoardCardView: View {
             Button("Open Session") {
                 workspace.openBoardCard(card)
             }
-            if canRetry {
+            if offersRetry {
                 Button("Retry Session Host") {
                     workspace.retryBoardCard(card)
                 }
