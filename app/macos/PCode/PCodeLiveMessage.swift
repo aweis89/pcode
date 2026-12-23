@@ -125,6 +125,25 @@ final class PCodeLiveMessage {
         return isNew ? .newRow(row) : .grown(row)
     }
 
+    /// The row showing the block still being written, if any of it shows yet.
+    var draftRowID: String? {
+        draft == nil ? nil : PCodeMessageRows.rowID(messageID: id, blockIndex: settledCount)
+    }
+
+    /// Text has stopped arriving: the draft's row with its last word, which `updateDraft` holds
+    /// back in case more of it is coming. Nil if that adds nothing. Never starts a row: callers
+    /// place rows below the answer only when they feed it text.
+    func pausedDraft() -> PCodeTranscriptItem? {
+        guard let shown = draft, !settler.isInsideFence,
+              let markdown = PCodeMarkdownDraft.pausedPrefix(of: settler.unsettledTail),
+              markdown.utf8.count > shown.markdown.utf8.count
+        else { return nil }
+        draft = Draft(markdown: markdown, shownAt: clock())
+        return PCodeMessageRows.row(
+            for: .prose(markdown: markdown, referenceDefinitions: ""),
+            messageID: id, blockIndex: settledCount, copyMarkdown: nil, codeGroups: &codeGroups)
+    }
+
     /// The timer went off: whether the block it waited for is still being written.
     func draftDue(_ timer: DraftTimer) -> Bool {
         guard timer.messageID == id, timer.blockIndex == settledCount else { return false }

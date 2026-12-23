@@ -76,6 +76,14 @@ import Testing
             }
             for character in sample {
                 settle(settler.append(String(character)))
+                // Text can pause after any character.
+                if let shown = draft, let paused = PCodeMarkdownDraft.pausedPrefix(of: settler.unsettledTail),
+                   paused.utf8.count > shown.utf8.count
+                {
+                    #expect(paused.hasPrefix(shown))
+                    draft = paused
+                    drafts += 1
+                }
                 guard let next = PCodeMarkdownDraft.stablePrefix(of: settler.unsettledTail) else { continue }
                 if let shown = draft { #expect(next.hasPrefix(shown) || shown.hasPrefix(next)) }
                 if next.utf8.count > (draft?.utf8.count ?? 0) {
@@ -161,6 +169,55 @@ import Testing
         doc.appendStreamingDelta("text.\n\n")
         for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
         #expect(doc.reveals.progress(of: id) == nil)
+    }
+
+    @Test(arguments: [
+        ("I'll load the tools and start one.", "I'll load the tools and start one."),
+        ("Checking **now**", "Checking **now**"), ("Checking **", "Checking"), ("Some **bold te", "Some"),
+        ("1. one\n2", "1. one"), ("1. one\n2.", "1. one"), ("See [the docs]", "See"), ("Call `make`", "Call `make`"),
+        ("- one\n-", "- one"),
+    ])
+    func pausedTextIsShownWhole(tail: String, expected: String) {
+        #expect(PCodeMarkdownDraft.pausedPrefix(of: tail) == expected)
+    }
+
+    /// A tool call's text used to rest without its last word, half faded, until the call began.
+    @Test @MainActor func pausedTextShowsInFullAndTypesOn() throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.appendStreamingDelta("I'll load the tools and start one.")
+        #expect(Self.prose(doc) == ["I'll load the tools and start"])
+        let id = try #require(doc.items.last?.id)
+        for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        let view = try #require(doc.mountedRow(forItemID: id)?.primaryTextView)
+        #expect(try #require(doc.reveals.progress(of: id)) <= view.totalInkSweepLength + 1)
+
+        doc.textPaused()
+        #expect(Self.prose(doc) == ["I'll load the tools and start one."])
+        #expect(doc.isDisplayLinkRunningForTesting)
+        for _ in 0..<120 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        // The whole soft edge is past the last word, and nothing runs while the model is quiet.
+        let rested = try #require(doc.reveals.progress(of: id))
+        #expect(rested >= view.totalInkSweepLength + 40)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+
+        // More of the same paragraph goes on from there, never fading words already shown.
+        doc.appendStreamingDelta(" Then I will carry on with quite a few more words than before ")
+        #expect(try #require(doc.reveals.progress(of: id)) >= rested)
+        for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(try #require(doc.reveals.progress(of: id)) > rested)
+        doc.finishStreamingMessage()
+        for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(doc.reveals.state(of: id) == nil)
+    }
+
+    @Test @MainActor func textPausesByItself() async throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.appendStreamingDelta("Starting it now.")
+        #expect(Self.prose(doc) == ["Starting it"])
+        for _ in 0..<100 where Self.prose(doc) != ["Starting it now."] { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(Self.prose(doc) == ["Starting it now."])
     }
 
     @Test @MainActor func draftThatBecomesATableIsReplacedInPlace() {

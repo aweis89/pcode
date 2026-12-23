@@ -143,7 +143,8 @@ final class PCodeMarkdownSettler {
 ///   0.9s catch-up, so it keeps up with the scroll glide.
 /// - **Monotonic speed:** speed never decreases mid-reveal (`max(speed, targetSpeed)`).
 /// - **Open entries:** a block still being written (`isOpen`) is followed at the pace its text
-///   arrives, and holds at its last word with the soft edge still on it until it settles.
+///   arrives, and holds at its last word with the soft edge still on it until it settles or
+///   the text pauses (`isPaused`).
 /// - **Visibility gated:** holds an entry at 0 until its top enters the visible viewport, and
 ///   holds its frontier at `maxProgress` (the part of a tall block above the visible bottom)
 ///   until the scroll glide brings the rest into view.
@@ -166,9 +167,14 @@ struct PCodeRevealQueue {
         var featherMargin: CGFloat
         /// The row's text is still arriving, so reaching the end of it isn't completion.
         var isOpen = false
+        /// An open row's text has stopped arriving, so the soft edge moves off its last word too.
+        var isPaused = false
+
+        /// How far the frontier goes on the text there is.
+        var span: CGFloat { targetExtent + (isOpen && !isPaused ? 0 : featherMargin) }
 
         /// Everything there is to show of a row still being written is shown.
-        var isWaitingForText: Bool { isOpen && progress >= targetExtent - 0.01 }
+        var isWaitingForText: Bool { isOpen && progress >= span - 0.01 }
 
         var normalizedProgress: CGFloat {
             let total = max(1, targetExtent)
@@ -231,6 +237,11 @@ struct PCodeRevealQueue {
         guard let idx = entries.firstIndex(where: { $0.itemID == itemID && $0.isOpen }) else { return }
         entries[idx].isOpen = false
         entries[idx].speed = 0
+    }
+
+    mutating func setPaused(_ isPaused: Bool, itemID: String) {
+        guard let idx = entries.firstIndex(where: { $0.itemID == itemID && $0.isOpen }) else { return }
+        entries[idx].isPaused = isPaused
     }
 
     mutating func updateExtent(for itemID: String, targetExtent: CGFloat) {
@@ -327,12 +338,13 @@ struct PCodeRevealQueue {
                     .reduce(0) { $0 + max(0, $1.targetExtent - $1.progress) }
             }
 
-            let totalSpan = head.targetExtent + (head.isOpen ? 0 : head.featherMargin)
+            let totalSpan = head.span
             let speed: CGFloat
             if head.isOpen {
                 // Words land a few at a time: ease towards the newest rather than dashing
                 // to it and stopping, so the edge moves steadily at the model's own pace.
-                speed = min(maxSpeed, max(60 * mult, (totalSpan - head.progress) / Self.openCatchUpSeconds * mult))
+                let slowest: CGFloat = head.isPaused ? 240 : 60
+                speed = min(maxSpeed, max(slowest * mult, (totalSpan - head.progress) / Self.openCatchUpSeconds * mult))
             } else {
                 // Monotonic speed: never decelerate mid-reveal.
                 speed = max(head.speed, min(maxSpeed, max(minSpeed, backlog / max(0.1, catchUp))))
