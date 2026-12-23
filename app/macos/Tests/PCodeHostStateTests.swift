@@ -1041,12 +1041,15 @@ struct PCodeHostStateTests {
         #expect(wide.width == Layout.maxWidth)
         #expect(abs(wide.scale - Layout.maxScale) < 0.001)
 
-        // Before the first layout, and in a tiny window.
+        // Before the first layout, and in a tiny window or behind a wide Inspector reserve.
         #expect(Layout.resolve(detailSize: .zero, margin: 0).width == Layout.minWidth)
         let small = Layout.resolve(detailSize: CGSize(width: 80, height: 70), margin: 0)
         #expect(small.width == 80)
         #expect(small.scale == 1)
         #expect(small.maxBodyHeight == Layout.minBodyHeight)
+        let reserved = Layout.resolve(detailSize: CGSize(width: 400, height: 600), margin: 200, trailingInset: 310)
+        #expect(reserved.width == 90)
+        #expect(reserved.scale == 1)
     }
 
     @Test @MainActor func usageDrawerRefreshesPinnedProfileWithoutSwitchingTitleBar() {

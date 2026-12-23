@@ -132,7 +132,7 @@ struct PCodeSidebarView: View {
                         .equatable()
                 }
             }
-            .modifier(PCodeSpaceSwipeOffset(swipe: workspace.spaceSwipe))
+            .modifier(PCodeSpaceSwipeOffset(swipe: workspace.activeSpaceSwipe))
             Divider()
             PCodeSpaceBar(workspace: workspace, registry: workspace.browserRegistry,
                           editor: $spaceEditor, showsArchive: browserSidebarActive)

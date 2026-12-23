@@ -874,11 +874,13 @@ struct PCodeUsageCardHost: View {
                         )
                     } else if !(conductorVisible || showingFullWidthOverlay) {
                         // No transcript here, but the panel keeps the size it has beside one.
+                        let trailingInset = PCodeChromeStyle.panelOuterInset + PCodeUsagePanelLayout.edgeInset
                         let placement = PCodeUsagePanelLayout.resolve(
                             detailSize: detailSize,
                             margin: PCodeUsagePanelLayout.margin(
                                 columnWidth: detailSize.width - PCodeChromeStyle.panelOuterInset,
-                                proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose))
+                                proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose),
+                            trailingInset: trailingInset + PCodeUsagePanelLayout.edgeInset)
                         PCodeUsageCard(
                             usageStore: workspace.usageStore,
                             activeModel: "",
@@ -886,13 +888,14 @@ struct PCodeUsageCardHost: View {
                             placement: placement,
                             dismiss: { workspace.usagePopoverShown = false })
                             .padding(.top, PCodeUsagePanelLayout.edgeInset)
-                            .padding(.trailing, PCodeChromeStyle.panelOuterInset + PCodeUsagePanelLayout.edgeInset)
+                            .padding(.trailing, trailingInset)
                             .transition(Self.transition(reduceMotion: reduceMotion))
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .clipped()
         .allowsHitTesting(visible)
         .animation(
             PCodeMotion.panel(reduceMotion: reduceMotion),
@@ -984,7 +987,9 @@ private struct PCodeActivePaneUsageCard: View {
         ZStack(alignment: .topTrailing) {
             if !covered {
                 let placement = PCodeUsagePanelLayout.resolve(
-                    detailSize: detailSize, margin: margin(inspectorReserve: reserve))
+                    detailSize: detailSize,
+                    margin: margin(inspectorReserve: reserve),
+                    trailingInset: trailingInset + PCodeUsagePanelLayout.edgeInset)
                 PCodeUsageCard(
                     usageStore: workspace.usageStore,
                     activeModel: pane.modelName,

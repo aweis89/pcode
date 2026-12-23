@@ -497,12 +497,19 @@ struct PCodeSpacePresentationTests {
 
         let marker = PCodeSwipeMarker.workspace(workspace)
 
-        // Single Space: sidebar swipe falls back to switching workspace surfaces.
+        // Single Space: sidebar swipe falls back to switching workspace surfaces,
+        // and swiping the footer bar does not nudge the sidebar.
         #expect(registry.spaces.count == 1)
+        let footer = PCodeSwipeMarker.browserSpace(workspace)
+        footer.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        footer.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+
         let initialSurface = workspace.spaceLayout.focused
         marker.scrub(0.6, false)
         #expect(workspace.spaceSwipe.amount != 0)
-        #expect(workspace.spaceSwipe.spaceAmount == 0)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
         marker.scrub(0.8, true)
         #expect(workspace.spaceSwipe.amount == 0)
         #expect(workspace.spaceLayout.focused != initialSurface)
@@ -514,17 +521,44 @@ struct PCodeSpacePresentationTests {
         workspace.activateSurface(.sessions)
         #expect(workspace.activeSpaceID == personal)
 
+        // Sub-threshold and cancelled swipes reset progress without switching Spaces.
+        marker.scrub(0.3, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.3)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.3, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.activeSpaceID == personal)
+
         marker.scrub(0.6, false)
-        #expect(workspace.spaceSwipe.spaceAmount == 0.6)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        marker.scrub(0, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Committed swipe switches Spaces.
+        marker.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
         #expect(workspace.spaceSwipe.amount == 0)
         marker.scrub(0.8, true)
-        #expect(workspace.spaceSwipe.spaceAmount == 0)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
         #expect(workspace.activeSpaceID == work)
         #expect(workspace.spaceLayout.focused == .sessions)
 
-        // Swiping back returns to Personal.
-        marker.scrub(-0.8, true)
+        // Inline browser sidebar tracks its own nudge without nudging the main sidebar.
+        var inlineAmount: CGFloat = -1
+        let inlineMarker = marker.trackingSpaceSwipe { inlineAmount = $0 }
+        inlineMarker.scrub(-0.7, false)
+        #expect(inlineAmount == -0.7)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        inlineMarker.scrub(-0.8, true)
+        #expect(inlineAmount == 0)
         #expect(workspace.activeSpaceID == personal)
+
+        // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
+        let compactSurfaces = PCodeSwipeMarker.surfaces(workspace)
+        compactSurfaces.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+        #expect(workspace.spaceLayout.focused != .sessions)
     }
 
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {

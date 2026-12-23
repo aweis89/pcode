@@ -312,11 +312,12 @@ enum PCodeUsagePanelLayout {
         max(0, (columnWidth - proseWidth) / 2)
     }
 
-    static func resolve(detailSize: CGSize, margin: CGFloat) -> Placement {
+    static func resolve(detailSize: CGSize, margin: CGFloat, trailingInset: CGFloat = 0) -> Placement {
         let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
         let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
         let fitted = min(maxWidth, max(minWidth, (margin * marginFraction).rounded(.down)))
-        let width = totalWidth > 0 ? min(totalWidth, fitted) : minWidth
+        let maxUsableWidth = max(0, totalWidth - max(0, trailingInset))
+        let width = totalWidth > 0 ? min(maxUsableWidth, fitted) : minWidth
         let growth = max(0, width - minWidth) / (maxWidth - minWidth)
         let effectiveHeight = totalHeight > 0 ? totalHeight : 600
         let maxBodyHeight = max(minBodyHeight, effectiveHeight - edgeInset - bottomInset - chromeHeight)
@@ -383,6 +384,7 @@ struct PCodeUsagePopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pcodeCardStyle) private var cardStyle
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let activeModel: String
     let directory: String
     let placement: PCodeUsagePanelLayout.Placement
@@ -504,6 +506,9 @@ struct PCodeUsagePopoverView: View {
         let plans = visiblePlans
         VStack(alignment: .leading, spacing: 0) {
             header
+            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
+                profileRow
+            }
             PCodeCardDivider()
                 .opacity(0.75)
 
@@ -543,7 +548,17 @@ struct PCodeUsagePopoverView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: placement.width, alignment: .leading)
-        .onHover { isHovered = $0 }
+        .onHover { hovering in
+            isHovered = hovering
+            if !hovering {
+                hoveredRowID = nil
+                refreshHovered = false
+                closeHovered = false
+            }
+        }
+        .onChange(of: loading.isEmpty) { _, isEmpty in
+            if !isEmpty { refreshHovered = false }
+        }
         .contextMenu { menu }
         .onAppear { refresh() }
         .onChange(of: profileRefreshKey) { refresh() }
@@ -570,26 +585,7 @@ struct PCodeUsagePopoverView: View {
                 .tracking(0.6)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
-
-            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
-                HStack(spacing: 3) {
-                    if pinnedProfile != nil {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 7.5 * scale, weight: .semibold))
-                    }
-                    Text(profile.name)
-                        .font(.system(size: 9.5 * scale, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06)))
-                .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
-            }
+                .fixedSize(horizontal: true, vertical: false)
 
             Spacer(minLength: 4)
 
@@ -597,15 +593,19 @@ struct PCodeUsagePopoverView: View {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.55)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 17, height: 17)
                     .help("Updating usage…")
+                    .accessibilityLabel("Updating usage")
             } else {
                 headerIconButton(
                     symbol: "arrow.clockwise",
                     hovered: $refreshHovered,
                     help: refreshHelp,
                     accessibilityLabel: "Refresh Plan Usage"
-                ) { refresh(force: true) }
+                ) {
+                    refreshHovered = false
+                    refresh(force: true)
+                }
                 .opacity(isHovered ? 1 : 0.35)
             }
 
@@ -620,7 +620,26 @@ struct PCodeUsagePopoverView: View {
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .padding(.vertical, 6)
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+    }
+
+    private var profileRow: some View {
+        HStack(spacing: 4) {
+            Image(systemName: pinnedProfile == nil ? "person.crop.circle" : "pin.fill")
+                .font(.system(size: 8.5 * scale, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            Text(profile.name)
+                .font(.system(size: 9.5 * scale, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(pinnedProfile == nil ? "Profile \(profile.name)" : "Pinned profile \(profile.name)")
     }
 
     private var refreshHelp: String {
@@ -749,6 +768,7 @@ struct PCodeUsagePopoverView: View {
                     .font(.system(size: 8.5 * scale))
                     .foregroundStyle(.secondary)
                     .help("Refresh failed: \(error)")
+                    .accessibilityLabel("Refresh failed: \(error)")
             }
         }
         .help(plan.email ?? plan.title)
@@ -766,8 +786,11 @@ struct PCodeUsagePopoverView: View {
             .font(.system(size: 10 * scale, weight: .semibold).monospacedDigit())
             .foregroundStyle(warning ?? Color.primary.opacity(plan.isActive ? 0.94 : 0.86))
         let timeLeft = window.meterTimeLeft(now: clock)
-        let haloColor: Color = if plan.isActive, let palette = cardStyle?.palette {
-            palette.fill(.docked).mixed(with: palette.accent, isDark ? 0.095 : 0.065).color
+        let haloColor: Color = if let palette = cardStyle?.palette {
+            let base = plan.isActive
+                ? palette.fill(.docked).mixed(with: palette.accent, isDark ? 0.095 : 0.065)
+                : palette.fill(.docked)
+            (rowHovered ? base.mixed(with: palette.foreground, isDark ? 0.055 : 0.045) : base).color
         } else {
             surfaceColor
         }
@@ -789,7 +812,7 @@ struct PCodeUsagePopoverView: View {
                     Spacer(minLength: 6)
                     value
                 }
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     label
                     Spacer(minLength: 4)
                     value

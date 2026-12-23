@@ -174,10 +174,7 @@ extension PCodeWorkspace {
 }
 
 final class PCodeSpaceSwipeProgress: ObservableObject {
-    /// Live scrub progress for switching workspace surfaces (Sessions, Browser, Board, Terminal).
     @Published var amount: CGFloat = 0
-    /// Live scrub progress for switching Spaces (Personal, Work, ...).
-    @Published var spaceAmount: CGFloat = 0
 }
 
 struct PCodeSwipeMarker: NSViewRepresentable {
@@ -189,17 +186,28 @@ struct PCodeSwipeMarker: NSViewRepresentable {
 
     /// Sidebar swipe: prioritizes switching Spaces when multiple exist, falling back to
     /// switching surfaces (Sessions, Browser, Board, Terminal) when there is only one Space.
-    static func workspace(_ workspace: PCodeWorkspace) -> Self {
+    /// Pass `onSpaceSwipe` for an inline sidebar (like Browser's tab list) so it tracks its
+    /// own horizontal nudge without moving the main sidebar in split layouts.
+    static func workspace(_ workspace: PCodeWorkspace, onSpaceSwipe: ((CGFloat) -> Void)? = nil) -> Self {
         Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
             switch PCodeSidebarSwipe.target(spaceCount: workspace.browserRegistry.spaces.count) {
             case .spaces:
-                workspace.spaceSwipe.amount = 0
-                Self.scrubSpace(workspace, amount: amount, ended: ended)
+                if workspace.spaceSwipe.amount != 0 { workspace.spaceSwipe.amount = 0 }
+                Self.scrubSpace(workspace, amount: amount, ended: ended, onSpaceSwipe: onSpaceSwipe)
             case .surfaces:
-                workspace.spaceSwipe.spaceAmount = 0
+                if let onSpaceSwipe { onSpaceSwipe(0) } else if workspace.activeSpaceSwipe.amount != 0 {
+                    workspace.activeSpaceSwipe.amount = 0
+                }
                 Self.scrubSurface(workspace, amount: amount, ended: ended)
             }
         })
+    }
+
+    /// Returns a copy that routes Space-swipe progress to `onSpaceSwipe` instead of the main
+    /// sidebar's shared `activeSpaceSwipe` progress (used by the inline browser tab sidebar).
+    func trackingSpaceSwipe(_ onSpaceSwipe: @escaping (CGFloat) -> Void) -> Self {
+        guard let owner else { return self }
+        return Self.workspace(owner, onSpaceSwipe: onSpaceSwipe)
     }
 
     /// Always switches surfaces (used on the compact title-bar surface switcher).
@@ -217,7 +225,7 @@ struct PCodeSwipeMarker: NSViewRepresentable {
     /// Always switches Spaces (used on the bottom Space strip).
     static func browserSpace(_ workspace: PCodeWorkspace) -> Self {
         Self(kind: .browser, owner: workspace, scrub: { amount, ended in
-            Self.scrubSpace(workspace, amount: amount, ended: ended)
+            Self.scrubSpace(workspace, amount: amount, ended: ended, onSpaceSwipe: nil)
         })
     }
 
@@ -239,15 +247,25 @@ struct PCodeSwipeMarker: NSViewRepresentable {
     }
 
     @MainActor
-    private static func scrubSpace(_ workspace: PCodeWorkspace, amount: CGFloat, ended: Bool) {
+    private static func scrubSpace(
+        _ workspace: PCodeWorkspace,
+        amount: CGFloat,
+        ended: Bool,
+        onSpaceSwipe: ((CGFloat) -> Void)?
+    ) {
+        let report: (CGFloat) -> Void = onSpaceSwipe ?? { workspace.activeSpaceSwipe.amount = $0 }
+        guard workspace.browserRegistry.spaces.count > 1 else {
+            report(0)
+            return
+        }
         if ended {
-            workspace.spaceSwipe.spaceAmount = 0
+            report(0)
             if let step = PCodeSidebarSwipe.spaceStep(amount),
                let next = workspace.browserRegistry.adjacentSpace(step, from: workspace.activeSpaceID) {
                 workspace.switchSpace(next.id)
             }
         } else {
-            workspace.spaceSwipe.spaceAmount = amount
+            report(amount)
         }
     }
 
@@ -267,11 +285,11 @@ struct PCodeSpaceSwipeOffset: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let offset = reduceMotion ? 0 : -swipe.spaceAmount * 10
+        let offset = reduceMotion ? 0 : -swipe.amount * 10
         content
             .offset(x: offset)
             .clipped()
-            .animation(reduceMotion || swipe.spaceAmount != 0 ? nil : .spring(response: 0.24, dampingFraction: 0.85),
+            .animation(reduceMotion || swipe.amount != 0 ? nil : .spring(response: 0.24, dampingFraction: 0.85),
                        value: offset)
     }
 }

@@ -282,8 +282,10 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
 struct PCodeGlobalBrowserView: View {
     static let inlineSidebarWidth: CGFloat = 224
     @State private var paneWidth: CGFloat = 0
+    @State private var inlineSpaceSwipe: CGFloat = 0
 
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     @ObservedObject var store: PCodeInspectorBrowserStore
@@ -302,8 +304,15 @@ struct PCodeGlobalBrowserView: View {
         HStack(spacing: 0) {
             if (!sidebar.visible || browser.layout.visible.contains(.sessions))
                 && (!browser.layout.isSplit || paneWidth > 700) {
-                PCodeBrowserSidebar(browser: browser, store: store).frame(width: Self.inlineSidebarWidth)
-                    .background(swipe)
+                let offset = reduceMotion ? 0 : -inlineSpaceSwipe * 10
+                PCodeBrowserSidebar(browser: browser, store: store)
+                    .offset(x: offset)
+                    .clipped()
+                    .animation(
+                        reduceMotion || inlineSpaceSwipe != 0 ? nil : .spring(response: 0.24, dampingFraction: 0.85),
+                        value: offset)
+                    .frame(width: Self.inlineSidebarWidth)
+                    .background(swipe.trackingSpaceSwipe { inlineSpaceSwipe = $0 })
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);
