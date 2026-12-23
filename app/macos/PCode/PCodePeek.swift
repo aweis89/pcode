@@ -1072,7 +1072,7 @@ final class PCodePeekController: ObservableObject {
     /// A split isn't modal. Pinning doesn't transfer focus, so it must not change
     /// the destination halfway through a sequence of effort adjustments.
     func composerShortcutTarget(activeOwnsFocus: Bool) -> PCodePeekTarget? {
-        placement.splitWidth != nil && activeOwnsFocus ? nil : target
+        placement.isBeside && activeOwnsFocus ? nil : target
     }
 
     func startMonitoring() {
@@ -1135,7 +1135,7 @@ final class PCodePeekController: ObservableObject {
             isScrolling = true
             cancelPendingOpen()
             if target != nil, !pinned {
-                if placement.splitWidth != nil {
+                if placement.drawerWidth != nil {
                     // A short scroll can settle on the next row before the split closes.
                     scheduleClose(allowAimExtension: false)
                 } else {
@@ -1868,7 +1868,7 @@ final class PCodePeekController: ObservableObject {
         let startedAt = now()
         scheduleCloseCheck(
             startedAt: startedAt,
-            delay: placement.splitWidth == nil ? Self.hoverCloseGrace : Self.splitCloseGrace,
+            delay: placement.drawerWidth == nil ? Self.hoverCloseGrace : Self.splitCloseGrace,
             allowAimExtension: allowAimExtension
         )
     }
@@ -1895,7 +1895,7 @@ final class PCodePeekController: ObservableObject {
                     return
                 }
             }
-            self.dismiss(restoreFocus: self.placement.splitWidth == nil)
+            self.dismiss(restoreFocus: !self.placement.isBeside)
         }
         closeWork = work
         scheduleAfter(delay, work)
@@ -2003,45 +2003,11 @@ final class PCodePeekController: ObservableObject {
     }
 }
 
-/// Compute from the unsplit conversation width, never the resized transcript. Changing
-/// Peek targets or pinning the card must not feed a new width back into this decision.
-struct PCodePeekPlacement: Equatable {
-    var trailingReserve: CGFloat = 0
-    var splitWidth: CGFloat?
-
-    /// Peek's share of the room beside other panels: enough for a comfortable column of
-    /// text, with the active conversation still plainly the main one.
-    static let splitShare: CGFloat = 0.4
-
-    var leadingReserve: CGFloat { splitWidth.map { $0 + PCodeChromeStyle.panelChannelWidth } ?? 0 }
-
-    @MainActor static func sidebar(
-        target: PCodePeekTarget?, totalWidth: CGFloat, trailingReserve: CGFloat,
-        canSplit: Bool, typography: PCodeTypographySnapshot
-    ) -> Self {
-        var placement = Self(trailingReserve: trailingReserve)
-        guard canSplit, let target, target.taskTarget == nil else { return placement }
-        // Protect wide code, tables and diffs as well as prose from rewrapping on hover.
-        let activeWidth = max(
-            PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
-                + 2 * PCodeTranscriptDocumentView.horizontalPadding,
-            PCodeNativeSessionPaneContent.cardWidth(for: typography)
-                + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
-        let free = floor(totalWidth - trailingReserve - activeWidth)
-        let channel = PCodeChromeStyle.panelChannelWidth
-        guard free >= PCodePeekOverlay.minimumCardWidth + channel else { return placement }
-        // The active conversation centers in what is left, which is never narrower than
-        // `activeWidth`: its text slides over but keeps its line breaks.
-        let share = floor((totalWidth - trailingReserve - channel) * splitShare)
-        placement.splitWidth = min(free - channel, PCodePeekOverlay.cardMaxWidth, max(480, share))
-        return placement
-    }
-}
-
-/// A session preview in a drawer beside the active conversation when it fits, otherwise a
-/// floating card centered over it, clear of a split Inspector. The drawer comes out of the
-/// sidebar, shorter than the conversation and raised over its edge, so it never reads as a
-/// second column of the split. A session's card has a
+/// A session preview in a drawer out of the sidebar: beside the active conversation when it
+/// fits, otherwise over its leading edge. The drawer lies on the conversation's own panel,
+/// shorter than it, so it never reads as a second column of the split. Without a sidebar to
+/// come out of (session search, a hidden sidebar), and for board tasks, it is a floating card
+/// centered over the conversation, clear of a split Inspector. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
@@ -2084,7 +2050,8 @@ struct PCodePeekOverlay: View {
         var overlay = self
         overlay.placement = placement
         return overlay
-            .frame(width: placement.splitWidth)
+            // Over the conversation, the backdrop needs the full width.
+            .frame(width: placement.isBeside ? placement.drawerWidth : nil)
             .onChange(of: placement, initial: true) { _, next in peek.placement = next }
             .onDisappear { peek.placement = PCodePeekPlacement() }
     }
@@ -2098,7 +2065,7 @@ struct PCodePeekOverlay: View {
 
     /// The drawer is a piece of the sidebar, so everything in it is drawn on the sidebar's color.
     private var surfaceColors: PCodeSurfaceColors {
-        guard placement.splitWidth != nil else { return windowColors }
+        guard placement.drawerWidth != nil else { return windowColors }
         var colors = windowColors
         colors.background = PCodeChromeStyle.frameBackground(for: NSColor(windowColors.background))
         return colors
@@ -2132,6 +2099,16 @@ struct PCodePeekOverlay: View {
         return !target.isOpen
     }
 
+    /// The drawer's own color sets it apart, so it needs less dimming behind it than the card,
+    /// and only over the conversation's own panel.
+    private var backdrop: some View {
+        let drawer = placement.drawerWidth != nil
+        // The same black reads much heavier over a light conversation.
+        let pinnedOpacity = drawer ? (transcriptColorScheme == .dark ? 0.16 : 0.10) : 0.28
+        return RoundedRectangle(cornerRadius: drawer ? PCodeChromeStyle.panelCornerRadius : 0, style: .continuous)
+            .fill(Color.black.opacity(peek.pinned ? pinnedOpacity : pinnedOpacity / 2))
+    }
+
     var body: some View {
         let isOpen = peek.target != nil
         let isExpanding = peek.lastDismissStyle == .expandIntoActive
@@ -2143,11 +2120,13 @@ struct PCodePeekOverlay: View {
             : PCodeMotion.peek(isOpen: isOpen, reduceMotion: reduceMotion)
 
         ZStack {
-            if placement.splitWidth == nil, let target = peek.target, showsBackdrop(for: target) {
-                Color.black.opacity(peek.pinned ? 0.28 : 0.14)
+            if !placement.isBeside, let target = peek.target, showsBackdrop(for: target) {
+                backdrop
                     .animation(animation, value: peek.pinned)
                     .contentShape(Rectangle())
                     .onTapGesture { peek.dismiss() }
+                    // The drawer covers only the conversation, so a split Inspector stays usable.
+                    .padding(.trailing, placement.drawerWidth == nil ? 0 : placement.trailingReserve)
                     .transition(.opacity)
             }
 
@@ -2178,7 +2157,7 @@ struct PCodePeekOverlay: View {
     }
 
     private var cardTransition: PCodePeekCardTransition {
-        PCodeMotion.peekTransition(fromSidebar: placement.splitWidth != nil, reduceMotion: reduceMotion)
+        PCodeMotion.peekTransition(fromSidebar: placement.drawerWidth != nil, reduceMotion: reduceMotion)
     }
 
     private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
@@ -2212,7 +2191,7 @@ struct PCodePeekOverlay: View {
 
     /// Keep the gutters outside the hover region so stopping there dismisses a passive Peek.
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let drawer = placement.splitWidth != nil
+        let drawer = placement.drawerWidth != nil
         let isDark = transcriptColorScheme == .dark
         let radius = drawer ? PCodePeekStyle.drawerCornerRadius : 12
         // Tuck the drawer's leading corners and edge under the sidebar, which draws above it.
@@ -2222,16 +2201,16 @@ struct PCodePeekOverlay: View {
         return content()
             // The drawer keeps its own width: `placed` stops sizing the overlay the moment Peek
             // is dismissed, while a closing drawer is still fading out.
-            .frame(width: placement.splitWidth)
-            .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+            .frame(width: placement.drawerWidth)
+            .frame(maxWidth: placement.drawerWidth ?? Self.cardMaxWidth, maxHeight: .infinity)
             .padding(.leading, tucked)
             .clipShape(shape)
             .background(
                 shape
                     .fill(surfaceColors.background)
                     .shadow(
-                        color: .black.opacity(drawer ? (isDark ? 0.55 : 0.2) : 0.42),
-                        radius: drawer ? 16 : 24, x: drawer ? 5 : 0, y: drawer ? 3 : 10)
+                        color: .black.opacity(drawer ? (isDark ? 0.25 : 0.12) : 0.42),
+                        radius: drawer ? 12 : 24, x: drawer ? 4 : 0, y: drawer ? 2 : 10)
             )
             .overlay {
                 if drawer {
@@ -2309,7 +2288,7 @@ struct PCodePeekOverlay: View {
         @ViewBuilder status: @escaping (_ showsWords: Bool) -> Status
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
-        let drawer = placement.splitWidth != nil
+        let drawer = placement.drawerWidth != nil
         return VStack(spacing: 0) {
             PCodePeekHeader(
                 workspace: workspace, target: target, pinned: peek.pinned, showsBadge: drawer,

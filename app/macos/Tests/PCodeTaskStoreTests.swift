@@ -563,7 +563,7 @@ struct PCodeTaskStoreTests {
         controller.rowHoverChanged(row, hovering: true)
         clock.advance(by: 0.2)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == row) // Floating
-        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        controller.placement = PCodePeekPlacement(drawerWidth: 480, leadingReserve: 488)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
         controller.engage()
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
@@ -583,7 +583,7 @@ struct PCodeTaskStoreTests {
         }
         controller.rowHoverChanged(rows[0], hovering: true)
         clock.advance(by: 0.2)
-        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        controller.placement = PCodePeekPlacement(drawerWidth: 480, leadingReserve: 488)
         var closes = 0
         controller.onTargetChange = { [weak controller] in if controller?.target == nil { closes += 1 } }
         pointer.y += 20
