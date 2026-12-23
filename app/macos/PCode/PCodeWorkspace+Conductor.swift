@@ -39,7 +39,8 @@ extension PCodeWorkspace {
         }
         conductor.isPoppedOut = false
         resources.conductorPresenter = nil
-        objectWillChange.send()
+        // Through the resources, as `claimConductor` does: views read `conductorPane` from there.
+        resources.objectWillChange.send()
     }
 
     /// Active profile ID for Conductor, falling back to Default if the saved profile no longer exists.
