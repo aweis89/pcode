@@ -2933,20 +2933,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let targetIdx = insertAt.map { min(max(0, $0), items.count) } ?? items.count
+        let selectionEndpoints = targetIdx < items.count ? textSelection.endpoints(in: items) : nil
         let estHeight = heightEstimator.height(for: item)
         if targetIdx == items.count {
             items.append(item)
             indexDisplayItem(item, at: targetIdx)
             layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         } else {
-            let selectionEndpoints = textSelection.endpoints(in: items)
             items.insert(item, at: targetIdx)
             rebuildItemIndexMap()
-            restoreSelection(selectionEndpoints)
             layoutEngine.insert(at: targetIdx, id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         }
         syncStackedToolSpacing(around: targetIdx)
         find.contentDidChange()
+        if let selectionEndpoints { restoreSelection(selectionEndpoints) }
 
         if reveal {
             enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
@@ -3765,7 +3765,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             recycle(oldView)
         }
         appliedStates.removeValue(forKey: id)
-        let selectionEndpoints = textSelection.endpoints(in: items)
+        // The row may be about to come back (`replaceItem`), so removing one the selection
+        // starts or ends in only clamps it.
+        let selectionEndpoints = textSelection.endpoints(in: items).flatMap {
+            $0.anchorID == id || $0.focusID == id ? nil : $0
+        }
         items.remove(at: idx)
         rebuildItemIndexMap()
         layoutEngine.remove(at: idx)

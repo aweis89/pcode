@@ -44,10 +44,10 @@ struct PCodeTranscriptSelectionControllerTests {
         #expect(Self.remapped(backwards, from: "abc", to: "bc") == Self.selection((1, 4), (0, 3)))
         #expect(Self.remapped(backwards, from: "abc", to: "ab") == nil)
         #expect(Self.remapped(backwards, from: "abc", to: "ac") == nil)
-        // Shorter text pulls an end in; nothing left between the ends is no selection.
+        // Shorter text pulls an end in; nothing left between the ends is an empty selection.
         #expect(Self.remapped(Self.selection((0, 1), (0, 9)), from: "a", to: "a", length: 5)
             == Self.selection((0, 1), (0, 5)))
-        #expect(Self.remapped(Self.selection((0, 6), (0, 9)), from: "a", to: "a", length: 5) == nil)
+        #expect(Self.remapped(Self.selection((0, 6), (0, 9)), from: "a", to: "a", length: 5)?.isEmpty == true)
         #expect(PCodeTranscriptSelection.Endpoints(of: Self.selection((0, 0), (3, 1)), in: Self.rows("abc")) == nil)
     }
 
@@ -58,7 +58,7 @@ struct PCodeTranscriptSelectionControllerTests {
         #expect(clamped(Self.selection((0, 2), (1, 5)), rowCount: 2) == Self.selection((0, 2), (1, 5)))
         #expect(clamped(Self.selection((0, 2), (4, 5)), rowCount: 2) == Self.selection((0, 2), (1, 10)))
         #expect(clamped(Self.selection((0, 2), (1, 50)), rowCount: 2) == Self.selection((0, 2), (1, 10)))
-        #expect(clamped(Self.selection((3, 1), (4, 5)), rowCount: 2) == nil)
+        #expect(clamped(Self.selection((3, 1), (4, 5)), rowCount: 2)?.isEmpty == true)
         #expect(clamped(Self.selection((0, 2), (1, 5)), rowCount: 0) == nil)
     }
 
@@ -100,6 +100,17 @@ struct PCodeTranscriptSelectionControllerTests {
         #expect(!controller.dragMoved())
         controller.press(at: .init(itemIndex: 0, utf16Offset: 0))
         #expect(controller.pressIsClick)
+    }
+
+    @Test @MainActor func onlyAPressKeepsAnEmptySelectionAsRowsChange() {
+        let fixture = Fixture()
+        let controller = fixture.controller
+        controller.press(at: .init(itemIndex: 0, utf16Offset: 9))
+        controller.clamp(rowCount: 1, textLength: { _ in 5 })
+        #expect(controller.selection == Self.selection((0, 5), (0, 5)))
+        controller.release()
+        controller.clamp(rowCount: 1, textLength: { _ in 5 })
+        #expect(controller.selection == nil)
     }
 
     // MARK: Find index

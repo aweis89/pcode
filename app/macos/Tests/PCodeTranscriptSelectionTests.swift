@@ -186,13 +186,37 @@ struct PCodeTranscriptSelectionTests {
     }
 
     @Test @MainActor func theSelectionGoesWithARowAtEitherEnd() throws {
-        for (id, grouped) in [("one", true), ("three", true), ("one", false), ("three", false)] {
-            let fixture = Fixture(grouped: grouped)
+        for id in ["one", "three"] {
+            let fixture = Fixture()
             try fixture.drag(from: fixture.point("one", 4), to: fixture.point("three", 3))
             fixture.doc.removeItem(id: id)
             #expect(fixture.doc.selectedPlainText() == "")
             #expect(fixture.highlight("two") == nil)
         }
+    }
+
+    /// Without grouping, moving a row takes it out and puts it back, as `/btw` does with its
+    /// status row while an answer streams above it.
+    @Test @MainActor func selectingEverythingOutlastsTheLastRowMoving() {
+        let fixture = Fixture(grouped: false)
+        let doc = fixture.doc
+        doc.selectAll(nil)
+        doc.removeItem(id: "three")
+        doc.upsertItem(Self.prose("three"))
+        #expect(doc.selectedPlainText().hasPrefix("A question\n\nRow one text\n\nRow two text"))
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func aPressStillDragsAfterARowArrivesAboveIt(grouped: Bool) throws {
+        let fixture = Fixture(grouped: grouped)
+        try fixture.send(.leftMouseDown, fixture.point("two", 4))
+        fixture.doc.upsertItem(Self.prose("new"), insertAt: 1)
+        fixture.scrollView.layoutSubtreeIfNeeded()
+        let end = try fixture.point("three", 3)
+        try fixture.send(.leftMouseDragged, end)
+        try fixture.send(.leftMouseUp, end)
+        #expect(fixture.doc.selectedPlainText() == "two text\n\nRow")
+        #expect(fixture.focusReturns == 0)
     }
 
     @Test @MainActor func aSelectionShrinksWithItsRowsText() throws {

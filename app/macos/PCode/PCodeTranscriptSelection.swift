@@ -79,7 +79,7 @@ struct PCodeTranscriptSelection: Equatable {
             focus: .init(itemIndex: rowCount - 1, utf16Offset: textLength(rowCount - 1)))
     }
 
-    /// The selection kept inside the rows there are, or nil if nothing is left of it.
+    /// The selection kept inside the rows there are, or nil without rows. It may come out empty.
     func clamped(rowCount: Int, textLength: (Int) -> Int) -> Self? {
         guard rowCount > 0 else { return nil }
         func clamp(_ position: Position) -> Position {
@@ -91,8 +91,7 @@ struct PCodeTranscriptSelection: Equatable {
                 itemIndex: position.itemIndex,
                 utf16Offset: min(max(0, position.utf16Offset), textLength(position.itemIndex)))
         }
-        let clamped = Self(anchor: clamp(anchor), focus: clamp(focus))
-        return clamped.isEmpty ? nil : clamped
+        return Self(anchor: clamp(anchor), focus: clamp(focus))
     }
 
     /// A selection's ends by stable row ID, so it never jumps onto the wrong rows when some
@@ -115,15 +114,14 @@ struct PCodeTranscriptSelection: Equatable {
         }
 
         /// The selection between the same ends in the rows as they are now, or nil if either
-        /// row is gone or nothing is left between them.
+        /// row is gone. It may come out empty.
         func selection(rowIndex: (String) -> Int?, textLength: (Int) -> Int) -> PCodeTranscriptSelection? {
             guard let anchorIndex = rowIndex(anchorID), let focusIndex = rowIndex(focusID) else { return nil }
             func position(_ index: Int, _ offset: Int) -> Position {
                 .init(itemIndex: index, utf16Offset: min(max(0, offset), textLength(index)))
             }
-            let selection = PCodeTranscriptSelection(
+            return PCodeTranscriptSelection(
                 anchor: position(anchorIndex, anchorOffset), focus: position(focusIndex, focusOffset))
-            return selection.isEmpty ? nil : selection
         }
     }
 }

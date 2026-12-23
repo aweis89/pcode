@@ -121,14 +121,20 @@ final class PCodeTranscriptSelectionController {
             clamp(rowCount: rowCount, textLength: textLength)
             return
         }
-        select(endpoints.selection(rowIndex: rowIndex, textLength: textLength))
+        select(worthKeeping(endpoints.selection(rowIndex: rowIndex, textLength: textLength)))
     }
 
     /// Keep the selection inside the rows there are. The caller mounts the rows next, which
     /// draws it.
     func clamp(rowCount: Int, textLength: (Int) -> Int) {
         guard let current = selection else { return }
-        selection = current.clamped(rowCount: rowCount, textLength: textLength)
+        selection = worthKeeping(current.clamped(rowCount: rowCount, textLength: textLength))
+    }
+
+    /// An empty selection is where a press started, which its drag still needs; otherwise it
+    /// is nothing.
+    private func worthKeeping(_ selection: PCodeTranscriptSelection?) -> PCodeTranscriptSelection? {
+        isDragging || selection?.isEmpty == false ? selection : nil
     }
 
     // MARK: Copying
