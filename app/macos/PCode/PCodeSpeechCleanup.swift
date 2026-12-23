@@ -9,8 +9,11 @@ import FoundationModels
 /// The model is good at names ("clot opus" → "Claude Opus") but sometimes invents content
 /// (it once turned "Did he re-review yet?" into "Did he re-review Datadog yet?") or rewords
 /// a sentence. The guard aligns the two texts word by word and keeps a changed span only
-/// when it is a term fix, a spoken symbol, a filler or a repeat. Anything else stays as
-/// the recogniser heard it, so cleanup can make the text better but never says something new.
+/// when it is a term fix, a similar spelling of something that isn't a word ("gidelines"),
+/// a spoken symbol, a filler or a repeat. Anything else stays as the recogniser heard it.
+///
+/// Measured on 387 past prompts read aloud: taking the rewrite unfiltered made 104 sentences
+/// worse and 44 better, so the guard stays.
 enum PCodeSpeechCleanup {
     /// Names developers say that the recogniser rarely spells right. A term only replaces
     /// words that sound like it, and "Go" or "Rust" would still sound like real words, so
@@ -42,11 +45,12 @@ enum PCodeSpeechCleanup {
     ///
     /// `terms` are spelled out for the model. `names` are the ones the guard lets replace
     /// sound-alike words: only terms that aren't ordinary words, since "there" or "Fable"
-    /// as a sound-alike target would swallow "throw" or "table". Learned `corrections`
-    /// are allowed as exact swaps only.
+    /// as a sound-alike target would swallow "throw" or "table". `unknown` are the keys of
+    /// heard words that aren't in the dictionary, which any similar word may replace.
+    /// Learned `corrections` are allowed as exact swaps only.
     static func clean(
-        _ raw: String, terms: [String], names: [String], corrections: [PCodeSpeechCorrection] = [],
-        timeout: TimeInterval = 5
+        _ raw: String, terms: [String], names: [String], unknown: Set<String> = [],
+        corrections: [PCodeSpeechCorrection] = [], timeout: TimeInterval = 5
     ) async -> String? {
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return nil }
@@ -59,7 +63,8 @@ enum PCodeSpeechCleanup {
             return try? await session.respond(to: "Dictated text: \(raw)").content
         }
         guard let rewrite else { return nil }
-        return PCodeSpeechGuard.merge(raw: raw, clean: rewrite, terms: names, corrections: corrections)
+        return PCodeSpeechGuard.merge(
+            raw: raw, clean: rewrite, terms: names, listed: terms, unknown: unknown, corrections: corrections)
         #else
         return nil
         #endif
@@ -110,8 +115,13 @@ enum PCodeSpeechGuard {
     }
 
     /// `raw` with every edit from `clean` that the rules accept.
+    ///
+    /// `terms` may replace real words that sound like them. `listed` are all the names on the
+    /// list, which are never swapped for something else. `unknown` are the keys of heard words
+    /// that aren't in the dictionary.
     static func merge(
-        raw: String, clean: String, terms: [String], corrections: [PCodeSpeechCorrection] = []
+        raw: String, clean: String, terms: [String], listed: [String] = [], unknown: Set<String> = [],
+        corrections: [PCodeSpeechCorrection] = []
     ) -> String {
         var cleaned = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["Dictated text:", "Rewritten text:"] where cleaned.hasPrefix(prefix) {
@@ -119,7 +129,10 @@ enum PCodeSpeechGuard {
         }
         let a = tokens(raw), b = tokens(cleaned)
         guard !a.isEmpty else { return raw }
-        let termKeys = Set(terms.map { $0.split(separator: " ").map { key(String($0)) }.joined() }.filter { !$0.isEmpty })
+        func keys(_ terms: [String]) -> Set<String> {
+            Set(terms.map { tokens($0).map(\.key).joined() }.filter { !$0.isEmpty })
+        }
+        let termKeys = keys(terms), listedKeys = keys(terms + listed)
         // Pairs the user confirmed: the rewrite may make exactly these swaps.
         let pairs = Set(corrections.map { $0.heardKey + "\u{1}" + $0.meantKey })
         var out: [String] = []
@@ -134,7 +147,9 @@ enum PCodeSpeechGuard {
                 keptRaw = false
             case .change(let ra, let rb):
                 let deleted = Array(a[ra]), inserted = Array(b[rb])
-                if accepts(deleted: deleted, inserted: inserted, raw: a, at: ra, termKeys: termKeys, pairs: pairs) {
+                if accepts(
+                    deleted: deleted, inserted: inserted, raw: a, at: ra, termKeys: termKeys,
+                    listedKeys: listedKeys, unknown: unknown, pairs: pairs) {
                     out += inserted.map(\.text)
                     keptRaw = false
                 } else {
@@ -167,7 +182,7 @@ enum PCodeSpeechGuard {
 
     static func accepts(
         deleted: [Token], inserted: [Token], raw: [Token], at range: Range<Int>, termKeys: Set<String>,
-        pairs: Set<String> = []
+        listedKeys: Set<String> = [], unknown: Set<String> = [], pairs: Set<String> = []
     ) -> Bool {
         let del = deleted.map(\.key).filter { !$0.isEmpty }
         let ins = inserted.map(\.key).filter { !$0.isEmpty }
@@ -197,6 +212,9 @@ enum PCodeSpeechGuard {
         let joinedDel = del.joined(), joinedIns = ins.joined()
         if joinedDel == joinedIns { return true }  // spacing only ("G cloud" → "gcloud")
         guard del.count <= 6, ins.count <= del.count else { return false }
+        // A listed name that was heard right stays ("GitHub" never becomes "GitLab").
+        guard terms(in: before + del + after, listedKeys).isSubset(of: terms(in: before + ins + after, listedKeys))
+        else { return false }
         // A name the recogniser misheard: the rewrite spells a term the raw span lacks, and
         // the raw words sound like it ("clot" ~ "claude", never "branch" → "PR").
         // Spoken symbols ("dash n zero" → "-n0") count only when each becomes a symbol character.
@@ -205,8 +223,24 @@ enum PCodeSpeechGuard {
             .filter { !$0.isLetter && !$0.isNumber && !".,;:!?\"'".contains($0) }.count
         let saidSymbols = spoken > 0 && symbolChars >= spoken
         let spokenWords = saidSymbols ? del.filter { !spokenSymbols.contains($0) } : del
-        guard !newTerms.isEmpty || saidSymbols else { return false }
-        return soundsAlike(spokenWords.joined(), joinedIns)
+        let heard = spokenWords.joined()
+        if !newTerms.isEmpty || saidSymbols {
+            // A real word that only starts a longer name was meant ("Swift", not "SwiftUI").
+            let nonWord = del.contains(where: unknown.contains)
+            let cutShort = !saidSymbols && !nonWord && del.count == 1 && joinedIns.hasPrefix(joinedDel)
+            if !cutShort, soundsAlike(heard, joinedIns) || (nonWord && looksAlike(heard, joinedIns)) { return true }
+        }
+        // Something that isn't a word was misheard, so a similar spelling is worth having
+        // ("Cle" → "CLI", "gidelines" → "guidelines"). Word for word: real words beside it stay.
+        return del.count == ins.count && zip(del, ins).allSatisfy {
+            unknown.contains($0) && (soundsAlike($0, $1) || looksAlike($0, $1))
+        }
+    }
+
+    /// Whether two keys are spelled alike: fewer than half the letters differ ("gosti" ~ "ghostty").
+    /// Loose, so only for replacing something that isn't a word.
+    static func looksAlike(_ a: String, _ b: String) -> Bool {
+        editDistance(a.map(String.init), b.map(String.init)) * 2 < max(a.count, b.count)
     }
 
     /// A rough sound key: the first letter, then consonants and digits (y counts as a vowel).

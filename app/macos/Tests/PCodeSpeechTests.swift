@@ -89,6 +89,40 @@ struct PCodeSpeechTests {
         #expect(merge("Dirt envy is not expected.", "direnv is not expected.") == "direnv is not expected.")
     }
 
+    /// Recogniser and cleanup-model output for past prompts read aloud, run through the same
+    /// word lists dictation uses.
+    @Test(arguments: [
+        // Something that isn't a word becomes the similar word or name.
+        ("Should we decouple more from Ghosti?", "Should we decouple more from Ghostty?", true),
+        ("Where is the Gosti fork?", "Where is the Ghostty fork?", true),
+        ("Use Python instead of system Cle?", "Use Python instead of system CLI?", true),
+        ("I'd prefer general gidelines here.", "I'd prefer general guidelines here.", true),
+        ("Auto copy like Itom 2 does.", "Auto copy like iTerm2 does.", true),
+        // Another name, an unrelated word or a real word beside it does not.
+        ("Where is the Gosti fork?", "Where is the GitLab fork?", false),
+        ("Merge it on GitHub first.", "Merge it on GitLab first.", false),
+        ("Is anthropic used?", "Is Antigravity used?", false),
+        ("Fix it in the Swift app.", "Fix it in the SwiftUI app.", false),
+        ("Put it on the table.", "Put it on the Fable.", false),
+        ("What did we do with canvan?", "What did we do with GitHub?", false),
+        ("Is the repo public?", "Is the repository public?", false),
+        ("Check that Gosti is open.", "Check that Ghostty was open.", false),
+    ])
+    @MainActor func fixesNonWordsButNotRealOnes(raw: String, clean: String, accepted: Bool) {
+        let english = Locale(identifier: "en_US")
+        let terms = PCodeSpeechCleanup.builtInTerms
+        #expect(PCodeSpeechGuard.merge(
+            raw: raw, clean: clean,
+            terms: terms.filter { !PCodeSpeechPreferences.isOrdinary($0, locale: english) }, listed: terms,
+            unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: english)) == (accepted ? clean : raw))
+    }
+
+    @Test @MainActor func theDictionaryKnowsWordsFromNonWords() {
+        let english = Locale(identifier: "en_US")
+        #expect(PCodeSpeechPreferences.unknownWords(in: "I'm sure Gosti isn't on the table, it's a 2nd gidelines.", locale: english)
+            == ["gosti", "gidelines"])
+    }
+
     @Test func joinsVolatileTextWithASpaceWhenNeeded() {
         #expect(PCodeDictationTransaction.joined("Look at", "the composer") == "Look at the composer")
         #expect(PCodeDictationTransaction.joined("Look at ", "the composer") == "Look at the composer")

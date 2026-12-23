@@ -292,7 +292,8 @@ final class PCodeDictation: ObservableObject {
                 // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
                 let names = terms.filter { !PCodeSpeechPreferences.isOrdinary($0) }
                 if let cleaned = await PCodeSpeechCleanup.clean(
-                    raw, terms: terms, names: names, corrections: prefs.corrections) {
+                    raw, terms: terms, names: names, unknown: PCodeSpeechPreferences.unknownWords(in: raw),
+                    corrections: prefs.corrections) {
                     text = cleaned
                 }
                 guard self.generation == generation else { return }

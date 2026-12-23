@@ -60,13 +60,34 @@ final class PCodeSpeechPreferences: ObservableObject {
 
     /// Whether every heard word is an ordinary dictionary word, so the fix must be
     /// contextual (`PCodeSpeechCorrection.contextual`). Main thread: it asks the spell checker.
-    static func isOrdinary(_ heard: String) -> Bool {
-        let checker = NSSpellChecker.shared
-        return heard.split(separator: " ").allSatisfy { word in
+    static func isOrdinary(_ heard: String, locale: Locale = .current) -> Bool {
+        heard.split(separator: " ").allSatisfy { word in
             let letters = String(word.filter { $0.isLetter || $0 == "'" || $0 == "-" })
             guard letters.count > 1 else { return true }
-            return checker.checkSpelling(of: letters, startingAt: 0).location == NSNotFound
+            return isWord(letters, locale: locale)
         }
+    }
+
+    /// Left to guess the language, the spell checker takes "gosti" for a word of another one,
+    /// and it passes any capitalised name. So English is asked for by name, in lower case.
+    /// Other languages keep the guess: German nouns, say, are only words with their capital.
+    private static func isWord(_ word: String, locale: Locale) -> Bool {
+        let checker = NSSpellChecker.shared
+        guard locale.language.languageCode == .english else {
+            return checker.checkSpelling(of: word, startingAt: 0).location == NSNotFound
+        }
+        // Contractions keep their case: "i'm" is not a word.
+        return checker.checkSpelling(
+            of: word.contains("'") ? word : word.lowercased(), startingAt: 0, language: "en", wrap: false,
+            inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+    }
+
+    /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd" and
+    /// other tokens with digits. Main thread.
+    static func unknownWords(in heard: String, locale: Locale = .current) -> Set<String> {
+        Set(PCodeSpeechGuard.tokens(heard).filter {
+            !$0.text.contains(where: \.isNumber) && !isOrdinary($0.text, locale: locale)
+        }.map(\.key))
     }
 
     /// Adds `term` unless it is blank or already listed (case-insensitively). True when added.
@@ -120,8 +141,8 @@ struct PCodeSpeechSettingsPane: View {
                     PCodeSettingLabel(
                         "Fix names and filler words",
                         detail: PCodeSpeechCleanup.isAvailable
-                            ? "Apple Intelligence tidies each dictation on this Mac. It can only respell terms, "
-                                + "spoken symbols and repeats; it never adds words you didn't say."
+                            ? "Apple Intelligence tidies each dictation on this Mac. It fixes misheard names and "
+                                + "misspellings, spoken symbols and repeats, and leaves the rest as you said it."
                             : "Needs Apple Intelligence turned on in System Settings.")
                 }
                 .disabled(!prefs.enabled || !PCodeDictation.isSupported)
