@@ -528,13 +528,14 @@ struct PCodeInspectorModelsTests {
 
     @Test func oldTabNamesMapOntoFilesAndActivity() {
         typealias Migration = PCodeInspectorTabMigration
-        #expect(PCodeInspectorTab.allCases == [.files, .activity, .browser, .gui])
+        #expect(PCodeInspectorTab.allCases == [.files, .activity, .gui])
         #expect(Migration.migrate(rawValue: "changes") == Migration(tab: .files, fileFilter: .changed, viewerMode: .diff))
         #expect(Migration.migrate(rawValue: "files") == Migration(tab: .files, fileFilter: .all, viewerMode: .source))
         #expect(Migration.migrate(rawValue: "agents") == Migration(tab: .activity, activityFilter: .agents))
         #expect(Migration.migrate(rawValue: "commands") == Migration(tab: .activity, activityFilter: .commands))
-        // The tree is a popup now; its old tab and anything unknown land on the default tab untouched.
+        // Retired tabs (`tree`, `browser`) and anything unknown land on the default tab untouched.
         #expect(Migration.migrate(rawValue: "tree") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "browser") == Migration(tab: .files))
         #expect(Migration.migrate(rawValue: "nonsense") == Migration(tab: .files))
         #expect(Migration.migrate(rawValue: "activity") == Migration(tab: .activity))
         // Every current raw value survives a round trip.
@@ -549,7 +550,7 @@ struct PCodeInspectorModelsTests {
         let state = PCodeInspectorState()
         let opens: [(PCodeInspectorState) -> Void] = [
             { $0.selectTab(.activity) }, { $0.openChanges() }, { $0.openSource() },
-            { $0.openAgent() }, { $0.openCommand() }, { $0.openBrowser() }, { $0.toggleExpanded() },
+            { $0.openAgent() }, { $0.openCommand() }, { $0.toggleExpanded() },
         ]
         for open in opens {
             state.close()

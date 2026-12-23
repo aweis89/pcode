@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,18 @@ class Wait:
 
     label: str
     started: float = field(default_factory=monotonic)
+
+
+class BusySource(Enum):
+    """Who makes the session shown read as busy. Each answers for itself alone."""
+
+    # The session: its controller here (`SessionController.refresh_busy`), or what
+    # its host last said.
+    SESSION = auto()
+    # This terminal sent the host work the host has not answered for yet.
+    SENT = auto()
+    # Typed here while no host can take it (`SessionConnection`).
+    TYPED = auto()
 
 
 @dataclass
@@ -85,7 +98,9 @@ class ActivityState:
     # Where the model's thinking shows: `off`, `activity-panel` (its own rows
     # in the activity panel), or `scrollback`. See THINKING_MODES.
     thinking_mode: str = "activity-panel"
+    # Whether Ctrl+C stops something. Only `set_busy` assigns it.
     busy: bool = False
+    _busy_from: set[BusySource] = field(default_factory=set, init=False, repr=False, compare=False)
     status: str = ""
     queued: int = 0
     queued_prompts: list[str] = field(default_factory=list)
@@ -161,6 +176,14 @@ class ActivityState:
     def show_thinking(self) -> bool:
         """Whether scrollback carries the model's thinking."""
         return self.thinking_mode == "scrollback"
+
+    def set_busy(self, source: BusySource, busy: bool) -> None:
+        """`source` has something under way, or no longer does: busy while any source has."""
+        if busy:
+            self._busy_from.add(source)
+        else:
+            self._busy_from.discard(source)
+        self.busy = bool(self._busy_from)
 
     def _wait_changed(self) -> None:
         """Only terminals need a repaint when a wait starts or ends."""

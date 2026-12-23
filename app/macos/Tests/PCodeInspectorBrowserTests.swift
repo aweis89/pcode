@@ -7,16 +7,9 @@ import WebKit
 
 struct PCodeInspectorBrowserTests {
     @Test @MainActor
-    func tabMetadataAndOpenBrowser() {
-        #expect(PCodeInspectorTab.browser.title == "Browser")
-        #expect(PCodeInspectorTab.browser.systemImage == "globe")
-
-        let state = PCodeInspectorState()
-        state.close()
-        #expect(!state.isOpen)
-        state.openBrowser()
-        #expect(state.isOpen)
-        #expect(state.activeTab == .browser)
+    func legacyBrowserInspectorTabMigratesToFiles() {
+        #expect(!PCodeInspectorTab.allCases.contains { $0.rawValue == "browser" })
+        #expect(PCodeInspectorTabMigration.migrate(rawValue: "browser").tab == .files)
     }
 
     @Test @MainActor

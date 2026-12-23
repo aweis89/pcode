@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from turns import begin_turn
 
 from pcode import codex_login
 from pcode.auth import LoginError
+from pcode.queue_holds import HoldKind
 
 
 def make_app(model: str):
@@ -131,7 +133,7 @@ def test_login_during_a_turn_waits_beside_it_and_switches_the_model(monkeypatch)
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         controller.activity.busy = True
         # Through dispatch, as typed: no longer refused while working, and
         # back to the command loop while the browser still waits.
@@ -159,7 +161,7 @@ def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await started.wait()
@@ -167,7 +169,7 @@ def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
         controller.cancel()
         await asyncio.gather(turn, return_exceptions=True)
         assert turn.cancelled() and not login.done()
-        controller.live_task = None
+        controller.turns.settle()
         controller.refresh_busy()
         # The sign-in still holds the session busy, so the next Ctrl+C reaches it.
         assert controller.activity.busy
@@ -188,7 +190,7 @@ def test_queued_prompts_do_not_wait_on_the_browser(monkeypatch):
     controller = app.controller
 
     async def scenario():
-        controller.prompts.put("next", "queue")
+        controller.queue.put("next", "queue")
         assert controller.activity.queued_prompts and not controller.working()
         app.handle("/login openai-codex")
         await asyncio.wait_for(controller.perform_login(), 1)
@@ -206,7 +208,7 @@ def test_ending_the_session_stops_a_login_waiting_beside_a_turn(monkeypatch):
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await started.wait()
@@ -224,13 +226,13 @@ def test_a_login_left_waiting_after_its_turn_names_itself_in_refusals(monkeypatc
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await started.wait()
         turn.cancel()
         await asyncio.gather(turn, return_exceptions=True)
-        controller.live_task = None
+        controller.turns.settle()
         controller.turn_ended(False)
         assert controller.activity.busy
         await controller.dispatch("/logout", idle=False)
@@ -248,7 +250,7 @@ def test_a_second_login_is_refused_while_one_waits(monkeypatch):
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await started.wait()
@@ -282,7 +284,7 @@ def test_switching_login_provider_cancels_the_waiting_login_beside_a_turn(monkey
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await codex_started.wait()
@@ -329,7 +331,7 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
     monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/fake/claude")
     monkeypatch.setattr(claude_login_mod, "claude_login", fake_claude_login)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -344,7 +346,7 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
 
             # Switching to another provider cancels the blocking Codex sign-in and runs Claude.
             controller.command("/login claude")
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
             assert controller.login_task is None
         finally:
@@ -374,7 +376,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
     monkeypatch.setattr(app, "after_command", noop_after_command)
     monkeypatch.setattr(app.controller.session_model, "switch", fake_switch_model)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -393,7 +395,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
             assert controller._should_cancel_blocking_login("/model openai-codex@work:gpt-5")
             # Different-provider model switch cancels the blocking sign-in and runs `/model`.
             controller.command("/model claude:claude-opus-5-5")
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
             assert controller.login_task is None
         finally:
@@ -416,7 +418,7 @@ def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secre
 
     monkeypatch.setattr(app, "after_command", noop_after_command)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -425,13 +427,13 @@ def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secre
             await asyncio.wait_for(codex_started.wait(), 1)
             first = controller.login_task
             assert first is not None and not first.done()
-            controller.prompts.put("follow-up", "queue")
+            controller.queue.put("follow-up", "queue")
             assert not controller._should_cancel_blocking_login("/login antigravity")
             assert not controller._should_cancel_blocking_login("/login anthropic@work")
             # Browser-only provider switch still unblocks even with a queued prompt.
             assert controller._should_cancel_blocking_login("/login claude")
             controller.cancel()
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
         finally:
             controller.running = False
             loop.cancel()
@@ -446,7 +448,7 @@ def test_switching_to_secret_prompt_beside_a_turn_preserves_waiting_browser_logi
     controller = app.controller
 
     async def scenario():
-        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(controller)
         app.handle("/login openai-codex")
         await controller.perform_login()
         await codex_started.wait()

@@ -975,7 +975,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 scan -= 1
             }
             guard let parentCallID, !parentCallID.isEmpty else { return nil }
-            return ({ [weak self] in self?.rowPeek.cancel(); onInspectAgent(parentCallID) }, "Focus in Sub-agent Overview")
+            return ({ [weak self] in self?.rowPeek.cancel(); onInspectAgent(parentCallID) }, "Show in Sub-agent Overview")
         }
         guard let onInspectCommand else { return nil }
         func isActivity(_ call: PCodePeekToolCall) -> Bool {
@@ -1038,7 +1038,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate
-                    ? "Focus in Sub-agent Overview"
+                    ? "Show in Sub-agent Overview"
                     : (PCodeReadFileReference.isInspectableFileTool(call.name)
                         ? "Open file in Inspector"
                         : "Open command in Inspector")

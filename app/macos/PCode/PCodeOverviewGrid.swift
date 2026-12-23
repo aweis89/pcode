@@ -1,49 +1,74 @@
 import AppKit
 import SwiftUI
 
+/// A one-shot request to bring a worker card into view in the overview grid.
+/// The nonce lets repeated requests for the same worker scroll back if the user scrolled away.
+struct PCodeOverviewScrollTarget<ID: Hashable>: Equatable {
+    let id: ID
+    let nonce: UUID
+
+    init(id: ID, nonce: UUID = UUID()) {
+        self.id = id
+        self.nonce = nonce
+    }
+}
+
 /// Cards own their scroll views. The overview scrolls only when another row won't fit,
 /// and then it takes the wheel from the cards: see `PCodeOverviewScrollRouter`.
-/// Keep the same subviews when zooming, so a live transcript never has to replay on focus.
 struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
     let items: [Item]
-    let focusedID: Item.ID?
     /// Folded cards (finished workers) group into compact rows below the open cards.
     var foldedIDs: Set<Item.ID> = []
+    var scrollTarget: PCodeOverviewScrollTarget<Item.ID>? = nil
+    var onScrollHandled: ((UUID) -> Void)? = nil
     @ViewBuilder let card: (Item) -> Card
     @State private var position = ScrollPosition()
+    @State private var appliedScrollNonce: UUID?
 
     var body: some View {
         GeometryReader { geometry in
-            let focus = items.firstIndex { $0.id == focusedID }
             let layout = PCodeOverviewLayout(
-                viewport: geometry.size, folded: items.map { foldedIDs.contains($0.id) }, focus: focus)
+                viewport: geometry.size, folded: items.map { foldedIDs.contains($0.id) })
             ScrollView(.vertical) {
                 layout {
                     ForEach(items) { item in
-                        let visible = focus == nil || item.id == focusedID
                         card(item)
-                            .opacity(visible ? 1 : 0)
-                            .allowsHitTesting(visible)
-                            .disabled(!visible)
-                            .accessibilityHidden(!visible)
                     }
                 }
                 .background(PCodeOverviewScrollRouter())
             }
             .scrollPosition($position)
-            .onChange(of: focusedID) { previous, newID in
-                // During zoom-out the native card still has its focused frame. Target
-                // its destination row, not the old view's position at the top.
-                guard newID == nil, let index = items.firstIndex(where: { $0.id == previous }) else { return }
-                position.scrollTo(y: layout.frame(at: index).minY)
+            .onChange(of: scrollTarget, initial: true) { _, target in
+                scrollIfNeeded(target, layout: layout, viewport: geometry.size)
+            }
+            .onChange(of: geometry.size.height > 0, initial: true) { _, ready in
+                guard ready else { return }
+                scrollIfNeeded(scrollTarget, layout: layout, viewport: geometry.size)
+            }
+            .onChange(of: items.map(\.id)) { _, _ in
+                scrollIfNeeded(scrollTarget, layout: layout, viewport: geometry.size)
             }
         }
+    }
+
+    private func scrollIfNeeded(
+        _ target: PCodeOverviewScrollTarget<Item.ID>?,
+        layout: PCodeOverviewLayout,
+        viewport: CGSize
+    ) {
+        guard let target, appliedScrollNonce != target.nonce,
+              viewport.height > 0,
+              let index = items.firstIndex(where: { $0.id == target.id }) else { return }
+        appliedScrollNonce = target.nonce
+        let maxY = max(0, layout.contentSize.height - viewport.height)
+        position.scrollTo(y: min(maxY, max(0, layout.frame(at: index).minY)))
+        onScrollHandled?(target.nonce)
     }
 }
 
 /// With rows out of view, every card under the pointer has a scroller of its own, so no
-/// gesture would reach the grid. Vertical scrolling then moves the grid; the reader zooms
-/// a card (the grid then fits) to scroll inside it.
+/// gesture would reach the grid. Vertical scrolling then moves the grid until every row fits;
+/// otherwise open the full worker transcript or switch to Threads to scroll inside one worker.
 struct PCodeOverviewScrollRouter: NSViewRepresentable {
     func makeNSView(context: Context) -> RouterView { RouterView() }
     func updateNSView(_ view: RouterView, context: Context) {}
@@ -369,13 +394,14 @@ struct PCodeOverviewScrollRouter: NSViewRepresentable {
 
 /// Tiles the open cards evenly over the viewport: 1 card takes the whole height, 2 sit side
 /// by side, 3 span 3 columns on wide panes (or 2+1 when narrower), 4 form a balanced 2×2, and
-/// a short last row shares the full width. Sizes depend only on the viewport and the team, so
+/// every row caps each card at `maximumCardWidth` and centers itself so no card stretches
+/// past reading width on large displays. Sizes depend only on the viewport and the team, so
 /// neighbours line up and streaming output never resizes a card. Folded finished cards pack
-/// into compact rows below, on the same left and right edges.
+/// into compact rows below.
 struct PCodeOverviewLayout: Layout {
     static let gap: CGFloat = 10
     static let minimumCardWidth: CGFloat = 280
-    // Keep previews readable on large displays. Explicit focus still fills the viewport.
+    // Keep every card at a readable width on large displays.
     static let maximumCardWidth: CGFloat = 760
     static let minimumFoldedWidth: CGFloat = 260
     static let maxColumns = 3
@@ -387,7 +413,6 @@ struct PCodeOverviewLayout: Layout {
     let count: Int
     let columns: Int
     let rows: Int
-    let focus: Int?
     private let frames: [CGRect]
     private let rowsHeight: CGFloat
 
@@ -404,15 +429,14 @@ struct PCodeOverviewLayout: Layout {
         return min(count, capacity)
     }
 
-    /// The width shared by every row: the viewport, unless `columns` cards would get too wide.
+    /// The width shared by a row of `columns` cards: `width`, unless each card would exceed `maximumCardWidth`.
     private static func blockWidth(in width: CGFloat, columns: Int) -> CGFloat {
         min(max(0, width), CGFloat(columns) * (maximumCardWidth + gap) - gap)
     }
 
-    init(viewport: CGSize, folded: [Bool], focus: Int? = nil) {
+    init(viewport: CGSize, folded: [Bool]) {
         self.viewport = viewport
         self.count = folded.count
-        self.focus = focus
         let open = folded.indices.filter { !folded[$0] }
         let closed = folded.indices.filter { folded[$0] }
         let openColumns = Self.columnCount(for: open.count, width: viewport.width)
@@ -431,14 +455,15 @@ struct PCodeOverviewLayout: Layout {
         let openHeight = max(Self.minimumRowHeight, share)
 
         let block = Self.blockWidth(in: viewport.width, columns: columns)
-        let left = (viewport.width - block) / 2
         var rects = Array(repeating: CGRect.zero, count: folded.count)
         var y: CGFloat = 0
         for (row, height) in openRows.map({ ($0, openHeight) }) + foldedRows.map({ ($0, Self.foldedHeight) }) {
-            let width = max(0, (block + Self.gap) / CGFloat(row.count) - Self.gap)
+            let rowWidth = Self.blockWidth(in: block, columns: row.count)
+            let rowLeft = (viewport.width - rowWidth) / 2
+            let width = max(0, (rowWidth + Self.gap) / CGFloat(row.count) - Self.gap)
             for (column, item) in row.enumerated() {
                 rects[item] = CGRect(
-                    x: left + CGFloat(column) * (width + Self.gap), y: y, width: width, height: height)
+                    x: rowLeft + CGFloat(column) * (width + Self.gap), y: y, width: width, height: height)
             }
             y += height + Self.gap
         }
@@ -453,12 +478,10 @@ struct PCodeOverviewLayout: Layout {
     }
 
     var contentSize: CGSize {
-        if focus != nil { return viewport }
-        return CGSize(width: viewport.width, height: rowsHeight)
+        CGSize(width: viewport.width, height: rowsHeight)
     }
 
     func frame(at index: Int) -> CGRect {
-        if index == focus { return CGRect(origin: .zero, size: viewport) }
         guard index >= 0, index < frames.count else { return .zero }
         return frames[index]
     }

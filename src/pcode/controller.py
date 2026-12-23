@@ -15,14 +15,14 @@ import time
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 from functools import partial
 from operator import attrgetter
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from pcode import agent_policy, claude_notices
+from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
 from pcode.advisor import record as record_advisor
@@ -41,6 +41,18 @@ from pcode.error_report import error_message, workspace_gone
 from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
 from pcode.logins import Logins
 from pcode.mcp_servers import McpServers
+from pcode.message_queue import (
+    FRONTEND_COMMANDS,
+    HANDOFF_TAG,
+    MODEL_COMMANDS,
+    GuardedMessageOwner,
+    Message,
+    MessageOwner,
+    MessageQueue,
+    QueuedCommand,
+    Steer,
+    tell_dropped,
+)
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
 from pcode.preferences import (
@@ -55,7 +67,9 @@ from pcode.preferences import (
     save_preferences,
     subagent_models,
 )
+from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
+from pcode.running_turn import RunningTurn, Stop, Turns
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
 from pcode.session_effort import SessionEffort
 from pcode.session_model import SessionModel
@@ -154,10 +168,6 @@ def runs_in_terminal(text: str) -> bool:
     name = text.strip().split(maxsplit=1)[0]
     return name in TERMINAL_COMMANDS or background_prompt(text) is not None or bare_agents(text)
 
-
-# The tag of the `/detach` a terminal queues to move its session into a host
-# once idle: the move carries typed commands to the host, never that one.
-HANDOFF_TAG = object()
 
 # Queue modes of a message the user typed for the model: one a move stopped
 # before its turn was journaled goes back in the queue rather than being lost.
@@ -314,81 +324,17 @@ IDLE_COMMANDS = frozenset(
     {"/continue", "/retry", "/new", "/delete", "/resume", "/logout", "/compact"}
 )
 
-# Commands that make a model request or change the toolset. Each holds the
-# session busy from Enter until its handler starts, so a Ctrl+C in the same
-# input batch cancels it instead of clearing the draft.
-MODEL_COMMANDS = frozenset({"/compact", "/continue", "/retry"})
-
-# Commands that only change the display. They run even before the runtime is
-# ready and are never dropped by a Ctrl+C clearing the queue.
-FRONTEND_COMMANDS = frozenset(
-    {
-        "/quit",
-        "/exit",
-        "/help",
-        "/commands",
-        "/theme",
-        "/theme-preview",
-        "/syntax",
-        "/show-activity",
-        "/show-tasks",
-        "/autohide-tasks",
-        "/show-thinking",
-        "/show-edits",
-        "/show-commands",
-        "/group-tools",
-        "/expand-command",
-        "/redraw",
-        "/config",
-        "/sandbox",
-        "/bind",
-        "/unbind",
-        # Only fills the draft; pasting while the agent starts must work too.
-        "/paste-image",
-    }
-)
-
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
 RECOVERY_COMMANDS = frozenset({"/model", "/login", "/chain", "/team", "/accounts"})
 SAVE_FLAG = "--save"
 ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 
-# One queued command: the queue generation it was sent in, its text, whether
-# the session was idle when it was sent, the popup stamp the terminal
-# stamped on it, and when it was sent (ISO 8601, UTC, as a message's).
-QueuedCommand = tuple[int, str, bool, object, str]
-
-# The mode `take_typed` gives a slash command among the messages it returns.
-COMMAND_MODE = "command"
 # How long queued messages may wait with nothing running before
 # `_check_stalled_queue` logs what holds them.
 STALL_SECONDS = 60
 
 STARTUP_FAILED = "Agent startup failed; choose another model with /model or restart pcode."
-
-
-class MessageOwner(Protocol):
-    """Whoever waits on one queued message (a headless caller): told when its turn
-    starts, or that it never will. Either is said exactly once. A steering message
-    joining a running turn "starts" there: the rest of that turn is its turn."""
-
-    def started(self) -> None: ...
-    def dropped(self) -> None: ...
-
-
-@runtime_checkable
-class GuardedMessageOwner(MessageOwner, Protocol):
-    """A host-local request: never replay it without its guard on a successor."""
-
-    def can_start(self) -> bool: ...
-    def finished(self, outcome: str) -> None: ...
-
-
-# One queued message: the queue generation it was sent in, its text, how it is
-# sent ("steering", "queue", "interrupt", "shell", "continue", "wake"), and its
-# owner, if anyone waits on it, and when it was sent (ISO 8601, UTC).
-Item = tuple[int, str, str, MessageOwner | None, str, str]
 
 
 def _coordination_notice(text: str, mode: str, source: str) -> bool:
@@ -412,239 +358,6 @@ def _coordination_pending() -> bool:
     except Exception:
         # A failed lookup isn't evidence the wake-up is stale. Let the model check.
         return True
-
-
-class Steer(str):
-    """A steering message's text, carrying when the user sent it and its origin.
-
-    The journal's `steering` record is written when the message is delivered,
-    after the tools ahead of it finish; `sent_at` lets it say how long that
-    took. A `str` so `take_steering` hooks keep returning plain text.
-    """
-
-    sent_at: str
-    source: str
-
-    def __new__(cls, text: str, sent_at: str, source: str = "") -> "Steer":
-        steer = super().__new__(cls, text)
-        steer.sent_at = sent_at
-        steer.source = source
-        return steer
-
-    def __getnewargs__(self) -> tuple[str, str, str]:
-        # A guard: `copy` and `pickle` rebuild through `__new__`, which needs
-        # all fields. The view is handed plain text, so nothing copies one today.
-        return str(self), self.sent_at, self.source
-
-
-_last_sent = datetime.min.replace(tzinfo=timezone.utc)
-
-
-def _now() -> str:
-    """When something is sent: strictly later than the last one, so messages and
-    commands sent in one input batch still sort in the order they were typed."""
-    global _last_sent
-    now = datetime.now(timezone.utc)
-    _last_sent = now if now > _last_sent else _last_sent + timedelta(microseconds=1)
-    return _last_sent.isoformat()
-
-
-class PromptQueue:
-    """Messages waiting for the model, in order, mirrored into the live panel.
-
-    The panel lists them from `activity.queued_prompts` and `queued_modes`, so
-    every change goes through here and the two cannot drift. `generation`
-    moves on at every `clear`: an item fetched before a clear, while a command
-    or popup held the queue up, is recognised as stale and skipped. Commands
-    are stamped with it too, for the same reason.
-    """
-
-    def __init__(self, activity) -> None:
-        self.activity = activity
-        self.generation = 0
-        self._items: asyncio.Queue[Item] = asyncio.Queue()
-        # What `get` handed out and nobody has acted on yet (see `take_all`).
-        self._fetched: Item | None = None
-        # Deferred steering texts already sent to a provider, still shown as
-        # pending until the step boundary commits them to the transcript.
-        self._deferred_steering: list[str] = []
-
-    def __len__(self) -> int:
-        return len(self.activity.queued_prompts)
-
-    def put(
-        self,
-        text: str,
-        mode: str,
-        *,
-        first: bool = False,
-        owner: MessageOwner | None = None,
-        source: str = "",
-    ) -> None:
-        """Queue `text`; `first` puts it ahead of everything already waiting."""
-        if first:
-            waiting = self._drain()
-            # No later than those it goes ahead of: a move keeps the order sent in.
-            sent_at = waiting[0][4] if waiting else _now()
-            self._items.put_nowait((self.generation, text, mode, owner, sent_at, source))
-            for item in waiting:
-                self._items.put_nowait(item)
-            self.activity.queued_prompts.insert(0, text)
-            self.activity.queued_modes.insert(0, mode)
-        else:
-            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
-            self.activity.queued_prompts.append(text)
-            self.activity.queued_modes.append(mode)
-        self._sync()
-
-    async def get(self) -> Item:
-        """The next item, stale or not; check `current` before acting on it."""
-        self._fetched = await self._items.get()
-        return self._fetched
-
-    def requeue_fetched(self) -> None:
-        """Put back, first, what `get` handed out to a `consume` that died before `taken`.
-
-        Its text is still on the panel, which only `taken` clears, so only
-        the queue gets it back. A stale one is skipped as usual once fetched.
-        """
-        if self._fetched is None:
-            return
-        item, self._fetched = self._fetched, None
-        waiting = self._drain()
-        self._items.put_nowait(item)
-        for queued in waiting:
-            self._items.put_nowait(queued)
-
-    def current(self, item: Item) -> bool:
-        return item[0] == self.generation
-
-    def taken(self) -> None:
-        """The item just fetched is being acted on: drop it from the panel."""
-        self._fetched = None
-        self.activity.queued_prompts.pop(0)
-        self.activity.queued_modes.pop(0)
-        self._sync()
-
-    def clear(self) -> int:
-        """Drop everything waiting and start a new generation. Returns how many were dropped."""
-        self.generation += 1
-        # Only count unconsumed waiting items; deferred steers were already sent.
-        count = max(0, len(self.activity.queued_prompts) - len(self._deferred_steering))
-        for _generation, _text, _mode, owner, _sent_at, _source in self._drain():
-            if owner is not None:
-                owner.dropped()
-        self._deferred_steering.clear()
-        self.activity.queued_prompts.clear()
-        self.activity.queued_modes.clear()
-        self._sync()
-        return count
-
-    def _waiting(self) -> list[Item]:
-        items = self._drain()
-        for item in items:
-            self._items.put_nowait(item)
-        return items
-
-    def coordination_notice_waiting(self) -> bool:
-        """Include a notice held behind a command, but not one already checking the store."""
-        items = self._waiting()
-        if self._fetched is not None:
-            items.append(self._fetched)
-        return any(
-            generation == self.generation and _coordination_notice(text, mode, source)
-            for generation, text, mode, _owner, _sent_at, source in items
-        )
-
-    def steering(self) -> int:
-        """How many current steering messages are waiting."""
-        return sum(
-            1
-            for generation, _text, mode, _owner, _sent_at, _source in self._waiting()
-            if generation == self.generation and mode == "steering"
-        )
-
-    def take_steering(self, limit: int | None = None, *, keep_visible: bool = False) -> list[Steer]:
-        """Remove and return the current steering messages, the first `limit` of
-        them if given; everything else keeps its place. Their owners are told
-        they started, so a headless sender follows the turn it joined.
-
-        When `keep_visible=True`, the messages remain in `activity.queued_prompts`
-        until `finish_visible_steering` is called (so a provider that accepts
-        steering mid-step can keep showing the pending bubble until the model
-        reaches the step boundary).
-        """
-        messages = []
-        for item in self._drain():
-            generation, text, mode, owner, sent_at, source = item
-            if (
-                generation == self.generation
-                and mode == "steering"
-                and (limit is None or len(messages) < limit)
-            ):
-                messages.append(Steer(text, sent_at, source))
-                if owner is not None:
-                    owner.started()
-                if keep_visible:
-                    self._deferred_steering.append(text)
-                else:
-                    index = next(
-                        i
-                        for i, queued in enumerate(
-                            zip(self.activity.queued_prompts, self.activity.queued_modes)
-                        )
-                        if queued == (text, mode)
-                    )
-                    self.activity.queued_prompts.pop(index)
-                    self.activity.queued_modes.pop(index)
-            else:
-                self._items.put_nowait(item)
-        self._sync()
-        return messages
-
-    def finish_visible_steering(self, text: str) -> None:
-        """Remove one deferred steering entry from the visible pending list."""
-        if text in self._deferred_steering:
-            self._deferred_steering.remove(text)
-        for index, queued in enumerate(
-            zip(self.activity.queued_prompts, self.activity.queued_modes)
-        ):
-            if queued == (text, "steering"):
-                self.activity.queued_prompts.pop(index)
-                self.activity.queued_modes.pop(index)
-                self._sync()
-                return
-
-    def take_all(self) -> list[tuple[str, str, str]]:
-        """Remove and return every waiting message, its mode and when it was sent,
-        oldest first, without dropping it.
-
-        For a session moving into a host. The panel is left alone: by then it
-        shows the host's queue. The new generation makes stale the one `get`
-        fetched but has not acted on, which is taken here too.
-        """
-        fetched = [self._fetched] if self._fetched is not None else []
-        items = [*fetched, *self._drain()]
-        self._fetched = None
-        self.generation += 1
-        messages = []
-        for generation, text, mode, owner, sent_at, _source in items:
-            if generation != self.generation - 1:
-                continue
-            if isinstance(owner, GuardedMessageOwner):
-                owner.dropped()
-            else:
-                messages.append((text, mode, sent_at))
-        return messages
-
-    def _drain(self) -> list[Item]:
-        items = []
-        while not self._items.empty():
-            items.append(self._items.get_nowait())
-        return items
-
-    def _sync(self) -> None:
-        self.activity.queued = len(self.activity.queued_prompts)
 
 
 class SessionView(Protocol):
@@ -761,12 +474,6 @@ VIEW_CALLS = frozenset(
 transportable(Bridge)
 
 
-def mcp_enable(text: str) -> bool:
-    """An /mcp command that may sign in, which prompts queued behind it wait for."""
-    words = text.split()
-    return words[:1] == ["/mcp"] and words[1:2] in (["enable"], ["enable-all"])
-
-
 def wake_row(text: str) -> tuple[str, str]:
     """The live row for a turn a finished job started: a badge, not an echo."""
     return "Job finished", text.partition("\n")[0].partition(" Read ")[0]
@@ -827,8 +534,14 @@ class SessionController:
     - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
     - `side_questions` (`pcode.side_questions.SideQuestions`): `/btw` and its threads.
     - `mcp_servers` (`pcode.mcp_servers.McpServers`): `/mcp`, enabling servers and
-      signing out of them, and their status in Pcode.app. What MCP work holds
-      back (`mcp_idle`, `steering_before_mcp`) stays here with the queues.
+      signing out of them, and their status in Pcode.app.
+    - `queue` (`pcode.message_queue.MessageQueue`): the messages and slash
+      commands still to run, in the order they were sent, and what steering a
+      running turn may have.
+    - `turns` (`pcode.running_turn.Turns`): the message being worked on, from
+      being taken off the queue until it has settled, and why it was stopped.
+    - `holds` (`pcode.queue_holds.QueueHolds`): what keeps queued messages from
+      starting: startup, a slash command, MCP work, a history rewrite, a move.
     - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
@@ -922,49 +635,21 @@ class SessionController:
         self.names = SessionNames(self)
         # Whether the owner is shutting down, so a cancelled turn is not a Ctrl+C.
         self.closing: Callable[[], bool] = lambda: False
-        self.prompts = PromptQueue(activity)
-        self.commands: asyncio.Queue[QueuedCommand] = asyncio.Queue()
-        # Backend commands sent before the runtime was ready, in order.
-        self.startup_commands: list[QueuedCommand] = []
-        self.ready = asyncio.Event()
-        # Set while nothing holds queued prompts back: no command running, no
-        # MCP work, no history rewrite. The turn loop waits on all three.
-        self.command_idle = asyncio.Event()
-        self.mcp_idle = asyncio.Event()
-        self.compact_idle = asyncio.Event()
-        # Cleared while the session moves to another process (`settle_for_handoff`):
-        # queued prompts wait there instead of starting a turn here.
-        self.handoff_idle = asyncio.Event()
-        # A turn stopped for that move is to continue there, unless `cancel` comes.
-        self.handoff_interrupted = False
-        # Set while `consume` is between messages: the last turn has settled,
-        # its `after_turn` included.
-        self.turn_idle = asyncio.Event()
-        # Cleared while the running turn compacts its context automatically.
-        self.turn_compaction_idle = asyncio.Event()
-        for idle in (
-            self.command_idle,
-            self.mcp_idle,
-            self.compact_idle,
-            self.handoff_idle,
-            self.turn_idle,
-            self.turn_compaction_idle,
-        ):
-            idle.set()
+        # What keeps the turn loop from starting the next message.
+        self.holds = QueueHolds()
+        self._startup_hold = self.holds.take(HoldKind.STARTUP)
+        # While the session moves to another process (`settle_for_handoff`).
+        self._move_hold: Hold | None = None
+        self._browser_pane_lock = asyncio.Lock()
+        self._pane_hold: Hold | None = None  # While the browser pane is switched.
+        # The messages and slash commands still to run, and the message running.
+        self.queue = MessageQueue(activity, self.holds)
+        self.turns = Turns()
         # For `_check_stalled_queue`: the running `consume`, and since when
         # messages have waited with nothing working.
         self._consume_task: asyncio.Task | None = None
         self._stalled_since: float | None = None
         self._stall_reported = False
-        self.live_task: asyncio.Task | None = None
-        # The queue mode of the message `live_task` runs ("shell" for a `!command`).
-        self.live_mode: str | None = None
-        # The message `consume` is running: (text, mode, owner, the conversation's
-        # active node before it), so a move can put back one never journaled.
-        self.live_message: tuple | None = None
-        # Commands `consume_commands` took off the queue while a move held it,
-        # oldest first: still waiting, for `take_typed` or the loop to have.
-        self.held_commands: list[QueuedCommand] = []
         self.compact_task: asyncio.Task | None = None
         # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
         self.login_task: asyncio.Task | None = None
@@ -974,17 +659,8 @@ class SessionController:
         self._login_blocking = False
         # Background ADC watcher while parked on a Google Cloud RefreshError.
         self._auth_watch_task: asyncio.Task | None = None
-        # Commands queued but not started that hold the session busy.
-        self.pending_mcp = 0
-        self.pending_model_command = 0
-        # The running turn is being cancelled to make way for an "interrupt"
-        # message, so its failure must not clear the queue that message is in.
-        self.interrupt_pending = False
         # MCP work: the change in progress, and what is known of each server.
         self.mcp_servers = McpServers(self)
-        # While MCP work is pending or running: how many steering messages sent
-        # before it may still reach the running turn. Later ones wait for it.
-        self.steering_before_mcp: int | None = None
         # The watched job's output tail, as last pinned in the live panel.
         self.pinned: CommandOutput | None = None
         # The slash commands the session handles; the terminal runs the rest.
@@ -1744,21 +1420,9 @@ class SessionController:
         from pcode import remote_profile
         from pcode.browser import STATE
 
-        lock = getattr(self, "_browser_pane_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._browser_pane_lock = lock
-
-        async with lock:
-            command_idle = getattr(self, "command_idle", None)
-            was_idle = command_idle.is_set() if command_idle is not None else False
-            if command_idle is not None:
-                command_idle.clear()
-            try:
+        async with self._browser_pane_lock:
+            with self.holds.take(HoldKind.COMMAND) as self._pane_hold:
                 return await self._set_browser_pane_locked(bool(enabled), remote_profile, STATE)
-            finally:
-                if command_idle is not None and was_idle:
-                    command_idle.set()
 
     async def _set_browser_pane_locked(
         self, want: bool, remote_profile, state
@@ -1934,32 +1598,43 @@ class SessionController:
         return name in TERMINAL_COMMANDS or self.registry.find(name) is not None
 
     def tasks(self) -> list[asyncio.Task]:
-        work = (self.live_task, self.mcp_servers.task, self.compact_task, self.login_task)
+        work = (self.turns.task, self.mcp_servers.task, self.compact_task, self.login_task)
         return [task for task in work if task]
 
     def working(self) -> bool:
         """A turn, MCP work, or a history rewrite is running."""
         return any(not task.done() for task in self.tasks())
 
-    def turn_running(self) -> bool:
-        return self.live_task is not None and not self.live_task.done()
+    def open_queue(self) -> None:
+        """The agent is built, or failed to be: what was sent meanwhile goes ahead."""
+        self._startup_hold.release()
 
-    async def idle(self) -> None:
-        """Wait until nothing holds queued prompts back."""
-        await self.command_idle.wait()
-        await self.mcp_idle.wait()
-        await self.compact_idle.wait()
-        await self.handoff_idle.wait()
+    def hold_for_move(self) -> None:
+        """Start nothing more here: another process is to, or this one is exiting."""
+        if self._move_hold is None:
+            self._move_hold = self.holds.take(HoldKind.MOVE)
 
-    @property
-    def commands_pending(self) -> bool:
-        return bool(self.pending_mcp or self.pending_model_command)
+    def _release_move(self) -> None:
+        if self._move_hold is not None:
+            self._move_hold.release()
+            self._move_hold = None
+
+    def retire(self) -> None:
+        """The session left for another controller, which has the terminal: this one
+        runs nothing more, and nothing waits on it to."""
+        self.running = False
+        self.superseded = True
+        self._release_move()
 
     def refresh_busy(self) -> None:
-        """Busy while anything is queued, pending, or running."""
-        self.activity.busy = bool(
-            self.activity.queued_prompts or self.commands_pending or self.working()
-        )
+        """Work out whether the session is busy: while anything waits, starts or runs.
+
+        Called after each change to one of those, and the only place that says so.
+        Not once another controller has the terminal, whose activity this one shares.
+        """
+        if not self.superseded:
+            working = self.turns.starting or self.working() or self.command_jobs.running
+            self.activity.set_busy(BusySource.SESSION, self.queue.busy or working)
 
     # --- Shell waits ---
 
@@ -2090,7 +1765,7 @@ class SessionController:
         if (
             self.conductor_mode
             and _coordination_notice(text, mode, source)
-            and self.prompts.coordination_notice_waiting()
+            and any(_coordination_notice(m.text, m.mode, m.source) for m in self.queue.waiting)
         ):
             # One check covers all pending requests, regardless of which ID woke us.
             if owner is not None:
@@ -2101,20 +1776,19 @@ class SessionController:
             # A turn cannot change models mid-request: a prompt naming one gets
             # its own turn on it, never spliced into one that starts first.
             mode = "queue"
-        if mode == "interrupt" and self.turn_running():
+        if mode == "interrupt" and (self.turns.running or self.turns.starting):
             self.clear_queue()
-            self.interrupt_pending = True
+            self.turns.ask_to_stop(Stop.INTERRUPT)
             # The user is redirecting the model, not cancelling its work: an
             # in-flight shell wait is abandoned, and its command keeps running
             # under its job id.
             self.set_cancel_policy("detach")
-            if not self.live_task.cancelling():
-                self.live_task.cancel()
-        self.prompts.put(text, mode, owner=owner, source=source)
-        # Set immediately so Enter + Ctrl+C in one input batch cancels the
-        # pending request rather than clearing the user's draft.
-        self.activity.busy = True
-        if mode == "steering" and self.turn_running():
+            self.turns.cancel()
+        self.queue.put(text, mode, owner=owner, source=source)
+        # At once, so Enter + Ctrl+C in one input batch cancels the pending
+        # request rather than clearing the user's draft.
+        self.refresh_busy()
+        if mode == "steering" and self.turns.running:
             # Queued above, released here: the wait returns its handle and the
             # next model request carries this message.
             self.release_shell_waits()
@@ -2186,95 +1860,59 @@ class SessionController:
             if not self.login_task.cancelling():
                 self.login_task.cancel()
         idle = not self.activity.busy and not self.activity.queued_prompts
-        self.commands.put_nowait((self.prompts.generation, text, idle, tag, _now()))
-        self.command_idle.clear()
-        if text.split()[0] in MODEL_COMMANDS:
-            self.pending_model_command += 1
-            self.activity.busy = True
-        if mcp_enable(text):
-            self.hold_later_steering()
-            self.pending_mcp += 1
-            # Enter + Ctrl+C in one input batch must cancel activation before
-            # its command worker has had a chance to start OAuth.
-            self.activity.busy = True
-
-    def command_started(self, text: str) -> None:
-        """A command from `command` is being handled: it no longer holds the session busy."""
-        if text.split()[0] in MODEL_COMMANDS:
-            self.pending_model_command -= 1
-        elif mcp_enable(text):
-            self.pending_mcp -= 1
-        else:
-            return
+        self.queue.put_command(text, idle=idle, tag=tag)
+        # Enter + Ctrl+C in one input batch must cancel a pending activation
+        # before its command worker has had a chance to start OAuth.
         self.refresh_busy()
-
-    def command_finished(self) -> None:
-        if self.commands_pending:
-            self.activity.busy = True
-        if self.commands.empty() and not self.startup_commands:
-            self.command_idle.set()
 
     # --- Stopping ---
 
-    def take_typed(self) -> list[tuple[str, str]]:
-        """The messages and slash commands the user left waiting, in the order they
-        were sent, for the host this session moves into: `(text, mode)`, with
-        `COMMAND_MODE` for a command. Job wake-ups and continues stay behind:
-        the host makes its own."""
-        held, self.held_commands = self.held_commands, []
-        while not self.commands.empty():
-            held.append(self.commands.get_nowait())
-        typed = [
-            (sent_at, text, COMMAND_MODE)
-            for generation, text, _idle, tag, sent_at in held
-            if generation == self.prompts.generation and tag is not HANDOFF_TAG
-        ]
-        self.command_idle.set()
-        typed += [
-            (sent_at, text, mode)
-            for text, mode, sent_at in self.prompts.take_all()
-            if mode not in ("wake", "continue", "provider_wake")
-        ]
-        # Stable: commands and messages each keep their own queue's order.
-        typed.sort(key=lambda item: datetime.fromisoformat(item[0]))
-        return [(text, mode) for _sent_at, text, mode in typed]
+    def _drop_messages(self) -> None:
+        continuing = any(message.mode == "continue" for message in self.queue.waiting)
+        if count := self.queue.drop_messages():
+            self.view.note(f"Cleared {count} queued message(s).")
+        if continuing:
+            self._finish_continue_row()
+
+    def _finish_continue_row(self) -> None:
+        """`/continue` shows its row before its turn starts, and now that never will."""
+        if self.turns.task is None and self.compact_task is None:
+            self.activity.finish_prompt("cancelled")
 
     def clear_queue(self) -> None:
-        """Drop every queued message and pending command, saying what went."""
-        self.startup_commands.clear()
-        if self.commands.empty():
-            self.command_idle.set()
-        if self.pending_mcp:
-            self.view.warning("Pending MCP enable command cancelled.")
-            self.pending_mcp = 0
-        if self.pending_model_command:
-            self.view.warning("Pending model command cancelled.")
-            self.pending_model_command = 0
-        if count := self.prompts.clear():
-            self.view.note(f"Cleared {count} queued message(s).")
-        if self.steering_before_mcp is not None:
-            self.steering_before_mcp = 0
+        """Drop every waiting message and slash command, saying what went."""
+        commands = self.queue.drop_commands()
+        # Not the move a terminal queued by itself: nobody typed that one.
+        if typed := [command.text for command in commands if command.tag is not HANDOFF_TAG]:
+            tell_dropped(typed, warning=self.view.warning, note=self.view.note)
+        self._drop_messages()
+        if self._pane_hold is not None:
+            self._pane_hold.release()  # As for a running command: it may be stuck.
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
         # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
-        self.interrupt_pending = self.turn_running()
-        self.handoff_interrupted = False  # A turn stopped for a move stays stopped.
+        self.turns.ask_to_stop(Stop.CTRL_C)
+        self.turns.to_continue = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
+        self.command_jobs.stop_waiting()
+        self.refresh_busy()
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
         if callable(clear_wake):
             clear_wake(quarantine=True)
         active = [task for task in self.tasks() if not task.done()]
         # A sign-in waiting beside a turn is not what Ctrl+C aims at: it
         # carries on, and goes with the next Ctrl+C once nothing else runs.
-        if any(task is not self.login_task for task in active):
+        # A turn yet to start has no task: `_run_message` looks before it does.
+        starting = self.turns.starting
+        if starting or any(task is not self.login_task for task in active):
             active = [task for task in active if task is not self.login_task]
         # Ctrl+C means "stop working", so a command the turn is waiting on is
         # stopped with it. A typed follow-up takes the other branch and only
         # abandons the wait. Either way a job the model explicitly backgrounded
         # keeps running: nothing is waiting on it to abandon.
         self.set_cancel_policy("stop")
-        if active:
+        if active or starting:
             # Repeated interrupts must not interrupt persistence/auth cleanup.
             # Side questions are deliberately parallel: an interrupt aimed at
             # the turn must not also throw away work the turn is not doing.
@@ -2286,10 +1924,18 @@ class SessionController:
             self.side_questions.cancel_summaries()
         # Nothing in the foreground: stop what runs beside it, each one saying so.
         elif not (self.side_questions.cancel() + self.names.cancel_background_rename()):
-            self.activity.busy = False
             # A command that ended the session cancels nothing the user ran.
             if self.running:
                 self.view.cancelled()
+
+    def stop_turn(self) -> None:
+        """Stop the running turn, and the commands it waits on, as it ran out of time.
+        What was queued behind it may have depended on it, as when one fails."""
+        if self.turns.ask_to_stop(Stop.TIMEOUT):  # Else the queue was seen to already.
+            self._drop_messages()
+            self.refresh_busy()
+        self.set_cancel_policy("stop")
+        self.turns.cancel()
 
     def cancel_all(self) -> None:
         """The session is ending: stop what Ctrl+C would, and a sign-in it spares."""
@@ -2342,8 +1988,7 @@ class SessionController:
             and self.activity.turn_outcome == "failed"
             and self._auth_provider_matches(self.activity.failed_auth_provider, login_source)
             and not self.working()
-            and not self.activity.queued_prompts
-            and not self.commands_pending
+            and not self.queue.busy
             and self.login_task is None
         )
 
@@ -2427,52 +2072,38 @@ class SessionController:
         Compaction is waited for, in a turn or beside one: thrown away, it
         would be paid for twice. Side questions, side-thread summaries, MCP
         work and a sign-in don't move, so they stop. Queued messages and
-        commands stay queued, and `handoff_idle` holds them back from starting
-        here, for the caller to take (`take_typed`) or, should the move fail,
+        commands stay queued, and `hold_for_move` keeps them from starting
+        here, for the caller to take (`queue.take_typed`) or, should the move fail,
         to release with `resume_here`, also after an error here.
         """
-        self.handoff_idle.clear()
-        self.handoff_interrupted = False
+        self.hold_for_move()
+        self.turns.to_continue = False
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
-        if self.turn_running() and not self.turn_compaction_idle.is_set():
+        if self.turns.is_compacting:
             self.view.note("Waiting for the turn's compaction to finish before moving.")
-            await self.turn_compaction_idle.wait()
-        live = None
-        if self.turn_running():
-            live = self.live_message
-            # A `!command`, or Antigravity's own wake-up, has no request to continue.
-            # Nor is one Ctrl+C is stopping already to be continued.
-            resumable = self.live_mode not in ("shell", "provider_wake")
-            self.handoff_interrupted = resumable and not self.live_task.cancelling()
+            await self.turns.compacted()
+        turn = self.turns.current if self.turns.running else None
+        if turn is not None:
             # The queue stays: a failed turn would otherwise clear it (`turn_ended`).
-            self.interrupt_pending = True
+            asked = self.turns.ask_to_stop(Stop.MOVE)
+            # A `!command`, or Antigravity's own wake-up, has no request to continue.
+            # From now on, so that a Ctrl+C until the end of the move says otherwise
+            # and a move given up on resumes the turn.
+            resumable = turn.message.mode not in ("shell", "provider_wake")
+            self.turns.to_continue = asked and resumable
             # As Ctrl+C: a command the turn waits on stops with it, so the
             # continued turn never finds a twin of the one it starts again.
             if self.runtime is not None:
                 self.runtime.interrupt_cancel = True
             self.set_cancel_policy("stop")
-            if not self.live_task.cancelling():
-                self.live_task.cancel()
+            self.turns.cancel()
         # Until `consume` is between messages, `after_turn` included. A message
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
-        await self.turn_idle.wait()
-        if live is not None and isinstance(live[2], GuardedMessageOwner):
-            # Neither replay nor automatic /continue carries the guard to another host.
-            self.handoff_interrupted = False
-        elif live is not None and self.handoff_interrupted and self._active_node() == live[3]:
-            # Cancelled before its turn was journaled: nothing to `/continue`,
-            # so the prompt itself goes back to the front of the queue.
-            text, mode, _owner, _active, source = live
-            if mode in RESENT_MODES:
-                # Without its owner: a headless sender was told this turn
-                # started and then (`after_turn`) that it was cancelled, which
-                # is its result. Telling it again would break "exactly once",
-                # and where the message runs next nobody answers it.
-                self.prompts.put(text, mode, first=True, source=source)
-                self.activity.busy = True
-                self.handoff_interrupted = False
+        await self.turns.settled()
+        if self.turns.to_continue:
+            self.turns.to_continue = self._continues(turn)
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
@@ -2480,15 +2111,33 @@ class SessionController:
         for task in work:
             task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
-        return self.handoff_interrupted
+        return self.turns.to_continue
+
+    def _continues(self, turn: RunningTurn) -> bool:
+        """Whether a turn stopped for a move is one to `/continue`; else its prompt goes
+        back on the queue, if anything of it is to run again."""
+        message = turn.message
+        if isinstance(message.owner, GuardedMessageOwner):
+            return False  # Neither replay nor `/continue` carries the guard to another host.
+        if message.mode in RESENT_MODES and self._active_node() == turn.node:
+            # Cancelled before its turn was journaled: nothing to `/continue`,
+            # so the prompt itself goes back to the front of the queue.
+            # Without its owner: a headless sender was told this turn
+            # started and then (`after_turn`) that it was cancelled, which
+            # is its result. Telling it again would break "exactly once",
+            # and where the message runs next nobody answers it.
+            self.queue.put_back(message)
+            self.refresh_busy()
+            return False
+        return True
 
     def _active_node(self) -> str | None:
         return getattr(getattr(self.runtime, "tree", None), "active", None)
 
     def resume_here(self) -> None:
         """A move `settle_for_handoff` prepared did not happen: carry on in this process."""
-        self.handoff_idle.set()
-        if self.handoff_interrupted:
+        self._release_move()
+        if self.turns.to_continue:
             self.continue_interrupted()
 
     def continue_interrupted(self) -> bool:
@@ -2507,87 +2156,63 @@ class SessionController:
         self.view.note("Continuing the interrupted turn from its last checkpoint.")
         return True
 
-    def _steering_limit(self) -> int | None:
-        # Like queued prompts, steering sent after MCP work waits for it, so
-        # "/mcp enable x" then "use x" reaches the model with x's tools.
-        if self.mcp_servers.task is None and not self.pending_mcp:
-            return None
-        return self.steering_before_mcp
-
     def has_steering(self) -> bool:
         """Peek at deliverable input without consuming, displaying, or journaling it."""
-        limit = self._steering_limit()
-        return self.prompts.steering() > 0 and (limit is None or limit > 0)
+        return bool(self.queue.steering())
 
     def take_steering(self, *, defer_commit: bool = False) -> list[Steer]:
         """The runtime's hook: steering messages for the next model request."""
-        limit = self._steering_limit()
-        messages = self.prompts.take_steering(limit, keep_visible=defer_commit)
-        self.steering_before_mcp = None if limit is None else limit - len(messages)
+        messages = self.queue.take_steering(keep_visible=defer_commit)
         if not defer_commit:
-            self.commit_steering(messages, clear_visible=False)
+            self.commit_steering(messages)
         return messages
 
-    def commit_steering(self, messages: list[Steer], *, clear_visible: bool = True) -> None:
+    def commit_steering(self, messages: list[Steer]) -> None:
         """Display steering messages in the transcript and clear their pending pills."""
         for steer in messages:
             # The send time is for the runtime's journal; the view gets text.
             text = str(steer)
-            if clear_visible:
-                self.prompts.finish_visible_steering(text)
+            self.queue.steering_shown(steer)
             self.activity.start_prompt(text)
-            source = getattr(steer, "source", "")
-            if source:
-                self.view.user(text, source=source)
+            if steer.source:
+                self.view.user(text, source=steer.source)
             else:
                 self.view.user(text)
         if messages:
             self.view.redraw()
 
     def turn_ended(self, success: bool, *, preserve_queue: bool = False) -> None:
-        """A failed interactive turn drops follow-ups that may depend on it."""
-        if not success and not self.interrupt_pending and not preserve_queue:
-            self.clear_queue()
-        self.interrupt_pending = False
+        """A failed interactive turn drops follow-ups that may depend on it, not commands."""
+        turn = self.turns.current
+        asked_to_stop = turn is not None and turn.stop is not None
+        if not success and not asked_to_stop and not preserve_queue:
+            self._drop_messages()
         self.refresh_busy()
 
     async def consume_commands(self) -> None:
         """Run slash commands one at a time, in the order they were sent."""
         while self.running:
-            if self.held_commands:
-                item = self.held_commands.pop(0)
-            else:
-                item = await self.commands.get()
-            if not self.handoff_idle.is_set():
-                # The session is moving (`settle_for_handoff`): the command
-                # goes with it (`take_typed`), or runs here once it stays.
-                self.held_commands.insert(0, item)
-                await self.handoff_idle.wait()
-                continue
-            generation, text, submitted_idle, tag, _sent_at = item
-            name = text.split(maxsplit=1)[0]
+            command = await self.queue.next_command()
             try:
-                if name not in FRONTEND_COMMANDS and not self.ready.is_set():
-                    # Keep consuming frontend-only commands while backend
-                    # commands wait, preserving their order for readiness.
-                    self.startup_commands.append(item)
-                    continue
-                if name in FRONTEND_COMMANDS or self.dispatchable(generation, name):
-                    self.command_started(text)
-                    await self.dispatch(text, idle=submitted_idle, tag=tag)
+                if self.dispatchable(command):
+                    self.refresh_busy()  # Off the queue, it no longer holds the session.
+                    await self.dispatch(command.text, idle=command.idle, tag=command.tag)
             except Exception as error:
-                self.command_failed(name, error)
+                self.command_failed(command.name, error)
             finally:
-                self.command_finished()
+                self.queue.command_finished(command)
+                self.refresh_busy()
             # Every command taken off the queue reports here, dropped or not:
             # a host's `run` caller waits for exactly this.
-            await self.view.after_command(tag)
+            await self.view.after_command(command.tag)
 
-    def dispatchable(self, generation: int, name: str) -> bool:
-        """Whether a session command dequeued now should run; says why when it should not."""
-        if generation != self.prompts.generation:
-            return False  # Ctrl+C cleared the queue it was sent in.
-        if self.startup_error is not None and name not in RECOVERY_COMMANDS:
+    def dispatchable(self, command: QueuedCommand) -> bool:
+        """Whether a command taken off the queue should run; says why when it should not."""
+        if command.dropped:
+            return False  # Ctrl+C cleared the queue it was in.
+        if command.name in FRONTEND_COMMANDS:
+            return True
+        if self.startup_error is not None and command.name not in RECOVERY_COMMANDS:
             self.view.warning(STARTUP_FAILED)
             return False
         return True
@@ -2643,15 +2268,15 @@ class SessionController:
                 skill, names = self.skill_mcp_requested
                 self.skill_mcp_requested = None
                 # Started before the prompt is queued: the consumer then waits
-                # for it on mcp_idle.
+                # for it.
                 self.mcp_servers.start_for_skill(skill, names)
             prompt, self.skill_requested = self.skill_requested, None
             queued, self.skill_queued = self.skill_queued, False
             # Queued like a typed message so send mode, steering, and
             # cancellation keep their usual meaning.
             mode = "queue" if queued else load_preferences().get("send_mode", "steering")
-            self.prompts.put(prompt, mode)
-            self.activity.busy = True
+            self.queue.put(prompt, mode)
+            self.refresh_busy()
         if self.mcp_servers.defaults_requested:
             self.mcp_servers.start_defaults()
         # Not once the terminal shows another controller (/detach, /attach):
@@ -2732,7 +2357,7 @@ class SessionController:
         task = asyncio.create_task(self.logins.perform_login(source, beside=beside))
         self.login_task = task
         self._login_source = source
-        self.activity.busy = True
+        self.refresh_busy()
         if beside:
             task.add_done_callback(self._login_finished)
             return
@@ -2800,90 +2425,85 @@ class SessionController:
     async def consume(self) -> None:
         """Run queued messages one at a time, each once nothing holds the queue."""
         self._consume_task = asyncio.current_task()
-        # A restart after a crash (`SessionHost._run_loop`): what the dead
-        # loop fetched but never acted on goes first, not lost.
-        self.prompts.requeue_fetched()
-        await self.ready.wait()
         while self.running:
-            await self.idle()
-            item = await self.prompts.get()
-            _generation, text, mode, owner, _sent_at, source = item
-            if self.startup_error is not None:
-                self.clear_queue()
-                if owner is not None:
-                    owner.dropped()
-                self.activity.busy = False
-                self.view.warning(STARTUP_FAILED)
-                continue
-            await self.idle()
+            await self.queue.message_ready()
             if not self.running:
                 return
-            if not self.prompts.current(item):
-                # Cancelled while waiting for a command/modal. Fetched before
-                # the clear, so the clear could not say so to its owner.
-                if owner is not None:
-                    owner.dropped()
+            if self.startup_error is not None:
+                self.clear_queue()
+                self.refresh_busy()
+                self.view.warning(STARTUP_FAILED)
                 continue
-            self.prompts.taken()
-            self.turn_idle.clear()
+            message = self.queue.take()
+            self.turns.take(message)
             try:
-                if not await self._run_message(text, mode, owner, source=source):
+                if not await self._run_message(message):
                     return
             except BaseException:
                 # The loop is dying with this message half run: its waiting
                 # caller is told, not left hanging for an `after_turn` that
                 # will never come. A stopping session tells it its own way.
-                if owner is not None and self.running:
+                if message.owner is not None and self.running:
                     with suppress(Exception):
-                        if isinstance(owner, GuardedMessageOwner):
-                            owner.finished("failed")
+                        if isinstance(message.owner, GuardedMessageOwner):
+                            message.owner.finished("failed")
                         else:
-                            owner.dropped()
+                            message.owner.dropped()
+                self.turns.end()
+                self.refresh_busy()
                 raise
             finally:
-                self.turn_idle.set()
+                self.turns.settle()
 
-    async def _run_message(
-        self, text: str, mode: str, owner: MessageOwner | None, *, source: str = ""
-    ) -> bool:
+    def _pass_over(self, message: Message) -> None:
+        """The message taken is not to run after all."""
+        if message.owner is not None:
+            message.owner.dropped()
+        if message.mode == "continue":
+            self._finish_continue_row()
+        self.turns.end()
+        self.refresh_busy()
+        self.view.session_changed()
+
+    async def _run_message(self, message: Message) -> bool:
         """Run one message `consume` took off the queue; False once the owner is closing."""
-        generation = self.prompts.generation
+        text, mode, owner, source = message.text, message.mode, message.owner, message.source
+        turn = self.turns.current
         await self.apply_pending_reload()
         if self.conductor_mode and _coordination_notice(text, mode, source):
             pending = await asyncio.to_thread(_coordination_pending)
-            if not pending or generation != self.prompts.generation:
-                if owner is not None:
-                    owner.dropped()
-                self.refresh_busy()
-                self.view.session_changed()
+            if not pending and turn.stop is None:
+                self._pass_over(message)
                 return True
+        if turn.stop is not None:
+            # A stop while the reload or the check held it up.
+            self._pass_over(message)
+            self.view.cancelled()
+            return True
         guarded = isinstance(owner, GuardedMessageOwner)
-        if guarded and (generation != self.prompts.generation or not owner.can_start()):
-            # Ctrl+C during reload also revokes a message already taken off the queue.
-            owner.dropped()
-            self.refresh_busy()
-            self.view.session_changed()
+        if guarded and not owner.can_start():
+            self._pass_over(message)
             return True
-        if not self.handoff_idle.is_set():
+        if self.holds.held(HoldKind.MOVE):
             # A move began while the reload or coordination check ran: carry the message.
-            self.prompts.put(text, mode, first=True, owner=owner, source=source)
+            self.queue.put_back(message, owner=owner)
             return True
-        self.live_message = (text, mode, owner, self._active_node(), source)
+        turn.node = self._active_node()
         if owner is not None:
             # Everything shown from here to `after_turn` is this message's.
             owner.started()
         success = True
-        self.live_mode = mode
         try:
             continuing = mode == "continue"
             if mode == "shell":
-                self.live_task = asyncio.create_task(self.run_shell(text))
                 try:
-                    success = await self.live_task
+                    success = await self.turns.run(self.run_shell(text))
                 except asyncio.CancelledError:
+                    # Cancellation before run_shell's first instruction.
                     if self.closing():
                         return False
                     success = False
+                    self.view.cancelled()
             elif not (continuing or self.model):
                 self.view.preview_reply(text)
             else:
@@ -2894,6 +2514,7 @@ class SessionController:
                     and not getattr(self.runtime, "has_provider_wake", lambda: False)()
                 ):
                     # Model changed or a user turn already took over the wake.
+                    self.turns.end()
                     self.refresh_busy()
                     return True
                 if provider_wake:
@@ -2908,7 +2529,7 @@ class SessionController:
                 self.runtime.take_steering = self.take_steering
                 self.runtime.commit_steering = self.commit_steering
                 self.runtime.has_steering = self.has_steering
-                self.live_task = asyncio.create_task(
+                work = self.turns.run(
                     self.run_turn(
                         "" if provider_wake else text,
                         continuing=continuing,
@@ -2918,7 +2539,7 @@ class SessionController:
                     )
                 )
                 try:
-                    success = await self.live_task
+                    success = await work
                 except asyncio.CancelledError:
                     # Cancellation before run_turn's first instruction.
                     if self.closing():
@@ -2940,9 +2561,7 @@ class SessionController:
                 self._cancel_auth_watch()
             success = False
         finally:
-            self.live_task = None
-            self.live_mode = None
-            self.live_message = None
+            self.turns.end()
         if self.closing():
             return False
         if guarded:
@@ -3034,7 +2653,7 @@ class SessionController:
             starting = text.startswith("Compacting")
             self.activity.status = "Compacting context…" if starting else "Waiting for model…"
             # A move to another process waits for it rather than throwing it away.
-            (self.turn_compaction_idle.clear if starting else self.turn_compaction_idle.set)()
+            self.turns.compacting(starting)
             self.view.note(text)
 
         runtime.compaction_notice = compaction_notice
@@ -3120,7 +2739,7 @@ class SessionController:
             if getattr(runtime, "session", None) is not None:
                 self.names.start_naming(first_prompt)
             self.session_model.turn_ended()
-            self.turn_compaction_idle.set()
+            self.turns.compacting(False)
             self.view.turn_ended()
             # MCP work started beside the turn may outlast it.
             self.activity.status = (
@@ -3234,7 +2853,16 @@ class SessionController:
             command, run.output, failed=run.failed, elapsed_seconds=run.elapsed_seconds
         )
         if hasattr(self.runtime, "record_shell"):
-            visible = await self.runtime.record_shell(run)
+            try:
+                visible = await self.runtime.record_shell(run)
+            except asyncio.CancelledError:
+                self.activity.finish_prompt("cancelled")
+                self.view.warning(
+                    "Cancelled as the command's result was being saved; "
+                    "the model may not be told about it."
+                )
+                self.view.redraw()
+                return False
             reduced = not isinstance(visible, str) or visible != run.tool_result()
             self.view.note(
                 "The model sees this command and its "
@@ -3246,10 +2874,6 @@ class SessionController:
         return True
 
     # --- Work beside the turn loop that holds queued prompts back ---
-
-    def hold_later_steering(self) -> None:
-        if self.steering_before_mcp is None:
-            self.steering_before_mcp = self.prompts.steering()
 
     def start_compact(self, focus: str) -> None:
         from pcode.activity import SYSTEM_COMMAND_LABELS
@@ -3272,15 +2896,11 @@ class SessionController:
     ) -> None:
         """Run work that rewrites the conversation's history, holding prompts back.
 
-        Prompts typed meanwhile queue behind it on `compact_idle`, the way a
-        turn would, so nothing reads the history while it changes. `done`
+        Prompts typed meanwhile queue behind it, the way they do
+        behind a turn, so nothing reads the history while it changes. `done`
         turns the result into the closing note.
         """
-        self.compact_idle.clear()
-        self.activity.busy = True
-        self.activity.status = status
-        self.activity.start_prompt(label, kind="system", detail=detail)
-        self.view.note(note)
+        hold = self.holds.take(HoldKind.HISTORY)
 
         def finished(task):
             success = False
@@ -3298,17 +2918,22 @@ class SessionController:
             finally:
                 if success:
                     self._persist_session_context()
-                else:
+                elif not task.cancelling():
+                    # One asked to stop saw to the queue then: what was sent since stays.
                     self.clear_queue()
                 self.compact_task = None
                 self.refresh_busy()
                 self.activity.status = ""
-                self.compact_idle.set()
+                hold.release()
                 self.view.redraw()
                 self.view.session_changed()
 
         self.compact_task = asyncio.create_task(work)
         self.compact_task.add_done_callback(finished)
+        self.refresh_busy()
+        self.activity.status = status
+        self.activity.start_prompt(label, kind="system", detail=detail)
+        self.view.note(note)
 
     # --- Jobs: a footer count, a watched tail, exits, and wake-ups ---
 
@@ -3323,13 +2948,13 @@ class SessionController:
         Polling here costs one small file read per running job and
         replaces the model doing the same thing with `sleep`.
         """
-        await self.ready.wait()
+        await self.holds.until_free(HoldKind.STARTUP)
         self.adopt_jobs()
         while True:
             changed = False
             if not self.activity.busy and not self.activity.queued_prompts:
                 changed = bool(self.report_finished_jobs())
-                prompt = self.wake_prompt() if self.live_task is None else None
+                prompt = self.wake_prompt() if self.turns.task is None else None
                 if prompt is not None:
                     from pcode.job_notices import WAKE_SOURCE
 
@@ -3345,7 +2970,7 @@ class SessionController:
 
         Queued messages start as soon as nothing holds them, so a minute of
         waiting with no turn, MCP work, compaction or sign-in running means a
-        gate never reopened or `consume` is gone. Neither says so on its own;
+        hold was never released or `consume` is gone. Neither says so on its own;
         the session just reports busy forever.
         """
         now = time.monotonic() if now is None else now
@@ -3358,25 +2983,22 @@ class SessionController:
         if self._stall_reported or now - self._stalled_since < STALL_SECONDS:
             return
         self._stall_reported = True
-        gates = ", ".join(
-            f"{name}={'open' if getattr(self, name).is_set() else 'held'}"
-            for name in ("ready", "command_idle", "mcp_idle", "compact_idle", "handoff_idle")
-        )
-        if not self.command_idle.is_set():
+        holds = self.holds.describe()
+        if self.holds.held(HoldKind.COMMAND):
             # A slash command left waiting on the user (a picker) holds the
             # queue legitimately; say so rather than look like a hang.
-            gates += " (a slash command is still running)"
+            holds += " (a slash command is still running)"
         task = self._consume_task
         if task is None or task.done():
             where = "consume is not running"
         else:
-            # The whole await chain, down to the Event it waits on: frames only.
+            # The whole await chain, down to what it waits on: frames only.
             where = "consume waits at:\n" + asyncio.format_call_graph(task)
         logging.getLogger(__name__).warning(
             "%d queued message(s) have waited %ds with nothing running (%s); %s",
             len(self.activity.queued_prompts),
             now - self._stalled_since,
-            gates,
+            holds,
             where,
         )
 
@@ -3754,9 +3376,9 @@ class SessionController:
         previous = self.runtime.resend_prompt()
         self._cancel_auth_watch()
         # Sent idle, before any prompts now queued behind it: keep that order.
-        self.prompts.put(previous, "continue", first=True)
+        self.queue.put(previous, "continue", first=True)
         self.activity.start_prompt(previous)
-        self.activity.busy = True
+        self.refresh_busy()
 
     # --- The session: its runtime, model, effort, extensions, and skills ---
 
@@ -4746,7 +4368,7 @@ class SessionController:
         """Leave a warning in the transcript when another Claude model answered."""
         if self.running and not self.superseded:
             # A headless command counts a warning as its own failure (`/compact`).
-            show = self.view.warning if self.turn_running() else self.view.note
+            show = self.view.warning if self.turns.running else self.view.note
             show(text)
 
     def new(self, argument: str) -> None:

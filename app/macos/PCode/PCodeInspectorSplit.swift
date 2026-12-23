@@ -364,7 +364,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var filesStore: PCodeInspectorFilesStore
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
-    @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject private var typography = PCodeTypography.shared
     /// Temporarily yields the right-hand slot to another workspace panel (e.g. docked Conductor)
@@ -400,7 +399,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.filesStore = pane.filesStore
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
-        self.browserStore = pane.browserStore
         self.btwDrawer = pane.composer.btwDrawer
         self.mainContent = mainContent
         self._lastPaneID = State(initialValue: pane.id)
@@ -610,7 +608,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
                 canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
                 canCover: sidebarPeek?.joinsSidebar == true,
-                canShiftWhenCovering: !pane.shellVisible,
+                canShiftWhenCovering: !(workspace?.isTerminalDrawerMounted ?? false),
                 typography: typography.snapshot)
             let transcriptCovered = covered || (peekTarget.target != nil && !placement.isBeside)
             // Promotion has its own reveal. Resize only on entry/exit, not target swaps.
@@ -672,14 +670,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             )
                             // Expanded, it stands in for the conversation panel it covers.
                             .overlay { if isExpanded { outline } }
-                            .transition(
-                                inspectorState.activeTab == .browser
-                                    ? .asymmetric(
-                                        insertion: reduceMotion ? .opacity : .move(edge: .trailing),
-                                        removal: .identity
-                                    )
-                                    : (reduceMotion ? .opacity : .move(edge: .trailing))
-                            )
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -890,11 +881,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     waitingCount: waitingAgentCount,
                     hasFailure: activityRunningCount == 0 && activityHasLatestTurnFailure
                 )
-                tabButton(
-                    .browser,
-                    count: 0,
-                    running: browserStore.hasAnyTabAgentDriving || browserStore.hasAnyTabWaitingForHuman
-                )
                 PCodeGUISandboxTabButton(paneKey: pane.guiSandboxKey) { count in
                     tabButton(.gui, count: count, running: count > 0)
                 }
@@ -1045,8 +1031,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 return "Activity, \(count) running"
             }
             return count > 0 ? "Activity, \(count) items" : "Activity"
-        case .browser:
-            return running ? "Browser, active" : "Browser"
         case .gui:
             return count > 0 ? "GUI Sandbox, \(count) apps" : "GUI Sandbox"
         }
@@ -1085,78 +1069,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 sessionDirectory: filesStore.sessionDirectory
             )
             .id(pane.id)
-        case .browser:
-            if let workspace {
-                PCodeBrowserBeside(
-                    workspace: workspace, browser: workspace.browser, registry: workspace.browserRegistry, pane: pane)
-            } else {
-                PCodeInspectorBrowserView(store: browserStore)
-            }
         case .gui:
             PCodeGUISandboxInspectorView(paneKey: pane.guiSandboxKey)
         }
-    }
-}
-
-/// A preview is a reference, not an agent connection. Never mount a live web view twice.
-private struct PCodeBrowserBeside: View {
-    /// Not observed: `browser` relays the window's Space, layout and tab changes drawn here.
-    let workspace: PCodeWorkspace
-    @ObservedObject var browser: PCodeWindowBrowser
-    @ObservedObject var registry: PCodeBrowserRegistry
-    @ObservedObject var pane: PCodeSessionPane
-
-    var body: some View {
-        let preview = registry.entries.first {
-            $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id
-                && $0.belongs(to: browser.activeSpace) && browser.otherOwner(of: $0.store) == nil
-        }
-        let store = preview?.store ?? pane.browserStore
-        let scope = PCodeBrowserScopeMode(browser: browser, pane: pane)
-        if browser.layout.visible.contains(.browser),
-           browser.displayedStore === store || browser.presentation.splitStoreIDs.contains(store.storeID) {
-            // A WKWebView can only have one superview. Unmount the Browser
-            // space before letting the session inspector claim its tab.
-            Button("Show Here") { workspace.spaceLayout.remove(.browser) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if browser.isPoppedOutDisplaying(store: store) {
-            Button("Show Here") {
-                if store.activeTab.isPlaceholder || !registry.entries.contains(where: { $0.id == store.activeTabID }) {
-                    browser.dock()
-                    workspace.openBrowser(for: pane)
-                } else {
-                    browser.showTab(store.activeTabID, beside: pane)
-                }
-            }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if store === pane.browserStore {
-            PCodePaneBrowserWithComposer(composer: pane.composer, store: store, scopeMode: scope)
-                .id(store.storeID)
-        } else {
-            PCodeInspectorBrowserView(store: store, agentEnabled: false, canToggleAgent: false,
-                                      onSetAgentEnabled: nil, scopeMode: scope)
-                .id(store.storeID)
-        }
-    }
-}
-
-/// Observes `PCodeComposerSession` so the Browser toolbar's Agent status pill updates
-/// live whenever `/browser pane` or `/browser off` changes `session_state["browser_pane"]`.
-private struct PCodePaneBrowserWithComposer: View {
-    @ObservedObject var composer: PCodeComposerSession
-    @ObservedObject var store: PCodeInspectorBrowserStore
-    var scopeMode: PCodeBrowserScopeMode?
-
-    var body: some View {
-        PCodeInspectorBrowserView(
-            store: store,
-            agentEnabled: composer.state.browserPaneEnabled,
-            canToggleAgent: composer.connection == .attached,
-            onSetAgentEnabled: { enabled in
-                composer.setBrowserPaneEnabled(enabled)
-            },
-            scopeMode: scopeMode
-        )
     }
 }
 

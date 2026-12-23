@@ -127,7 +127,6 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case inspectorFiles
     case inspectorActivity
     case conversationTree
-    case inspectorBrowser
     case showSessions
     case showBrowser
     case showBoard
@@ -172,7 +171,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .quickKeys, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
-             .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
+             .inspectorActivity, .conversationTree, .toggleBoard, .toggleGlobalBrowser,
              .showSessions, .showBrowser, .showBoard, .showTerminal,
              .splitSessions, .splitBrowser, .splitBoard, .splitTerminal,
              .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
@@ -210,7 +209,6 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .inspectorFiles: "Inspector: Files"
         case .inspectorActivity: "Inspector: Activity"
         case .conversationTree: "Conversation tree"
-        case .inspectorBrowser: "Inspector: Browser"
         case .showSessions: "Show Sessions"
         case .showBrowser: "Show Browser"
         case .showBoard: "Show Board"
@@ -264,7 +262,6 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .inspectorFiles: PCodeShortcut("1", [.command, .option])
         case .inspectorActivity: PCodeShortcut("2", [.command, .option])
         case .conversationTree: PCodeShortcut("t", [.command, .option])
-        case .inspectorBrowser: PCodeShortcut("3", [.command, .option])
         case .showSessions: PCodeShortcut("1", [.command, .control])
         case .showBrowser: PCodeShortcut("2", [.command, .control])
         case .showBoard: PCodeShortcut("3", [.command, .control])

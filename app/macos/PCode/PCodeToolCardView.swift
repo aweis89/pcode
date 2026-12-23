@@ -864,11 +864,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.toolTip = call.isDelegate
-                ? "Focus in Sub-agent Overview"
+                ? "Show in Sub-agent Overview"
                 : (PCodeReadFileReference.isInspectableFileTool(call.name)
                     ? "Open file in Inspector"
                     : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
-            inspectButton.image = NSImage(systemSymbolName: call.isDelegate ? "viewfinder" : "sidebar.right",
+            inspectButton.image = NSImage(systemSymbolName: call.isDelegate ? "rectangle.grid.2x2" : "sidebar.right",
                                           accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
@@ -1564,7 +1564,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
-            inspectButton.image = NSImage(systemSymbolName: payload.isNestedGroup ? "viewfinder" : "sidebar.right",
+            inspectButton.image = NSImage(systemSymbolName: payload.isNestedGroup ? "rectangle.grid.2x2" : "sidebar.right",
                                           accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(

@@ -197,7 +197,7 @@ Change the default with `pcode config set send_mode steering|queue|interrupt`.
 
 Most inspection and control commands (`/help`, `/status`, `/tools`, `/diffs`, `/model`, `/effort`, `/autocompact`, `/login claude`, `/login openai-codex`, `/fork`, `/new PROMPT`) work mid-turn; `/model` and `/effort` take effect on the next request. Bare `/new`, `/delete`, `/resume`, and `/logout` require an idle session.
 
-**Cancelling:** Ctrl+D cancels the turn and clears queued messages while keeping your draft. Ctrl+C clears a non-empty draft first, then cancels on a second press. Failed turns clear queued prompts (keeping queued slash commands). Cancelling never undoes tool effects that already ran.
+**Cancelling:** Ctrl+D cancels the turn and clears queued messages and slash commands (naming the commands) while keeping your draft. Ctrl+C clears a non-empty draft first, then cancels on a second press. Failed turns clear queued prompts (keeping queued slash commands). Cancelling never undoes tool effects that already ran.
 
 ## Running a command yourself: `!command`
 

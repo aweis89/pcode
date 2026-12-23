@@ -360,6 +360,6 @@ def test_a_prompt_naming_a_model_never_steers():
         app.controller.submit("$groq:other look", "steering")
         app.controller.submit("+low look", "steering")
         app.controller.submit("$HOME look", "steering")
-        return app.controller.prompts.take_steering()
+        return app.controller.queue.take_steering()
 
     assert asyncio.run(run()) == ["$HOME look"]

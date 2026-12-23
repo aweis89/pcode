@@ -23,6 +23,7 @@ from pcode.drafts import Drafts
 from pcode.kitty_spinner import KittySpinners
 from pcode.mcp_servers import McpServers
 from pcode.preferences import save_preferences
+from pcode.queue_holds import HoldKind
 from pcode.remote import HostLaunch
 from pcode.session_connection import SessionConnection
 from pcode.session_hosts import SessionHosts
@@ -235,7 +236,7 @@ async def ready(run) -> None:
     async with asyncio.timeout(10):
         while run.session is None or not run.session.app.is_running:
             await asyncio.sleep(0.005)
-        await run.app.controller.ready.wait()
+        await run.app.controller.holds.until_free(HoldKind.STARTUP)
 
 
 async def quit_when_ready(run) -> None:

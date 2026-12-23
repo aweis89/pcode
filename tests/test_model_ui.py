@@ -7,13 +7,16 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from pydantic_ai import Agent
 from rich.console import Console
+from turns import begin_turn
 
 from pcode import model_ui
 from pcode.app import PreviewApp
 from pcode.aside import SideTarget
 from pcode.live import AgentRuntime
+from pcode.message_queue import QueuedCommand
 from pcode.model_ui import custom_pattern, model_items
 from pcode.pick_ui import Picked, PickList, visible
+from pcode.queue_holds import HoldKind, QueueHolds
 from pcode.sessions import SavedSession
 from pcode.ui import create_prompt
 
@@ -25,6 +28,12 @@ async def wait_for(predicate):
     async with asyncio.timeout(5):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+def command_named(text: str) -> QueuedCommand:
+    return QueuedCommand(
+        text, idle=True, tag=None, sent_at="", id=1, hold=QueueHolds().take(HoldKind.COMMAND)
+    )
 
 
 def model_picker(models=MODELS, current=None, **options):
@@ -268,9 +277,9 @@ def test_model_recovers_failed_startup(monkeypatch, tmp_path, resume):
         with pytest.raises(ValueError, match="bad model"):
             await controller.initialize_runtime()
         controller.startup_error = ValueError("bad model")
-        generation = controller.prompts.generation
-        assert controller.dispatchable(generation, "/model")
-        assert not controller.dispatchable(generation, "/new")
+        model, new = [command_named(text) for text in ("/model", "/new")]
+        assert controller.dispatchable(model)
+        assert not controller.dispatchable(new)
 
         monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
         await controller.session_model.switch(MODELS[0])
@@ -278,7 +287,7 @@ def test_model_recovers_failed_startup(monkeypatch, tmp_path, resume):
         assert isinstance(controller.runtime, AgentRuntime)
         assert controller.model == MODELS[0]
         assert controller.mcp_servers.defaults_requested
-        assert controller.dispatchable(generation, "/new")
+        assert controller.dispatchable(new)
         if resume:
             assert controller.runtime.session is saved
             assert saved.info.model == MODELS[0]
@@ -352,11 +361,11 @@ def test_selection_during_a_turn_is_adopted_at_once(monkeypatch, tmp_path):
 
     async def run():
         app.activity.busy = True
-        app.controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(app.controller)
         try:
             await app.controller.session_model.switch(MODELS[1])
         finally:
-            app.controller.live_task.cancel()
+            turn.cancel()
         created.assert_called_once()
         assert app.model == MODELS[1]
         assert runtime.agent is created.return_value
@@ -378,11 +387,11 @@ def test_selection_during_a_turn_on_another_model_says_that_turn_keeps_it(monkey
 
     async def run():
         app.controller.session_model.turn_started(SideTarget("openai:gpt-5"))
-        app.controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        turn = begin_turn(app.controller)
         try:
             await app.controller.session_model.switch(MODELS[1])
         finally:
-            app.controller.live_task.cancel()
+            turn.cancel()
         assert f"This turn stays on openai:gpt-5; the next one uses {MODELS[1]}." in (
             buffer.getvalue()
         )
@@ -509,7 +518,7 @@ def test_model_chosen_mid_run_is_adopted_without_waiting_for_the_turn(monkeypatc
                     await asyncio.wait_for(started.wait(), 5)
                     pipe.send_text("/model\r")
                     await wait_for(lambda: app.model == MODELS[1])
-                    assert app.controller.turn_running()
+                    assert app.controller.turns.running
                     started.clear()
                     pipe.send_text("second\r")
                     await wait_for(lambda: app.activity.queued_prompts == ["second"])

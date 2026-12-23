@@ -5,9 +5,9 @@
 what is known about each server (being enabled, needs a sign-in, failed). The
 servers themselves live in `runtime.mcp` (see `pcode.mcp`).
 
-What an MCP change holds back stays with the controller's queues: it clears
-`controller.mcp_idle` while it runs, and `controller.steering_before_mcp` counts
-the messages that may still reach a running turn.
+What an MCP change holds back is the queue's to know: it is told when one starts
+and ends (`MessageQueue.mcp_started`), and which steering still reaches a running
+turn follows from that.
 """
 
 from __future__ import annotations
@@ -26,11 +26,15 @@ class McpServers:
         self.controller = controller
         # The MCP change in progress: enabling servers, or signing out of one.
         self.task: asyncio.Task | None = None
+        # Whether a turn was running as it started: then nothing queued waits on it.
+        self._beside_turn = False
         # The status row for that work, restored if a turn beside it ends first.
         self.status = ""
         # Servers marked enabled in mcp.json, enabled without a browser after a
         # conversation starts (startup, /new, resume).
         self.defaults_requested = False
+        # They wait for the change in progress, and start as it ends.
+        self._defaults_wait = False
         # Per-session MCP status details for Pcode.app's native indicator and popover.
         self._enabling_defaults = False
         self._enabling_names: set[str] = set()
@@ -446,6 +450,10 @@ class McpServers:
 
     def start_defaults(self) -> None:
         self.defaults_requested = False
+        if self.task is not None:
+            # One change at a time, so that Ctrl+C and a move find all there is.
+            self._defaults_wait = True
+            return
         if self.controller.conductor_mode or getattr(self.runtime, "mcp", None) is None:
             return
         from pcode.mcp import default_servers
@@ -570,12 +578,11 @@ class McpServers:
         model request. It keeps its status line and, should this fail, the
         messages queued behind it, which were not waiting on this change.
         """
-        self.controller.hold_later_steering()
-        self.controller.mcp_idle.clear()
+        work = self.controller.queue.mcp_started()
         self.status = status
         self._enabling_defaults = enabling_defaults
         self._enabling_names = set(names)
-        beside_turn = self.controller.turn_running()
+        beside_turn = self._beside_turn = self.controller.turns.running
 
         def finished(task):
             success = False
@@ -593,47 +600,55 @@ class McpServers:
                 else:
                     self.report_error(name, error)
             finally:
-                if not success and not beside_turn:
+                # One asked to stop saw to the queue then: what was sent since stays.
+                if not success and not task.cancelling() and not beside_turn:
                     self.controller.clear_queue()
                 self.task = None
-                self.controller.refresh_busy()
-                if not self.controller.turn_running():
+                if not self.controller.turns.running:
                     self.activity.status = ""
                 self.status = ""
                 self._enabling_defaults = False
                 self._enabling_names.clear()
-                self.controller.steering_before_mcp = None
-                self.controller.mcp_idle.set()
+                defaults, self._defaults_wait = self._defaults_wait, False
+                if defaults and task.cancelling():
+                    self.view.warning("Default MCP enable cancelled; those servers stay off.")
+                elif defaults:
+                    self.start_defaults()  # Before what waits for this may go.
+                self.controller.queue.mcp_ended(work)
+                self.controller.refresh_busy()
                 self.view.redraw()
                 self.view.session_changed()
 
         self.task = asyncio.create_task(coroutine)
         # A done callback also handles cancellation before the coroutine starts.
         self.task.add_done_callback(finished)
-        # Publish MCP task metadata before flipping `activity.busy` so clients see
+        # Publish MCP task metadata before the session reads as busy so clients see
         # `enabling_defaults` before `busy: true` and never flash a turn spinner.
         self.view.session_changed()
         if not beside_turn:
             self.activity.status = status
-        self.activity.busy = True
+        self.controller.refresh_busy()
 
     def cancel(self) -> None:
         """Cancel only the in-flight MCP task without interrupting any running model turn."""
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
+        if self.task is None or self.task.done() or self.task.cancelling():
+            return
+        if not self._beside_turn:
+            self.controller.clear_queue()  # It waited for this.
+        self.task.cancel()
 
     def cancels(self) -> str:
         """How to abandon MCP work, which Ctrl+C stops along with any turn."""
         return (
             "Ctrl+C cancels it and the running turn."
-            if self.controller.turn_running()
+            if self.controller.turns.running
             else "Ctrl+C cancels."
         )
 
     def mid_turn(self) -> str:
         """Says when an MCP change reaches a turn already running."""
         return (
-            ", from the running turn's next model request" if self.controller.turn_running() else ""
+            ", from the running turn's next model request" if self.controller.turns.running else ""
         )
 
     def report_error(self, name: str, error: Exception) -> None:

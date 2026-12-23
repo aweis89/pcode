@@ -109,6 +109,9 @@ final class PCodeBtwInput: ObservableObject {
         let nonEmpty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasDraft != nonEmpty { hasDraft = nonEmpty }
         refreshCommandMark()
+        if text.isEmpty, Thread.isMainThread {
+            MainActor.assumeIsolated { PCodeDictationLog.shared.draftEmptied(self) }
+        }
         guard !settingText else { return }
         // Dictation ends on an edit it didn't make.
         if Thread.isMainThread {
@@ -159,7 +162,14 @@ final class PCodeBtwInput: ObservableObject {
         guard let text = textView?.string,
               text.trimmingCharacters(in: .whitespacesAndNewlines) == sent.text else { return }
         history.send(text)
+        noteDictationSent(sent.text)
         clearText()
+    }
+
+    /// The dictation log keeps what became of dictated words.
+    private func noteDictationSent(_ text: String) {
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { PCodeDictationLog.shared.sent(text, from: self) }
     }
 
     // MARK: Sending
@@ -191,6 +201,7 @@ final class PCodeBtwInput: ObservableObject {
             targetEffort = nil
             pickedMode = .steering
             history.send(raw)
+            noteDictationSent(text)
             clearText()
         } else if session.btwError != nil {
             sentFirstQuestion = nil
@@ -293,4 +304,5 @@ extension PCodeBtwInput: PCodeDictationTarget {
     var dictationTextView: NSTextView? { textView }
     func dictationToast(_ text: String, seconds: TimeInterval) { session?.showToast(text, seconds: seconds) }
     func submitCurrentDraft() { submit() }
+    var spokenCommands: PCodeCommandCatalog? { session?.btwCompletion.catalog }
 }

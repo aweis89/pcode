@@ -30,6 +30,7 @@ from pcode.live import AgentRuntime
 from pcode.remote import request_host
 from pcode.rpc import RemoteError
 from pcode.sessions import SavedSession
+from pcode.steering import Steering
 
 
 @contextlib.asynccontextmanager
@@ -600,7 +601,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
 
                     sent = await send(ctx, "h-steer", "long turn")
                     assert sent["status"] == "sent"
-                    while not controller.turn_running():
+                    while not controller.turns.running:
                         await asyncio.sleep(0.02)
 
                     submitted = []
@@ -608,7 +609,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
                     real_submit, real_turn_ended = controller.submit, controller.turn_ended
 
                     def record_submit(text, mode, **kwargs):
-                        submitted.append((mode, controller.turn_running()))
+                        submitted.append((mode, controller.turns.running))
                         real_submit(text, mode, **kwargs)
 
                     def record_turn_ended(success):
@@ -908,6 +909,55 @@ def test_send_to_host_wait_timeout_returns_still_running(tmp_path):
                     assert res["status"] == "still_running"
                     assert res["host_id"] == "slow1"
                 gate.set()
+
+    asyncio.run(run())
+
+
+def test_a_message_from_the_user_ends_waits_on_other_sessions(tmp_path):
+    """The wait gives way at once; the prompt is still sent and its turn keeps running."""
+    pending = ["Also check the docs"]
+    ctx = _ctx()
+    ctx.tool_call_id = "call-1"
+    ctx.capabilities = {"steering": Steering(lambda: [], lambda: bool(pending))}
+
+    async def run():
+        async with _short_host_dir() as directory:
+            gate = asyncio.Event()
+            async with _running_host(tmp_path, directory, host_id="slow2", turn_gate=gate) as (
+                host,
+                entry,
+            ):
+                loaded, tools = _load_conductor(tmp_path)
+                mod = _conductor_mod(loaded)
+                with patch.object(mod, "_current_pid", return_value=-1):
+                    async with asyncio.timeout(20):
+                        # Already waiting when the tool starts: the prompt goes out anyway.
+                        sent = await tools["send_to_host"](
+                            ctx, "slow2", "Take a while", wait=True, timeout=600
+                        )
+                        assert sent["status"] == "still_running"
+                        assert "user sent a follow-up" in sent["note"]
+                        assert host.controller.turns.running
+
+                        # Arrives during the wait.
+                        pending.clear()
+                        waiting = asyncio.create_task(
+                            tools["wait_for_hosts"](ctx, ["slow2"], timeout=600)
+                        )
+                        await asyncio.sleep(0.7)
+                        assert not waiting.done()
+                        pending.append("And the changelog")
+                        ended = await waiting
+                    assert ended["timed_out"] is False
+                    assert "user sent a follow-up" in ended["note"]
+                    assert [h["host_id"] for h in ended["still_running"]] == ["slow2"]
+                    assert host.controller.turns.running
+
+                    # Without a message, the same turn is waited for to its end.
+                    pending.clear()
+                    gate.set()
+                    done = await tools["wait_for_hosts"](ctx, ["slow2"], timeout=10)
+                    assert done["completed"] and "note" not in done
 
     asyncio.run(run())
 
@@ -1499,6 +1549,26 @@ def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
                     wait=True,
                 )
                 assert r2["status"] == "completed"
+
+                # A message from the user ends the wait for the first turn.
+                async def endless_send(entry, text, *, on_queued=None, **kwargs):
+                    on_queued()
+                    await asyncio.Event().wait()
+
+                steered = _ctx("parent-00000000")
+                steered.capabilities = {"steering": Steering(lambda: [], lambda: True)}
+                with patch("pcode.gateway.send", side_effect=endless_send):
+                    async with asyncio.timeout(20):
+                        r3 = await tools["start_session"](
+                            steered,
+                            project=str(tmp_path),
+                            model="test:fake",
+                            prompt="Run and report.",
+                            wait=True,
+                            timeout=600,
+                        )
+                assert r3["status"] == "still_running"
+                assert "user sent a follow-up" in r3["note"]
             assert start_calls == [("### Brief\nRun checks.", "steering", "conductor")]
             assert start_wait_sources == ["conductor"]
 

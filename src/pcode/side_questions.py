@@ -28,6 +28,7 @@ from pcode.aside import (
     summary_message,
 )
 from pcode.error_report import error_message
+from pcode.queue_holds import HoldKind
 from pcode.runtime import Message
 
 if TYPE_CHECKING:
@@ -481,11 +482,8 @@ class SideQuestions:
             self.check_bridge(thread, action)
             # Outside the command queue, so hold prompts back the way a
             # history task does: none may start on the tree while it moves.
-            self.controller.compact_idle.clear()
-            try:
+            with self.controller.holds.take(HoldKind.HISTORY):
                 await self.merge_thread(thread)
-            finally:
-                self.controller.compact_idle.set()
         elif action == "summary":
             self.start_summary(Bridge(thread, "summary", instructions))
         else:

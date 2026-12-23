@@ -259,13 +259,13 @@ struct PCodeWindowTitleBar: View {
                 if sessionVisible {
                     if let pane = workspace.selectedPane {
                         PaneToggles(
-                            pane: pane,
                             inspector: pane.inspectorState,
                             drawer: pane.composer.btwDrawer,
+                            shellOpen: workspace.isTerminalDrawerMounted,
                             content: trailingToggles
                         )
                     } else {
-                        trailingToggles(false, false)
+                        trailingToggles(workspace.isTerminalDrawerMounted, false)
                     }
                 }
                 let layout = workspace.spaceLayout
@@ -300,26 +300,25 @@ struct PCodeWindowTitleBar: View {
         .frame(height: workspace.titlebarHeight)
     }
 
-    // These changes are published by the pane and its panels, not by the workspace.
+    // These changes are published by the pane's panels, not by the workspace.
     private struct PaneToggles<Content: View>: View {
-        @ObservedObject var pane: PCodeSessionPane
         @ObservedObject var inspector: PCodeInspectorState
         @ObservedObject var drawer: PCodeDrawer
+        let shellOpen: Bool
         let content: (Bool, Bool) -> Content
 
         var body: some View {
-            content(pane.shellVisible, inspector.isOpen && !drawer.isOpen)
+            content(shellOpen, inspector.isOpen && !drawer.isOpen)
         }
     }
 
-    /// Shell and Inspector act on the visible session, so they only appear with one.
+    /// Shell toggles the Space's shared terminal drawer; Inspector acts on the selected session.
     @ViewBuilder
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
         let conductorDocked = workspace.conductor.isDockedVisible
-        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle the shell under this session")) {
+        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle terminal drawer")) {
             workspace.toggleShell()
         }
-        .disabled(workspace.selectedPane == nil)
         titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
                        help: PCodeShortcutAction.toggleInspector.help("Toggle Session Inspector")) {
             workspace.toggleInspector()
@@ -390,7 +389,7 @@ struct PCodeSpaceSwitcher: View {
             }
         }
         .background {
-            if compact { PCodeSwipeMarker.workspace(workspace) }
+            if compact { PCodeSwipeMarker.surfaces(workspace) }
             if let index = spaces.firstIndex(of: workspace.spaceLayout.focused) {
                 GeometryReader { geometry in
                     let stride = (geometry.size.width + gap) / CGFloat(spaces.count)
@@ -874,24 +873,27 @@ struct PCodeUsageCardHost: View {
                         )
                     } else if !(conductorVisible || showingFullWidthOverlay) {
                         // No transcript here, but the panel keeps the size it has beside one.
+                        let trailingInset = PCodeChromeStyle.panelOuterInset + PCodeUsagePanelLayout.edgeInset
                         let placement = PCodeUsagePanelLayout.resolve(
                             detailSize: detailSize,
                             margin: PCodeUsagePanelLayout.margin(
-                                columnWidth: detailSize.width,
-                                proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose))
+                                columnWidth: detailSize.width - PCodeChromeStyle.panelOuterInset,
+                                proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose),
+                            trailingInset: trailingInset + PCodeUsagePanelLayout.edgeInset)
                         PCodeUsageCard(
                             usageStore: workspace.usageStore,
                             activeModel: "",
                             directory: NSHomeDirectory(),
                             placement: placement,
                             dismiss: { workspace.usagePopoverShown = false })
+                            .padding(.top, PCodeUsagePanelLayout.edgeInset)
+                            .padding(.trailing, trailingInset)
                             .transition(Self.transition(reduceMotion: reduceMotion))
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        // The panel slides down from under the title bar, never over it.
         .clipped()
         .allowsHitTesting(visible)
         .animation(
@@ -901,7 +903,9 @@ struct PCodeUsageCardHost: View {
     }
 
     static func transition(reduceMotion: Bool) -> AnyTransition {
-        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+        reduceMotion
+            ? .opacity
+            : .scale(scale: 0.96, anchor: .topTrailing).combined(with: .opacity)
     }
 }
 
@@ -957,11 +961,9 @@ private struct PCodeActivePaneUsageCard: View {
                last.inspectorState.isOpen || last.composer.btwDrawer.isOpen { return 0 }
             columnWidth = columns.width
         }
-        let margin = PCodeUsagePanelLayout.margin(
+        return PCodeUsagePanelLayout.margin(
             columnWidth: columnWidth,
             proseWidth: PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose)
-        // Without an Inspector the panel also covers the window's own trailing inset.
-        return inspectorReserve > 0 ? margin : margin + outerInset
     }
 
     /// A right-side panel over the panel's spot (an overlaid or expanded Inspector, `/btw`,
@@ -979,18 +981,22 @@ private struct PCodeActivePaneUsageCard: View {
 
     var body: some View {
         let reserve = inspectorReserve
+        let trailingInset = max(reserve, PCodeChromeStyle.panelOuterInset) + PCodeUsagePanelLayout.edgeInset
         let covered = covered(inspectorReserve: reserve)
         ZStack(alignment: .topTrailing) {
             if !covered {
                 let placement = PCodeUsagePanelLayout.resolve(
-                    detailSize: detailSize, margin: margin(inspectorReserve: reserve))
+                    detailSize: detailSize,
+                    margin: margin(inspectorReserve: reserve),
+                    trailingInset: trailingInset + PCodeUsagePanelLayout.edgeInset)
                 PCodeUsageCard(
                     usageStore: workspace.usageStore,
                     activeModel: pane.modelName,
                     directory: pane.projectPath,
                     placement: placement,
                     dismiss: { workspace.usagePopoverShown = false })
-                    .padding(.trailing, reserve)
+                    .padding(.top, PCodeUsagePanelLayout.edgeInset)
+                    .padding(.trailing, trailingInset)
                     .transition(PCodeUsageCardHost.transition(reduceMotion: reduceMotion))
             }
         }

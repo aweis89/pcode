@@ -10,6 +10,7 @@ from rich.console import Console
 from test_session_host import Script, View, attach, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
 
+from pcode.activity import BusySource
 from pcode.app import PreviewApp, main
 from pcode.remote import HostError, RemoteController
 from pcode.remote_print import print_to_host
@@ -472,8 +473,8 @@ def test_the_host_going_idle_for_a_moment_does_not_drop_a_taken_message(tmp_path
             printed = Printed()
             sending = asyncio.create_task(printed.send(host, "mine"))
             await until(lambda: host.activity.busy and not host.activity.queued)
-            # As a /compact or /mcp enable from another terminal does meanwhile.
-            host.controller.refresh_busy()
+            # As an older host does when a /compact or /mcp enable ends meanwhile.
+            host.activity.set_busy(BusySource.SESSION, False)
             await until(lambda: not host.activity.busy)
             await asyncio.sleep(0.05)  # Let a client that misreads it act on it.
             gate.set()

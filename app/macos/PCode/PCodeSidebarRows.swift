@@ -489,7 +489,6 @@ struct PCodeSessionRow<Actions: View>: View {
            browserPane.browserStore.hasAnyTabAgentDriving
             || browserPane.browserStore.hasAnyTabPaused
             || browserPane.composer.state.browserPaneEnabled == true
-            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
         {
             Button("Open Browser", action: onOpenBrowser)
         }
@@ -809,13 +808,21 @@ struct PCodeSessionRow<Actions: View>: View {
 
     /// The To Do view's main control: always shown, and tall enough to hit without aiming.
     private func doneButton(_ doneAction: PCodeDoneAction, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction == .markDone && doneHovered)
+        let glyphColor: Color = {
+            if doneAction == .reopen {
+                if doneHovered { return Color.primary.opacity(0.9) }
+                let restOpacity = colorScheme == .dark ? 0.78 : 0.85
+                return Color.green.opacity(hovering ? 0.95 : restOpacity)
+            }
+            if doneHovered { return Color.green }
+            return Color.secondary.opacity(hovering ? 1 : 0.7)
+        }()
+        return Button(action: action) {
             Image(systemName: doneAction.symbol(hovered: doneHovered))
                 .font(.system(size: 19, weight: .regular))
-                .foregroundStyle(
-                    doneHovered
-                        ? (doneAction == .markDone ? Color.green : Color.primary.opacity(0.9))
-                        : Color.secondary.opacity(hovering ? 1 : 0.7))
+                .symbolRenderingMode(isGreenCheck ? .hierarchical : .monochrome)
+                .foregroundStyle(glyphColor)
                 .frame(width: 30, height: 32)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)

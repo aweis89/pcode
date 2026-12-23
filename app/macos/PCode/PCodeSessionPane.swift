@@ -105,14 +105,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     }
     /// True once the pane can take input (set as soon as its composer is observed).
     @Published private(set) var isReady = false
-    /// The bottom shell's tabs, in order. Only `shell` (the active one) is mounted.
-    @Published private(set) var shells: [Ghostty.SurfaceView] = []
-    @Published private(set) var activeShellIndex = 0
-    /// The active shell tab.
-    var shell: Ghostty.SurfaceView? {
-        shells.indices.contains(activeShellIndex) ? shells[activeShellIndex] : nil
-    }
-    @Published var shellVisible = false
     /// The session's title, for the sidebar: its host's while one holds the session,
     /// else the terminal's (`PCodePaneStateResolver`). Copied out so the sidebar does
     /// not observe the whole surface, which publishes on every resize and focus change.
@@ -188,8 +180,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = PCodeActiveAgentsUIState()
     weak var workerEditor: PCodeComposerTextView?
-    @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
+    /// Set when a background `request_human` arrived while this session wasn't visible,
+    /// so selecting it reveals the waiting tab in Browser.
+    var pendingBrowserReveal = false
+    /// Called when an agent browser action wants the session's browser surfaced in Browser.
+    var onBrowserActionReveal: (@MainActor (_ isRequestHuman: Bool) -> Void)?
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
     /// The history the stores above were last rebuilt from (`applyInspectorEvent`).
@@ -530,7 +526,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             inspectorState.close()
         }
         showActivityForReveal()
-        agentsStore.overview.open(callID: callID)
+        let unfoldFinished = callID.flatMap { agentsStore.agent(for: $0)?.isActive == false } ?? false
+        agentsStore.overview.open(callID: callID, unfoldFinished: unfoldFinished)
     }
 
     @MainActor
@@ -659,8 +656,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 }
                 let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
                 if !background && ["open", "navigate", "request_human", "screenshot", "resize_viewport", "upload", "new_tab", "switch_tab"].contains(action) {
-                    self.browserPreviewID = nil
-                    self.inspectorState.openBrowser()
+                    self.onBrowserActionReveal?(action == "request_human")
                 }
                 let result = await self.browserStore.performRPCAction(action, params: params)
                 completion(result)
@@ -1069,9 +1065,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Every terminal this pane owns: the bottom shell's tabs.
-    var surfaces: [Ghostty.SurfaceView] { shells }
-
     /// Alongside and Peek show the same editor without its overview. Read the mode live
     /// so restoring the conversation can focus it before SwiftUI delivers the change.
     @MainActor
@@ -1107,10 +1100,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Whether `view` is (inside) one of the views that take this pane's typing.
     func ownsInput(_ view: NSView) -> Bool {
-        if surfaces.contains(where: { view === $0 || view.isDescendant(of: $0) }) { return true }
         if let workerEditor, view === workerEditor || view.isDescendant(of: workerEditor) { return true }
         guard let text = composer.textView else { return false }
         return view === text || view.isDescendant(of: text)
+    }
+
+    /// Whether `editor` is this session's main, sub-agent or `/btw` one.
+    func ownsEditor(_ editor: PCodeComposerTextView) -> Bool {
+        editor === composer.textView || editor === workerEditor || editor === composer.btwInput.textView
     }
 
     /// True when `responder` belongs to this pane's input, terminal surface, or live transcript.
@@ -1162,29 +1159,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     func sortDate(saved: PCodeSessionInfo?) -> Date {
         Self.sortDate(saved: saved, createdAt: sessionStartedAt)
-    }
-
-    /// Append a shell tab and make it active.
-    func addShell(_ view: Ghostty.SurfaceView) {
-        shells.append(view)
-        activeShellIndex = shells.count - 1
-    }
-
-    func selectShell(at index: Int) {
-        guard shells.indices.contains(index) else { return }
-        activeShellIndex = index
-    }
-
-    /// Drop a shell tab. Closing the active tab activates its right neighbour, else its left.
-    func removeShell(_ view: Ghostty.SurfaceView) {
-        guard let index = shells.firstIndex(where: { $0 === view }) else { return }
-        shells.remove(at: index)
-        activeShellIndex = Self.activeShellIndex(afterRemoving: index, active: activeShellIndex, remaining: shells.count)
-    }
-
-    static func activeShellIndex(afterRemoving removed: Int, active: Int, remaining: Int) -> Int {
-        let next = removed < active || active >= remaining ? active - 1 : active
-        return max(0, next)
     }
 
 }

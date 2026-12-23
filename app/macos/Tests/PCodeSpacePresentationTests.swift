@@ -13,6 +13,7 @@ struct PCodeSpacePresentationTests {
         var state = PCodeSpacePresentation()
         state.layout.split(with: .browser, onLeft: true)
         state.layout.activate(.sessions)
+        state.shellDrawerVisible = true
         state.fraction = 0.38
         state.boardProject = "/project"
         state.boardSearch = "temporary search text"
@@ -41,6 +42,7 @@ struct PCodeSpacePresentationTests {
         #expect(restored.selection?.sessionID == "saved")
         #expect(restored.selection?.paneID == nil)
         #expect(restored.layout == state.layout)
+        #expect(restored.shellDrawerVisible == true)
         #expect(restored.fraction == 0.38)
         #expect(restored.unreadOnly && restored.collapsed == ["/project"])
         #expect(restored.expandedBacklogs == ["/second"])
@@ -67,7 +69,7 @@ struct PCodeSpacePresentationTests {
             return changes
         }
         #expect(published { workspace.navigator.leave(nil) } == 1)
-        #expect(published { workspace.terminals.pinnedID = UUID() } == 1)
+        #expect(published { workspace.shellDrawerVisible = true } == 1)
         let search = workspace.sessionSearch
         #expect(published { search.begin(projectPath: nil, spaceID: UUID(), projects: nil) } == 1)
         #expect(published { search.query = "a" } == 0)
@@ -116,17 +118,15 @@ struct PCodeSpacePresentationTests {
         var saved = PCodeSpacePresentation()
         saved.selection = PCodeSpacePane(panes[0])
         saved.columns = [PCodeSpacePane(panes[1]), PCodeSpacePane(panes[0])]
-        saved.terminal = PCodeSpacePane(panes[2])
         resources.spacePresentations[two] = saved
         first.presentedSpaceID = one
         second.presentedSpaceID = two
         first.waitingForSceneRestore = true
         second.waitingForSceneRestore = true
         first.restorePresentations(legacySelectionID: panes[0].sessionID)
-        #expect(first.selected == nil && first.terminalPane == nil)
+        #expect(first.selectedPane === panes[2])
         #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
-        #expect(second.terminalPane === panes[2])
-        #expect(first.otherOwner(of: panes[2]) === second)
+        #expect(first.otherOwner(of: panes[1]) === second)
         #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
         #expect(first.browser.globalStore !== second.browser.globalStore)
         #expect(first.switchSpace(two) === second)
@@ -134,26 +134,27 @@ struct PCodeSpacePresentationTests {
 
         first.pendingSelection.choose("other") { Issue.record("Redirected choice must not run again") }
         first.select(panes[0])
-        #expect(first.selected == nil && first.pendingSelection.rowKey == nil)
+        #expect(first.selectedPane === panes[2] && first.pendingSelection.rowKey == nil)
         let event = PCodeSessionAttention(id: "notice", sessionID: "test-0", kind: "question", message: "Ready?")
         first.resources.attention.receive(event)
         #expect(second.attention(for: "test-0") == event)
-        #expect(first.activeSpaceID == one && first.selected == nil)
+        #expect(first.activeSpaceID == one && first.selectedPane === panes[2])
         #expect(first.destination(for: "test-0", project: root) === second)
         #expect(first.presentWokenPeek(panes[1]) === second)
-        #expect(first.peek.target == nil && first.selected == nil)
+        #expect(first.peek.target == nil && first.selectedPane === panes[2])
         #expect(second.selectedPane === panes[0] && second.splitPanes.map(\.id) == [panes[1].id, panes[0].id])
 
         let opened = try #require(first.openSessionFromNotification(sessionID: event.sessionID))
         #expect(opened === panes[0])
         #expect(first.presentation(for: opened) === second)
-        #expect(first.selected == nil && first.activeSpaceID == one)
+        #expect(first.selectedPane === panes[2] && first.activeSpaceID == one)
 
         second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
         second.detachSpacePresentation()
         #expect(second.selected == nil && second.pendingSelection.rowKey == nil)
         #expect(first.otherOwner(of: panes[0]) == nil)
         #expect(first.panes.count == 3)
+        first.selected = nil
         first.restoreSpacePanes(nil)
         #expect(first.selectedPane === panes[0])
         first.removeProjectFromSpace(root)
@@ -190,7 +191,6 @@ struct PCodeSpacePresentationTests {
         var state = PCodeSpacePresentation()
         state.selection = PCodeSpacePane(drafts[0])
         state.columns = [PCodeSpacePane(drafts[0]), PCodeSpacePane(drafts[1])]
-        state.terminal = PCodeSpacePane(drafts[1])
         resources.spacePresentations[one] = try JSONDecoder().decode(
             PCodeSpacePresentation.self, from: JSONEncoder().encode(state))
         // The first window restored has no preference. It must skip both reserved hosts.
@@ -199,7 +199,7 @@ struct PCodeSpacePresentationTests {
         first.restorePresentations(legacySelectionID: nil)
         #expect(second.selectedPane === drafts[2])
         #expect(first.selectedPane === drafts[0])
-        #expect(first.splitPanes.map(\.id) == [drafts[0].id, drafts[1].id] && first.terminalPane === drafts[1])
+        #expect(first.splitPanes.map(\.id) == [drafts[0].id, drafts[1].id])
     }
 
     @Test @MainActor func sessionColumnsOpenCloseAndSurviveALostSession() throws {
@@ -482,6 +482,90 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.pickerCandidates.first?.recentCount == 1)
         workspace.updateProjectScope(.all, in: id)
         #expect(workspace.pickerCandidates.contains { $0.path == PCodePaths.normalize(NSHomeDirectory()) })
+    }
+
+    @Test @MainActor func sidebarSwipeSwitchesSpacesWhenMultipleExistElseSurfaces() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let registry = workspace.browserRegistry
+        let personal = registry.activeSpaceID
+        workspace.presentedSpaceID = personal
+        defer {
+            workspace.resources.spacePresentations[personal] = nil
+            registry.stop()
+        }
+
+        let marker = PCodeSwipeMarker.workspace(workspace)
+
+        // Single Space: sidebar swipe falls back to switching workspace surfaces,
+        // and swiping the footer bar does not nudge the sidebar.
+        #expect(registry.spaces.count == 1)
+        let footer = PCodeSwipeMarker.browserSpace(workspace)
+        footer.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        footer.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+
+        let initialSurface = workspace.spaceLayout.focused
+        marker.scrub(0.6, false)
+        #expect(workspace.spaceSwipe.amount != 0)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.spaceSwipe.amount == 0)
+        #expect(workspace.spaceLayout.focused != initialSurface)
+
+        // Add a second Space: sidebar swipe now prioritizes switching Spaces.
+        let work = registry.addSpace(name: "Work").id
+        defer { workspace.resources.spacePresentations[work] = nil }
+        workspace.activateSpace(personal)
+        workspace.activateSurface(.sessions)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Sub-threshold and cancelled swipes reset progress without switching Spaces.
+        marker.scrub(0.3, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.3)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.3, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        marker.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
+        marker.scrub(0, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Committed swipe switches Spaces.
+        marker.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == work)
+        #expect(workspace.spaceLayout.focused == .sessions)
+
+        // Inline browser sidebar tracks its own nudge while still driving shared preview step.
+        let inlineMarker = PCodeSwipeMarker.workspace(workspace, inlineBrowser: true)
+        inlineMarker.scrub(-0.7, false)
+        #expect(workspace.inlineSpaceSwipe.amount == -0.7)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == -1)
+        inlineMarker.scrub(-0.8, true)
+        #expect(workspace.inlineSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
+        let compactSurfaces = PCodeSwipeMarker.surfaces(workspace)
+        compactSurfaces.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+        #expect(workspace.spaceLayout.focused != .sessions)
     }
 
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {

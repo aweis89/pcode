@@ -20,13 +20,9 @@ extension PCodeWorkspace {
     }
 
     private var drawerShellHasFocus: Bool {
-        guard let shell = selectedPane?.shell, let view = window?.firstResponder as? NSView else { return false }
+        guard isTerminalDrawerMounted, let shell = activeTerminalSurface,
+              let view = window?.firstResponder as? NSView else { return false }
         return view === shell || view.isDescendant(of: shell)
-    }
-
-    /// The pane whose shell tabs the Terminal keys act on.
-    private var quickTerminalPane: PCodeSessionPane? {
-        spaceLayout.focused == .terminal ? terminalPane : selectedPane
     }
 
     /// The project a new session starts in: the focused surface's. Nil asks with the picker.
@@ -34,7 +30,7 @@ extension PCodeWorkspace {
         let path: String?
         switch spaceLayout.focused {
         case .board: path = effectiveBoardProjectPath
-        case .terminal: path = terminalPane.map { projectPath(for: $0) }
+        case .terminal: path = activeTerminalTab?.projectPath ?? selectedPane.map { projectPath(for: $0) }
         case .sessions, .browser: path = selectedPane.map { projectPath(for: $0) }
         }
         return path.flatMap { $0.isEmpty ? nil : $0 }
@@ -113,9 +109,7 @@ extension PCodeWorkspace {
             return spaceLayout.maximized || sessionSplit.zoomed ? "Restore split" : "Zoom"
         case .quick(.swapPanes): return quickColumns ? "Rotate sessions" : "Swap sides"
         case .app(.toggleShell) where binding.scope == .surface(.terminal):
-            return spaceLayout.focused == .terminal ? "Dock below session" : "Hide drawer"
-        case .quick(.pinTerminal):
-            return quickTerminalPane?.id == terminals.pinnedID ? "Unpin terminal" : binding.title
+            return spaceLayout.focused == .terminal ? "Dock below sessions" : "Hide drawer"
         case .quick(.boardRun): return boardRunTitle(card)
         case .quick(.boardDone):
             return card.map { $0.column == .done || $0.task?.done == true } == true ? "Reopen" : binding.title
@@ -156,10 +150,11 @@ extension PCodeWorkspace {
     private var quickColumns: Bool { spaceLayout.focused == .sessions && sessionSplit.isSplit }
 
     private func canPerformQuick(_ action: PCodeQuickAction, card: PCodeBoardCard?) -> Bool {
-        let shells = quickTerminalPane?.shells.count ?? 0
+        let shells = terminalTabs.count
         let page = browser.displayedStore.activeTab
         switch action {
-        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
+        case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab,
+             .newTerminalTab: return true
         case .lastSession: return previousSelection != nil
         case .nextSession, .previousSession: return steppedRows.contains { $0.key != sidebarList.selectedRowKey }
         case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
@@ -168,10 +163,8 @@ extension PCodeWorkspace {
         case .nextWindow: return Self.quickWindows.count > 1
         case .previousSpace: return browserRegistry.spaces.count > 1
         case .sideChat: return selectedPane != nil
-        case .newTerminalTab: return quickTerminalPane != nil
         case .closeTerminalTab, .findInTerminal: return shells > 0
         case .nextTerminalTab, .previousTerminalTab: return shells > 1
-        case .pinTerminal: return spaceLayout.focused == .terminal && terminalPane != nil
         case .findOnPage, .reloadPage, .editAddress, .closeBrowserTab: return !page.isClosed
         case .pageBack: return page.canGoBack
         case .pageForward: return page.canGoForward
@@ -253,15 +246,11 @@ extension PCodeWorkspace {
         case .sideChat: selectedPane?.composer.toggleBtw()
 
         case .newTerminalTab:
-            guard let pane = quickTerminalPane else { return }
-            terminals.newShellTab(for: pane)
+            newTerminalTab()
         case .nextTerminalTab: stepTerminalTab(1)
         case .previousTerminalTab: stepTerminalTab(-1)
-        case .closeTerminalTab: quickTerminalPane?.shell.map(terminals.closeShellTab)
-        case .findInTerminal: quickTerminalPane?.shell?.find(nil)
-        case .pinTerminal:
-            guard let pane = terminalPane else { return }
-            terminals.pinnedID = terminals.pinnedID == pane.id ? nil : pane.id
+        case .closeTerminalTab: activeTerminalSurface.map(terminals.closeTab)
+        case .findInTerminal: activeTerminalSurface?.find(nil)
 
         case .newBrowserTab: browser.showPalette()
         case .findOnPage: page.showFind()
@@ -293,11 +282,23 @@ extension PCodeWorkspace {
         NSApp.orderedWindows.filter { $0.windowController is PCodeWorkspaceController && $0.isVisible }
     }
 
+    /// Put the keyboard in `editor`, bringing focus to the surface and column it is in.
+    func focusEditor(_ editor: PCodeComposerTextView) {
+        let owner = visibleSessionColumns.lazy
+            .compactMap { column in self.panes.first { $0.id == column.paneID } }
+            .first { $0.ownsEditor(editor) }
+        if owner != nil || conductorPane?.ownsEditor(editor) == true,
+           spaceLayout.focused != .sessions, spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
+        // As a click there would: the keyboard goes to this editor, not the column's main one.
+        if let owner { focusSessionColumn(owner, clicked: true) }
+        editor.window?.makeFirstResponder(editor)
+    }
+
     private func focusSurfaceInput() {
         switch spaceLayout.focused {
         case .sessions: selectedPane?.focusInput()
         case .board: boardKeyboard.takeFocus()
-        case .terminal: terminalPane?.shell.map { Ghostty.moveFocus(to: $0) }
+        case .terminal: activeTerminalSurface.map { Ghostty.moveFocus(to: $0) }
         case .browser: browser.focusPage()
         }
     }
@@ -346,9 +347,7 @@ extension PCodeWorkspace {
     }
 
     private func stepTerminalTab(_ offset: Int) {
-        guard let pane = quickTerminalPane, let shell = pane.shell,
-              let index = pane.shells.firstIndex(where: { $0 === shell }) else { return }
-        terminals.selectShellTab(pane.shells[(index + offset + pane.shells.count) % pane.shells.count], for: pane)
+        terminals.stepTab(offset, in: activeSpaceID, focus: true)
     }
 
     // MARK: Board
