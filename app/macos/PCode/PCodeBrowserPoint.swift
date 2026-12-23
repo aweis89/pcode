@@ -702,7 +702,7 @@ final class PCodeBrowserPointOverlayView: NSView {
 
 /// Toolbar button: point at an element on the page and ask the agent about it.
 struct BrowserPointButton: View {
-    let workspace: PCodeWorkspace
+    let browser: PCodeWindowBrowser
     @ObservedObject var tab: PCodeBrowserTab
     /// When true, renders as the leading segment of the unified browser-agent split control.
     var grouped: Bool = false
@@ -711,8 +711,8 @@ struct BrowserPointButton: View {
     @State private var pick: PCodeBrowserPointPick?
     @State private var reviewingFix = false
 
-    init(workspace: PCodeWorkspace, tab: PCodeBrowserTab, grouped: Bool = false) {
-        self.workspace = workspace
+    init(browser: PCodeWindowBrowser, tab: PCodeBrowserTab, grouped: Bool = false) {
+        self.browser = browser
         _tab = ObservedObject(wrappedValue: tab)
         self.grouped = grouped
     }
@@ -724,8 +724,8 @@ struct BrowserPointButton: View {
             pick = nil
             session.toggle(tab: tab, isStillAllowed: { currentAvailability().isAvailable }) { picked in
                 // With nowhere to hand a fix, asking is the only choice.
-                if workspace.panes.isEmpty && workspace.browserProjectPaths.isEmpty {
-                    workspace.askBrowserAgent(tabIDs: [tab.id], selection: picked.snippet)
+                if browser.panes.isEmpty && browser.projectPaths.isEmpty {
+                    browser.askAgent(tabIDs: [tab.id], selection: picked.snippet)
                 } else {
                     reviewingFix = false
                     pick = picked
@@ -746,7 +746,7 @@ struct BrowserPointButton: View {
             if let pick {
                 if reviewingFix {
                     PCodeBrowserFixReview(
-                        workspace: workspace, tab: tab, pick: pick,
+                        browser: browser, tab: tab, pick: pick,
                         isStillAllowed: { currentAvailability().isAvailable }
                     ) { self.pick = nil }
                 } else {
@@ -773,7 +773,7 @@ struct BrowserPointButton: View {
             Text("Element selected").font(.headline)
             Button {
                 pick = nil
-                workspace.askBrowserAgent(tabIDs: [tab.id], selection: picked.snippet)
+                browser.askAgent(tabIDs: [tab.id], selection: picked.snippet)
             } label: {
                 Label("Ask Browser Assistant", systemImage: "sparkles")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -786,7 +786,7 @@ struct BrowserPointButton: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .help("Describe what's wrong and hand it to a coding session as an unsent draft")
-            .disabled(workspace.panes.isEmpty && workspace.browserProjectPaths.isEmpty)
+            .disabled(browser.panes.isEmpty && browser.projectPaths.isEmpty)
         }
         .padding(12)
         .frame(width: 240)
@@ -804,7 +804,7 @@ struct BrowserPointButton: View {
             return .unavailable("Use page review to share this protected page without a screenshot")
         }
         // A registered store is the authority on the profile; an unregistered tab fails closed.
-        let store = workspace.browserRegistry.entries.first { $0.id == tab.id }?.store
+        let store = browser.registry.entries.first { $0.id == tab.id }?.store
         let allows = store.map { $0.tab(withID: tab.id) === tab && $0.profile(for: tab).allowAgent } ?? false
         let view = tab.isClosed ? nil : tab._webViewIfLoaded
         return PCodeBrowserPointPolicy.availability(

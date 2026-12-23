@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 AREAS = [
     (
         "Browser",
-        r"^PCode(Browser|GlobalBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
+        r"^PCode(Browser|GlobalBrowser|WindowBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
     ),
     ("LSP", r"^PCodeLSP"),
     ("GUISandbox", r"^PCode(GUISandbox|VirtualDisplay)"),

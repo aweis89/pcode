@@ -18,7 +18,7 @@ struct PCodeObserved<Object: ObservableObject, Content: View>: View {
 /// Browser pane, optional split, and the Browser agent panel. The docked view and the pop-out
 /// window both use this; only their window controls differ.
 struct PCodeGlobalBrowserContent<WindowControls: View>: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var registry: PCodeBrowserRegistry
     @ViewBuilder let windowControls: () -> WindowControls
@@ -30,20 +30,20 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     @State private var assistantDragStart: CGFloat?
 
     init(
-        workspace: PCodeWorkspace,
+        browser: PCodeWindowBrowser,
         store: PCodeInspectorBrowserStore,
         toolbarInTitleBar: Bool = false,
         @ViewBuilder windowControls: @escaping () -> WindowControls
     ) {
-        self.workspace = workspace
+        self.browser = browser
         self.store = store
-        self.registry = workspace.browserRegistry
-        self.split = workspace.globalBrowser.split
+        self.registry = browser.registry
+        self.split = browser.presentation.split
         self.toolbarInTitleBar = toolbarInTitleBar
         self.windowControls = windowControls
     }
 
-    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(workspace: workspace, pane: nil) }
+    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(browser: browser, pane: nil) }
 
     var body: some View {
         // A direct Browser → Browser switch can keep the same SwiftUI view alive.
@@ -53,16 +53,16 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     private var content: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
-                browser
+                pages
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                PCodeObserved(workspace.browserAssistant) { assistant in
+                PCodeObserved(browser.assistant) { assistant in
                     if assistant.isPresented {
                         let assistantWidth = PCodeBrowserAssistantLayout.clampedWidth(
                             assistantDragWidth ?? CGFloat(savedAssistantWidth),
                             totalWidth: geometry.size.width
                         )
                         assistantDivider(totalWidth: geometry.size.width, currentWidth: assistantWidth)
-                        BrowserAssistantPanel(workspace: workspace)
+                        BrowserAssistantPanel(browser: browser)
                             .frame(width: assistantWidth)
                             .frame(maxHeight: .infinity)
                             .clipped()
@@ -75,15 +75,15 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         .onAppear(perform: registerEdgeDrop)
         .onChange(of: store.storeID) { _, _ in registerEdgeDrop() }
         .onChange(of: ActivationKey(store: store.storeID, tab: store.activeTabID)) { _, key in
-            guard workspace.globalBrowser.split === split, split.isActive else { return }
-            workspace.reconcileGlobalBrowserSplit()
+            guard browser.presentation.split === split, split.isActive else { return }
+            browser.reconcileSplit()
             guard split.isActive else { return }
             split.activated(key.tab)
-            workspace.syncGlobalBrowserSplit()
+            browser.syncSplit()
         }
         .onReceive(NotificationCenter.default.publisher(for: PCodeBrowserSplitRequest.notification)) { note in
-            guard workspace.globalBrowser.split === split, !workspace.globalBrowser.isPoppedOut, !split.isActive,
-                  note.object as AnyObject? === workspace else { return }
+            guard browser.presentation.split === split, !browser.presentation.isPoppedOut, !split.isActive,
+                  note.object as AnyObject? === browser else { return }
             beginSplit(with: note.userInfo?[PCodeBrowserSplitRequest.tabIDKey] as? UUID)
         }
         .onReceive(registry.$entries) { _ in reconcileSoon() }
@@ -98,7 +98,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     private func registerEdgeDrop() {
         PCodeBrowserEdgeDrop.register(owner: split.owner, PCodeBrowserEdgeDrop.Handler(
             preview: { page, side in
-                guard workspace.globalBrowser.split === split else { return nil }
+                guard browser.presentation.split === split else { return nil }
                 if split.isActive { return split.side(of: page) == nil ? nil : .whole }
                 return page == store.activeTabID ? .half(side) : nil
             },
@@ -106,7 +106,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     }
 
     private func dropOnEdge(_ id: UUID, page: UUID, side: PCodeBrowserSplit.Side) -> Bool {
-        guard workspace.globalBrowser.split === split, workspace.browserSplitTab(id) != nil else { return false }
+        guard browser.presentation.split === split, browser.splitTab(id) != nil else { return false }
         if split.isActive {
             guard let paneSide = split.side(of: page) else { return false }
             show(id, on: paneSide)
@@ -119,8 +119,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         case .leading:
             split.begin(primary: id, secondary: page)
             split.focus(.leading)
-            workspace.focusBrowserSplitTab(id)
-            workspace.syncGlobalBrowserSplit()
+            browser.focusSplitTab(id)
+            browser.syncSplit()
         }
         return true
     }
@@ -157,15 +157,15 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     }
 
     @ViewBuilder
-    private var browser: some View {
+    private var pages: some View {
         if split.isActive,
-           let leading = workspace.browserSplitTab(split.leadingID),
-           let trailing = workspace.browserSplitTab(split.trailingID),
+           let leading = browser.splitTab(split.leadingID),
+           let trailing = browser.splitTab(split.trailingID),
            leading.tab !== trailing.tab
         {
             VStack(spacing: 0) {
                 PCodeBrowserSplitBar(
-                    workspace: workspace, registry: registry, split: split,
+                    browser: browser, registry: registry, split: split,
                     leading: leading, trailing: trailing,
                     show: show, end: endSplit, windowControls: windowControls)
                 Divider()
@@ -173,7 +173,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
                     pane(side == .leading ? leading : trailing, side: side)
                 }
             }
-        } else if !workspace.globalBrowser.isPoppedOut {
+        } else if !browser.presentation.isPoppedOut {
             // In a split workspace the title bar is shared. Move the controls above the page
             // without remounting the page as the layout changes.
             VStack(spacing: 0) {
@@ -200,7 +200,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     ) -> some View {
         PCodeBrowserToolbarWidthBox {
             PCodeBrowserTitleBarChrome(
-                workspace: workspace, store: store, leadingClearance: 8, trailingClearance: 8, pane: pane)
+                browser: browser, store: store, leadingClearance: 8, trailingClearance: 8, pane: pane)
                 .frame(height: PCodeChromeStyle.titleBarControlHeight + 12)
         }
         Divider()
@@ -230,47 +230,47 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     }
 
     private var assistantToggle: some View {
-        PCodeBrowserAssistantToggle(workspace: workspace)
+        PCodeBrowserAssistantToggle(browser: browser)
     }
 
     private func beginSplit(with secondary: UUID?) {
-        guard workspace.globalBrowser.split === split else { return }
+        guard browser.presentation.split === split else { return }
         let primary = store.activeTabID
-        let other = secondary ?? workspace.newBrowserSplitTab(beside: primary)
-        guard other != primary, workspace.browserSplitTab(other) != nil else { return }
+        let other = secondary ?? browser.newSplitTab(beside: primary)
+        guard other != primary, browser.splitTab(other) != nil else { return }
         split.begin(primary: primary, secondary: other)
-        workspace.focusBrowserSplitTab(other)
-        workspace.syncGlobalBrowserSplit()
+        browser.focusSplitTab(other)
+        browser.syncSplit()
     }
 
     private func show(_ id: UUID?, on side: PCodeBrowserSplit.Side) {
-        guard workspace.globalBrowser.split === split, let current = split.id(on: side) else { return }
-        let next = id ?? workspace.newBrowserSplitTab(beside: current)
-        guard workspace.browserSplitTab(next) != nil else { return }
+        guard browser.presentation.split === split, let current = split.id(on: side) else { return }
+        let next = id ?? browser.newSplitTab(beside: current)
+        guard browser.splitTab(next) != nil else { return }
         split.show(next, on: side)
-        workspace.focusBrowserSplitTab(next)
-        workspace.syncGlobalBrowserSplit()
+        browser.focusSplitTab(next)
+        browser.syncSplit()
     }
 
     private func focus(_ side: PCodeBrowserSplit.Side) {
-        guard workspace.globalBrowser.split === split, split.isActive, split.focused != side || split.id(on: side) != store.activeTabID,
+        guard browser.presentation.split === split, split.isActive, split.focused != side || split.id(on: side) != store.activeTabID,
               let id = split.id(on: side) else { return }
         split.focus(side)
-        workspace.focusBrowserSplitTab(id)
+        browser.focusSplitTab(id)
     }
 
     private func endSplit() {
-        guard workspace.globalBrowser.split === split, let kept = split.end() else { return }
-        workspace.keepBrowserSplitTab(kept)
-        workspace.clearGlobalBrowserSplit(owner: split.owner)
+        guard browser.presentation.split === split, let kept = split.end() else { return }
+        browser.keepSplitTab(kept)
+        browser.clearSplit(owner: split.owner)
     }
 
     /// Publishers fire before the change lands, so look at the stores on the next turn.
     private func reconcileSoon() {
         guard split.isActive else { return }
-        DispatchQueue.main.async { [weak workspace, weak split] in
-            guard let workspace, let split, workspace.globalBrowser.split === split else { return }
-            workspace.reconcileGlobalBrowserSplit()
+        DispatchQueue.main.async { [weak browser, weak split] in
+            guard let browser, let split, browser.presentation.split === split else { return }
+            browser.reconcileSplit()
         }
     }
 
@@ -287,22 +287,22 @@ enum PCodeBrowserSplitRequest {
     static let notification = Notification.Name("PCodeBrowserSplitRequest")
     static let tabIDKey = "tabID"
 
-    static func post(workspace: PCodeWorkspace, tabID: UUID?) {
+    static func post(browser: PCodeWindowBrowser, tabID: UUID?) {
         NotificationCenter.default.post(
-            name: notification, object: workspace,
+            name: notification, object: browser,
             userInfo: tabID.map { [tabIDKey: $0] } ?? [:])
     }
 }
 
 /// Toolbar toggle for the Browser agent panel.
 struct PCodeBrowserAssistantToggle: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     var compact = false
     /// When true, renders as the trailing segment of the unified browser-agent split control.
     var grouped = false
 
     var body: some View {
-        PCodeObserved(workspace.browserAssistant) { assistant in
+        PCodeObserved(browser.assistant) { assistant in
             let status = assistant.activityStatus
             let height = grouped ? PCodeChromeStyle.titleBarControlHeight : 22
             Button {
@@ -434,7 +434,7 @@ struct PCodeBrowserSplitTabChoices: View {
 
 /// Header across both panes: which tab is on each side, swap, compare, and leave split.
 private struct PCodeBrowserSplitBar<WindowControls: View>: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     @ObservedObject var split: PCodeBrowserSplit
     let leading: PCodeBrowserSplitTab
@@ -474,7 +474,7 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
     private var compareButton: some View {
         let width = barWidth ?? .infinity
         return Button {
-            workspace.askBrowserAgent(tabIDs: [leading.tab.id, trailing.tab.id])
+            browser.askAgent(tabIDs: [leading.tab.id, trailing.tab.id])
         } label: {
             if width >= 520 {
                 Label("Compare both", systemImage: "sparkles")

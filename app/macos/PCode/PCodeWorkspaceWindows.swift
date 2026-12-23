@@ -84,7 +84,7 @@ final class PCodeWorkspaceWindows: NSObject {
         let workspace = primary.workspace
         workspace.startApplicationServices()
         let registry = workspace.browserRegistry
-        if !registry.started { registry.start(workspace: workspace) }
+        if !registry.started { registry.start(workspace.browser) }
         let saved = PCodeWorkspaceWindowState.restored(from: UserDefaults.standard.data(forKey: defaultsKey),
                                                        available: Set(registry.spaces.map(\.id)))
         primary.restoreFrame(saved.first?.frame)
@@ -156,7 +156,7 @@ final class PCodeWorkspaceWindows: NSObject {
         // With no windows open, retain the last window as the reopen target.
         if open.count == 1 { save() }
         open.remove(at: index)
-        controller.workspace.closeBrowserWindows()
+        controller.workspace.browser.closeWindows()
         controller.workspace.detachSpacePresentation()
         PCodeInspectorState.workspaceWindow = open.first?.window
         save()
@@ -177,12 +177,12 @@ final class PCodeWorkspaceWindows: NSObject {
         for controller in open {
             controller.workspace.saveSpacePresentation()
             // Return popped-out tabs before the registry writes its final snapshot.
-            controller.workspace.closeBrowserWindows()
+            controller.workspace.browser.closeWindows()
         }
         workspace.browserRegistry.stop()
         for pane in workspace.panes { pane.browserStore.teardown() }
-        workspace.teardownGlobalBrowser()
-        workspace.browserAssistant.shutdown()
+        workspace.browser.teardown()
+        workspace.browser.assistant.shutdown()
         workspace.teardownConductor()
     }
 }

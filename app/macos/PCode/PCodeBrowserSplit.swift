@@ -250,14 +250,14 @@ struct PCodeBrowserSplitTab {
 }
 
 @MainActor
-extension PCodeWorkspace {
+extension PCodeWindowBrowser {
     /// Resolve live membership, not the asynchronous registry index (which also includes
     /// other Spaces and retired stores waiting for an agent action to finish).
-    func browserSplitTab(_ id: UUID?) -> PCodeBrowserSplitTab? {
+    func splitTab(_ id: UUID?) -> PCodeBrowserSplitTab? {
         guard let id else { return nil }
-        for store in [globalBrowserStore] + panes.map(\.browserStore) {
+        for store in [globalStore] + panes.map(\.browserStore) {
             guard let tab = store.tabs.first(where: { $0.id == id }), !tab.isClosed,
-                  otherBrowserOwner(of: store) == nil else { continue }
+                  otherOwner(of: store) == nil else { continue }
             if let project = store.projectPath, !activeSpace.includesProject(project) { continue }
             return PCodeBrowserSplitTab(tab: tab, store: store)
         }
@@ -266,63 +266,63 @@ extension PCodeWorkspace {
 
     /// Resolve against current stores before processing an activation: moving the focused
     /// tab also selects a replacement, which must not silently fill the vacated side.
-    func reconcileGlobalBrowserSplit() {
-        let split = globalBrowser.split
+    func reconcileSplit() {
+        let split = presentation.split
         guard split.isActive else { return }
-        if let survivor = split.reconcile(isLive: { browserSplitTab($0) != nil }) {
-            keepBrowserSplitTab(survivor)
+        if let survivor = split.reconcile(isLive: { splitTab($0) != nil }) {
+            keepSplitTab(survivor)
         }
-        syncGlobalBrowserSplit()
+        syncSplit()
     }
 
     /// Reclaim keyboard focus after the surviving page remounts, unless the
     /// presentation or selection has already changed again.
-    func keepBrowserSplitTab(_ id: UUID) {
-        focusBrowserSplitTab(id)
-        let owner = globalBrowser.split.owner
+    func keepSplitTab(_ id: UUID) {
+        focusSplitTab(id)
+        let owner = presentation.split.owner
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.globalBrowser.split.owner == owner, !self.globalBrowser.split.isActive,
-                  self.displayedBrowserStore.activeTabID == id,
-                  let webView = self.browserSplitTab(id)?.tab.loadedWebView,
+            guard let self, self.presentation.split.owner == owner, !self.presentation.split.isActive,
+                  self.displayedStore.activeTabID == id,
+                  let webView = self.splitTab(id)?.tab.loadedWebView,
                   let window = webView.window else { return }
             window.makeFirstResponder(webView)
         }
     }
 
-    func syncGlobalBrowserSplit() {
-        let split = globalBrowser.split
+    func syncSplit() {
+        let split = presentation.split
         let ids: Set<UUID> = split.snapshot.map { [$0.leading, $0.trailing] } ?? []
-        updateGlobalBrowserSplit(tabIDs: ids, owner: split.owner)
+        updateSplit(tabIDs: ids, owner: split.owner)
     }
 
     /// Makes `id` the tab the global Browser is "on" without leaving the Browser.
-    func focusBrowserSplitTab(_ id: UUID) {
-        guard let located = browserSplitTab(id) else { return }
-        browserRegistry.selectTab(id, in: located.store)
-        let target = located.store === globalBrowserStore ? nil : located.store
-        if globalBrowser.focusStore !== target { globalBrowser.focusStore = target }
+    func focusSplitTab(_ id: UUID) {
+        guard let located = splitTab(id) else { return }
+        registry.selectTab(id, in: located.store)
+        let target = located.store === globalStore ? nil : located.store
+        if presentation.focusStore !== target { presentation.focusStore = target }
     }
 
     /// Show a tab beside the one in use, and go to it. In a split it takes the other side.
-    func showBrowserTabAlongside(_ id: UUID) {
-        let split = globalBrowser.split
-        let current = displayedBrowserStore.activeTabID
-        guard id != current, browserSplitTab(id) != nil else { return showBrowserTab(id) }
+    func showTabAlongside(_ id: UUID) {
+        let split = presentation.split
+        let current = displayedStore.activeTabID
+        guard id != current, splitTab(id) != nil else { return showTab(id) }
         if split.isActive {
             split.show(id, on: split.focused.other)
         } else {
             split.begin(primary: current, secondary: id)
         }
-        focusBrowserSplitTab(id)
-        syncGlobalBrowserSplit()
+        focusSplitTab(id)
+        syncSplit()
         // Browser may be on screen with the other pane focused.
-        openGlobalBrowser()
+        open()
     }
 
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.
-    func newBrowserSplitTab(beside id: UUID) -> UUID {
-        let source = browserSplitTab(id)?.store ?? displayedBrowserStore
-        let tab = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: source)
+    func newSplitTab(beside id: UUID) -> UUID {
+        let source = splitTab(id)?.store ?? displayedStore
+        let tab = registry.newTab(in: globalStore, inheritingFrom: source)
         tab.requestAddressFocus()
         return tab.id
     }

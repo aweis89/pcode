@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 struct PCodeBrowserLibraryList: View {
     @ObservedObject var model: PCodeBrowserHistoryModel
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     @ObservedObject var source: PCodeInspectorBrowserStore
     @State private var creating = false
@@ -29,7 +29,7 @@ struct PCodeBrowserLibraryList: View {
         let details: String
     }
 
-    private var project: String? { source.projectPath ?? workspace.browserCurrentProjectPath }
+    private var project: String? { source.projectPath ?? browser.currentProjectPath }
 
     private var rows: [Row] {
         let profile = model.profileID
@@ -174,12 +174,12 @@ struct PCodeBrowserLibraryList: View {
 
     private func open(_ row: Row) {
         switch row.kind {
-        case .bookmark: workspace.openLibraryBookmark(row.id)
-        case .archive: workspace.restoreArchivedBrowserTab(row.id)
-        case .favorite: workspace.openBrowserFavorite(row.id)
+        case .bookmark: browser.openLibraryBookmark(row.id)
+        case .archive: browser.restoreArchivedTab(row.id)
+        case .favorite: browser.openFavorite(row.id)
         case .pin:
-            if let entry = registry.entries.first(where: { $0.id == row.id }) { workspace.showRestoredBrowserTab(entry.tab) }
-        case .dormant: workspace.reopenPinnedBrowserTab(row.id)
+            if let entry = registry.entries.first(where: { $0.id == row.id }) { browser.showRestoredTab(entry.tab) }
+        case .dormant: browser.reopenPinnedTab(row.id)
         }
     }
 

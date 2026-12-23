@@ -123,9 +123,9 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
     private static let autosaveName = "PCodeBrowserHistory"
 
     /// Opens (or brings forward) the History window on `profileID`'s history.
-    static func show(workspace: PCodeWorkspace, profileID: UUID? = nil,
+    static func show(browser: PCodeWindowBrowser, profileID: UUID? = nil,
                      section: PCodeBrowserLibrarySection = .history, source: PCodeInspectorBrowserStore? = nil) {
-        let profile = profileID ?? workspace.displayedBrowserStore.activeTab.historyProfileID
+        let profile = profileID ?? browser.displayedStore.activeTab.historyProfileID
         if let current {
             current.model.source = source
             current.model.profileID = profile
@@ -134,7 +134,7 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
             current.window.makeKeyAndOrderFront(nil)
             return
         }
-        let controller = PCodeBrowserHistoryWindow(workspace: workspace, profileID: profile)
+        let controller = PCodeBrowserHistoryWindow(browser: browser, profileID: profile)
         controller.model.source = source
         controller.model.section = section
         current = controller
@@ -145,8 +145,8 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
         controller.window.makeKeyAndOrderFront(nil)
     }
 
-    private init(workspace: PCodeWorkspace, profileID: UUID) {
-        model = PCodeBrowserHistoryModel(workspace: workspace, profileID: profileID)
+    private init(browser: PCodeWindowBrowser, profileID: UUID) {
+        model = PCodeBrowserHistoryModel(browser: browser, profileID: profileID)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
@@ -178,22 +178,22 @@ final class PCodeBrowserHistoryModel: ObservableObject {
     @Published private(set) var days: [PCodeBrowserHistoryTimeline.Day] = []
     @Published private(set) var profiles: [PCodeBrowserProfile] = []
 
-    private(set) weak var workspace: PCodeWorkspace?
+    private(set) weak var browser: PCodeWindowBrowser?
     weak var source: PCodeInspectorBrowserStore?
     private let userHistory: PCodeBrowserHistory
     private var history: PCodeBrowserHistory { section == .agent ? userHistory.agentHistory : userHistory }
     private nonisolated(unsafe) var observer: NSObjectProtocol?
     private var settingsCancellable: AnyCancellable?
 
-    init(workspace: PCodeWorkspace, profileID: UUID) {
-        self.workspace = workspace
-        let initialProfiles = workspace.globalBrowserStore.settings.profiles
+    init(browser: PCodeWindowBrowser, profileID: UUID) {
+        self.browser = browser
+        let initialProfiles = browser.globalStore.settings.profiles
         self.profiles = initialProfiles
-        let validProfile = workspace.globalBrowserStore.settings.profile(id: profileID)?.id
+        let validProfile = browser.globalStore.settings.profile(id: profileID)?.id
             ?? initialProfiles.first?.id
             ?? PCodeBrowserProfile.defaultID
         self.profileID = validProfile
-        userHistory = workspace.globalBrowserStore.history
+        userHistory = browser.globalStore.history
         observer = NotificationCenter.default.addObserver(
             forName: PCodeBrowserHistory.didChangeNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -205,7 +205,7 @@ final class PCodeBrowserHistoryModel: ObservableObject {
                 self.reload()
             }
         }
-        settingsCancellable = workspace.globalBrowserStore.settings.$settings
+        settingsCancellable = browser.globalStore.settings.$settings
             .receive(on: RunLoop.main)
             .sink { [weak self] settings in
                 guard let self else { return }
@@ -237,17 +237,17 @@ final class PCodeBrowserHistoryModel: ObservableObject {
     /// regular, non-pinned, non-favourite, non-agent-busy tab of the same profile; otherwise it
     /// opens a new tab in this profile.
     func open(_ entry: PCodeBrowserHistoryEntry, newTab: Bool) {
-        guard let workspace, let url = URL(string: entry.url), PCodeBrowserLinkTarget.isWebLink(url) else { return }
-        let resolvedProfile = workspace.globalBrowserStore.settings.profile(id: profileID)?.id
+        guard let browser, let url = URL(string: entry.url), PCodeBrowserLinkTarget.isWebLink(url) else { return }
+        let resolvedProfile = browser.globalStore.settings.profile(id: profileID)?.id
             ?? PCodeBrowserProfile.defaultID
-        let current = workspace.displayedBrowserStore.activeTab
-        let inspectorShowingBrowser = workspace.selectedPane.map {
+        let current = browser.displayedStore.activeTab
+        let inspectorShowingBrowser = browser.selectedPane.map {
             $0.inspectorState.isOpen && $0.inspectorState.activeTab == .browser
         } ?? false
-        let browserVisible = workspace.showingGlobalBrowser
-            || workspace.globalBrowser.isPoppedOut
+        let browserVisible = browser.isFocused
+            || browser.presentation.isPoppedOut
             || inspectorShowingBrowser
-        let entryMeta = workspace.browserRegistry.entries.first { $0.id == current.id }
+        let entryMeta = browser.registry.entries.first { $0.id == current.id }
         let canReuseCurrent = !newTab
             && browserVisible
             && !current.isClosed
@@ -258,14 +258,14 @@ final class PCodeBrowserHistoryModel: ObservableObject {
             && entryMeta?.favoriteID == nil
         if canReuseCurrent {
             current.open(url)
-            workspace.browserRegistry.refresh()
-            workspace.showBrowserTab(current.id)
+            browser.registry.refresh()
+            browser.showTab(current.id)
             return
         }
-        let tab = workspace.globalBrowserStore.newTab(profileID: resolvedProfile)
+        let tab = browser.globalStore.newTab(profileID: resolvedProfile)
         tab.open(url)
-        workspace.browserRegistry.refresh()
-        workspace.showBrowserTab(tab.id)
+        browser.registry.refresh()
+        browser.showTab(tab.id)
     }
 
     func delete(_ entries: [PCodeBrowserHistoryEntry]) {
@@ -313,9 +313,9 @@ struct PCodeBrowserHistoryView: View {
             Divider()
             if model.section == .history || model.section == .agent {
                 timeline
-            } else if let workspace = model.workspace {
-                PCodeBrowserLibraryList(model: model, workspace: workspace, registry: workspace.browserRegistry,
-                                        source: model.source ?? workspace.displayedBrowserStore)
+            } else if let browser = model.browser {
+                PCodeBrowserLibraryList(model: model, browser: browser, registry: browser.registry,
+                                        source: model.source ?? browser.displayedStore)
                     .id(model.section.rawValue + model.profileID.uuidString)
             }
         }

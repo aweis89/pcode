@@ -125,7 +125,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     /// Minimum width to keep `PCodeBrowserTabControls` inline on row 1 (global browser only).
     private var inlineTabControlsThreshold: CGFloat {
         // The standalone browser only needs a link icon until the tab has a session or status.
-        let hasSession = scopeMode?.workspace.panes.contains { $0.browserStore === store } == true
+        let hasSession = scopeMode?.browser.panes.contains { $0.browserStore === store } == true
         let connectionWidth: CGFloat = hasSession || tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving
             ? 112 : 28
         return inlineToolsThreshold + 96 + connectionWidth + 22 + 16
@@ -272,17 +272,17 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             // preserves focus and its floating suggestion panel).
             HStack(spacing: 3) {
                 PCodeBrowserAddressField(
-                    tab: tab, workspace: scopeMode?.workspace,
+                    tab: tab, browser: scopeMode?.browser,
                     askAgent: scopeMode.map { scope in
-                        { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
+                        { tab, prompt in scope.browser.askAgent(tabIDs: [tab.id], prompt: prompt) }
                     },
                     onFocusChange: { addressFocused = $0 },
                     commandLEnabled: scopeMode.flatMap { scope -> (() -> Bool)? in
                         guard scope.pane == nil else { return nil }
-                        return { [weak workspace = scope.workspace, weak tab] in
-                            guard let workspace, let tab else { return false }
-                            return workspace.browserAddressShortcutEnabled
-                                && workspace.displayedBrowserStore.activeTab === tab
+                        return { [weak browser = scope.browser, weak tab] in
+                            guard let browser, let tab else { return false }
+                            return browser.addressShortcutEnabled
+                                && browser.displayedStore.activeTab === tab
                         }
                     }
                 )
@@ -316,7 +316,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 )
 
             if let scope = scopeMode, scope.pane == nil {
-                BrowserPointButton(workspace: scope.workspace, tab: tab)
+                BrowserPointButton(browser: scope.browser, tab: tab)
                 if !tabControlsInSecondRow {
                     tabControls(scope, fullRow: false)
                 }
@@ -378,17 +378,17 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
     /// Selected text from this tab (context menus, toolbar) goes to the workspace's agent.
     private func connectAskAgent() {
-        guard let workspace = scopeMode?.workspace else { return }
+        guard let browser = scopeMode?.browser else { return }
         let tab = self.tab
-        tab.onAskAgent = { [weak workspace, weak tab] text in
-            guard let workspace, let tab else { return }
-            workspace.askBrowserAgent(tabIDs: [tab.id], selection: text)
+        tab.onAskAgent = { [weak browser, weak tab] text in
+            guard let browser, let tab else { return }
+            browser.askAgent(tabIDs: [tab.id], selection: text)
         }
     }
 
     private func tabControls(_ scope: PCodeBrowserScopeMode, fullRow: Bool) -> some View {
         PCodeBrowserTabControls(
-            workspace: scope.workspace, store: store, tab: tab, settings: settings, pane: scope.pane,
+            browser: scope.browser, store: store, tab: tab, settings: settings, pane: scope.pane,
             fullRow: fullRow, agentEnabled: agentEnabled, canToggleAgent: canToggleAgent,
             onSetAgentEnabled: onSetAgentEnabled)
     }
@@ -609,7 +609,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 .foregroundStyle(.secondary)
             if let scope = scopeMode {
                 Button {
-                    scope.workspace.askBrowserAgent(tabIDs: [tab.id])
+                    scope.browser.askAgent(tabIDs: [tab.id])
                 } label: {
                     Label("Ask agent", systemImage: "sparkles")
                         .fontWeight(.medium)
@@ -897,7 +897,7 @@ struct PCodeBrowserOverflowLabel: View {
 
 /// In narrow panes these controls get their own row so the address field stays usable.
 struct PCodeBrowserTabControls: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var settings: PCodeBrowserSettingsStore
@@ -914,7 +914,7 @@ struct PCodeBrowserTabControls: View {
             connectionMenu
             if fullRow { Spacer(minLength: 0) }
             if let pane {
-                Button { workspace.newContextualBrowserTab(beside: pane) } label: {
+                Button { browser.newContextualTab(beside: pane) } label: {
                     Image(systemName: "plus").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
@@ -930,22 +930,22 @@ struct PCodeBrowserTabControls: View {
                 .accessibilityLabel("Show all tabs")
                 .popover(isPresented: $showingTabs) {
                     PCodeBrowserPaletteView(
-                        workspace: workspace, registry: workspace.browserRegistry,
+                        browser: browser, registry: browser.registry,
                         pane: pane, mode: .tabs, dismiss: { showingTabs = false })
                 }
-                Button { workspace.promoteInspectorTab(tab.id, from: pane) } label: {
+                Button { browser.host.promoteInspectorTab(tab.id, pane) } label: {
                     Image(systemName: "rectangle.split.2x1").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .help("Open in Browser split beside Sessions")
                 .accessibilityLabel("Open in Browser split")
-                Button { workspace.showBrowserTab(tab.id, beside: nil) } label: {
+                Button { browser.showTab(tab.id, beside: nil) } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .help("Expand to full browser")
                 .accessibilityLabel("Expand to full browser")
-                Button { workspace.popOutBrowserTab(tab.id) } label: {
+                Button { browser.popOutTab(tab.id) } label: {
                     Image(systemName: "macwindow").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
@@ -956,7 +956,7 @@ struct PCodeBrowserTabControls: View {
         .font(.system(size: 11.5, weight: .medium))
         .background {
             if pane == nil {
-                Button("") { workspace.showBrowserPalette() }
+                Button("") { browser.showPalette() }
                     .keyboardShortcut("t", modifiers: .command)
                     .hidden()
                     .accessibilityHidden(true)
@@ -969,7 +969,7 @@ struct PCodeBrowserTabControls: View {
     private var profileMenu: some View {
         let profile = store.profile(for: tab)
         return Menu {
-            PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+            PCodeBrowserProfileActions(browser: browser, store: store, tab: tab)
         } label: {
             // AppKit uses the first Text as a menu's title; a badge initial here
             // would hide the account name even with ample toolbar space.
@@ -992,8 +992,8 @@ struct PCodeBrowserTabControls: View {
     }
 
     private var connectionMenu: some View {
-        let owner = workspace.panes.first { $0.browserStore === store }
-        let title = owner.map { workspace.displayTitle(for: $0) } ?? "Connect"
+        let owner = browser.panes.first { $0.browserStore === store }
+        let title = owner.map { browser.host.sessionTitle($0) } ?? "Connect"
         let paused = tab.isWaitingForHuman || tab.isPausedByUser
         let driving = tab.isAgentDriving
         let ownSession = pane?.browserStore === store
@@ -1014,7 +1014,7 @@ struct PCodeBrowserTabControls: View {
                 Toggle("Agent Control for Session", isOn: Binding(get: { agentEnabled }, set: onSetAgentEnabled))
                     .disabled(!canToggleAgent)
             }
-            PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
+            PCodeBrowserConnectionActions(browser: browser, store: store, tab: tab)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: owner == nil ? "link" : "link.circle.fill")
@@ -1042,12 +1042,12 @@ struct PCodeBrowserTabControls: View {
 }
 
 struct PCodeBrowserConnectionActions: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
 
     var body: some View {
-        let owner = workspace.panes.first { $0.browserStore === store }
+        let owner = browser.panes.first { $0.browserStore === store }
         if let owner {
             if store.profile(for: tab).allowAgent {
                 Toggle("Allow Agent on This Tab", isOn: Binding(
@@ -1057,18 +1057,18 @@ struct PCodeBrowserConnectionActions: View {
                 Text("Agent control is disabled for this profile.")
             }
             Divider()
-            Button("Disconnect from \(workspace.displayTitle(for: owner))") {
-                workspace.connectBrowserTab(tab.id, to: nil)
+            Button("Disconnect from \(browser.host.sessionTitle(owner))") {
+                browser.connectTab(tab.id, to: nil)
             }
             .disabled(!store.canTransferTab(tab.id))
         }
-        if workspace.panes.isEmpty {
+        if browser.panes.isEmpty {
             Text("Open a session to connect this tab.")
-        } else if workspace.panes.count > 1 || owner == nil {
+        } else if browser.panes.count > 1 || owner == nil {
             Menu("Connect to Session") {
-                ForEach(workspace.panes.filter { $0.id != owner?.id }) { target in
-                    Button("\(workspace.projectName(for: target)) — \(workspace.displayTitle(for: target))") {
-                        workspace.connectBrowserTab(tab.id, to: target.id)
+                ForEach(browser.panes.filter { $0.id != owner?.id }) { target in
+                    Button("\(browser.host.projectName(target)) — \(browser.host.sessionTitle(target))") {
+                        browser.connectTab(tab.id, to: target.id)
                     }
                 }
             }
@@ -1078,7 +1078,7 @@ struct PCodeBrowserConnectionActions: View {
 }
 
 struct PCodeBrowserProfileActions: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
 
@@ -1087,19 +1087,19 @@ struct PCodeBrowserProfileActions: View {
         Section("Reopen Page in Profile") {
             ForEach(settings.profiles) { profile in
                 Button(profile.name) {
-                    workspace.browserProfileID = profile.id
-                    workspace.reopenBrowserTab(tab.id, profileID: profile.id)
+                    browser.defaultProfileID = profile.id
+                    browser.reopenTab(tab.id, profileID: profile.id)
                 }
                 .disabled(profile.id == store.profile(for: tab).id || !store.canTransferTab(tab.id))
             }
         }
-        Picker("Default for Empty Spaces", selection: $workspace.browserProfileID) {
+        Picker("Default for Empty Spaces", selection: $browser.defaultProfileID) {
             Text("Use Default").tag(nil as UUID?)
             ForEach(settings.profiles) { profile in
                 Text(profile.name).tag(Optional(profile.id))
             }
         }
-        if let project = workspace.browserRegistry.entries.first(where: { $0.id == tab.id })?.projectPath {
+        if let project = browser.registry.entries.first(where: { $0.id == tab.id })?.projectPath {
             Picker("Default for This Project", selection: Binding(
                 get: { settings.defaultProfile(forProject: project).id },
                 set: { settings.setDefaultProfile($0, forProject: project) })) {
@@ -1201,14 +1201,14 @@ private struct PCodeBrowserTabPill: View {
         .onTapGesture(perform: select)
         .onHover { isHovered = $0 }
         .contextMenu {
-            let workspace = scopeMode.workspace
-            Button("Expand to Full Browser") { workspace.showBrowserTab(tab.id, beside: nil) }
-            Button("Pop Out Tab") { workspace.popOutBrowserTab(tab.id) }
+            let browser = scopeMode.browser
+            Button("Expand to Full Browser") { browser.showTab(tab.id, beside: nil) }
+            Button("Pop Out Tab") { browser.popOutTab(tab.id) }
             Menu("Profile") {
-                PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+                PCodeBrowserProfileActions(browser: browser, store: store, tab: tab)
             }
             Divider()
-            PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
+            PCodeBrowserConnectionActions(browser: browser, store: store, tab: tab)
             Divider()
             Button("Unload Tab") { tab.unload() }
                 .disabled(isActive || !store.canTransferTab(tab.id) || !tab.canUnload)

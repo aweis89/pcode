@@ -1102,23 +1102,23 @@ private struct PCodeBrowserBeside: View {
     var body: some View {
         let preview = registry.entries.first {
             $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id
-                && $0.belongs(to: workspace.activeSpace) && workspace.otherBrowserOwner(of: $0.store) == nil
+                && $0.belongs(to: workspace.activeSpace) && workspace.browser.otherOwner(of: $0.store) == nil
         }
         let store = preview?.store ?? pane.browserStore
-        let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
+        let scope = PCodeBrowserScopeMode(browser: workspace.browser, pane: pane)
         if workspace.spaceLayout.visible.contains(.browser),
-           workspace.displayedBrowserStore === store || workspace.globalBrowser.splitStoreIDs.contains(store.storeID) {
+           workspace.browser.displayedStore === store || workspace.browser.presentation.splitStoreIDs.contains(store.storeID) {
             // A WKWebView can only have one superview. Unmount the Browser
             // space before letting the session inspector claim its tab.
             Button("Show Here") { workspace.spaceLayout.remove(.browser) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if workspace.isPoppedOutBrowserDisplaying(store: store) {
+        } else if workspace.browser.isPoppedOutDisplaying(store: store) {
             Button("Show Here") {
                 if store.activeTab.isPlaceholder || !registry.entries.contains(where: { $0.id == store.activeTabID }) {
-                    workspace.dockGlobalBrowser()
+                    workspace.browser.dock()
                     workspace.openBrowser(for: pane)
                 } else {
-                    workspace.showBrowserTab(store.activeTabID, beside: pane)
+                    workspace.browser.showTab(store.activeTabID, beside: pane)
                 }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

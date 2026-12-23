@@ -346,8 +346,8 @@ final class PCodeBrowserPrintMenu: NSObject, NSMenuItemValidation {
     @MainActor
     private static func activePrintableTab() -> PCodeBrowserTab? {
         guard let window = NSApp.keyWindow,
-              let workspace = PCodeWorkspaceController.existing?.workspace
+              let browser = PCodeWorkspaceController.existing?.workspace.browser
         else { return nil }
-        return workspace.printableBrowserTab(in: window)
+        return browser.printableTab(in: window)
     }
 }

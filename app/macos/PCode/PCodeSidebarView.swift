@@ -36,7 +36,7 @@ struct PCodeSidebarView: View {
                                compact: false)
             Divider()
             if browserSidebarActive {
-                PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
+                PCodeBrowserSidebarAddress(browser: workspace.browser, store: workspace.browser.displayedStore)
                 if showsConductor { conductorButton }
             } else {
                 HStack(spacing: 2) {
@@ -176,7 +176,7 @@ struct PCodeSidebarView: View {
         VStack(spacing: 0) {
             sidebarHeader
             if browserSidebarActive {
-                PCodeBrowserSidebar(workspace: workspace, store: workspace.displayedBrowserStore)
+                PCodeBrowserSidebar(browser: workspace.browser, store: workspace.browser.displayedStore)
             }
             if workspace.sessionSearch.isActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)

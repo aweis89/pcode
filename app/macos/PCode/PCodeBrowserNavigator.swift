@@ -71,8 +71,33 @@ struct PCodeBrowserTabList {
 }
 
 @MainActor
+extension PCodeWindowBrowser {
+    /// Open a tab from its Quick Keys letter. Unlike a click, that has to move the keyboard too.
+    func jumpToTab(_ open: () -> Void) {
+        open()
+        if isFocused { focusPage() }
+    }
+
+    func focusPage() {
+        // A tab that was in the background isn't in the window until the next display.
+        PCodePendingSelection.afterDisplay { [weak self] in
+            guard let self, self.isFocused, self.window?.attachedSheet == nil else { return }
+            let page = self.displayedStore.activeTab
+            if Self.copyableURL(of: page) == nil {
+                // A blank tab: the next thing typed is an address.
+                page.requestAddressFocus()
+            } else {
+                // Still loading its view, it takes no keys, but nor does the pane just left.
+                let view = page.loadedWebView
+                self.window?.makeFirstResponder(view?.window === self.window ? view : nil)
+            }
+        }
+    }
+}
+
+@MainActor
 struct PCodeBrowserNavigator: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     let selectedID: UUID?
     @State private var query = ""
@@ -99,9 +124,9 @@ struct PCodeBrowserNavigator: View {
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let searching = !search.isEmpty
-        let space = workspace.activeSpaceID
+        let space = browser.activeSpaceID
         // Favourites live in their grid; other spaces' tabs stay out of sight.
-        let inSpace = registry.entries.filter { $0.favoriteID == nil && $0.belongs(to: workspace.activeSpace) }
+        let inSpace = registry.entries.filter { $0.favoriteID == nil && $0.belongs(to: browser.activeSpace) }
         let matches = inSpace.filter { search.isEmpty || $0.matches(search) }
         let closedPins = registry.dormant.filter {
             ($0.spaceID ?? space) == space && (search.isEmpty || $0.matches(search))
@@ -131,7 +156,7 @@ struct PCodeBrowserNavigator: View {
                                 .modifier(TabDrop(key: "pinned:", dropTarget: $dropTarget, registry: registry) { ids in
                                     registry.setPinned(ids, true)
                                 } openLink: { url in
-                                    registry.openLink(url, pinned: true, in: workspace.activeSpaceID)
+                                    registry.openLink(url, pinned: true, in: browser.activeSpaceID)
                                 })
                             ForEach(pinnedItems) { item in
                                 switch item {
@@ -161,12 +186,12 @@ struct PCodeBrowserNavigator: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 4) {
                 PCodeBrowserAgentActivityView(
-                    workspace: workspace, registry: registry, assistant: workspace.browserAssistant,
+                    browser: browser, registry: registry, assistant: browser.assistant,
                     selectedID: selectedID)
             }
         }
         .padding(9)
-        .background(workspace.activeSpace.tint.opacity(0.05))
+        .background(browser.activeSpace.tint.opacity(0.05))
         .background(.bar)
         .onExitCommand { selection.clear() }
         .onChange(of: inSpace.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
@@ -179,7 +204,7 @@ struct PCodeBrowserNavigator: View {
             registry.move(ids, toFolder: nil)
             registry.setPinned(ids, false)
         } openLink: { url in
-            registry.openLink(url, in: workspace.activeSpaceID)
+            registry.openLink(url, in: browser.activeSpaceID)
         }
     }
 
@@ -197,7 +222,7 @@ struct PCodeBrowserNavigator: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 6)
-                        .quickBadge(.quick(.jump), in: workspace)
+                        .quickBadge(.quick(.jump), in: browser.quickKeysWindow)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         .help("Drop tabs here to take them out of their folder, or a link to open it")
@@ -227,7 +252,7 @@ struct PCodeBrowserNavigator: View {
             }
             .background(Color.primary.opacity(searchExpanded ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 6))
             .modifier(looseTabDrop("tabs:"))
-            Button { workspace.newContextualBrowserTab() } label: {
+            Button { browser.newContextualTab() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
                     .frame(width: 24, height: 24)
@@ -245,7 +270,7 @@ struct PCodeBrowserNavigator: View {
     }
 
     private var favoritesGrid: some View {
-        PCodeBrowserFavoritesGrid(workspace: workspace, registry: registry, selectedID: selectedID,
+        PCodeBrowserFavoritesGrid(browser: browser, registry: registry, selectedID: selectedID,
                                   dropTarget: $dropTarget)
     }
 
@@ -255,7 +280,7 @@ struct PCodeBrowserNavigator: View {
             Text(ids.count == 1 ? "1 tab selected" : "\(ids.count) tabs selected")
                 .font(.system(size: 11, weight: .semibold)).monospacedDigit()
             Spacer(minLength: 0)
-            Button { workspace.askBrowserAgent(tabIDs: ids) } label: {
+            Button { browser.askAgent(tabIDs: ids) } label: {
                 Label("Ask Agent", systemImage: "sparkles").font(.system(size: 11, weight: .medium))
             }
             .help("Ask the agent about the selected tabs")
@@ -307,7 +332,7 @@ struct PCodeBrowserNavigator: View {
                     registry.move(ids, toFolder: folder.name)
                     registry.setPinned(ids, false)
                 } openLink: { url in
-                    registry.openLink(url, folder: folder.name, in: workspace.activeSpaceID)
+                    registry.openLink(url, folder: folder.name, in: browser.activeSpaceID)
                 })
                 .contextMenu {
                     groupItems(folder)
@@ -317,12 +342,12 @@ struct PCodeBrowserNavigator: View {
                             if collapsedGroups.remove(folder.key) != nil {
                                 collapsedGroups.insert(PCodeBrowserTabList.folderKey(name))
                             }
-                            registry.renameFolder(folder.name, to: name, in: workspace.activeSpace)
+                            registry.renameFolder(folder.name, to: name, in: browser.activeSpace)
                         }
                     }
                     Button("Ungroup Tabs") {
                         collapsedGroups.remove(folder.key)
-                        registry.renameFolder(folder.name, to: nil, in: workspace.activeSpace)
+                        registry.renameFolder(folder.name, to: nil, in: browser.activeSpace)
                     }
                     Divider()
                     collapseItems(list)
@@ -342,7 +367,7 @@ struct PCodeBrowserNavigator: View {
     private func groupItems(_ group: PCodeBrowserTabList.Group) -> some View {
         let ids = group.entries.map(\.id)
         Button("Ask Agent About \(ids.count == 1 ? "Tab" : "\(ids.count) Tabs")") {
-            workspace.askBrowserAgent(tabIDs: ids)
+            browser.askAgent(tabIDs: ids)
         }
         Button("Select Tabs") { selection.select(ids) }
     }
@@ -400,26 +425,26 @@ struct PCodeBrowserNavigator: View {
     private func row(_ entry: PCodeBrowserEntry, _ ctx: Rows, reorderable: Bool) -> some View {
         let profile = entry.store.profile(for: entry.tab)
         let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
-            profile.id, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
+            profile.id, spaceProfileID: registry.profileID(in: browser.activeSpaceID)
         ) ? profile : nil
         return PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
                             marked: selection.ids.contains(entry.id),
                             foreignProfile: foreignProfile,
                             open: { click(entry.id, ctx) },
                             pin: { registry.togglePin(entry.id) },
-                            close: { workspace.closeBrowserTabs([entry.id]) },
+                            close: { browser.closeTabs([entry.id]) },
                             rename: { registry.rename(entry.id, to: $0) })
             .quickJump(
-                in: workspace, title: entry.title,
-                open: { workspace.jumpToBrowserTab { workspace.showBrowserTab(entry.id) } },
-                alongside: { workspace.jumpToBrowserTab { workspace.showBrowserTabAlongside(entry.id) } })
+                in: browser.quickKeysWindow, title: entry.title,
+                open: { browser.jumpToTab { browser.showTab(entry.id) } },
+                alongside: { browser.jumpToTab { browser.showTabAlongside(entry.id) } })
             .id(entry.id)
             .draggable(PCodeBrowserTabDrag.payload(selection.targets(for: entry.id, in: ctx.order)))
             .modifier(RowDrop(enabled: reorderable, registry: registry) { ids in drop(ids, before: entry) })
             .contextMenu {
                 let ids = selection.targets(for: entry.id, in: ctx.order)
                 if ids.count > 1 {
-                    Button("Ask Agent About \(ids.count) Tabs") { workspace.askBrowserAgent(tabIDs: ids) }
+                    Button("Ask Agent About \(ids.count) Tabs") { browser.askAgent(tabIDs: ids) }
                     Divider()
                     organizeItems(ids)
                     Divider()
@@ -432,20 +457,20 @@ struct PCodeBrowserNavigator: View {
                     }
                     Button("Close \(ids.count) Tabs") { close(ids) }
                 } else {
-                    Button("Open in Browser") { workspace.showBrowserTab(entry.id) }
-                    if let pane = workspace.selectedPane {
-                        Button("Open Beside Session") { workspace.showBrowserTab(entry.id, beside: pane) }
+                    Button("Open in Browser") { browser.showTab(entry.id) }
+                    if let pane = browser.selectedPane {
+                        Button("Open Beside Session") { browser.showTab(entry.id, beside: pane) }
                     }
-                    if workspace.canMoveBrowserTabToNewWindow(entry.id) {
-                        Button("Move to New Window") { workspace.openBrowserWindow(movingTab: entry.id) }
+                    if browser.canMoveTabToNewWindow(entry.id) {
+                        Button("Move to New Window") { browser.openWindow(movingTab: entry.id) }
                     }
-                    Button("Ask Agent About Tab") { workspace.askBrowserAgent(tabIDs: [entry.id]) }
+                    Button("Ask Agent About Tab") { browser.askAgent(tabIDs: [entry.id]) }
                     Divider()
                     Button("Rename Tab…") { askRename(entry.id, current: entry.title) }
                     if entry.customTitle != nil {
                         Button("Use Page Title") { registry.rename(entry.id, to: nil) }
                     }
-                    Button("Add to Favourites") { registry.addFavorite(from: entry.id, in: workspace.activeSpaceID) }
+                    Button("Add to Favourites") { registry.addFavorite(from: entry.id, in: browser.activeSpaceID) }
                         .disabled(PCodeBrowserRegistry.safeURL(entry.url) == nil)
                     organizeItems([entry.id])
                     Divider()
@@ -456,7 +481,7 @@ struct PCodeBrowserNavigator: View {
                     if entry.sessionID == nil && !entry.pinned {
                         Button("Archive Tab") { registry.archive([entry.id]) }
                     }
-                    Button(entry.pinned ? "Close Tab (Stays Pinned)" : "Close Tab") { workspace.closeBrowserTabs([entry.id]) }
+                    Button(entry.pinned ? "Close Tab (Stays Pinned)" : "Close Tab") { browser.closeTabs([entry.id]) }
                 }
             }
     }
@@ -469,21 +494,21 @@ struct PCodeBrowserNavigator: View {
 
     /// A pinned tab whose page is closed: one click reopens it in place.
     private func dormantRow(_ tab: PCodeBrowserDormantTab) -> some View {
-        let profile = workspace.globalBrowserStore.settings.profile(id: tab.profileID)
+        let profile = browser.globalStore.settings.profile(id: tab.profileID)
         let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
-            tab.profileID, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
+            tab.profileID, spaceProfileID: registry.profileID(in: browser.activeSpaceID)
         ) ? profile : nil
         return PCodeBrowserDormantRow(
             tab: tab, profile: profile, foreignProfile: foreignProfile,
-            open: { workspace.reopenPinnedBrowserTab(tab.id) },
+            open: { browser.reopenPinnedTab(tab.id) },
             unpin: { registry.forgetDormant([tab.id]) })
             .quickJump(
-                in: workspace, title: tab.title,
-                open: { workspace.jumpToBrowserTab { workspace.reopenPinnedBrowserTab(tab.id) } },
-                alongside: { workspace.jumpToBrowserTab { workspace.reopenPinnedBrowserTab(tab.id) } })
+                in: browser.quickKeysWindow, title: tab.title,
+                open: { browser.jumpToTab { browser.reopenPinnedTab(tab.id) } },
+                alongside: { browser.jumpToTab { browser.reopenPinnedTab(tab.id) } })
             .id(tab.id)
             .contextMenu {
-                Button("Open") { workspace.reopenPinnedBrowserTab(tab.id) }
+                Button("Open") { browser.reopenPinnedTab(tab.id) }
                 Button("Rename Tab…") {
                     guard let name = Self.askText(title: "Rename Tab", initial: tab.title, placeholder: "Page title",
                                                   message: "Leave it empty to use the page's own title.") else { return }
@@ -501,7 +526,7 @@ struct PCodeBrowserNavigator: View {
 
     @ViewBuilder
     private func spaceMenu(_ ids: [UUID]) -> some View {
-        let others = registry.spaces.filter { $0.id != workspace.activeSpaceID }
+        let others = registry.spaces.filter { $0.id != browser.activeSpaceID }
         if !others.isEmpty && !registry.entries.contains(where: { ids.contains($0.id) && $0.sessionID != nil }) {
             Menu("Move to Space") {
                 ForEach(others) { space in
@@ -518,7 +543,7 @@ struct PCodeBrowserNavigator: View {
         let noun = ids.count == 1 ? "Tab" : "\(ids.count) Tabs"
         let allPinned = !members.isEmpty && members.allSatisfy(\.pinned)
         Button(allPinned ? "Unpin \(noun)" : "Pin \(noun)") { registry.setPinned(ids, !allPinned) }
-        let folders = Set(registry.entries.filter { $0.belongs(to: workspace.activeSpace) }.compactMap(\.folder))
+        let folders = Set(registry.entries.filter { $0.belongs(to: browser.activeSpace) }.compactMap(\.folder))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         Menu("Move to Folder") {
             Button("New Folder…") {
@@ -547,7 +572,7 @@ struct PCodeBrowserNavigator: View {
 
     private func click(_ id: UUID, _ ctx: Rows) {
         let kind = PCodeBrowserTabSelection.Click(NSApp.currentEvent?.modifierFlags ?? [])
-        if selection.click(id, kind, current: selectedID, in: ctx.visible) { workspace.showBrowserTab(id) }
+        if selection.click(id, kind, current: selectedID, in: ctx.visible) { browser.showTab(id) }
     }
 
     /// Dropping onto a row files the tabs beside it: same folder, same pin state, just above it.
@@ -568,7 +593,7 @@ struct PCodeBrowserNavigator: View {
     }
 
     private func close(_ ids: [UUID]) {
-        workspace.closeBrowserTabs(ids)
+        browser.closeTabs(ids)
         selection.clear()
     }
 }
