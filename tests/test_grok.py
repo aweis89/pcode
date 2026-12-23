@@ -17,7 +17,6 @@ from pcode.antigravity import AcpError, cached_models, cached_window, own_loop_m
 from pcode.app import PreviewApp
 from pcode.auth import LoginError
 from pcode.claude_sdk.workspace import CWD_SETTING
-from pcode.controller import SessionController
 from pcode.grok import GROK, GrokTranslator
 from pcode.models import model_catalog
 
@@ -262,19 +261,19 @@ def test_login_shows_the_link_and_reports_failure(fake_grok, monkeypatch):
 
 
 # Before the suite stubs it out.
-REFRESH = SessionController._refresh_grok_models
+FETCH = grok_models.fetch
 OFFERED = ("grok-4.7", "claude-opus-5-6", "gpt-6-luna")
 
 
 @pytest.fixture
 def new_process(monkeypatch):
-    monkeypatch.setattr(grok_models, "_tried", False)
+    monkeypatch.setattr(grok_models, "fetch", FETCH)
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
 
 
 def test_the_picker_offers_every_account_model_before_any_session(
     fake_grok, new_process, monkeypatch
 ):
-    monkeypatch.setattr(SessionController, "_refresh_grok_models", REFRESH)
     app = PreviewApp(model="grok:grok-4.7", console=Console(file=StringIO()))
     shown = []
 
@@ -296,14 +295,26 @@ def test_the_model_list_is_asked_for_again_only_when_stale_or_forced(
 
     grok_models.refresh()
     assert cached_models("grok") == OFFERED
-    monkeypatch.setattr(grok_models, "_tried", False)
+    monkeypatch.setattr(grok_models, "RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
     grok_models.refresh()
-    assert asked() == 1  # Another process, the same day.
+    assert asked() == 1  # The same day.
     os.utime(antigravity.models_cache("grok"), (0, 0))
     grok_models.refresh()
     assert asked() == 2
     grok_models.refresh(force=True)
     assert asked() == 3
+
+
+def test_signing_in_elsewhere_is_noticed_after_a_pause(fake_grok, new_process, monkeypatch):
+    monkeypatch.setenv("FAKE_GROK_SIGNED_OUT", "1")
+    grok_models.refresh()
+    monkeypatch.delenv("FAKE_GROK_SIGNED_OUT")
+    grok_models.refresh()
+    assert cached_models("grok") == ()  # Not asked again straight away.
+    monkeypatch.setattr(grok_models, "_retry_at", float("-inf"))
+    grok_models.refresh()
+    assert cached_models("grok") == OFFERED
 
 
 def test_a_signed_out_listing_is_not_kept(fake_grok, new_process, monkeypatch):

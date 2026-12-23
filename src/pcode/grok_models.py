@@ -17,12 +17,13 @@ from pcode.grok import COMMAND, GROK, SYSTEM
 
 FETCH_TIMEOUT = 5.0
 FRESH_SECONDS = 24 * 60 * 60
+RETRY_SECONDS = 60.0
 # `  - grok-4.7`, or `  * claude-opus-5-6 (default)` for the account's default.
 MODEL_LINE = re.compile(r"^\s+[-*] (\S+)", re.MULTILINE)
 SIGNED_OUT = "not authenticated"
 
 _lock = threading.Lock()
-_tried = False
+_retry_at = float("-inf")
 
 
 def fetch() -> list[str]:
@@ -50,18 +51,20 @@ def fetch() -> list[str]:
 def refresh(*, force: bool = False) -> None:
     """Update the cached list if it is missing or a day old. Blocks: call it off the event loop.
 
-    A process tries once, so a signed-out CLI isn't asked again and again.
+    A failure is retried after a minute, so signing in from a terminal is noticed
+    without asking a signed-out CLI every time.
     `force` asks regardless, for a sign-in that may have changed the account.
     """
     from pcode.antigravity import models_cache, remember_model_names
 
-    global _tried
+    global _retry_at
     path = models_cache(SYSTEM)
     with _lock:
-        if not force and (_tried or _fresh(path)):
+        if not force and (time.monotonic() < _retry_at or _fresh(path)):
             return
-        _tried = True
-        if names := fetch():
+        names = fetch()
+        _retry_at = time.monotonic() + RETRY_SECONDS
+        if names:
             remember_model_names(names, SYSTEM)
             try:
                 os.utime(path)  # An unchanged list isn't rewritten, but is fresh again.

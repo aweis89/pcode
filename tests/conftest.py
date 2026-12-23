@@ -217,8 +217,8 @@ def isolated_preferences(monkeypatch, tmp_path, request):
     monkeypatch.setenv("PCODE_NO_UPDATE_CHECK", "1")
     # Every spawned host would otherwise leave a warmed-up spare running behind it.
     monkeypatch.setenv("PCODE_SPARE_HOST", "0")
-    # Every app start would otherwise run the developer's own `grok models`.
-    monkeypatch.setattr("pcode.controller.SessionController._refresh_grok_models", lambda _: None)
+    # App starts and the settings catalog would otherwise run the developer's own `grok models`.
+    monkeypatch.setattr("pcode.grok_models.fetch", list)
     # Every new session worktree would otherwise start a detached cleanup process.
     monkeypatch.setenv("PCODE_WORKTREE_SWEEP", "0")
     # skill_dirs defaults to ~/.agents/skills, so a developer's own skills would

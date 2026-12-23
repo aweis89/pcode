@@ -5441,6 +5441,7 @@ class SessionController:
             from pcode import grok_models
 
             grok_models.refresh()
+            self._model_suggestions = None
 
     def model_command_completions(self, argument: str):
         """Complete `/model` arguments: `team:NAME` and `chain:NAME` entries, then the catalog."""
