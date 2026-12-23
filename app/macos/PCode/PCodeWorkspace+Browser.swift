@@ -62,8 +62,8 @@ extension PCodeWorkspace {
                 DispatchQueue.main.async { [weak pane] in pane?.focusInput() }
             },
             newSession: { [weak self] in self?.newSession(directory: $0, reuseDraft: false) },
-            showBrowserBesideSessions: { [weak self] focus in
-                self?.showBrowserBesideSessions(focusBrowser: focus)
+            showBrowserBesideSessions: { [weak self] focus, requireSplit in
+                self?.showBrowserBesideSessions(focusBrowser: focus, requireSplit: requireSplit)
             })
     }
 

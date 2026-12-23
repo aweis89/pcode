@@ -147,8 +147,8 @@ extension PCodeWindowBrowser {
     /// Shows what the Browser has focused without touching the layout or the keyboard: a
     /// popped-out Browser comes forward but doesn't become key. The caller lays out panes.
     @MainActor
-    func revealInPlace() {
-        present(activateSpace: false)
+    func revealInPlace(preserveExplicitStore: Bool = false) {
+        present(activateSpace: false, preserveExplicitStore: preserveExplicitStore)
     }
 
     @MainActor
@@ -159,16 +159,17 @@ extension PCodeWindowBrowser {
     }
 
     @MainActor
-    func present(activateSpace: Bool = true) {
+    func present(activateSpace: Bool = true, preserveExplicitStore: Bool = false) {
         peek.dismiss(restoreFocus: false)
         host.closeDirectoryPicker()
         if presentation.isPoppedOut, let controller = presentation.windowController {
             if activateSpace { controller.present() } else { controller.window?.orderFront(nil) }
             return
         }
+        let keepingExplicitStore = preserveExplicitStore && presentation.focusStore != nil
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.inlineStore(for: displayedStore.activeTab) != nil {
             palette = nil
-        } else if displayedStore.activeTab.isPlaceholder, displayedStore.canAutomaticallySwitchTabs {
+        } else if !keepingExplicitStore, displayedStore.activeTab.isPlaceholder, displayedStore.canAutomaticallySwitchTabs {
             if let last = registry.entries.first(where: {
                 $0.canAutomaticallySelect && $0.belongs(to: activeSpace) && otherOwner(of: $0.store) == nil
             }) {
@@ -350,8 +351,8 @@ extension PCodeWindowBrowser {
         if presentation.focusStore !== entry.store { presentation.focusStore = entry.store }
         if pane != nil {
             if presentation.isPoppedOut { dock() }
-            revealInPlace()
-            host.showBrowserBesideSessions(true)
+            revealInPlace(preserveExplicitStore: true)
+            host.showBrowserBesideSessions(true, true)
         } else {
             open()
         }
@@ -424,12 +425,17 @@ extension PCodeWindowBrowser {
     /// A new tab in the context's profile and folder, loading `url` as a user load.
     func newContextualTab(beside pane: PCodeSessionPane? = nil, url: URL? = nil) {
         if let pane {
+            if let owner = otherOwner(of: pane.browserStore) {
+                owner.host.bringForward()
+                owner.newContextualTab(beside: pane, url: url)
+                return
+            }
             if presentation.isPoppedOut { dock() }
             let tab = registry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
             Self.configureNewTab(tab, url: url)
             presentation.focusStore = pane.browserStore
-            revealInPlace()
-            host.showBrowserBesideSessions(true)
+            revealInPlace(preserveExplicitStore: true)
+            host.showBrowserBesideSessions(true, true)
         } else {
             let tab = registry.newTab(in: globalStore, inheritingFrom: displayedStore)
             Self.configureNewTab(tab, url: url)
@@ -578,9 +584,15 @@ extension PCodeWindowBrowser {
         }
         pane.browserStore.selectTab(id)
         registry.touch(id)
-        presentation.focusStore = pane.browserStore
-        revealInPlace()
-        host.showBrowserBesideSessions(false)
+        if let owner = otherOwner(of: pane.browserStore) {
+            owner.host.bringForward()
+            owner.presentation.focusStore = pane.browserStore
+            owner.revealInPlace(preserveExplicitStore: true)
+        } else {
+            presentation.focusStore = pane.browserStore
+            revealInPlace(preserveExplicitStore: true)
+            host.showBrowserBesideSessions(false, false)
+        }
         let title = tab.displayTitle
         // Picking the tab is the consent: the agent may use this tab, not just the pane.
         let profile = pane.browserStore.profile(for: tab)

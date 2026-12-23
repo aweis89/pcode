@@ -181,6 +181,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let activeAgentsUI = PCodeActiveAgentsUIState()
     weak var workerEditor: PCodeComposerTextView?
     let browserStore: PCodeInspectorBrowserStore
+    /// Set when a background `request_human` arrived while this session wasn't visible,
+    /// so selecting it reveals the waiting tab in Browser.
+    var pendingBrowserReveal = false
     /// Called when an agent browser action wants the session's browser surfaced in Browser.
     var onBrowserActionReveal: (@MainActor (_ isRequestHuman: Bool) -> Void)?
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).

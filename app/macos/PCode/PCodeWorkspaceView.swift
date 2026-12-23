@@ -582,6 +582,7 @@ struct PCodeWorkspaceView: View {
             case .sessions: sessionsPane(titlesInTitleBar: titlesInTitleBar)
             case .terminal:
                 PCodeTerminalSpace(workspace: workspace)
+                    .id(workspace.activeSpaceID)
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .board:
@@ -822,7 +823,9 @@ private struct PCodeTerminalSpace: View {
             }
         }
         .onAppear {
-            workspace.ensureTerminal()
+            if !workspace.waitingForSceneRestore {
+                workspace.ensureTerminal()
+            }
             workspace.syncOcclusion()
         }
     }

@@ -127,6 +127,29 @@ final class PCodeTerminalStore: ObservableObject {
         return normalizedSession
     }
 
+    /// Resolves the directory and project path for a new tab. When `directory` is nil (the `+`
+    /// button), inherits both from the active tab so a tab opened from project A keeps project A's
+    /// identity even if the user selected a session in project B.
+    static func resolvedTabContext(
+        directory: String?,
+        projectPath: String?,
+        currentPath: String?,
+        currentProject: String?,
+        fallbackDirectory: String?,
+        fallbackProject: String?
+    ) -> (directory: String, projectPath: String?) {
+        if let directory, !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (PCodePaths.normalize(directory), projectPath)
+        }
+        if let currentPath, !currentPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (PCodePaths.normalize(currentPath), projectPath ?? currentProject)
+        }
+        if let fallbackDirectory, !fallbackDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (PCodePaths.normalize(fallbackDirectory), projectPath ?? fallbackProject)
+        }
+        return (PCodePaths.normalize(NSHomeDirectory()), projectPath ?? fallbackProject)
+    }
+
     // MARK: - Mutations
 
     @discardableResult
@@ -134,7 +157,8 @@ final class PCodeTerminalStore: ObservableObject {
         in spaceID: UUID,
         directory: String,
         projectPath: String? = nil,
-        profileID: UUID? = nil
+        profileID: UUID? = nil,
+        fallbackProfileID: UUID? = nil
     ) -> PCodeTerminalTab? {
         if let existing = activeTab(in: spaceID) {
             return existing
@@ -144,6 +168,7 @@ final class PCodeTerminalStore: ObservableObject {
             directory: directory,
             projectPath: projectPath,
             profileID: profileID,
+            fallbackProfileID: fallbackProfileID,
             focus: false
         )
     }
@@ -155,28 +180,29 @@ final class PCodeTerminalStore: ObservableObject {
         directory: String? = nil,
         projectPath: String? = nil,
         profileID: UUID? = nil,
+        fallbackProfileID: UUID? = nil,
         fallbackDirectory: String? = nil,
+        fallbackProject: String? = nil,
         focus: Bool = true
     ) -> PCodeTerminalTab? {
         let current = activeTab(in: spaceID)
-        let resolvedDir: String = {
-            if let directory, !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return PCodePaths.normalize(directory)
-            }
-            if let current {
-                let path = current.effectivePath
-                if !path.isEmpty { return path }
-            }
-            if let fallbackDirectory, !fallbackDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return PCodePaths.normalize(fallbackDirectory)
-            }
-            return PCodePaths.normalize(NSHomeDirectory())
-        }()
-        let resolvedProject = projectPath ?? current?.projectPath
-        guard let surface = makeShell(directory: resolvedDir, projectPath: resolvedProject, profileID: profileID) else {
+        let resolved = Self.resolvedTabContext(
+            directory: directory,
+            projectPath: projectPath,
+            currentPath: current?.effectivePath,
+            currentProject: current?.projectPath,
+            fallbackDirectory: fallbackDirectory,
+            fallbackProject: fallbackProject
+        )
+        guard let surface = makeShell(
+            directory: resolved.directory,
+            projectPath: resolved.projectPath,
+            profileID: profileID,
+            fallbackProfileID: fallbackProfileID
+        ) else {
             return nil
         }
-        let tab = PCodeTerminalTab(surface: surface, initialDirectory: resolvedDir, projectPath: resolvedProject)
+        let tab = PCodeTerminalTab(surface: surface, initialDirectory: resolved.directory, projectPath: resolved.projectPath)
         objectWillChange.send()
         var bucket = buckets[spaceID] ?? Bucket()
         bucket.tabs.append(tab)
@@ -295,7 +321,8 @@ final class PCodeTerminalStore: ObservableObject {
     private func makeShell(
         directory: String,
         projectPath: String?,
-        profileID: UUID?
+        profileID: UUID?,
+        fallbackProfileID: UUID?
     ) -> Ghostty.SurfaceView? {
         guard let ghostty, let app = ghostty.app else { return nil }
         var config = Ghostty.SurfaceConfiguration()
@@ -306,6 +333,9 @@ final class PCodeTerminalStore: ObservableObject {
             }
             if let projectPath, !projectPath.isEmpty {
                 return PCodeBrowserSettingsStore.shared.defaultProfile(forProject: projectPath)
+            }
+            if let fallbackProfileID, let fallback = PCodeBrowserSettingsStore.shared.profile(id: fallbackProfileID) {
+                return fallback
             }
             return PCodeBrowserSettingsStore.shared.defaultProfile(forProject: nil)
         }
@@ -365,9 +395,12 @@ extension PCodeWorkspace {
         activeTerminalTab?.surface
     }
 
-    /// True when the shared terminal is mounted in the bottom drawer under Sessions.
+    /// True when the shared terminal is mounted and visible in the bottom drawer under Sessions.
     var isTerminalDrawerMounted: Bool {
-        shellDrawerVisible && !spaceLayout.visible.contains(.terminal) && activeTerminalSurface != nil
+        shellDrawerVisible
+            && spaceLayout.visible.contains(.sessions)
+            && !spaceLayout.visible.contains(.terminal)
+            && activeTerminalSurface != nil
     }
 
     var terminalDefaultDirectory: String {
@@ -381,13 +414,8 @@ extension PCodeWorkspace {
         selectedPane.map { projectPath(for: $0) }
     }
 
-    var terminalDefaultProfileID: UUID? {
-        MainActor.assumeIsolated {
-            if let path = terminalDefaultProjectPath, !path.isEmpty {
-                return PCodeBrowserSettingsStore.shared.defaultProfile(forProject: path).id
-            }
-            return activeSpace.profileID
-        }
+    var terminalSpaceFallbackProfileID: UUID? {
+        MainActor.assumeIsolated { activeSpace.profileID }
     }
 
     /// The presentation currently showing the Space that owns `surface`, if any.
@@ -402,8 +430,15 @@ extension PCodeWorkspace {
             in: activeSpaceID,
             directory: terminalDefaultDirectory,
             projectPath: terminalDefaultProjectPath,
-            profileID: terminalDefaultProfileID
+            fallbackProfileID: terminalSpaceFallbackProfileID
         )
+    }
+
+    /// Called after a Space's selected session has been restored so saved drawers and Terminal
+    /// surfaces start in that session's directory instead of falling back to `~`.
+    func ensureRestoredTerminalIfNeeded() {
+        guard shellDrawerVisible || spaceLayout.visible.contains(.terminal) else { return }
+        ensureTerminal()
     }
 
     @discardableResult
@@ -417,15 +452,20 @@ extension PCodeWorkspace {
             in: activeSpaceID,
             directory: directory,
             projectPath: resolvedProject,
-            profileID: terminalDefaultProfileID,
+            fallbackProfileID: terminalSpaceFallbackProfileID,
             fallbackDirectory: terminalDefaultDirectory,
+            fallbackProject: terminalDefaultProjectPath,
             focus: true
         )
-        if reveal, !spaceLayout.visible.contains(.terminal) && !shellDrawerVisible {
-            if spaceLayout.visible.contains(.sessions) {
-                shellDrawerVisible = true
-            } else {
+        if reveal {
+            if spaceLayout.visible.contains(.terminal) {
                 spaceLayout.activate(.terminal)
+            } else if !isTerminalDrawerMounted {
+                if spaceLayout.visible.contains(.sessions) {
+                    shellDrawerVisible = true
+                } else {
+                    spaceLayout.activate(.terminal)
+                }
             }
             syncOcclusion()
         }
@@ -434,15 +474,16 @@ extension PCodeWorkspace {
 
     func selectTerminalTab(_ id: UUID, reveal: Bool = false) {
         terminals.selectTab(id, in: activeSpaceID, focus: true)
-        if reveal, !spaceLayout.visible.contains(.terminal) && !isTerminalDrawerMounted {
+        if spaceLayout.visible.contains(.terminal) {
             spaceLayout.activate(.terminal)
-            syncOcclusion()
+        } else if reveal, !isTerminalDrawerMounted {
+            spaceLayout.activate(.terminal)
         }
+        syncOcclusion()
     }
 
     func toggleShell() {
-        if spaceLayout.visible.contains(.terminal),
-           spaceLayout.focused == .terminal || spaceLayout.visible.contains(.sessions) {
+        if spaceLayout.visible.contains(.terminal) {
             dockTerminal()
             return
         }

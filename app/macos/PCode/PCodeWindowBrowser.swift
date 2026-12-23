@@ -49,7 +49,8 @@ final class PCodeWindowBrowser: ObservableObject {
         let focusSession: @MainActor () -> Void
         let newSession: @MainActor (_ directory: String) -> PCodeSessionPane?
         /// Show the shared Browser surface beside Sessions (or focus it if already visible).
-        let showBrowserBesideSessions: @MainActor (_ focusBrowser: Bool) -> Void
+        /// When `requireSplit` is true, restore Sessions beside Browser even from full-width Browser.
+        let showBrowserBesideSessions: @MainActor (_ focusBrowser: Bool, _ requireSplit: Bool) -> Void
     }
 
     let registry: PCodeBrowserRegistry

@@ -449,7 +449,7 @@ extension PCodeWorkspace {
             return selectedPane != nil && selectedPane?.activeAgentsUI.selectedAgentID == nil
                 && !PCodeDictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
         case .toggleShell:
-            return !browser.isFullWidth
+            return spaceLayout.visible.contains(.terminal) || !browser.isFullWidth
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
              .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleUnread:

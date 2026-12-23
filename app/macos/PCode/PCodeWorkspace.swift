@@ -117,6 +117,10 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 browser.notifyVisibilityChanged()
             }
+            if oldValue.visible.contains(.terminal) != spaceLayout.visible.contains(.terminal)
+                || oldValue.visible.contains(.sessions) != spaceLayout.visible.contains(.sessions) {
+                syncOcclusion()
+            }
         }
     }
     @Published var spaceFraction: CGFloat = 0.5 {
@@ -150,7 +154,13 @@ final class PCodeWorkspace: ObservableObject {
     var terminals: PCodeTerminalStore { resources.terminals }
     private var terminalsSubscription: AnyCancellable?
     /// Whether the shared bottom shell drawer is open under Sessions in this window.
-    @Published var shellDrawerVisible = false
+    @Published var shellDrawerVisible = false {
+        didSet {
+            if shellDrawerVisible != oldValue {
+                syncOcclusion()
+            }
+        }
+    }
 
     // A Ghostty NSView can have only one parent. Move it, never mirror it.
     private func hideDrawerForTerminalSpace() {
@@ -1144,7 +1154,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func showBrowserBesideSessions(focusBrowser: Bool) {
+    func showBrowserBesideSessions(focusBrowser: Bool, requireSplit: Bool = false) {
         if browser.presentation.isPoppedOut {
             if focusBrowser {
                 browser.presentation.windowController?.present()
@@ -1155,8 +1165,9 @@ final class PCodeWorkspace: ObservableObject {
         }
         var next = spaceLayout
         let narrow = (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth
-        if !next.visible.contains(.browser) {
-            if narrow || !next.visible.contains(.sessions) {
+        let needsSplit = requireSplit && !next.visible.contains(.sessions) && !narrow
+        if !next.visible.contains(.browser) || needsSplit {
+            if narrow || (!requireSplit && !next.visible.contains(.sessions)) {
                 next.keep(.browser)
             } else {
                 next.place(.browser, beside: .sessions)
@@ -1166,7 +1177,43 @@ final class PCodeWorkspace: ObservableObject {
             next.activate(.browser)
         }
         spaceLayout = next
-        if next.focused == .sessions { selectedPane?.focusInput() }
+    }
+
+    /// Passive reveal for agent-initiated browser actions (`open`, `navigate`, `request_human`, etc.).
+    /// Never steals window key status, dismisses Peek/pickers, moves keyboard focus, replaces a
+    /// non-Sessions surface, or double-parents a WKWebView owned by another window.
+    @MainActor
+    func revealSessionBrowserPassively(for pane: PCodeSessionPane, isRequestHuman: Bool) {
+        guard browser.otherOwner(of: pane.browserStore) == nil else { return }
+        guard selectedPane === pane, spaceLayout.visible.contains(.sessions) else {
+            if isRequestHuman { pane.pendingBrowserReveal = true }
+            return
+        }
+        pane.pendingBrowserReveal = false
+        let store = pane.browserStore
+        let browserShowing = spaceLayout.visible.contains(.browser) || browser.presentation.isPoppedOut
+        if browserShowing {
+            if browser.displayedStore === store || browser.presentation.splitStoreIDs.contains(store.storeID) {
+                return
+            }
+            // Don't yank a page the user is actively interacting with in Browser unless the agent
+            // explicitly paused for human input.
+            if isRequestHuman || !browser.isFocused {
+                browser.presentation.focusStore = store
+                browserRegistry.touch(store.activeTabID)
+            }
+            return
+        }
+        let narrow = (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth
+        guard !narrow, (!spaceLayout.isSplit || isRequestHuman) else {
+            if isRequestHuman { pane.pendingBrowserReveal = true }
+            return
+        }
+        browser.presentation.focusStore = store
+        browserRegistry.touch(store.activeTabID)
+        var next = spaceLayout
+        next.place(.browser, beside: .sessions)
+        spaceLayout = next
     }
 
     @MainActor
@@ -1175,10 +1222,11 @@ final class PCodeWorkspace: ObservableObject {
             PCodeWorkspaceController.focus(owner)
             return owner.openBrowser(for: pane)
         }
+        pane.pendingBrowserReveal = false
         dismissDockedConductorIfNeeded()
         select(pane)
-        showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore)
-        showBrowserBesideSessions(focusBrowser: true)
+        guard showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore) else { return }
+        showBrowserBesideSessions(focusBrowser: true, requireSplit: true)
     }
 
     /// Reopen the sessions open at last quit, and every session a background
@@ -3359,11 +3407,9 @@ final class PCodeWorkspace: ObservableObject {
         // callbacks to the long-lived owner and resolve UI targets at delivery.
         if let sharedOwner { return sharedOwner.adopt(pane) }
         MainActor.assumeIsolated {
-            pane.onBrowserActionReveal = { [weak self, weak pane] _ in
-                guard let pane, let owner = self?.presentation(for: pane),
-                      owner.selectedPane === pane else { return }
-                owner.showInBrowser(pane.browserStore.activeTabID, of: pane.browserStore)
-                owner.showBrowserBesideSessions(focusBrowser: false)
+            pane.onBrowserActionReveal = { [weak self, weak pane] isRequestHuman in
+                guard let pane, let owner = self?.presentation(for: pane) else { return }
+                owner.revealSessionBrowserPassively(for: pane, isRequestHuman: isRequestHuman)
             }
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
                 guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
@@ -4024,6 +4070,14 @@ final class PCodeWorkspace: ObservableObject {
             close(previous)
         }
         if changing { restartDwell() }
+        if pane.pendingBrowserReveal {
+            pane.pendingBrowserReveal = false
+            MainActor.assumeIsolated {
+                if pane.browserStore.hasAnyTabPaused {
+                    revealSessionBrowserPassively(for: pane, isRequestHuman: true)
+                }
+            }
+        }
         syncOcclusion()
         // After SwiftUI has put the pane's views in the window.
         let skipFocus = suppressNextSelectFocus

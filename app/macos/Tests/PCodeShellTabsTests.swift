@@ -92,9 +92,93 @@ struct PCodeShellTabsTests {
         #expect(workspace.terminalTabs.map(\.id) == [tab1.id, tab2.id])
 
         // Moving tabs when a Space is deleted preserves them in the heir Space.
-        workspace.terminals.moveAllTabs(from: spaceA, to: spaceB)
+        workspace.deleteSpace(spaceA)
         #expect(workspace.terminals.tabs(in: spaceA).isEmpty)
         #expect(workspace.terminals.tabs(in: spaceB).map(\.id) == [tab1.id, tab2.id])
         #expect(workspace.terminals.activeTab(in: spaceB)?.id == tab2.id)
+    }
+
+    @Test func newTabContextInheritsActiveProjectAndHonorsExplicitSessionDirectory() {
+        // Plain `+` inherits active terminal's directory and project even if another session is selected.
+        let inherited = PCodeTerminalStore.resolvedTabContext(
+            directory: nil,
+            projectPath: nil,
+            currentPath: "/tmp/proj-a/sub",
+            currentProject: "/tmp/proj-a",
+            fallbackDirectory: "/tmp/proj-b",
+            fallbackProject: "/tmp/proj-b"
+        )
+        #expect(inherited.directory == "/tmp/proj-a/sub")
+        #expect(inherited.projectPath == "/tmp/proj-a")
+
+        // Explicit session-directory chip opens in the session's directory and project.
+        let explicit = PCodeTerminalStore.resolvedTabContext(
+            directory: "/tmp/proj-b/.worktrees/feat/",
+            projectPath: "/tmp/proj-b",
+            currentPath: "/tmp/proj-a",
+            currentProject: "/tmp/proj-a",
+            fallbackDirectory: "/tmp/proj-b",
+            fallbackProject: "/tmp/proj-b"
+        )
+        #expect(explicit.directory == "/tmp/proj-b/.worktrees/feat")
+        #expect(explicit.projectPath == "/tmp/proj-b")
+    }
+
+    @Test @MainActor func terminalRevealAndDockHandleHiddenSessionsSplitsAndRestoredDirectory() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let spaceA = workspace.browserRegistry.activeSpaceID
+        let spaceB = workspace.browserRegistry.addSpace(name: "Second").id
+        workspace.resources.hasRestored = true
+        workspace.presentedSpaceID = spaceA
+        let rootA = PCodePaths.normalize("/tmp/restore-a-\(UUID())")
+        let rootB = PCodePaths.normalize("/tmp/restore-b-\(UUID())")
+        let paneA = PCodeSessionPane(
+            composer: PCodeComposerSession(directory: rootA, resumeSessionID: nil, launchHostID: "cccc0001", existingHostID: "cccc0001"),
+            directory: rootA, projectPath: rootA, sessionID: "restore-a")
+        let paneB = PCodeSessionPane(
+            composer: PCodeComposerSession(directory: rootB, resumeSessionID: nil, launchHostID: "dddd0002", existingHostID: "dddd0002"),
+            directory: rootB, projectPath: rootB, sessionID: "restore-b")
+        defer {
+            workspace.resources.spacePresentations[spaceA] = nil
+            workspace.resources.spacePresentations[spaceB] = nil
+            workspace.terminals.retireAll()
+            workspace.browserRegistry.stop()
+            for pane in [paneA, paneB] { pane.browserStore.teardown(); pane.composer.stop() }
+        }
+        workspace.resources.panes = [paneA, paneB]
+        workspace.selected = paneA.id
+
+        // Drawer left open while on full-width Browser is NOT mounted, so reveal switches to Terminal.
+        let tab1 = try #require(workspace.ensureTerminal())
+        workspace.shellDrawerVisible = true
+        workspace.spaceLayout.activate(.browser)
+        #expect(!workspace.isTerminalDrawerMounted)
+        workspace.selectTerminalTab(tab1.id, reveal: true)
+        #expect(workspace.spaceLayout.focused == .terminal)
+
+        // In a Sessions+Terminal split with Sessions focused, selecting a terminal tab focuses Terminal.
+        workspace.spaceLayout.split(with: .sessions, onLeft: true)
+        workspace.spaceLayout.activate(.sessions)
+        #expect(workspace.spaceLayout.focused == .sessions)
+        workspace.selectTerminalTab(tab1.id, reveal: true)
+        #expect(workspace.spaceLayout.focused == .terminal)
+
+        // ⌘J docks Terminal even when Browser is focused in a Browser+Terminal split.
+        workspace.spaceLayout.keep(.browser)
+        workspace.spaceLayout.split(with: .terminal)
+        workspace.spaceLayout.activate(.browser)
+        #expect(workspace.canPerform(.toggleShell))
+        workspace.toggleShell()
+        #expect(workspace.shellDrawerVisible && !workspace.spaceLayout.visible.contains(.terminal))
+
+        // Restoring Space B with a saved drawer or Terminal surface starts its shell in paneB's directory.
+        var savedB = PCodeSpacePresentation()
+        savedB.selection = PCodeSpacePane(paneB)
+        savedB.shellDrawerVisible = true
+        workspace.resources.spacePresentations[spaceB] = savedB
+        workspace.activateSpace(spaceB)
+        #expect(workspace.selectedPane === paneB)
+        #expect(workspace.activeTerminalTab?.initialDirectory == rootB)
     }
 }

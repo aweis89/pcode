@@ -372,9 +372,6 @@ extension PCodeWorkspace {
             if !PCodeTaskBoardVisibility.shared.enabled { layout.remove(.board) }
             spaceLayout = layout
             shellDrawerVisible = state.shellDrawerVisible && !layout.visible.contains(.terminal)
-            if shellDrawerVisible {
-                ensureTerminal()
-            }
             spaceFraction = min(0.95, max(0.05, state.fraction))
             browser.applySpaceSelection()
             if layout.visible.contains(.browser), let split = state.browserSplit,
@@ -405,6 +402,7 @@ extension PCodeWorkspace {
                includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil {
                 waitingForSceneRestore = false
                 selected = pane.id
+                ensureRestoredTerminalIfNeeded()
                 syncOcclusion()
                 selectedMaybeSeen()
             } else {
@@ -444,6 +442,7 @@ extension PCodeWorkspace {
             selected = open(info, select: false)?.id
         }
         if let selected, !columns.isEmpty { sessionSplit = .restored(columns, selected: selected) }
+        ensureRestoredTerminalIfNeeded()
         syncOcclusion()
         selectedMaybeSeen()
         if selected == nil { launcherFocusTrigger += 1 }

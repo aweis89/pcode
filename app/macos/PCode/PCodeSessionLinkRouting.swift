@@ -248,7 +248,9 @@ extension PCodeWorkspace {
         case .fullWidth:
             next.keep(.browser)
         }
-        showInBrowser(tab.id, of: pane.browserStore)
+        guard showInBrowser(tab.id, of: pane.browserStore) else {
+            return true
+        }
         spaceLayout = next
         // Reveal, don't take over: the person is likely mid-conversation.
         if next.focused == .sessions { selectedPane?.focusInput() }
@@ -258,11 +260,21 @@ extension PCodeWorkspace {
 
     /// Points the Browser at `id` and brings it on screen, leaving the layout and the keyboard
     /// to the caller. Unlike `browser.showTab`, works for a tab the registry hasn't listed yet.
-    func showInBrowser(_ id: UUID, of store: PCodeInspectorBrowserStore) {
+    /// Returns false when another window already owns `store` (and was focused instead), so the
+    /// caller never mounts a second copy of the same WKWebView or mutates this window's layout.
+    @discardableResult
+    func showInBrowser(_ id: UUID, of store: PCodeInspectorBrowserStore) -> Bool {
         store.selectTab(id)
-        browser.presentation.focusStore = store === browser.globalStore ? nil : store
         browserRegistry.touch(id)
-        browser.revealInPlace()
+        if let owner = browser.otherOwner(of: store) {
+            owner.host.bringForward()
+            if owner.presentation.focusStore !== store { owner.presentation.focusStore = store }
+            owner.revealInPlace(preserveExplicitStore: true)
+            return false
+        }
+        browser.presentation.focusStore = store === browser.globalStore ? nil : store
+        browser.revealInPlace(preserveExplicitStore: true)
+        return true
     }
 
     /// Called when Browser tabs come and go: once every tab a link-made layout opened is
