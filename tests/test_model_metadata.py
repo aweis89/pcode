@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
+from anthropic_mock import anthropic_response
+from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openai_codex import OpenAICodexModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexProvider
@@ -478,6 +481,10 @@ def test_proxied_codex_metadata_uses_owned_client_and_reopens(monkeypatch):
         service = ContextCatalog()
         await service.refresh_native(model)
         assert service.window(model) == 272_000
+        # The lookup borrows the client; whoever enters the model closes it.
+        assert not clients[0].is_closed
+        async with model:
+            assert len(clients) == 1
         assert clients[0].is_closed
         # Next run still uses the same provider, not a standalone direct client.
         async with model:
@@ -721,6 +728,132 @@ def test_codex_model_newer_than_the_pin_is_found_as_a_latest_client():
 
     asyncio.run(run())
     assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]
+
+
+def codex_stream():
+    """A finished one-message Codex answer, as server-sent events."""
+    item = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "done", "annotations": []}],
+    }
+    response = {
+        "id": "resp_1",
+        "object": "response",
+        "model": "example",
+        "created_at": 1_796_652_000,
+        "status": "completed",
+        "output": [item],
+    }
+    started = {**response, "status": "in_progress", "output": []}
+    events = [
+        {"type": "response.created", "response": started},
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {**item, "status": "in_progress", "content": []},
+        },
+        {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "content_index": 0,
+            "item_id": "msg_1",
+            "delta": "done",
+            "logprobs": [],
+        },
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+    return httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join(
+            f"data: {json.dumps({**event, 'sequence_number': number})}\n\n"
+            for number, event in enumerate(events)
+        ),
+    )
+
+
+@pytest.mark.parametrize("kind", ["codex", "proxied-codex", "anthropic"])
+def test_a_worker_run_survives_its_own_metadata_lookup(monkeypatch, tmp_path, kind):
+    """The lookup must not close the HTTP client of the run it is made for.
+
+    A delegated run uses its model without entering it, so nothing else holds
+    the provider's client open while a capability looks up the model's limits.
+    """
+    from pcode import model_metadata
+    from pcode.compaction import WorkerCompaction
+    from pcode.live import AgentRuntime
+    from pcode.llm_proxy import ProxiedCodexProvider
+    from pcode.output_limits import ModelOutputLimits
+
+    lookups = []
+
+    def handler(request):
+        if request.method == "GET":
+            lookups.append(request.url.path)
+            limits = {"max_input_tokens": 200_000, "max_tokens": 64_000}
+            return httpx2.Response(200, json=limits if kind == "anthropic" else CODEX)
+        if kind == "anthropic":
+            answer = {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "example",
+                "content": [{"type": "text", "text": "done"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+            return anthropic_response(request, answer)
+        return codex_stream()
+
+    def new_client(*_args):
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+
+    # Each provider makes its own client here: one passed in is never closed.
+    for module in ("_oauth_provider", "anthropic"):
+        monkeypatch.setattr(
+            f"pydantic_ai.providers.{module}.create_async_httpx2_client", new_client
+        )
+    monkeypatch.setattr(ProxiedCodexProvider, "_new_http_client", new_client)
+    catalog = ContextCatalog(tmp_path / "limits.json")
+    monkeypatch.setattr(catalog, "refresh_public", AsyncMock())
+    monkeypatch.setattr(model_metadata, "catalog", catalog)
+
+    if kind == "anthropic":
+        model = AnthropicModel("example", provider=AnthropicProvider(api_key="synthetic"))
+    elif kind == "codex":
+        model = codex(None)
+    else:
+        source = AsyncMock()
+        source.load.return_value = OpenAICodexCredentials(
+            access_token="synthetic", refresh_token="synthetic", account_id="synthetic"
+        )
+        model = OpenAICodexModel(
+            "example",
+            provider=ProxiedCodexProvider("http://127.0.0.1:12345", credential_source=source),
+        )
+    # What every delegate shares: Anthropic's lookup comes from the first, Codex's the second.
+    worker = Agent(
+        capabilities=[ModelOutputLimits(), WorkerCompaction(AgentRuntime(Agent(TestModel())))]
+    )
+
+    async def run():
+        async with worker.run_stream_events("task", model=model) as events:
+            assert [event async for event in events][-1].result.output == "done"
+        assert len(lookups) == 1
+        # An owner that exits the model closes its client; the next lookup reopens it.
+        async with model:
+            pass
+        catalog.state(model).limits = None
+        catalog.state(model).attempted_at = 0
+        await catalog.refresh_native(model)
+        assert catalog.state(model).limits is not None
+
+    asyncio.run(run())
+    assert len(lookups) == 2
 
 
 def test_codex_model_missing_everywhere_stays_unknown():
