@@ -51,6 +51,7 @@ from pcode.host_protocol import (
     socket_path,
 )
 from pcode.jobs import Job, JobRegistry
+from pcode.model_completions import ModelCompletions
 from pcode.remote_profile import RemoteProfile, scrubbed_env
 from pcode.rpc import Peer, RemoteError, decode
 from pcode.runtime import EditCompleted
@@ -269,7 +270,7 @@ def _proxy(state: dict, controller: "RemoteController") -> Command:
         argument_provider=lambda: tuple(controller.arguments.get(name, arguments)),
         group=state.get("group") or "Other",
         argument_descriptions=state.get("argument_descriptions") or None,
-        argument_completer=getattr(controller, completer) if completer in COMPLETERS else None,
+        argument_completer=controller.completer(completer) if completer in COMPLETERS else None,
     )
 
 
@@ -329,13 +330,13 @@ class RemoteController:
 
     aside_completions = SessionController.aside_completions
     agents_completions = SessionController.agents_completions
-    model_list_completions = SessionController.model_list_completions
-    model_command_completions = SessionController.model_command_completions
-    chain_completions = SessionController.chain_completions
-    team_completions = SessionController.team_completions
     accounts_completions = SessionController.accounts_completions
     login_completions = SessionController.login_completions
     advisor_completions = SessionController.advisor_completions
+
+    def completer(self, name: str):
+        """One of COMPLETERS."""
+        return getattr(self.model_completions, name, None) or getattr(self, name)
 
     def path_completions(self, argument: str):
         """An extension command's path argument, resolved against the host's workspace."""
@@ -355,6 +356,7 @@ class RemoteController:
         self.arguments: dict[str, list[str]] = {}
         self.state: dict = {}
         self.model: str | None = None
+        self.model_completions = ModelCompletions(self)
         self.rate_limit_fallback_from: str | None = None
         self.served_model: str | None = None
         self.team = None

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import Testing
 @testable import Pcode
@@ -252,6 +253,139 @@ struct PCodeSpeechTests {
         let color = textView.textStorage?.attribute(.foregroundColor, at: textView.string.count - 1, effectiveRange: nil) as? NSColor
         #expect(color == (textView.textColor ?? .textColor))
         #expect(!undoManager.canUndo)
+    }
+
+    /// The dictated words are tinted and have their own caret, and neither outlives them.
+    @Test @MainActor func dictationMarksWhereItWrites() throws {
+        let draft = "Fix the test please"
+        let (session, window) = composer(draft, selection: NSRange(location: 7, length: 0), id: "test-dictation-caret")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+        func caret() -> PCodeDictationCaretView? {
+            textView.subviews.compactMap { $0 as? PCodeDictationCaretView }.first
+        }
+        func tinted() -> [NSRange] {
+            var ranges: [NSRange] = []
+            let storage = textView.textStorage!
+            storage.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                if value != nil { ranges.append(range) }
+            }
+            return ranges
+        }
+
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        let start = try #require(caret()).frame
+        #expect(start.height > 0 && start.midX > 0)
+        #expect(textView.hidesCaret)
+        transaction.show(finalized: "flaky", volatile: " login")
+        #expect(textView.string == "Fix the flaky login test please")
+        #expect(tinted() == [NSRange(location: 8, length: 11)])
+        #expect(try #require(caret()).frame.midX > start.midX)
+
+        #expect(transaction.commit("flaky login"))
+        transaction.close()
+        #expect(tinted().isEmpty)
+        #expect(caret() == nil)
+        #expect(!textView.hidesCaret)
+        textView.insertText(" now", replacementRange: textView.selectedRange())
+        #expect(tinted().isEmpty)
+    }
+
+    /// An engine whose microphone opens at once and whose model loads when the test says so.
+    @MainActor private final class SlowEngine: PCodeSpeechTranscribing {
+        let events: PCodeSpeechEvents
+        private var startup: Task<Void, Never>?
+        private var loaded: CheckedContinuation<Void, Never>?
+        private(set) var cancelled = false
+
+        init(events: PCodeSpeechEvents) { self.events = events }
+
+        func start() async throws {
+            events.listening(true)
+            let startup = Task { await withCheckedContinuation { loaded = $0 } }
+            self.startup = startup
+            await startup.value
+        }
+
+        /// What `finish` answers.
+        var answer = "the flaky"
+
+        func finish() async -> String {
+            await startup?.value
+            return answer
+        }
+
+        func cancel() async { cancelled = true; load() }
+
+        func load() { loaded?.resume(); loaded = nil }
+    }
+
+    @Test @MainActor func wordsSpokenBeforeTheModelLoadsStillLand() async throws {
+        let cleanup = PCodeSpeechPreferences.shared.cleanup
+        PCodeSpeechPreferences.shared.cleanup = false
+        defer { PCodeSpeechPreferences.shared.cleanup = cleanup }
+        let (session, window) = composer("Fix test", selection: NSRange(location: 3, length: 0), id: "test-dictation-early")
+        defer { session.stop(); window.contentView = nil }
+        var engine: SlowEngine?
+        let dictation = PCodeDictation { events in
+            engine = SlowEngine(events: events)
+            return engine
+        }
+        func wait(for phase: PCodeDictation.Phase) async throws {
+            for _ in 0..<100 where dictation.phase != phase { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(dictation.phase == phase)
+        }
+
+        dictation.begin(session)
+        try await wait(for: .listening)  // while the model is still loading
+        dictation.finish()
+        #expect(dictation.phase == .finishing)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.editor.textView.string == "Fix test")
+        engine?.load()
+        try await wait(for: .idle)
+        #expect(session.editor.textView.string == "Fix the flaky test")
+
+        // Words that only appear while finishing survive an engine that then gives up.
+        dictation.begin(session)
+        try await wait(for: .listening)
+        engine?.answer = ""
+        dictation.finish()
+        engine?.events.text("again", "")
+        engine?.load()
+        try await wait(for: .idle)
+        #expect(session.editor.textView.string == "Fix the flaky again test")
+
+        // The first use downloads the model: nothing was heard, so the draft comes back.
+        dictation.begin(session)
+        try await wait(for: .listening)
+        dictation.finish()
+        engine?.events.listening(false)
+        #expect(dictation.phase == .idle)
+        #expect(session.toast != nil)
+        #expect(session.editor.textView.string == "Fix the flaky again test")
+
+        // Cancelling while it loads puts everything back.
+        dictation.begin(session)
+        try await wait(for: .listening)
+        dictation.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine?.cancelled == true)
+        #expect(session.editor.textView.string == "Fix the flaky again test")
+        #expect(!session.editor.textView.hidesCaret)
+    }
+
+    @Test func queuedAudioIsACopy() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
+        buffer.frameLength = 32
+        for channel in 0..<2 { for i in 0..<32 { buffer.floatChannelData![channel][i] = Float(i + channel * 100) } }
+        guard #available(macOS 26.0, *) else { return }
+        let copy = try #require(PCodeSpeechEngine.copy(buffer))
+        buffer.floatChannelData![1][31] = 0  // the engine reuses its buffer
+        #expect(copy.frameLength == 32)
+        #expect(copy.floatChannelData![0][5] == 5)
+        #expect(copy.floatChannelData![1][31] == 131)
     }
 
     // MARK: Learning from corrections

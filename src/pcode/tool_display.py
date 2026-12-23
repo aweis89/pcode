@@ -61,6 +61,7 @@ LABELS = {
     "search_sessions": "Search sessions",
     "read_session": "Read session",
     "inventory_agent_context": "Context",
+    "skill": "Skill",
 }
 
 

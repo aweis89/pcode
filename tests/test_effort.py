@@ -116,7 +116,7 @@ def test_persistent_rejects_unsupported_models(model):
     app.handle("/effort persistent")
     assert "requires GPT-6.3 Astra" in output.getvalue()
     assert "pcode_persistent" not in app.runtime.agent.model_settings
-    assert app.controller.session_effort is None
+    assert app.controller.effort.own is None
 
 
 def test_persistent_deadline_and_shortcuts_follow_the_current_turn(monkeypatch):
@@ -147,7 +147,7 @@ def test_persistent_restores_this_sessions_effort_not_another_sessions_default()
     app.handle("/effort high")
     app.handle("/persistent")
     make_app(model)[0].handle("/effort low")
-    assert app.controller.restart_effort() == "high"
+    assert app.controller.effort.restart_level == "high"
     app.handle("/persistent")
     assert app.current_effort() == "high"
     assert make_app(model)[0].current_effort() == "low"
@@ -162,9 +162,9 @@ def test_persistent_ends_with_the_conversation_or_model(monkeypatch):
     app.controller.new("")
     assert app.current_effort() == "default"
     app.handle("/persistent on")
-    asyncio.run(app.switch_model("openai-codex:other"))
+    asyncio.run(app.controller.session_model.switch("openai-codex:other"))
     assert app.current_effort() == "default"
-    asyncio.run(app.switch_model(model))
+    asyncio.run(app.controller.session_model.switch(model))
     assert app.current_effort() == "default"
     app.runtime.close()
 
@@ -273,7 +273,7 @@ def test_shortcuts_clamp_and_default_baseline():
     app.adjust_effort(1)
     app.adjust_effort(1)
     assert app.current_effort() == "xhigh"
-    app.controller.effort("default")
+    app.controller.effort.set("default")
     app.adjust_effort(-1)
     app.adjust_effort(-1)
     assert app.current_effort() == "low"
@@ -284,7 +284,7 @@ def test_real_keybindings_preserve_draft_and_cursor(busy):
     async def run():
         app, _ = make_app()
         app.activity.busy = busy
-        app.controller.effort("medium")
+        app.controller.effort.set("medium")
         with create_pipe_input() as pipe:
             session = create_prompt(
                 app.registry,
@@ -355,7 +355,7 @@ def test_effort_changes_apply_from_the_running_turns_next_request(name, key):
 
     runtime = AgentRuntime(agent)
     app, _ = make_app(model=name, runtime=runtime)
-    app.controller.effort("low")
+    app.controller.effort.set("low")
 
     async def run():
         _ = [event async for event in runtime.stream("first")]
@@ -381,7 +381,7 @@ def test_anthropic_effort_settings_and_restore(native_xhigh):
         }
     )
     original = agent.model_settings
-    app.controller.effort("xhigh")
+    app.controller.effort.set("xhigh")
     assert agent.model_settings == {
         "temperature": 0.5,
         "anthropic_effort": "xhigh" if native_xhigh else "max",
@@ -393,7 +393,7 @@ def test_anthropic_effort_settings_and_restore(native_xhigh):
     assert app.current_effort() == "xhigh"
     app.adjust_effort(-1)
     assert agent.model_settings == {"anthropic_effort": "high"}
-    app.controller.effort("default")
+    app.controller.effort.set("default")
     assert agent.model_settings == {}
 
 
@@ -439,7 +439,7 @@ def anthropic_request_body(model_name, send):
 def test_anthropic_request_payload(level):
     async def send(agent):
         app, _ = make_app("anthropic:claude-opus-4-6", AgentRuntime(agent))
-        app.controller.effort(level)
+        app.controller.effort.set(level)
 
     body = anthropic_request_body("claude-opus-4-6", send)
     if level == "default":
@@ -476,10 +476,10 @@ def test_task_session_effort_applies_to_its_model_only_and_is_never_saved():
     assert app.current_effort() == "high"
     assert "openai-codex:test" not in model_efforts()
     # Another model, or the session after /effort, falls back to the saved level.
-    assert app.controller.effort_for("openai-codex:other") is None
+    assert app.controller.effort.for_model("openai-codex:other") is None
     app.handle("/effort low")
-    assert app.controller.session_effort is None
-    assert app.controller.effort_for("openai-codex:test") == "low"
+    assert app.controller.effort.own is None
+    assert app.controller.effort.for_model("openai-codex:test") == "low"
 
 
 def test_task_session_effort_survives_picking_the_first_model_but_not_new():
@@ -491,13 +491,13 @@ def test_task_session_effort_survives_picking_the_first_model_but_not_new():
         session_effort="high",
     )
     # No model yet (no task model, no saved default): the first pick keeps it.
-    assert app.controller.effort_for("openai-codex:test") == "high"
-    app.controller.model = "openai-codex:test"
+    assert app.controller.effort.for_model("openai-codex:test") == "high"
+    app.controller.session_model.start_on("openai-codex:test")
     app.controller.runtime = SimpleNamespace(
         agent=SimpleNamespace(model=None, model_settings={"openai_reasoning_effort": "high"}),
         reset=lambda: None,
         session=None,
     )
     app.controller.new("")
-    assert app.controller.session_effort is None
+    assert app.controller.effort.own is None
     assert app.current_effort() == "default"

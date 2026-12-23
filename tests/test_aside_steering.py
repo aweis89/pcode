@@ -185,7 +185,7 @@ def test_another_model_waits_since_a_running_answer_cannot_switch(monkeypatch):
     async def run():
         side = Side()
         aside = await side.start()
-        monkeypatch.setattr(side.app.controller, "check_effort", lambda target: None)
+        monkeypatch.setattr(side.app.controller.effort, "check", lambda target: None)
         side.questions.follow_up(aside.thread, "+low compare")
         assert aside.queued == ["+low compare"] and not aside.steers
         side.questions.cancel()

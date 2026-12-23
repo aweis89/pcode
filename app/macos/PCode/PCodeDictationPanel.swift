@@ -567,8 +567,10 @@ private struct PCodeDictationPanelView: View {
     }
 
     private var placeholder: String {
+        // The Quick Keys key only talks into composers.
         let key = holdPrefs.holdKey
-        return key == .off ? "Type, or click the microphone" : "Hold \(key.shortLabel) to talk, or type"
+        return key.worksEverywhere
+            ? "Hold \(key.shortLabel(trigger: .off)) to talk, or type" : "Type, or click the microphone"
     }
 
     private func rowView(_ row: PCodeDictationPanelModel.Row, index: Int) -> some View {

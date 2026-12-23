@@ -746,7 +746,7 @@ def test_btw_toolbar_shows_btw_reply_and_thread_model():
     from prompt_toolkit.formatted_text import fragment_list_to_text
 
     app, _ = seeded_app()
-    app.model = "sonnet"
+    app.controller.session_model.start_on("sonnet")
     second = app.controller.side_questions.asides.items[-1]
     second.model = "anthropic:claude-haiku"
     second.label = "haiku"

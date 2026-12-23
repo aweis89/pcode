@@ -181,7 +181,7 @@ struct PCodeAgentOverviewCard: View {
     }
 
     static func compactMetadataText(model: String?, workerID: String?, fallback: String) -> String {
-        let shortModel = model.flatMap { $0.isEmpty ? nil : PCodeWorkerIdentity.shortName($0) }
+        let shortModel = model.flatMap { $0.isEmpty ? nil : PCodeWorkerIdentity.displayName($0) }
             .flatMap { $0.isEmpty ? nil : $0 }
         let worker = workerID.flatMap { $0.isEmpty ? nil : $0 }
         return shortModel ?? worker ?? fallback
@@ -193,7 +193,7 @@ struct PCodeAgentOverviewCard: View {
 
     private var metadata: String {
         var parts: [String] = []
-        if let model = agent.model, !model.isEmpty { parts.append(PCodeWorkerIdentity.shortName(model)) }
+        if let model = agent.model, !model.isEmpty { parts.append(PCodeWorkerIdentity.displayName(model)) }
         if agent.isActive && !agent.livePlan.isEmpty {
             parts.append("Plan \(PCodePlanProgress.countLabel(agent.livePlan))")
         } else if let tokens = agent.tokens, tokens > 0 {

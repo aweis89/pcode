@@ -409,7 +409,7 @@ def test_controller_binds_task_on_session_create_and_marks_done(tmp_path, monkey
     controller = SessionController(DummyView(), Activity(), PreviewRuntime())
     controller.workspace = project
     controller.session_dir = sessions_dir
-    controller.model = "anthropic:claude-sonnet-4-5"
+    controller.session_model.start_on("anthropic:claude-sonnet-4-5")
     controller.task_id = task.id
 
     saved = controller._create_session()

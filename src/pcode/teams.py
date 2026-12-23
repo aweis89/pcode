@@ -172,6 +172,11 @@ def list_teams(path: Path | None = None) -> dict[str, Team]:
     return {name: loaded[name] for name in sorted(loaded)}
 
 
+def team_rows() -> list[dict[str, str]]:
+    """Every team as a picker lists it (`Team · NAME`, lead → worker)."""
+    return [{"name": t.name, "lead": t.lead, "worker": t.worker} for t in list_teams().values()]
+
+
 def get_team(name: str, *, path: Path | None = None) -> Team | None:
     """Return team `name`, or `None` if not defined."""
     return load_teams(path).get(name)
@@ -271,6 +276,24 @@ def _subagent_default_model(ctx, agent_name: str):
             return agent.model
         return getattr(ctx, "model", None)
     return getattr(ctx, "model", None)
+
+
+def _continuing(args: dict) -> bool:
+    return bool(str(args.get("continue_worker") or "").strip())
+
+
+def _delegate_model(ctx, args: dict, session):
+    """The model a delegation will run on, for the allowlist: named, kept, or the default."""
+    from pcode import worker_channel
+
+    if named := str(args.get("model") or "").strip():
+        return named
+    if _continuing(args) and (hub := worker_channel.hub_for(ctx)) is not None:
+        handle = hub.get(str(args["continue_worker"]))
+        if handle is not None and (kept := worker_channel.continued_model(handle, session)):
+            return kept
+    agent_name = str(args.get("agent_name") or "worker")
+    return session if agent_name == "worker" else _subagent_default_model(ctx, agent_name)
 
 
 def _spent_tokens(
@@ -418,9 +441,9 @@ def _will_refuse_delegate(
     if policy.is_restricted:
         session = getattr(ctx, "model", None)
         agent_name = str(args.get("agent_name") or "worker")
-        explicit_raw = str(args.get("model") or "").strip()
-        if explicit_raw or agent_name != "worker":
-            candidate = explicit_raw or _subagent_default_model(ctx, agent_name)
+        # A new default worker's model is not chosen yet, so it is left to the full check.
+        if str(args.get("model") or "").strip() or agent_name != "worker" or _continuing(args):
+            candidate = _delegate_model(ctx, args, session)
             ok, _, _ = agent_policy.check_model_allowed(policy, candidate, session=session)
             if not ok:
                 return True
@@ -548,15 +571,8 @@ class NestedPolicyGuard(AbstractCapability):
                 )
         if policy.is_restricted:
             session = getattr(ctx, "model", None)
-            agent_name = str(args.get("agent_name") or "worker")
             explicit_raw = str(args.get("model") or "").strip()
-            candidate = (
-                explicit_raw
-                if explicit_raw
-                else _subagent_default_model(ctx, agent_name)
-                if agent_name != "worker"
-                else session
-            )
+            candidate = _delegate_model(ctx, args, session)
             ok, resolved, error_msg = agent_policy.check_model_allowed(
                 policy, candidate, session=session
             )
@@ -657,6 +673,10 @@ class TeamCapability(AbstractCapability):
         clear_model = False
         if explicit:
             reason = "Model specified on this delegation"
+        elif _continuing(args):
+            # Defaults are for new workers; this one stays on the model it has.
+            reason = "Continued worker's model"
+            clear_model = True
         elif agent_name != "worker":
             reason = "Specialized agent"
         elif policy.invalid_model is not None:
@@ -689,13 +709,7 @@ class TeamCapability(AbstractCapability):
 
         if policy.is_restricted:
             chosen_raw = str(updated.get("model") or "").strip()
-            candidate = (
-                chosen_raw
-                if chosen_raw
-                else _subagent_default_model(ctx, agent_name)
-                if agent_name != "worker"
-                else session
-            )
+            candidate = _delegate_model(ctx, updated, session)
             ok, resolved, error_msg = agent_policy.check_model_allowed(
                 policy, candidate, session=session
             )

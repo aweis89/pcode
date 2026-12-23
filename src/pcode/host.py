@@ -703,7 +703,7 @@ class _Client:
         return result
 
     def adjust_effort(self, direction: int) -> None:
-        self.host.controller.adjust_effort(direction)
+        self.host.controller.effort.adjust(direction)
         self.host.controller.view.session_changed()
 
     def stop_jobs(self, job_ids) -> None:
@@ -1902,14 +1902,12 @@ class SessionHost:
                     raise RuntimeError("This session host cannot answer side questions.")
                 self.active_at = time.monotonic()
                 chosen_model = model.strip()
-                options = {}
+                target = SideTarget()
                 if chosen_model:
                     name, effort = split_effort(chosen_model)
-                    target = controller.qualified(SideTarget(name, effort))
-                    controller.check_effort(target)
-                    options = await controller.target_options(target)
-                elif getattr(controller, "_pending_failover_model", None) is not None:
-                    options = await controller.target_options(SideTarget())
+                    target = controller.session_model.qualified(SideTarget(name, effort))
+                    controller.effort.check(target)
+                options = await controller.session_model.target_options(target)
                 reply = await runtime.aside(cleaned, headless=True, **options)
                 try:
                     answer = reply.answer
@@ -2748,19 +2746,7 @@ def fork_worktree(saved, workspace: Path) -> Path:
 
 def plan_startup(controller: SessionController, model: str | None, saved) -> None:
     """What `SessionHost.boot` builds: the model's runtime, or a preview until /model."""
-    from pcode.teams import Team
-
-    controller.model = model
-    controller.rate_limit_fallback_from = (
-        saved.info.rate_limit_fallback_from
-        if saved is not None and saved.info.model == model
-        else None
-    )
-    if saved is not None:
-        controller.restore_served_model(saved.info)
-    controller.team = (
-        Team.from_dict(saved.info.team) if saved is not None and saved.info.model == model else None
-    )
+    controller.session_model.start_on(model, saved.info if saved is not None else None)
     controller._saved_session = saved
     controller.resuming = saved is not None
     controller._needs_runtime = bool(model)
@@ -2955,18 +2941,18 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller.task_id = pending_task_id
         # The host this one replaced hands over a started task's or session's effort.
         if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
-            controller.session_effort = carried_effort
+            controller.effort.start_at(carried_effort)
         explicit_effort = (getattr(args, "effort", "") or "").strip().lower()
         from pcode.preferences import EFFORTS
 
         if explicit_effort in EFFORTS:
-            controller.session_effort = explicit_effort
-        elif pending_task_id and not controller.session_effort:
+            controller.effort.start_at(explicit_effort)
+        elif pending_task_id and not controller.effort.own:
             from pcode.tasks import TaskError, TaskStore
 
             with contextlib.suppress(OSError, TaskError):
                 effort = TaskStore(task_project).get(pending_task_id).effort
-                controller.session_effort = effort or None
+                controller.effort.start_at(effort)
         controller.activity.thinking_mode = thinking_mode_preference()
         if not conductor_mode:
             controller.register_skills()
@@ -3057,7 +3043,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "profile": profile,
         "carry": (
             {**(host.carry or {}), "effort": restart_effort}
-            if (restart_effort := controller.restart_effort())
+            if (restart_effort := controller.effort.restart_level)
             else host.carry
         ),
     }

@@ -1,5 +1,6 @@
 import asyncio
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +14,13 @@ from pcode.app import PreviewApp
 from pcode.commands import SlashCompleter
 from pcode.preferences import save_preferences
 from pcode.runtime import Message, TextDelta
-from pcode.skills import ASSET_ROOTS, discover_skills, skill_commands, skill_prompt
+from pcode.skills import (
+    ASSET_ROOTS,
+    discover_skills,
+    load_skill,
+    skill_commands,
+    skill_prompt,
+)
 from pcode.ui import create_prompt
 
 
@@ -42,7 +49,7 @@ def test_discovery_reads_only_frontmatter(tmp_path):
     assert skill.name == "cache-report"
     assert skill.path == ".claude/skills/cache-report/SKILL.md"
     assert skill.description == "Handles cache-report."
-    assert "Secret body" not in skill_prompt(skill, "")
+    assert "Secret body" not in repr(skill)
 
 
 def test_user_skill_dir_is_searched_by_default(tmp_path, monkeypatch):
@@ -106,21 +113,27 @@ def test_discovery_without_frontmatter_and_across_roots(tmp_path):
     assert skills["shared"].description == ""
 
 
-def test_prompt_points_at_the_file_and_keeps_arguments(tmp_path):
+def test_the_model_gets_the_instructions_their_folder_and_the_request(tmp_path):
     write_skill(tmp_path, ".claude", "review")
     (skill,) = discover_skills(tmp_path)
-    assert skill_prompt(skill, "") == (
-        'Use the "review" skill: read .claude/skills/review/SKILL.md '
-        "and follow its instructions for this request."
-    )
-    assert skill_prompt(skill, "PR 12").endswith("\n\nPR 12")
+    typed = "/skill:review PR 12\nand 13"
+    found, text = load_skill(typed, tmp_path)
+    assert found == skill
+    sent = skill_prompt(skill, text, typed, tmp_path)
+    path = tmp_path / ".claude" / "skills" / "review"
+    assert f"from {path / 'SKILL.md'}." in sent and f"start at {path}." in sent
+    assert "Do the thing." in sent
+    assert sent.endswith("\n\nPR 12\nand 13")
+    assert skill_prompt(skill, text, "/skill:review", tmp_path).endswith("</skill>")
+    for other in ("/skill:", "/skill:reviewer x", "use /skill:review", "hello"):
+        assert load_skill(other, tmp_path) is None
 
 
 @pytest.mark.parametrize(
     "style,expected,aliases",
     [
         ("prefix", "/skill:review", ()),
-        ("bare", "/review", ()),
+        ("bare", "/review", ("/skill:review",)),
         ("both", "/skill:review", ("/review",)),
         ("off", None, ()),
     ],
@@ -141,8 +154,7 @@ def test_registered_commands_queue_a_prompt(tmp_path):
     assert app.skill_command_names == ["/skill:review"]
     assert app.registry.find("/skill:review").description == "Handles review."
     assert app.handle("/skill:review PR 12") is False
-    assert app.controller.skill_requested.endswith("\n\nPR 12")
-    assert ".claude/skills/review/SKILL.md" in app.controller.skill_requested
+    assert app.controller.skill_requested == "/skill:review PR 12"
 
 
 def test_skill_command_requires_a_model(tmp_path):
@@ -227,8 +239,7 @@ def test_invoking_a_skill_command_sends_its_prompt(tmp_path):
         return calls
 
     (call,) = asyncio.run(run())
-    assert call.startswith('Use the "review" skill: read .claude/skills/review/SKILL.md')
-    assert call.endswith("\n\nPR 12")
+    assert call == "/skill:review PR 12"
 
 
 def test_metadata_declares_the_mcp_servers_a_skill_needs(tmp_path):
@@ -285,7 +296,7 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
             mcp = State()
 
             async def stream(self, text):
-                calls.append(text.split(":")[0])
+                calls.append(text)
                 yield TextDelta("ok")
                 yield Message("ok")
                 answered.set()
@@ -320,7 +331,7 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
         return calls, console.file.getvalue()
 
     calls, output = asyncio.run(run())
-    assert calls == ["enable pagerduty", 'Use the "oncall" skill', 'Use the "oncall" skill']
+    assert calls == ["enable pagerduty", "/skill:oncall", "/skill:oncall"]
     assert "MCP 'pagerduty' enabled for the oncall skill." in output
     assert "asks for MCP unconfigured, not configured in" in output
 
@@ -329,3 +340,85 @@ def test_status_lists_skill_commands(tmp_path):
     write_skill(tmp_path, ".claude", "review")
     app = make_app(tmp_path, model="test:model")
     assert ("Skills", "/skill:review") in app.controller.overview.context()
+
+
+def test_a_turn_sends_the_skill_but_keeps_the_prompt_as_typed(tmp_path):
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.agent import create_coder
+    from pcode.live import AgentRuntime
+    from pcode.sessions import SavedSession
+
+    write_skill(tmp_path, ".claude", "review", body="Review ./shot.png carefully.")
+    (tmp_path / "shot.png").write_bytes(b"not an image")
+    requests = []
+
+    async def script(messages, info):
+        parts = messages[-1].parts
+        requests.append([p.content for p in parts if isinstance(p, UserPromptPart)])
+        yield "ok"
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=script), capabilities=[create_coder(tmp_path)]),
+        session_factory=lambda: SavedSession.create("test:local", tmp_path, root=tmp_path / "s"),
+    )
+    rows, warnings = [], []
+    runtime.tool_notice, runtime.warning_notice = rows.append, warnings.append
+    pending = ["/skill:review the second"]
+    runtime.take_steering = lambda: [pending.pop()] if pending and requests else []
+    runtime.has_steering = lambda: bool(pending)
+
+    async def run():
+        for prompt in ("/skill:review the first", "carry on"):
+            async for _ in runtime.stream(prompt):
+                pass
+
+    asyncio.run(run())
+    sent = [text for request in requests for text in request if "<skill>" in text]
+    assert [text.rsplit("\n", 1)[-1] for text in sent] == ["the first", "the second"]
+    assert all("Review ./shot.png carefully." in text for text in sent)
+    assert warnings == []  # An image the skill mentions is not one the user attached.
+
+    # One expandable row each, live and in the journal, which keeps what was typed.
+    assert [(row.name, row.detail) for row in rows] == [
+        ("skill", "review · .claude/skills/review/SKILL.md")
+    ] * 2
+    assert "Review ./shot.png carefully." in rows[0].result
+    records = list(runtime.session.transcript_records())
+    assert [r["prompt"] for r in records if r["kind"] in ("turn_started", "steering")] == [
+        "/skill:review the first",
+        "carry on",
+        "/skill:review the second",
+    ]
+    assert [r["name"] for r in records if r["kind"] == "ToolSummary"] == ["skill", "skill"]
+    runtime.session.close()
+
+
+def test_continuing_an_interrupted_skill_sends_its_text_without_a_second_row(tmp_path):
+    from pcode.inspection import ToolArchive
+    from pcode.live import interrupted_briefing
+    from pcode.prompt_content import model_content
+
+    write_skill(tmp_path, ".claude", "review", body="Review ./shot.png carefully.")
+    (tmp_path / "shot.png").write_bytes(b"not an image")
+    rows, warnings = [], []
+    runtime = SimpleNamespace(
+        prompts_reported=set(),
+        session=None,
+        inspections=ToolArchive(),
+        context=SimpleNamespace(run_id="r1"),
+        _workspace_dir=lambda: tmp_path,
+        tool_notice=rows.append,
+        warning_notice=warnings.append,
+    )
+    briefing = interrupted_briefing([], "/skill:review PR 12")
+    sent = asyncio.run(model_content(runtime, briefing, None))
+    assert sent.startswith("Your previous turn was interrupted")
+    assert "Review ./shot.png carefully." in sent and sent.endswith("\n\nPR 12")
+    assert (rows, warnings) == ([], [])
+
+    # An unsaved session has no journal, so its inspector is told directly.
+    asyncio.run(model_content(runtime, "/skill:review PR 12", None))
+    assert len(rows) == len(runtime.inspections.calls) == 1

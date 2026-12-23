@@ -218,7 +218,7 @@ def test_switch_uses_current_visibility_not_saved_default(monkeypatch, tmp_path)
     monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
 
     async def run():
-        await app.switch_model("anthropic:claude-sonnet-4-5")
+        await app.controller.session_model.switch("anthropic:claude-sonnet-4-5")
         try:
             assert app.runtime.agent.model_settings["anthropic_thinking"] == {
                 "type": "enabled",

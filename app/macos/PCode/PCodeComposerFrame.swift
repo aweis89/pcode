@@ -39,7 +39,11 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     /// False where the editor brings its own send button (a sub-agent's).
     var showsButtons = true
     var showsEditor = true
-    var dictating = false
+    /// Set while the user dictates into this composer: its bar takes over the controls row.
+    var dictation: PCodeDictation?
+    var dictationAccent: NSColor = .controlAccentColor
+    /// Stops the running turn. The bar offers it while it covers the row's own Stop.
+    var onStop: (() -> Void)?
     /// For a snapshot, whose controls do nothing.
     var hidesControlsFromAccessibility = false
     var fillsHeight = false
@@ -59,20 +63,28 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
         let unified = placement.unified
         let toolbarBelow = placement.toolbarBelow
         let toolbarButtons = toolbarBelow && placement.buttonsInToolbar && showsButtons
+        // Dictation gets a row even where there is none, so its bar covers nothing.
+        let showsRow = showsControls || toolbarButtons || reservesRow || dictation != nil
         PCodeComposerStack(
             toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
         ) {
-            if showsControls || toolbarButtons || reservesRow {
+            if showsRow {
                 HStack(spacing: 4) {
-                    // Dictation hides the buttons but keeps their places, so the row's
-                    // other controls don't shift.
-                    if toolbarButtons { leading.modifier(PCodeHiddenInPlace(hidden: dictating)) }
+                    if toolbarButtons { leading }
                     if showsControls { controls } else { Spacer(minLength: 0) }
-                    if toolbarButtons { trailing.fixedSize().modifier(PCodeHiddenInPlace(hidden: dictating)) }
+                    if toolbarButtons { trailing.fixedSize() }
                 }
+                // Hidden in place, so nothing shifts when dictation starts or ends.
+                .modifier(PCodeHiddenInPlace(hidden: dictation != nil))
                 // As tall as the buttons even when a snapshot leaves them out.
                 .frame(minHeight: toolbarButtons
                     ? PCodeComposerToolbarLayout.buttonSide * placement.scale : PCodeComposerStatus.stripHeight)
+                .overlay {
+                    if let dictation {
+                        PCodeDictationBar(
+                            dictation: dictation, accent: dictationAccent, scale: placement.scale, onStop: onStop)
+                    }
+                }
                 .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
                 .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
                 .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
@@ -97,7 +109,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
 }
 
 /// The text, with the attachment and send buttons beside it unless the controls row has
-/// them. Dictation covers it without unmounting the text view.
+/// them. The text stays in view while dictating, so the words can be seen landing in it.
 struct PCodeComposerEditorRow<Leading: View, Trailing: View, Editor: View>: View {
     /// How tall the text is: its own height, a measured one, or all there is.
     enum Height: Equatable {
@@ -108,9 +120,8 @@ struct PCodeComposerEditorRow<Leading: View, Trailing: View, Editor: View>: View
 
     let placement: PCodeComposerPlacement
     let height: Height
-    /// Set while the user dictates into this composer.
-    var dictation: PCodeDictation?
-    var accent: NSColor = .controlAccentColor
+    /// The user is dictating into this composer.
+    var dictating = false
     /// A click beside the text.
     var onTap: () -> Void = {}
     @ViewBuilder let leading: Leading
@@ -119,15 +130,14 @@ struct PCodeComposerEditorRow<Leading: View, Trailing: View, Editor: View>: View
     @ObservedObject private var typography = PCodeTypography.shared
 
     init(
-        placement: PCodeComposerPlacement, height: Height, dictation: PCodeDictation? = nil,
-        accent: NSColor = .controlAccentColor, onTap: @escaping () -> Void = {},
+        placement: PCodeComposerPlacement, height: Height, dictating: Bool = false,
+        onTap: @escaping () -> Void = {},
         @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder editor: () -> Editor
     ) {
         self.placement = placement
         self.height = height
-        self.dictation = dictation
-        self.accent = accent
+        self.dictating = dictating
         self.onTap = onTap
         self.leading = leading()
         self.trailing = trailing()
@@ -141,29 +151,23 @@ struct PCodeComposerEditorRow<Leading: View, Trailing: View, Editor: View>: View
 
     var body: some View {
         let style = placement.style
-        let dictating = dictation != nil
-        let showsButtons = !placement.buttonsInToolbar && !dictating
+        let showsButtons = !placement.buttonsInToolbar
+        let hidden = PCodeHiddenInPlace(hidden: dictating)
         // Buttons stay on the last line as the text grows; Classic centers them.
         let centered = style == .classic && height != .fill
         let buttonHeight = centered ? nil : style.oneLineHeight(font: typography.snapshot.proseNSFont())
         HStack(alignment: centered ? .center : .bottom, spacing: 0) {
             if showsButtons {
-                leading.padding(.leading, style.buttonInsets.leading).frame(height: buttonHeight)
+                leading.padding(.leading, style.buttonInsets.leading).frame(height: buttonHeight).modifier(hidden)
             }
             editor
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: style.minEditorHeight, maxHeight: height == .fill ? .infinity : nil)
                 .frame(height: measuredHeight)
-                .opacity(dictating ? 0 : 1)
                 .allowsHitTesting(!dictating)
             if showsButtons {
                 trailing.fixedSize().padding(.trailing, style.buttonInsets.trailing).frame(height: buttonHeight)
-            }
-        }
-        .overlay {
-            if let dictation {
-                PCodeDictationBar(dictation: dictation, accent: accent, scale: placement.scale)
-                    .padding(.horizontal, 12)
+                    .modifier(hidden)
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: style.cornerRadius, style: style.cornerStyle))

@@ -857,7 +857,10 @@ class ContextTracking(AbstractCapability):
         }
         # Display completed request usage immediately, even while tools run.
         # Keep this separate from replay history: tool calls aren't settled yet.
-        self.context.context_history = [*request_context.messages, response]
+        # The run's messages, not the request's: those are now rendered for the
+        # provider, and a side question continuing from them would match no
+        # cached prefix.
+        self.context.context_history = [*ctx.messages, response]
         return response
 
 
