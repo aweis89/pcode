@@ -38,8 +38,7 @@ from pcode.error_report import error_message
 from pcode.message_queue import (
     COMMAND_MODE,
     HANDOFF_TAG,
-    mcp_enable,
-    model_command,
+    dropped_commands,
     starts_work,
 )
 from pcode.runtime import in_host
@@ -284,10 +283,8 @@ class SessionConnection:
         commands = [text for kind, text, _ in self._waiting if kind == "command"]
         prompts = len(self._waiting) - len(commands)
         self._waiting.clear()
-        if any(mcp_enable(text) for text in commands):
-            self.transcript.warning("Pending MCP enable command cancelled.")
-        if any(model_command(text) for text in commands):
-            self.transcript.warning("Pending model command cancelled.")
+        for line in dropped_commands(commands):
+            self.transcript.warning(line)
         if prompts:
             self.transcript.flash(f"Cleared {prompts} queued message(s).")
         self._show_waiting()

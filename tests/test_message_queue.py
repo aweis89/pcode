@@ -1324,7 +1324,6 @@ async def test_a_command_refused_after_a_failed_startup_leaves_the_session_idle(
         assert not stage.activity.busy
 
 
-@bug("Clearing the queue says how many messages went, and nothing of slash commands.")
 @scenario
 async def test_a_command_ctrl_c_drops_is_named():
     async with staged() as stage:
@@ -1341,7 +1340,7 @@ async def test_a_command_ctrl_c_drops_is_named():
             stage.ctrl_c()
         await stage.rest()
         assert ran == []
-        assert any("/mark" in line or "command" in line for line in stage.told())
+        assert [line for line in stage.told() if "/mark" in line] == ["Not run: /mark"]
 
 
 @scenario

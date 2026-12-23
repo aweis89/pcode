@@ -43,6 +43,7 @@ from pcode.logins import Logins
 from pcode.mcp_servers import McpServers
 from pcode.message_queue import (
     FRONTEND_COMMANDS,
+    HANDOFF_TAG,
     MODEL_COMMANDS,
     GuardedMessageOwner,
     Message,
@@ -50,8 +51,7 @@ from pcode.message_queue import (
     MessageQueue,
     QueuedCommand,
     Steer,
-    mcp_enable,
-    model_command,
+    dropped_commands,
 )
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
@@ -1873,10 +1873,10 @@ class SessionController:
     def clear_queue(self) -> None:
         """Drop every waiting message and slash command, saying what went."""
         commands = self.queue.drop_commands()
-        if any(mcp_enable(command.text) for command in commands):
-            self.view.warning("Pending MCP enable command cancelled.")
-        if any(model_command(command.text) for command in commands):
-            self.view.warning("Pending model command cancelled.")
+        # Not the move a terminal queued by itself: nobody typed that one.
+        typed = [command.text for command in commands if command.tag is not HANDOFF_TAG]
+        for line in dropped_commands(typed):
+            self.view.warning(line)
         self._drop_messages()
 
     def cancel(self) -> None:
