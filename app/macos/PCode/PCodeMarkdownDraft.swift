@@ -111,6 +111,9 @@ enum PCodeMarkdownDraft {
         switch first {
         case "#", ">", "|", "<":
             return true
+        case "!":
+            // An image on a line of its own settles as a row of its own.
+            return line.count == 1 || line.dropFirst().first == "["
         case "`", "~":
             return line.prefix(3).allSatisfy { $0 == first }
         case "-", "=", "*", "_", "+":

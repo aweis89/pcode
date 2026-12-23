@@ -5256,8 +5256,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 : nil
             let files = markdown.contains("![")
                 ? PCodeMarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : []
-            let measuring = attributedCache.isMeasuringOffscreen
-            let height = view.configure(
+            return view.configure(
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
                 showCopyButton: showCopyButton,
@@ -5266,9 +5265,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
-                imageFiles: measuring ? [] : files)
-            // Offscreen measurements need the same space but must not enqueue file reads.
-            return measuring ? height + CGFloat(files.count) * PCodeMarkdownImageButton.slotHeight : height
+                imageFiles: files,
+                // Offscreen measurements need the same space but must not decode anything.
+                showsImages: !attributedCache.isMeasuringOffscreen)
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = textSelection.pasteboard

@@ -36,16 +36,22 @@ extension PCodeTranscriptTests {
         let row = try #require(doc.mountedRow(forItemID: "mockup") as? PCodeProseRowView)
         let button = try #require(row.imageButtons.first)
         #expect(button.file.path == file.path)
-        #expect(button.frame.minY >= row.textView.frame.maxY)
-        #expect(row.bounds.contains(button.frame))
+        // The image stands in for its alt text, at its own size and level with the prose.
+        #expect(row.textView.isHidden)
+        #expect(button.frame == CGRect(x: PCodeProseRowView.textInsetX, y: PCodeProseRowView.textInsetY,
+                                       width: 482, height: 288))
+        #expect(row.frame.height == 288 + PCodeProseRowView.textInsetY * 2)
+        #expect(doc.plainTextForCopy(at: 0) == "Three layouts (icon orders.png)")
         let before = doc.layoutEngine.entries[1].yOffset
-        #expect(before > PCodeMarkdownImageButton.height)
         for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        let image = try #require(button.image)
-        #expect(image.size == NSSize(width: 482, height: 288))
+        #expect(button.image != nil)
         #expect(doc.layoutEngine.entries[1].yOffset == before)
-        #expect(doc.heightEstimator.height(for: doc.items[0]) > PCodeMarkdownImageButton.height)
         #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Enlarge icon orders.png"))
+        doc.setItems([Self.prose("missing", "![Lost sketch](gone.png)")], pinToBottom: true)
+        let missing = try #require(doc.mountedRow(forItemID: "missing") as? PCodeProseRowView)
+        #expect(!missing.textView.isHidden)
+        #expect(missing.frame.height < 80)
+        #expect(missing.imageButtons.first?.title.contains("gone.png") == true)
         doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
         #expect(button.superview == nil)
         #expect(row.imageButtons.isEmpty)
@@ -72,10 +78,30 @@ extension PCodeTranscriptTests {
         guard case .table(let table) = blocks.first else { Issue.record("Expected a table"); return }
         #expect(table.plainText.contains("/tmp/mockup.png"))
         #expect(table.rows[0][0].markdown.contains("/tmp/mockup.png"))
-        let missing = PCodeMarkdownImageButton(file: FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString).png"))
-        for _ in 0..<200 where !missing.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        let missing = PCodeMarkdownImageButton(preview: .init(file: FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID().uuidString).png")))
         #expect(missing.image == nil && missing.isEnabled && missing.title.contains(missing.file.path))
+    }
+
+    @Test @MainActor func answerImagesFitTheColumnAndStandWhereTheyWereWritten() {
+        func size(_ width: CGFloat, _ height: CGFloat, in column: CGFloat) -> CGSize {
+            PCodeMarkdownImage.Preview(file: URL(fileURLWithPath: "/a.png"),
+                extent: .size(CGSize(width: width, height: height))).size(fitting: column)
+        }
+        #expect(size(100, 50, in: 600) == CGSize(width: 100, height: 50))
+        #expect(size(1200, 600, in: 600) == CGSize(width: 600, height: 300))
+        #expect(size(1000, 2100, in: 600) == CGSize(width: 200, height: 420))
+        func rows(_ markdown: String) -> [String] {
+            PCodeTranscriptMarkdown.parseBlocks(markdown).map {
+                if case .prose(let markdown, _, _, _) = $0 { markdown } else { "?" }
+            }
+        }
+        #expect(rows("**Before**\n![a](/a.png)\\\n**After**\n![b](/b.png)")
+            == ["**Before**", "![a](/a.png)", "**After**", "![b](/b.png)"])
+        for whole in ["See ![a](/a.png) here\nand on", "One\n![a](https://example.org/a.png)", "**One\n![a](/a.png)**", "`code\n![a](/a.png)\nspan`"] {
+            #expect(rows(whole) == [whole])
+        }
+        #expect(PCodeMarkdownDraft.stablePrefix(of: "**Before** it\n![a](/a.png)\nAfter th") == "**Before** it")
     }
 
     @Test @MainActor func sidebarPeekPreservesAnswerHeightThroughSlide() throws {

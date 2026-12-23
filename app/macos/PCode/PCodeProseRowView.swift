@@ -254,25 +254,37 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
         turnActions: PCodeTurnRowActions? = nil,
-        imageFiles: [URL] = []
+        imageFiles: [URL] = [],
+        showsImages: Bool = true
     ) -> CGFloat {
         let insets = NSEdgeInsets(
             top: Self.textInsetY, left: Self.textInsetX, bottom: Self.textInsetY, right: Self.textInsetX)
         let textWidth = max(1, width - insets.left - insets.right)
-        let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+        let fullTextHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
 
-        if imageButtons.map(\.file) != imageFiles {
+        let images = imageFiles.map { PCodeMarkdownImage.Preview(file: $0) }
+        // Alt text stands in for an image; it isn't a caption to print above one. It stays in
+        // the row's text either way, so copying and searching the answer still find it.
+        let hidesText = quoteCopyText?.isEmpty != false
+            && PCodeMarkdownImage.replacesText(attributedText, with: images)
+        textView.isHidden = hidesText
+        let textHeight = hidesText ? 0 : fullTextHeight
+        if showsImages, imageButtons.map(\.preview) != images {
             imageButtons.forEach { $0.removeFromSuperview() }
-            imageButtons = imageFiles.map { PCodeMarkdownImageButton(file: $0) }
+            imageButtons = images.map { PCodeMarkdownImageButton(preview: $0) }
             imageButtons.forEach { addSubview($0) }
         }
-        func includingImages(_ height: CGFloat) -> CGFloat {
-            var y = height
-            for button in imageButtons {
-                y += PCodeMarkdownImageButton.slotHeight
-                let height = PCodeMarkdownImageButton.height
-                button.frame = CGRect(x: insets.left, y: y - height, width: textWidth, height: height)
+        /// Put the images under text ending at `textBottom` and return where they end.
+        func placeImages(below textBottom: CGFloat) -> CGFloat {
+            var y = textBottom
+            for (index, image) in images.enumerated() {
+                if index > 0 || !hidesText { y += PCodeMarkdownImage.gap }
+                let size = image.size(fitting: textWidth)
+                if showsImages {
+                    imageButtons[index].frame = CGRect(origin: CGPoint(x: insets.left, y: y), size: size)
+                }
+                y += size.height
             }
             return y
         }
@@ -358,7 +370,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
             applyButtonAppearance()
             layoutCopyButton()
-            return includingImages(topExtra + textHeight + insets.top + insets.bottom)
+            return placeImages(below: insets.top + topExtra + textHeight) + insets.bottom
         }
 
         quoteCopyButton.frame = .zero
@@ -366,17 +378,18 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         quoteHeaderBarLayer.isHidden = true
         textView.frame = CGRect(x: insets.left, y: insets.top, width: textWidth, height: textHeight)
 
+        let contentBottom = placeImages(below: insets.top + textHeight)
         guard shouldShowAnswer else {
             copyButton.frame = .zero
             branchButton.frame = .zero
             moreButton.frame = .zero
             clearButtonTrackingAreas()
-            return includingImages(textHeight + insets.top + insets.bottom)
+            return contentBottom + insets.bottom
         }
 
         let lastLine = textView.lastLineFrame
         let lastLineMaxXInRow = insets.left + lastLine.maxX
-        let fitsOnLastLine = !lastLine.isEmpty
+        let fitsOnLastLine = images.isEmpty && !lastLine.isEmpty
             && (lastLineMaxXInRow + Self.minInlineGap + answerClusterWidth <= width - Self.buttonRightMargin)
 
         let extraHeight: CGFloat
@@ -384,13 +397,13 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
             lastButtonY = max(0, insets.top + lastLine.midY - Self.buttonHeight * 0.5)
             extraHeight = 0
         } else {
-            lastButtonY = insets.top + textHeight + 2
+            lastButtonY = contentBottom + 2
             extraHeight = Self.buttonHeight + 2
         }
 
         applyButtonAppearance()
         layoutCopyButton()
-        return includingImages(textHeight + insets.top + insets.bottom + extraHeight)
+        return contentBottom + insets.bottom + extraHeight
     }
 
     private func layoutCopyButton() {

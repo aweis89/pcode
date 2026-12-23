@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import Markdown
 import SwiftUI
 
 /// Keep the cached prose independent of the session directory. Only answer views turn
@@ -36,9 +37,184 @@ enum PCodeMarkdownImage {
         return files
     }
 
-    /// Decode a bounded first frame off the UI thread. Don't feed a URL to ImageIO or
-    /// wait on a pipe if a path in an answer doesn't actually name a regular image.
+    // MARK: Layout
+
+    /// Space between an image and the text or image above it in the same row.
+    static let gap: CGFloat = 6
+    /// Tall images shrink to this, so a phone screenshot doesn't fill the window.
+    static let maxHeight: CGFloat = 420
+    /// What a row not laid out yet allows for each image.
+    static let estimatedHeight: CGFloat = 288 + gap
+
+    /// The source of `paragraph` cut so each line holding only local images stands alone, or
+    /// `nil` when there is nothing to cut. An image then shows where it was written instead of
+    /// after the whole paragraph (`**Before**`, image, `**After**`, image).
+    static func pieces(of paragraph: Paragraph, lines: [Substring], referenceDefinitions: String) -> [String]? {
+        guard let range = paragraph.range else { return nil }
+        let first = range.lowerBound.line - 1
+        let last = range.upperBound.line - 1
+        guard first >= 0, last > first, last < lines.count else { return nil }
+
+        // cmark's inline positions drift after a hard break, so find the lines by parsing each
+        // alone, then check the paragraph has as many: one inside `**…**` or a code span isn't
+        // an image line of its own.
+        let imageLines = Set((first...last).filter { index in
+            guard lines[index].drop(while: \.isWhitespace).hasPrefix("![") else { return false }
+            let line = Document(parsing: withoutHardBreak(lines[index]) + "\n\n" + referenceDefinitions)
+            return (line.child(at: 0) as? Paragraph).map { imageLineCount($0) == 1 } ?? false
+        })
+        guard !imageLines.isEmpty, imageLines.count == imageLineCount(paragraph) else { return nil }
+
+        var pieces: [String] = []
+        var text: [Substring] = []
+        func endText() {
+            if !text.isEmpty { pieces.append(text.joined(separator: "\n")) }
+            text.removeAll()
+        }
+        for index in first...last {
+            // The break a backslash asked for is now the gap between two rows.
+            let meetsImage = imageLines.contains(index + 1) || imageLines.contains(index)
+            let line = meetsImage && index < last ? withoutHardBreak(lines[index]) : lines[index]
+            if imageLines.contains(index) {
+                endText()
+                pieces.append(String(line))
+            } else {
+                text.append(line)
+            }
+        }
+        endText()
+        return pieces
+    }
+
+    private static func withoutHardBreak(_ line: Substring) -> Substring {
+        line.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 ? line.dropLast() : line
+    }
+
+    /// How many of the paragraph's lines hold local images and nothing else.
+    private static func imageLineCount(_ paragraph: Paragraph) -> Int {
+        paragraph.children.split { $0 is SoftBreak || $0 is LineBreak }.filter { line in
+            var hasImage = false
+            for node in line {
+                if let image = node as? Markdown.Image, localPath(image.source ?? "") != nil {
+                    hasImage = true
+                } else if (node as? Markdown.Text)?.string.allSatisfy(\.isWhitespace) != true {
+                    return false
+                }
+            }
+            return hasImage
+        }.count
+    }
+
+    /// One image as laid out: how big it is, or that it can't be shown.
+    struct Preview: Hashable {
+        enum Extent: Hashable {
+            /// Points at natural size.
+            case size(CGSize)
+            /// Slow to answer (an asleep disk, a permission prompt): hold a standard slot.
+            case unknown
+            /// Missing, not an image, or not on a local disk.
+            case unavailable
+        }
+
+        let file: URL
+        let extent: Extent
+
+        @MainActor init(file: URL) {
+            self.init(file: file, extent: PCodeMarkdownImage.extent(of: file))
+        }
+
+        init(file: URL, extent: Extent) {
+            self.file = file
+            self.extent = extent
+        }
+
+        func size(fitting width: CGFloat) -> CGSize {
+            switch extent {
+            case .size(let natural):
+                let scale = min(1, width / natural.width, PCodeMarkdownImage.maxHeight / natural.height)
+                return CGSize(
+                    width: max(1, (natural.width * scale).rounded()),
+                    height: max(1, (natural.height * scale).rounded()))
+            case .unknown: return CGSize(width: width, height: 288)
+            case .unavailable: return CGSize(width: width, height: 20)
+            }
+        }
+    }
+
+    /// Whether `text` is nothing but the alt text of `images`, all of which can be shown.
+    static func replacesText(_ text: NSAttributedString, with images: [Preview]) -> Bool {
+        guard !images.isEmpty, images.allSatisfy({ $0.extent != .unavailable }) else { return false }
+        var onlyImages = true
+        text.enumerateAttribute(pathKey, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if value == nil,
+               !(text.string as NSString).substring(with: range).allSatisfy(\.isWhitespace)
+            {
+                onlyImages = false
+                stop.pointee = true
+            }
+        }
+        return onlyImages
+    }
+
+    // MARK: Reading files
+
+    @MainActor private static var extents: [URL: Preview.Extent] = [:]
+
+    /// The image's size, read from its header so the row has its final height from the start.
+    /// The read runs off the main thread and the wait is capped, so a stuck volume costs one
+    /// short pause. Failures aren't remembered: the file may be written later.
+    @MainActor private static func extent(of file: URL) -> Preview.Extent {
+        if let known = extents[file] { return known }
+        final class Answer: @unchecked Sendable { var extent = Preview.Extent.unavailable }
+        let answer = Answer()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInteractive).async {
+            if let size = naturalSize(file) { answer.extent = .size(size) }
+            done.signal()
+        }
+        let extent = done.wait(timeout: .now() + .milliseconds(50)) == .success ? answer.extent : .unknown
+        if extent != .unavailable { extents[file] = extent }
+        return extent
+    }
+
+    static func naturalSize(_ file: URL) -> CGSize? {
+        // Nearly every format has its size near the start; the rest need the whole file.
+        for limit in [256 * 1024, Int.max] {
+            guard let source = source(file, limit: limit) else { return nil }
+            guard let pixels = pixelSize(source) else { continue }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            // macOS marks Retina screenshots as 144 dpi: two pixels to the point.
+            let scale: CGFloat = (properties?[kCGImagePropertyDPIWidth] as? Double).map { abs($0 - 144) < 1 } == true ? 2 : 1
+            let isSideways = (5...8).contains(properties?[kCGImagePropertyOrientation] as? Int ?? 1)
+            return isSideways
+                ? CGSize(width: pixels.height / scale, height: pixels.width / scale)
+                : CGSize(width: pixels.width / scale, height: pixels.height / scale)
+        }
+        return nil
+    }
+
+    /// Decode a bounded first frame. Call it off the UI thread.
     static func thumbnail(_ file: URL) -> CGImage? {
+        guard let source = source(file, limit: .max), pixelSize(source) != nil else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600,
+        ] as CFDictionary)
+    }
+
+    private static func pixelSize(_ source: CGImageSource) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 64_000_000 / height else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    /// The first `limit` bytes of a regular image file on a local disk. Don't feed a URL to
+    /// ImageIO or wait on a pipe if a path in an answer doesn't actually name one.
+    private static func source(_ file: URL, limit: Int) -> CGImageSource? {
         guard file.isFileURL, (file.host ?? "").isEmpty,
               ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp"]
                 .contains(file.pathExtension.lowercased()) else { return nil }
@@ -53,60 +229,58 @@ enum PCodeMarkdownImage {
               info.st_flags & UInt32(SF_DATALESS) == 0,
               info.st_size > 0, info.st_size <= 32 * 1024 * 1024,
               fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
-              let data = try? handle.read(upToCount: Int(info.st_size)),
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 64_000_000 / height else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1200,
-        ] as CFDictionary)
+              let data = try? handle.read(upToCount: min(limit, Int(info.st_size))) else { return nil }
+        return CGImageSourceCreateWithData(data as CFData, nil)
     }
 }
 
-/// A fixed slot keeps following prose still while a thumbnail loads or fails. A reused
-/// row drops its buttons, so a late decode can never paint a different answer.
+/// An image in an answer; clicking enlarges it. The row sizes it before it is decoded, so the
+/// text below never moves. A reused row drops its buttons, so a late decode can never paint a
+/// different answer.
 final class PCodeMarkdownImageButton: NSButton {
-    static let height: CGFloat = 288
-    static let slotHeight = height + 6
     private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
-    let file: URL
+    let preview: PCodeMarkdownImage.Preview
+    var file: URL { preview.file }
 
-    init(file: URL) {
-        self.file = file
+    init(preview: PCodeMarkdownImage.Preview) {
+        self.preview = preview
         super.init(frame: .zero)
         isBordered = false
-        imageScaling = .scaleProportionallyDown
+        imageScaling = .scaleProportionallyUpOrDown
         alignment = .left
         lineBreakMode = .byTruncatingMiddle
-        title = file.lastPathComponent
+        title = ""
         toolTip = file.path
-        isEnabled = false
         target = self
         action = #selector(openImage)
-        Self.decoder.async { [weak self] in
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.masksToBounds = true
+        guard preview.extent != .unavailable else {
+            showUnavailable()
+            return
+        }
+        isEnabled = false
+        Self.decoder.async { [weak self, file = preview.file] in
             guard self != nil else { return }
             let thumbnail = PCodeMarkdownImage.thumbnail(file)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if let thumbnail {
-                    self.image = NSImage(cgImage: thumbnail, size: .zero)
-                    self.imagePosition = .imageOnly
-                    self.setAccessibilityLabel("Enlarge \(file.lastPathComponent)")
-                } else {
-                    self.title = "Preview unavailable. Copy path: \(file.path)"
-                    self.contentTintColor = .linkColor
-                }
                 self.isEnabled = true
+                guard let thumbnail else { return self.showUnavailable() }
+                self.image = NSImage(cgImage: thumbnail, size: .zero)
+                self.imagePosition = .imageOnly
+                self.setAccessibilityLabel("Enlarge \(file.lastPathComponent)")
             }
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func showUnavailable() {
+        title = "Preview unavailable. Copy path: \(file.path)"
+        contentTintColor = .linkColor
+    }
 
     @objc private func openImage() {
         if image != nil, PCodeWorkspacePreview.quickLook(file, from: self) { return }
@@ -119,13 +293,13 @@ final class PCodeMarkdownImageButton: NSButton {
 }
 
 struct PCodeAnswerImage: NSViewRepresentable {
-    let file: URL
+    let preview: PCodeMarkdownImage.Preview
 
-    func makeNSView(context: Context) -> PCodeMarkdownImageButton { PCodeMarkdownImageButton(file: file) }
+    func makeNSView(context: Context) -> PCodeMarkdownImageButton { PCodeMarkdownImageButton(preview: preview) }
     func updateNSView(_ view: PCodeMarkdownImageButton, context: Context) {}
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PCodeMarkdownImageButton, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite else { return nil }
-        return CGSize(width: width, height: PCodeMarkdownImageButton.height)
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return preview.size(fitting: width)
     }
 }
