@@ -2292,8 +2292,10 @@ struct PCodePeekOverlay: View {
         return VStack(spacing: 0) {
             peekHeader(target: target) {
                 PCodeLivePeekTitle(pane: pane, workspace: workspace)
-            } status: {
-                PCodeWorkTitleStatus(pane: pane, workspace: workspace, inPeek: true, onShow: { peek.engage() })
+            } status: { showsWords in
+                PCodeWorkTitleStatus(
+                    pane: pane, workspace: workspace, inPeek: true, showsWords: showsWords,
+                    onShow: { peek.engage() })
             }
             paneView
         }
@@ -2304,7 +2306,7 @@ struct PCodePeekOverlay: View {
     private func peekHeader<Title: View, Status: View>(
         target: PCodePeekTarget,
         @ViewBuilder title: @escaping () -> Title,
-        @ViewBuilder status: @escaping () -> Status
+        @ViewBuilder status: @escaping (_ showsWords: Bool) -> Status
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
         let drawer = placement.splitWidth != nil
@@ -2335,11 +2337,11 @@ struct PCodePeekOverlay: View {
                 header: {
                     peekHeader(target: target) {
                         PCodePeekTitle(title: target.title)
-                    } status: {
+                    } status: { showsWords in
                         if let sessionID = target.sessionID, !sessionID.isEmpty {
                             PCodeClosedWorkStatus(
                                 sessionID: sessionID, directory: target.directory, workspace: workspace,
-                                onShow: { peek.engage() })
+                                showsWords: showsWords, onShow: { peek.engage() })
                         }
                     }
                 },

@@ -330,6 +330,8 @@ struct PCodeWorkWatcher: View {
 /// The status as one item: counts and where they stand, or without the words where it is tight.
 struct PCodeWorkStatusButton<Details: View>: View {
     let glance: PCodeWorkGlance?
+    /// Off where the words would take their room from the session's name.
+    var showsWords = true
     var onShow: (() -> Void)?
     @ViewBuilder let details: (_ close: @escaping () -> Void) -> Details
     @State private var isShown = false
@@ -343,7 +345,7 @@ struct PCodeWorkStatusButton<Details: View>: View {
                     if isShown { onShow?() }
                 } label: {
                     ViewThatFits(in: .horizontal) {
-                        label(glance, showsText: true)
+                        if showsWords { label(glance, showsText: true) }
                         label(glance, showsText: false)
                     }
                 }
@@ -394,17 +396,40 @@ struct PCodeWorkStatusButton<Details: View>: View {
     }
 }
 
+/// Asks for at least `minIdeal` when it has anything to show, though it draws and accepts less.
+/// The title bar labels its controls by the room the ideal widths leave; without this they
+/// would change each time a turn starts and ends, as the status loses and regains its words.
+struct PCodeSteadyIdealWidth: Layout {
+    let minIdeal: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        if proposal.width == nil, size.width > 0 { size.width = max(size.width, minIdeal) }
+        return size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// An open session's status, which it also keeps current while on screen.
 struct PCodeWorkTitleStatus: View {
     let pane: PCodeSessionPane
     let workspace: PCodeWorkspace
     /// In Peek there is no Inspector to open files in.
     var inPeek = false
+    var showsWords = true
     var onShow: (() -> Void)?
     @ObservedObject private var watch: PCodeWorkWatch
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
-    init(pane: PCodeSessionPane, workspace: PCodeWorkspace, inPeek: Bool = false, onShow: (() -> Void)? = nil) {
+    init(
+        pane: PCodeSessionPane, workspace: PCodeWorkspace, inPeek: Bool = false, showsWords: Bool = true,
+        onShow: (() -> Void)? = nil
+    ) {
+        self.showsWords = showsWords
         self.pane = pane
         self.workspace = workspace
         self.inPeek = inPeek
@@ -413,7 +438,7 @@ struct PCodeWorkTitleStatus: View {
     }
 
     var body: some View {
-        PCodeWorkStatusButton(glance: watch.glance, onShow: onShow) { close in
+        PCodeWorkStatusButton(glance: watch.glance, showsWords: showsWords, onShow: onShow) { close in
             PCodeWorkDetails {
                 PCodePaneResultView(
                     pane: pane, workspace: workspace, scope: .work, theme: .make(for: surfaceColors),
@@ -438,6 +463,7 @@ struct PCodeClosedWorkStatus: View {
     let sessionID: String
     let directory: String
     @ObservedObject var workspace: PCodeWorkspace
+    var showsWords = true
     var onShow: (() -> Void)?
     /// The commit the session's worktree is on now, so a pull request that merged before later
     /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
@@ -450,7 +476,8 @@ struct PCodeClosedWorkStatus: View {
             tree: PCodeConversationTree(), review: item?.snapshot, reviewCheckedAt: item?.checkedAt, head: head,
             trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
         PCodeWorkStatusButton(
-            glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork), onShow: onShow
+            glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork),
+            showsWords: showsWords, onShow: onShow
         ) { _ in
             PCodeWorkDetails {
                 PCodeResultCard(

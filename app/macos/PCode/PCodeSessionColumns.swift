@@ -29,7 +29,7 @@ struct PCodeSessionColumns: View {
                     VStack(spacing: 0) {
                         if workspace.sessionSplit.isSplit, !titlesInTitleBar {
                             PCodeSessionColumnTitle(
-                                workspace: workspace, pane: pane, columnID: column.id,
+                                workspace: workspace, pane: pane, columnID: column.id, width: columnWidth,
                                 hiddenCount: index == shown.count - 1
                                     ? workspace.sessionSplit.columns.count - shown.count : 0,
                                 fillsRow: true)

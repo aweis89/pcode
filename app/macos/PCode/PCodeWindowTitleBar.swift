@@ -582,7 +582,7 @@ enum PCodeTitleBarGeometry {
         leadingMin: CGFloat = 0,
         trailingMin: CGFloat = 0,
         trailingReserve: CGFloat = 0,
-        leadingReserve: CGFloat = 80,
+        leadingKeeps: CGFloat = 0,
         spacing: CGFloat = 12
     ) -> Placement {
         let avail = max(0, availableWidth)
@@ -593,7 +593,7 @@ enum PCodeTitleBarGeometry {
         let minCenter = hasCenter ? min(centerIdeal, 180) : 0
         let effectiveLeadingMin = hasLeading ? min(leadingIdeal, max(0, leadingMin)) : 0
         let effectiveTrailingMin = hasTrailing ? min(trailingIdeal, max(0, trailingMin)) : 0
-        let reservedLeading = hasLeading ? max(effectiveLeadingMin, min(leadingIdeal, leadingReserve)) : 0
+        let reservedLeading = hasLeading ? max(effectiveLeadingMin, min(leadingIdeal, max(80, leadingKeeps))) : 0
 
         let gapForLeading: CGFloat = (hasLeading && hasCenter) ? spacing : 0
         let gapForTrailing: CGFloat = (hasTrailing && (hasCenter || hasLeading)) ? spacing : 0
@@ -609,7 +609,9 @@ enum PCodeTitleBarGeometry {
         }
 
         let gapAfterTrailing: CGFloat = (trailingWidth > 0 && (hasCenter || hasLeading)) ? spacing : 0
-        let leadingBudget = max(0, avail - trailingWidth - minCenter - gapForLeading - gapAfterTrailing)
+        // What the leading zone keeps comes out of the title before it is cut short.
+        let leadingRoom = max(0, avail - trailingWidth - gapForLeading - gapAfterTrailing)
+        let leadingBudget = max(max(0, leadingRoom - minCenter), min(leadingKeeps, leadingRoom))
         let leadingWidth: CGFloat
         if !hasLeading || (effectiveLeadingMin > 0 && leadingBudget < effectiveLeadingMin) {
             leadingWidth = 0
@@ -723,7 +725,7 @@ private struct PCodeTitleBarLayout: Layout {
     var trailingReserve: CGFloat = 0
     /// Room the leading zone keeps when the title and controls press on it: enough for the
     /// change counts and their mark.
-    var leadingReserve: CGFloat = 120
+    var leadingKeeps: CGFloat = 120
     var spacing: CGFloat = 12
     var showsLabels = false
     var labelWidth: CGFloat = 0
@@ -761,7 +763,7 @@ private struct PCodeTitleBarLayout: Layout {
             leadingMin: leadingMinWidth,
             trailingMin: trailingMinWidth,
             trailingReserve: trailingReserve,
-            leadingReserve: leadingReserve,
+            leadingKeeps: leadingKeeps,
             spacing: spacing
         )
 
@@ -1196,10 +1198,15 @@ private struct PCodeActiveSessionTitleContent: View {
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
+                // Give way entirely before the status loses its mark.
+                .frame(minWidth: 0, alignment: .leading)
+                .clipped()
             // A split's names carry their own, each above its column.
             if !workspace.sessionSplit.isSplit {
-                PCodeWorkTitleStatus(pane: pane, workspace: workspace)
-                    .layoutPriority(1)
+                PCodeSteadyIdealWidth(minIdeal: 170) {
+                    PCodeWorkTitleStatus(pane: pane, workspace: workspace)
+                }
+                .layoutPriority(1)
             }
         }
     }

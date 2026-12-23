@@ -202,14 +202,16 @@ struct PCodePeekHeader<Title: View, Status: View>: View {
     let onClose: () -> Void
     @ViewBuilder let title: () -> Title
     /// What the session changed, at the leading end.
-    @ViewBuilder let status: () -> Status
+    @ViewBuilder let status: (_ showsWords: Bool) -> Status
     @State private var hovered: Choice?
     @State private var leadingWidth: CGFloat = 0
+    @State private var width: CGFloat = 0
 
     /// Space kept clear on each side of the centered name: three 26pt buttons 6pt apart, plus a gap.
     private static var buttonsClearance: CGFloat { 102 }
-    /// The most the status takes of the row; past it, it drops its words.
     private static var leadingMaxWidth: CGFloat { 240 }
+    /// The status drops its words before the name has less than this.
+    private static var minTitleWidth: CGFloat { 180 }
 
     var body: some View {
         let open = workspace.previewOpening(target)
@@ -226,7 +228,7 @@ struct PCodePeekHeader<Title: View, Status: View>: View {
             // Makes way for a button's caption, like the name.
             HStack(spacing: 6) {
                 if showsBadge { PCodePeekBadge().allowsHitTesting(false) }
-                status()
+                status(width >= Self.leadingMaxWidth + Self.minTitleWidth + Self.buttonsClearance)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leadingWidth = $0 }
             .frame(maxWidth: Self.leadingMaxWidth, alignment: .leading)
@@ -257,6 +259,7 @@ struct PCodePeekHeader<Title: View, Status: View>: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         // Outline the column that goes off screen, and keep up if focus or the split changes
         // while the pointer rests on a button.
         .onChange(of: hovered.flatMap { ($0 == .open ? open : alongside).displaced }) { _, leaving in

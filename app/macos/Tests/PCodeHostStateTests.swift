@@ -1145,6 +1145,14 @@ struct PCodeHostStateTests {
 
         // Fullscreen (16 leading + 1172 avail + 12 trailing = 1200pt):
         // true window center shifts to 600 - 16 = 584 in content coords.
+        // The change counts keep their room when the title and controls press on them.
+        let squeezed = PCodeTitleBarGeometry.resolve(
+            availableWidth: 500, leadingInset: 0, trailingInset: 0, leadingIdeal: 260, centerIdeal: 300,
+            trailingIdeal: 260, trailingReserve: 260, leadingKeeps: 120)
+        #expect(squeezed.leadingWidth == 120)
+        #expect(squeezed.trailingWidth == 260)
+        #expect(squeezed.centerWidth == 96)
+
         let fullscreen = PCodeTitleBarGeometry.resolve(
             availableWidth: 1172,
             leadingInset: 16,

@@ -22,8 +22,11 @@ struct PCodeSessionTitles: Equatable {
         let trailing: CGFloat
     }
 
-    /// A name with less room than this gets a row above its session instead.
-    static let minTitleWidth: CGFloat = 160
+    /// A name with less room than this gets a row above its session instead. It fits the
+    /// change counts and the split's buttons beside a short name.
+    static let minTitleWidth: CGFloat = 230
+    /// With less than this, the changes beside a name drop their words.
+    static let minWidthForStatusWords: CGFloat = 360
     /// Between a name and the controls after it.
     static let controlsGap: CGFloat = 10
 
@@ -93,13 +96,12 @@ struct PCodeSessionTitleStrip: View {
         ZStack(alignment: .leading) {
             ForEach(titles.slots) { slot in
                 if let pane = workspace.panes.first(where: { $0.id == slot.paneID }) {
+                    let width = titles.visibleWidth(of: slot, controlsWidth: controlsWidth, in: span)
                     PCodeSessionColumnTitle(
-                        workspace: workspace, pane: pane, columnID: slot.id,
+                        workspace: workspace, pane: pane, columnID: slot.id, width: width,
                         hiddenCount: slot.id == titles.slots.last?.id ? titles.hiddenCount : 0,
                         showsProject: true)
-                        .frame(
-                            width: titles.visibleWidth(of: slot, controlsWidth: controlsWidth, in: span),
-                            alignment: .leading)
+                        .frame(width: width, alignment: .leading)
                         .offset(x: slot.minX)
                 }
             }
@@ -116,6 +118,8 @@ struct PCodeSessionColumnTitle: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     let columnID: UUID
+    /// Room for all of it: the name, the changes and the buttons.
+    let width: CGFloat
     /// Columns of this split that are off screen: zoomed away, or waiting for room.
     let hiddenCount: Int
     var showsProject = false
@@ -193,7 +197,9 @@ struct PCodeSessionColumnTitle: View {
     }
 
     private var changes: some View {
-        PCodeWorkTitleStatus(pane: pane, workspace: workspace).layoutPriority(1)
+        PCodeWorkTitleStatus(
+            pane: pane, workspace: workspace, showsWords: width >= PCodeSessionTitles.minWidthForStatusWords)
+            .layoutPriority(1)
     }
 
     private var project: String {
