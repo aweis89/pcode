@@ -1102,11 +1102,11 @@ def test_only_the_conversations_own_agent_gets_the_compaction_tool(tmp_path):
         create_coder(tmp_path, **kwargs).apply(lambda capability: found.append(capability.id))
         return "compact_tool" in found
 
-    assert not offered()
-    save_preferences(compact_tool="on")
     assert offered()
     assert not offered(delegation=False)
     assert not offered(delegation_depth=1)
+    save_preferences(compact_tool="off")
+    assert not offered()
 
 
 def test_in_context_spend_is_metered_whether_or_not_the_record_is_used():

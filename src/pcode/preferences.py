@@ -904,7 +904,7 @@ SETTINGS = {
         "from its warm prompt cache, falling back to a separate summary",
     ),
     "compact_tool": Setting(
-        "off",
+        "on",
         ("on", "off"),
         description="Let the model ask for compaction when it finishes a phase of work",
     ),

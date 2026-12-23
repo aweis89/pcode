@@ -127,7 +127,7 @@ def test_defaults_and_path_do_not_create_files():
         "autocompact": "on",
         "autocompact_tokens": None,
         "autocompact_in_context": "on",
-        "compact_tool": "off",
+        "compact_tool": "on",
         "key_prefix": "ctrl",
         "popup_mouse": "on",
         "tips": "on",
