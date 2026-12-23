@@ -3367,7 +3367,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               let answer = PCodeNarration.latestAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
-        return .init(messageID: answer.messageID, originY: answerTopOriginY(index: answer.index, in: scrollView))
+        var originY = answerTopOriginY(index: answer.index, in: scrollView)
+        // The plan drawer was opened over this answer, so it is already past the drawer's edge:
+        // stop once it reaches the pane's own top, rather than never.
+        if scrollView.contentView.bounds.origin.y > originY + 0.5 { originY += scrollView.contentInsets.top }
+        return .init(messageID: answer.messageID, originY: originY)
     }
 
     /// The view has reached an answer's top: stop following there.
@@ -5588,7 +5592,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if entry.yOffset < vis.minY {
                 finishWidthSettling()
                 unpinFromBottom()
-                let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
+                let targetY = max(-scrollView.contentInsets.top, entry.yOffset - scrollView.contentInsets.top - 12)
                 moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
@@ -5632,7 +5636,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if entry.yOffset < vis.minY {
                 finishWidthSettling()
                 unpinFromBottom()
-                let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
+                let targetY = max(-scrollView.contentInsets.top, entry.yOffset - scrollView.contentInsets.top - 12)
                 moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
@@ -6095,7 +6099,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     /// Scroll the item at `index` (and optionally `localRange` within it) into the unobstructed
-    /// viewport (excluding `bottomContentInset`), unpinning sticky-bottom and mounting views.
+    /// viewport (excluding both content insets), unpinning sticky-bottom and mounting views.
     func scrollItemToVisible(at index: Int, localRange: NSRange? = nil) {
         guard layoutEngine.entries.indices.contains(index),
               let scrollView = enclosingScrollView
@@ -6110,7 +6114,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let scrollToY: (CGFloat) -> Void = { targetY in
             let viewport = PCodeTranscriptViewport(scrollView)
             let maxOriginY = viewport.bottomOriginY(documentHeight: self.frame.size.height)
-            self.moveClip(to: CGPoint(x: 0, y: min(max(-viewport.topInset, targetY), maxOriginY)), in: scrollView)
+            let originY = min(max(-viewport.topInset, targetY - viewport.topInset), maxOriginY)
+            self.moveClip(to: CGPoint(x: 0, y: originY), in: scrollView)
         }
 
         let unobstructedH = max(1, unobstructedViewportHeight(in: scrollView))

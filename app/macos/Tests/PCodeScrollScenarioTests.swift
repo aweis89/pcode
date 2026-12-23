@@ -322,6 +322,133 @@ struct PCodeScrollScenarioTests {
         recorder.compare(with: "wander-\(seed)")
     }
 
+    /// The plan drawer hangs over the top of the transcript.
+    @Test @MainActor func theTopInsetMovesOnlyATranscriptTooShortForIt() {
+        let r = Recorder()
+        defer { r.close() }
+        let doc = r.doc
+        func origin() -> CGFloat { r.clip.bounds.minY }
+
+        // Short: its first line starts below the drawer, and goes back when that closes.
+        doc.setItems(Array(Self.history(1).prefix(1)), pinToBottom: true)
+        r.layout()
+        #expect(origin() == 0)
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == -150)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == 0)
+
+        // Filling the pane: nothing on screen moves, following the end...
+        doc.setItems(Self.history(6), pinToBottom: true)
+        r.layout()
+        let end = origin()
+        #expect(end > 150)
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == end)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == end)
+
+        // ...or scrolled up.
+        r.scroll(by: [-120])
+        let up = origin()
+        r.scrollView.topContentInset = 150
+        r.layout()
+        #expect(origin() == up)
+
+        // The first lines can be scrolled clear of it, and closing it leaves no gap above them.
+        r.clip.scroll(to: CGPoint(x: 0, y: -150))
+        r.scrollView.reflectScrolledClipView(r.clip)
+        #expect(origin() == -150)
+        r.scrollView.topContentInset = 0
+        r.layout()
+        #expect(origin() == 0)
+    }
+
+    /// The plan drawer steps aside for the find bar, which takes the same spot.
+    @Test @MainActor func reportsTheFindBarComingAndGoing() {
+        let r = Recorder()
+        defer { r.close() }
+        r.doc.setItems(Self.history(3), pinToBottom: true)
+        var reported: [Bool] = []
+        r.scrollView.onFindBarChange = { reported.append($0) }
+        r.scrollView.textFinder.performAction(.showFindInterface)
+        #expect(reported.last == true)
+        r.scrollView.textFinder.performAction(.hideFindInterface)
+        #expect(reported.last == false)
+    }
+
+    /// The drawer grows with the plan while an answer streams: the glide goes on as it was.
+    @Test @MainActor func theTopInsetLeavesAGlideAlone() {
+        let r = Recorder(holds: false)
+        defer { r.close() }
+        let doc = r.doc
+        doc.setItems(Self.history(4), pinToBottom: true)
+        r.ask(5)
+        doc.beginStreamingMessage(id: "m")
+        r.say(0..<6)
+        r.frames(2)
+        func toGo() -> CGFloat { doc.frame.height - r.clip.bounds.maxY }
+        #expect(toGo() > 1)
+        for inset in [CGFloat(100), 160, 0] {
+            let before = r.clip.bounds.minY
+            r.scrollView.topContentInset = inset
+            r.layout()
+            #expect(r.clip.bounds.minY == before)
+        }
+        r.frames(600)
+        #expect(abs(toGo()) < 1)
+    }
+
+    /// Opened over an answer still streaming, the drawer neither pulls the answer down nor
+    /// lets it stream off the top unread.
+    @Test @MainActor func anAnswerUnderTheTopInsetStillHoldsAtTheTop() throws {
+        let r = Recorder()
+        defer { r.close() }
+        let doc = r.doc
+        doc.setItems(Self.history(4), pinToBottom: true)
+        r.ask(5)
+        doc.beginStreamingMessage(id: "m")
+        func top() throws -> CGFloat {
+            let start = try #require(PCodeNarration.latestAnswerStart(in: doc.items))
+            return doc.layoutEngine.entries[start.index].yOffset - r.clip.bounds.minY
+        }
+        r.say(0..<1)
+        var said = 1
+        while try top() > 120, said < 60 {
+            r.say(said..<said + 1)
+            r.frames(120)
+            said += 1
+        }
+        #expect(doc.following.mode == .pinnedToBottom)
+        let before = r.clip.bounds.minY
+        r.scrollView.topContentInset = 200
+        r.layout()
+        #expect(r.clip.bounds.minY == before)
+        r.say(said..<said + 30)
+        r.frames(1200)
+        #expect(doc.following.mode == .userScrolledUp)
+        #expect(abs(try top() - PCodeScrollFollowing.answerTopMargin) < 1)
+    }
+
+    /// A search match or a revealed tool row lands where the drawer doesn't cover it.
+    @Test @MainActor func jumpsLandBelowTheTopInset() throws {
+        let r = Recorder()
+        defer { r.close() }
+        r.doc.setItems(Self.history(6), pinToBottom: true)
+        r.scrollView.topContentInset = 200
+        r.layout()
+        for id in ["a2", "m3-b0"] {
+            let index = try #require(r.doc.items.firstIndex { $0.id == id })
+            r.doc.scrollItemToVisible(at: index)
+            let top = r.doc.layoutEngine.entries[index].yOffset - r.clip.bounds.minY
+            #expect(top >= 200 && top < r.clip.bounds.height, "\(id) at \(top)")
+        }
+    }
+
     /// Leaving again during the pause ends it: its timer, still to fire, must not cut short the
     /// pause of the next return.
     @Test @MainActor func aPauseOutlivesTheTimerOfTheOneBefore() async throws {

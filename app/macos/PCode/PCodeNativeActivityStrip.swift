@@ -48,8 +48,7 @@ struct PCodeNativeActivityStrip: View {
     var tasks: [PCodePlanItem] = []
     var mcp: PCodeMCPState = PCodeMCPState()
     @Binding var mcpPopoverShown: Bool
-    @Binding var planPopoverShown: Bool
-    /// The plan's checklist is showing, as the card or the popover.
+    /// The plan's checklist is showing, in the drawer or the inspector.
     var planShown = false
     var interactive: Bool = true
     @ObservedObject var session: PCodeComposerSession
@@ -259,11 +258,6 @@ struct PCodeNativeActivityStrip: View {
                     if !tasks.isEmpty {
                         PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
                             .allowsHitTesting(onTogglePlan != nil)
-                            .floatingCard(isPresented: $planPopoverShown, alignment: .trailing) {
-                                PCodePlanPopover(
-                                    session: session,
-                                    onClose: { planPopoverShown = false })
-                            }
                     }
 
                     if mcpIndicatorShown {
@@ -617,30 +611,6 @@ struct PCodeMCPStripPill: View {
                 .help(mcp.tooltipText)
                 .accessibilityLabel(mcp.accessibilityLabel)
         }
-    }
-}
-
-/// Popover anchored to the status strip's plan meter: the checklist, in a pane too narrow
-/// for the plan card. It observes the session so the steps keep up while it is open.
-private struct PCodePlanPopover: View {
-    @ObservedObject var session: PCodeComposerSession
-    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
-    let onClose: () -> Void
-
-    var body: some View {
-        PCodePlanListPanel(
-            items: session.state.plan,
-            maxListHeight: 11 * PCodePlanProgress.sectionRowHeight)
-            .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
-            .frame(width: PCodePlanCardLayout.popoverWidth)
-            .padding(.vertical, 2)
-            .background {
-                Button("") { onClose() }
-                    .pcodeShortcut(.togglePlan, store: shortcuts)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
     }
 }
 

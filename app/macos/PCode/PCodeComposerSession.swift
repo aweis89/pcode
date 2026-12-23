@@ -254,7 +254,7 @@ final class PCodeComposerSession: ObservableObject {
         case mcp
     }
     @Published var pendingPopover: PendingPopover?
-    /// Count of SwiftUI toolbar popovers (sandbox, MCP, plan) currently open on this composer.
+    /// Count of SwiftUI toolbar popovers (sandbox, MCP) currently open on this composer.
     var uiPopoverOpenCount = 0
     /// Whether any composer popover, completion menu, or /btw drawer is open (blocks Peek Esc dismissal).
     var hasActivePopoverOrMenu: Bool {
@@ -377,11 +377,11 @@ final class PCodeComposerSession: ObservableObject {
     /// Bumped on `session_state` pushes and completed turns so the composer Agents pill
     /// re-reads `agents.json` after `/agents` commands without reading disk during streaming.
     @Published private(set) var agentsPolicyRefreshToken = 0
-    /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
-    /// wherever the pane has room for the card, so it survives a narrow spell.
-    @Published var planCardPinned = false
+    /// The plan's drawer is open (`PCodePlanDrawer.swift`). Only the reader opens or closes
+    /// it; it steps aside, still open, while the inspector shows the plan or Find is up.
+    @Published var planDrawerOpen = false
     /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
-    /// strip's plan meter does (only the pane knows whether the card fits).
+    /// strip's plan meter does (only the pane knows whether the inspector shows it).
     @Published var planToggleToken = 0
     /// `PCODE_DEBUG_PLAN_FILE`'s poller (`startDebugPlanFeed`).
     var debugPlanTimer: Timer?
@@ -1303,7 +1303,7 @@ final class PCodeComposerSession: ObservableObject {
             asideChanged(aside, answered: method == "aside_answered")
         case "conversation_reset":
             resumeSessionID = nil
-            planCardPinned = false
+            planDrawerOpen = false
             var next = currentState
             next.sessionID = ""
             next.sessionDirectory = ""
@@ -2347,7 +2347,7 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
-    /// Show or hide the plan's checklist beside the composer (Cmd+Shift+K or meter click).
+    /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).
     func togglePlan() {
         if !state.plan.isEmpty { planToggleToken &+= 1 }
     }
