@@ -135,6 +135,8 @@ struct PCodeHoldKeyTracker: Equatable {
     }
 
     mutating func localInput(_ event: NSEvent, at time: TimeInterval) -> Output {
+        // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
+        if event.type == .scrollWheel, !event.momentumPhase.isEmpty { return .none }
         // AppKit raises an exception for keyCode on mouse, scroll and system events.
         guard event.type == .flagsChanged else { return otherInput(at: time) }
         return flagsChanged(keyCode: event.keyCode, rawFlags: event.modifierFlags.rawValue, at: time)
