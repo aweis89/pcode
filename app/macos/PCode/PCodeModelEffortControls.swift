@@ -93,7 +93,7 @@ struct PCodeModelEffortRow: View {
                 rateLimitFallbackFrom: rateLimitFallbackFrom,
                 servedModel: servedModel,
                 interactive: interactive, isDark: scheme == .dark,
-                layout: PCodeComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal, badge: .none),
+                layout: PCodeComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal),
                 aboveEditor: aboveEditor)
                 .pcodeIdealWidth(atMost: density.modelNameCap)
             if let effort = PCodeSessionMetadataDisplay.normalizedEffort(effort) {

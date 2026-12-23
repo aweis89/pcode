@@ -825,6 +825,15 @@ struct PCodeComposerTests {
         #expect(PCodeComposerDraftMode.classify("/compact", catalog: PCodeCommandCatalog()) == .partialCommand)
     }
 
+    /// A recognized command shows no badge, so typing `/btw` never opens the strip for one.
+    @Test func onlyShellAndUnknownCommandsShowABadge() {
+        #expect(PCodeComposerDraftMode.shell.showsBadge)
+        #expect(PCodeComposerDraftMode.unknownCommand.showsBadge)
+        for mode in [PCodeComposerDraftMode.normal, .command, .partialCommand] {
+            #expect(!mode.showsBadge)
+        }
+    }
+
     // MARK: Completion menu
 
     private func catalog() -> PCodeCommandCatalog {

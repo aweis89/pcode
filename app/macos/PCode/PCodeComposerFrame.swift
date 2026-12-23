@@ -51,7 +51,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     @ViewBuilder let editor: Editor
 
     /// Loose controls under the text keep their row while empty: it comes and goes as the
-    /// user types a command, and would push the text up under the caret.
+    /// user types a shell or unknown command, and would push the text up under the caret.
     private var reservesRow: Bool { placement.toolbarBelow && !placement.unified }
 
     var body: some View {

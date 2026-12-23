@@ -52,7 +52,7 @@ struct PCodeComposerToolbarLayoutTests {
     @Test(arguments: [CGFloat(1), CGFloat(1.2)])
     func everyTierFitsItsToolbar(scale: CGFloat) {
         for model in [Self.single, Self.paired, Self.workerPair, Self.longPaired] {
-            for badge in [Layout.Badge.none, .shell, .command, .unknown("Unknown command")] {
+            for badge in [Layout.Badge.none, .shell, .unknown("Unknown command")] {
                 for pane in Self.paneWidths {
                     let width = Self.toolbarWidth(paneWidth: pane)
                     let content = Self.content(model: model, badge: badge)
@@ -68,14 +68,14 @@ struct PCodeComposerToolbarLayoutTests {
 
     @Test func reservesTheActualWorkerAndAgentCount() {
         var content = Self.content(model: Self.workerPair)
-        let wide = Layout.preset(.wide, badge: .none)
+        let wide = Layout.preset(.wide)
         let paired = Layout.requiredWidth(content, layout: wide, scale: 1)
         #expect(content.model?.isTeam == false && content.model?.worker != nil)
         content.activeAgentCount = 12
         #expect(Layout.requiredWidth(content, layout: wide, scale: 1) > paired)
         content.activeAgentCount = 0
         #expect(Layout.requiredWidth(content, layout: wide, scale: 1) < paired - 60)
-        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.workerPair).worker == nil)
+        #expect(Layout.preset(.minimal).modelDisplay(Self.workerPair).worker == nil)
     }
 
     @Test func narrowSplitWidthsPickCompactTiers() {
@@ -123,7 +123,7 @@ struct PCodeComposerToolbarLayoutTests {
     /// Hidden controls move to the overflow menu, never away: send mode and context at
     /// `narrow`, effort and access too at `minimal`.
     @Test func hiddenControlsMoveIntoTheOverflowMenu() {
-        let narrow = Layout.preset(.narrow, badge: .none)
+        let narrow = Layout.preset(.narrow)
         #expect(narrow.showsOverflow && !narrow.sendModeInline && !narrow.contextInline)
         #expect(narrow.effort == .icon && narrow.access == .icon)
 
@@ -137,21 +137,21 @@ struct PCodeComposerToolbarLayoutTests {
             layout: minimal, sendMode: "queue (once)", context: "21.1k/1m", effort: "high", access: "Sandbox")
         #expect(value == "Thinking effort high, Sandbox, Send mode queue (once), Context 21.1k/1m")
         #expect(PCodeNativeSessionPaneContent.overflowAccessibilityValue(
-            layout: Layout.preset(.wide, badge: .none), sendMode: "steering", context: "1k/1m",
+            layout: Layout.preset(.wide), sendMode: "steering", context: "1k/1m",
             effort: "default", access: "Full access").isEmpty)
     }
 
     @Test func pairedLabelsKeepBothHalvesUntilMinimal() {
-        let compact = Layout.preset(.compact, badge: .none)
+        let compact = Layout.preset(.compact)
         #expect(compact.modelDisplay(Self.paired)
             == PCodeComposerModelPillDisplay(provider: "antigravity", model: "Opus 5.5", isTeam: true, worker: Self.paired.worker))
-        #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.paired).worker == Self.paired.worker)
-        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.paired).worker == nil)
+        #expect(Layout.preset(.narrow).modelDisplay(Self.paired).worker == Self.paired.worker)
+        #expect(Layout.preset(.minimal).modelDisplay(Self.paired).worker == nil)
         // The same model comes from several providers, so the provider stays until minimal.
         #expect(compact.modelDisplay(Self.single).provider == "claude")
-        #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.single).provider == "claude")
-        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.single).provider == nil)
-        #expect(Layout.preset(.wide, badge: .none).modelDisplay(Self.single) == Self.single)
+        #expect(Layout.preset(.narrow).modelDisplay(Self.single).provider == "claude")
+        #expect(Layout.preset(.minimal).modelDisplay(Self.single).provider == nil)
+        #expect(Layout.preset(.wide).modelDisplay(Self.single) == Self.single)
 
         // A long paired label truncates in compact rather than costing send mode and context.
         let atSix = Layout.make(width: Self.toolbarWidth(paneWidth: 600), content: Self.content(model: Self.longPaired))
@@ -161,8 +161,6 @@ struct PCodeComposerToolbarLayoutTests {
 
     @Test func draftBadgesYieldBeforeSend() {
         let width = Self.toolbarWidth(paneWidth: 400)
-        let command = Layout.make(width: width, content: Self.content(model: Self.single, badge: .command))
-        #expect(!command.badgeInline)
         let unknown = Layout.make(width: width, content: Self.content(model: Self.single, badge: .unknown("Not available here")))
         let plain = Layout.make(width: width, content: Self.content(model: Self.single))
         #expect(unknown.tier >= plain.tier)

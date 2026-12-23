@@ -25,16 +25,22 @@ struct PCodeComposerStyleTests {
         }
     }
 
-    @Test func slimStartsThinnerAndRoundsToAPill() {
+    @Test func slimAndPillStartThinnerAndOnlyPillIsFullyRounded() {
         let font = NSFont.systemFont(ofSize: 15)
-        let slim = Style.slim.oneLineHeight(font: font)
-        #expect(slim < Style.classic.oneLineHeight(font: font))
-        #expect(abs(slim / 2 - Style.slim.cornerRadius) <= 1)
+        let height = Style.slim.oneLineHeight(font: font)
+        #expect(height < Style.classic.oneLineHeight(font: font))
+        #expect(abs(height / 2 - Style.pill.cornerRadius) <= 1)
+        #expect(Style.slim.cornerRadius < height / 2 - 4)
     }
 
-    /// Pill is Slim with the controls under it: same shape, same buttons beside the text.
+    /// The strip's Stop ends flush with the send button under it.
+    @Test func slimControlsLineUpWithTheSendButton() {
+        let padding = Style.slim.controlsPadding(unified: false, below: false)
+        #expect(padding.trailing == Style.slim.buttonInsets.trailing)
+    }
+
+    /// Pill has Slim's size and buttons beside the text, with the controls under it.
     @Test func pillIsSlimWithTheControlsUnderIt() {
-        #expect(Style.pill.cornerRadius == Style.slim.cornerRadius)
         #expect(Style.pill.minEditorHeight == Style.slim.minEditorHeight)
         #expect(Style.pill.verticalInset == Style.slim.verticalInset)
         #expect(!Style.slim.toolbarBelow)
