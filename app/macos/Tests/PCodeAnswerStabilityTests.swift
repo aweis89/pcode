@@ -123,23 +123,26 @@ extension PCodeTranscriptTests {
         let typography = PCodeTypography.shared.snapshot
         let target = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
-        let width = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide + 700
-        let placement = PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
-                                                     canSplit: true, typography: typography)
-        let reserved = placement.leadingReserve
-        #expect(reserved > 0)
-        func resize(_ width: CGFloat) {
-            scroll.frame.size.width = width
-            scroll.layoutSubtreeIfNeeded()
-        }
-        resize(width)
-        let paragraph = String(repeating: "A paragraph of text that wraps across several lines. ", count: 12)
-        doc.setItems([Self.prose("answer", paragraph)], pinToBottom: true)
-        let height = try #require(doc.mountedRow(forItemID: "answer")).frame.height
-        for progress: CGFloat in [0.5, 1, 0.5, 0] {
-            resize(width - reserved * progress)
-            let row = try #require(doc.mountedRow(forItemID: "answer"))
-            #expect(row.frame.height == height)
+        // Room for the drawer beside the conversation, and only enough to move partly aside.
+        for spare: CGFloat in [700, 250] {
+            let width = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide + spare
+            let placement = PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
+                                                         canSplit: true, canCover: true, typography: typography)
+            let reserved = placement.leadingReserve
+            #expect(reserved > 0)
+            func resize(_ width: CGFloat) {
+                scroll.frame.size.width = width
+                scroll.layoutSubtreeIfNeeded()
+            }
+            resize(width)
+            let paragraph = String(repeating: "A paragraph of text that wraps across several lines. ", count: 12)
+            doc.setItems([Self.prose("answer", paragraph)], pinToBottom: true)
+            let height = try #require(doc.mountedRow(forItemID: "answer")).frame.height
+            for progress: CGFloat in [0.5, 1, 0.5, 0] {
+                resize(width - reserved * progress)
+                let row = try #require(doc.mountedRow(forItemID: "answer"))
+                #expect(row.frame.height == height)
+            }
         }
     }
 
@@ -204,12 +207,39 @@ extension PCodeTranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
-    @Test func mixedJobWakeNamesTheFailureButStaysCompact() {
-        let card = PCodeTranscriptEventCard(source: "job", text: "[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
-        #expect(card?.expanded == false)
-        #expect(card?.quiet == false)
-        #expect(card?.target == "j2")
-        #expect(card?.title.contains("failed") == true)
+    @Test func jobCardsNameAnExitCodeWithoutCallingItAFailure() throws {
+        func card(_ text: String) throws -> PCodeTranscriptEventCard {
+            let card = try #require(PCodeTranscriptEventCard(source: "job", text: text))
+            #expect(card.neutral && card.tint == nil && !card.expanded)
+            return card
+        }
+        let passed = try card("[j1] Tests → exit 0 after 1s.")
+        let nonZero = try card("[j2] Watch CI → exit 1 after 5s. Read all of its output with job_output(\"j2\").\nError")
+        #expect(nonZero.title == "Job finished" && nonZero.title == passed.title && nonZero.symbol == passed.symbol)
+        #expect(nonZero.quiet && nonZero.preview == "exit 1 after 5s · Watch CI")
+        #expect(nonZero.spokenOutcome.contains("exit 1"))
+        #expect(try card("[j5] Get logs. Read errors → exit 1 after 2s.").preview == "exit 1 after 2s · Get logs. Read errors")
+
+        let mixed = try card("[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
+        #expect(mixed.quiet && mixed.target == "j2")
+        #expect(mixed.title == "2 jobs finished · 1 non-zero exit")
+
+        let stopped = try card("[j3] Serve → stopped after 5s.")
+        #expect(!stopped.quiet && stopped.title == "Job stopped")
+        // An arrow in the label isn't the outcome.
+        #expect(try card("[j4] echo → exit 1 → exit 0 after 1s.").nonZeroExits == 0)
+    }
+
+    @Test @MainActor func nonZeroExitsRollUpAndAreCounted() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        func job(_ id: String, _ text: String) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), isMainTurnPrompt: false, promptSource: "job")
+        }
+        doc.setItems([job("a", "[j1] Tests → exit 0 after 1s.\n\n[j2] Lint → exit 0 after 1s."),
+                      job("b", "[j3] Build → exit 2 after 5s.")], pinToBottom: true)
+        #expect(doc.items.map(\.id) == ["events-a"])
+        #expect(doc.items.first?.eventCard?.title == "3 jobs finished · 1 non-zero exit")
     }
 
     @Test @MainActor func thinkingCaptionKeepsItsHeightWhenSettled() {

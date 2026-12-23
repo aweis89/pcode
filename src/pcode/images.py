@@ -9,17 +9,31 @@ to a text-only model must not make the next request fail, and the switch back
 must find the image still there. A request gets only the images its model can
 see, and only the newest few, since each one is sent again with every request
 after it. The catalog (`model_metadata`) says what a model takes;
-`PCODE_IMAGE_INPUT=on|off` settles one it does not know.
+`PCODE_IMAGE_INPUT=on|off` overrides it.
+
+A model the catalog says nothing about gets the images: a wrong guess costs one
+rejected request, while withholding them would hide a picture it could read.
+When a provider rejects a request over its images, the same request goes again
+without them and later ones leave them out too, so a rejection never sticks.
 """
 
+import hashlib
 import os
-from dataclasses import replace
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, replace
 
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import (
+    FallbackExceptionGroup,
+    ModelContextWindowExceededError,
+    ModelHTTPError,
+)
 from pydantic_ai.messages import (
     BinaryContent,
+    CapabilityEvent,
     ImageUrl,
     ModelRequest,
+    ModelResponse,
     ToolReturn,
     ToolReturnPart,
     UploadedFile,
@@ -27,9 +41,13 @@ from pydantic_ai.messages import (
     is_multi_modal_content,
 )
 from pydantic_ai.models import Model
+from pydantic_ai.models.wrapper import WrapperModel
 
 from pcode import model_metadata
+from pcode.diagnostics import error_details
 from pcode.model_metadata import refresh_context
+from pcode.models import runs_own_loop
+from pcode.tool_display import command_text
 
 # Anthropic refuses an image whose base64 is over 5 MiB, the strictest limit of
 # the mainstream providers; base64 is 4/3 the size. A refused image fails every
@@ -62,11 +80,12 @@ NOTE_URL_CHARS = 80
 ORIGINAL = "_pcode_before_image_gate"
 
 NOT_ACCEPTED = "This model does not accept images."
-UNKNOWN = (
-    "This model's image support is unknown, so it was not sent; "
-    "the user can restart pcode with PCODE_IMAGE_INPUT=on to send images."
-)
+REFUSED = "The provider refused a request carrying it, so it is left out for this model."
 TOO_MANY = "Older images are left out to keep the request small; read the file again to see it."
+
+# Images each model's provider refused, by `_model_key` and `_identity`. Kept for
+# the process only: after a restart one more rejection finds them again.
+_refused: dict[str, set[str]] = {}
 
 
 def image_type(data: bytes) -> str | None:
@@ -101,15 +120,21 @@ def unsendable(raw: bytes) -> str | None:
     return None
 
 
+def _serving(model: str | Model) -> str | Model:
+    """The model behind any wrappers and failover chain: metadata is kept by instance."""
+    from pcode.fallback_chains import FailoverModel
+
+    while isinstance(model, (WrapperModel, FailoverModel)):
+        model = model.wrapped if isinstance(model, WrapperModel) else model.active_model
+    return model
+
+
 def image_support(model: str | Model) -> bool | None:
     """Whether the model takes images, or None when nothing says."""
     setting = os.environ.get("PCODE_IMAGE_INPUT", "").strip().lower()
     if setting in ("on", "off"):
         return setting == "on"
-    if not isinstance(model, str):
-        from pcode.fallback_chains import unwrap_failover
-
-        model = unwrap_failover(model)
+    model = _serving(model)
     kinds = model_metadata.model_inputs(model)
     if kinds:
         return "image" in kinds
@@ -130,13 +155,11 @@ def image_support(model: str | Model) -> bool | None:
         return True
     if provider == "antigravity" and name.startswith(("gemini", "claude")):
         return True
-    if provider == "grok" and name.startswith(("grok", "gemini", "claude", "gpt")):
+    # Grok Build takes images whatever model answers, a text-only one included
+    # (each one offered was tried, 2026-12-23).
+    if provider == "grok":
         return True
     return None
-
-
-def accepts_images(model: str | Model) -> bool:
-    return image_support(model) is True
 
 
 def is_image(item: object) -> bool:
@@ -222,22 +245,51 @@ def _first_kept(sizes: list[int]) -> int:
     return first
 
 
+def _all_images(messages: list) -> list:
+    return [i for m in _requests(messages) for part in m.parts for i in _images_in(part)]
+
+
+def _identity(item) -> str:
+    """What names an image across requests: its bytes, or where they live."""
+    match item:
+        case BinaryContent():
+            return hashlib.sha256(item.data).hexdigest()
+        case UploadedFile():
+            return item.file_id
+        case _:
+            return item.url
+
+
+def _model_key(model: str | Model) -> str:
+    model = _serving(model)
+    return model if isinstance(model, str) else model.model_id
+
+
 def degrade_images(messages: list, model: str | Model) -> list:
     """`messages` as a request to `model` should carry them.
 
-    Images the model cannot see become notes, and so do the oldest when the rest
-    would be over `MAX_REQUEST_IMAGES` or `MAX_REQUEST_IMAGE_BYTES`. The same
-    list comes back when nothing changes. Otherwise the changed messages are
-    copies, each holding the message it was made from (see `as_in_history`).
+    Images the model cannot see or its provider refused become notes, and so do
+    the oldest when the rest would be over `MAX_REQUEST_IMAGES` or
+    `MAX_REQUEST_IMAGE_BYTES`.
     """
-    support = image_support(model)
-    images = [i for m in _requests(messages) for part in m.parts for i in _images_in(part)]
-    if support is True:
-        first = _first_kept([len(i.data) if isinstance(i, BinaryContent) else 0 for i in images])
-        notes = {id(item): _note(item, TOO_MANY) for item in images[:first]}
-    else:
-        why = NOT_ACCEPTED if support is False else UNKNOWN
-        notes = {id(item): _note(item, why) for item in images}
+    images = _all_images(messages)
+    if image_support(model) is False:
+        return _with_notes(messages, {id(item): _note(item, NOT_ACCEPTED) for item in images})
+    notes = {}
+    if refused := _refused.get(_model_key(model)):
+        notes = {id(i): _note(i, REFUSED) for i in images if _identity(i) in refused}
+        images = [item for item in images if id(item) not in notes]
+    first = _first_kept([len(i.data) if isinstance(i, BinaryContent) else 0 for i in images])
+    notes |= {id(item): _note(item, TOO_MANY) for item in images[:first]}
+    return _with_notes(messages, notes)
+
+
+def _with_notes(messages: list, notes: dict[int, str]) -> list:
+    """`messages` with each image named in `notes` (by `id`) swapped for its note.
+
+    The same list comes back when nothing changes. Otherwise the changed messages
+    are copies, each holding the message it was made from (see `as_in_history`).
+    """
     if not notes:
         return messages
     result = []
@@ -260,13 +312,137 @@ def as_in_history(messages: list) -> list:
     return [getattr(message, ORIGINAL, message) for message in messages]
 
 
+@dataclass(kw_only=True)
+class ImagesRefusedEvent(CapabilityEvent, namespace="pcode_images", name="refused"):
+    """A provider rejected a request over its images, and took it without them."""
+
+    text: str
+
+
+# How servers whose adapter has no `ModelContextWindowExceededError` word an overflow.
+OVERFLOWS = ("too long", "context length", "context window", "context size", "maximum context")
+
+
+def _over_images(error: Exception, model: Model) -> bool:
+    """Whether leaving the images out may get the request in `error` accepted.
+
+    A model known to take images must say the image is the problem. Any other one
+    may word it without the word ("content must be a string"), so there every
+    malformed-request answer counts; if images were not it, the resend fails too.
+    """
+    if not isinstance(error, ModelHTTPError) or isinstance(error, ModelContextWindowExceededError):
+        return False
+    status, body = error.status_code, str(error.body).lower()
+    if status in (401, 402, 403, 408, 429):
+        return False
+    if status == 413:  # The request is too big, and images are most of it.
+        return True
+    named = "image" in body
+    if "image" in model_metadata.model_inputs(_serving(model)):
+        return named and status < 500
+    if named:
+        return status <= 500
+    return status in (400, 415, 422) and not any(words in body for words in OVERFLOWS)
+
+
+def _suspects(messages: list) -> list:
+    """The images to leave out after a rejection: the ones no answer followed yet.
+
+    Earlier ones were accepted before, so they go only if that was not enough.
+    """
+    last = max((n for n, m in enumerate(messages) if isinstance(m, ModelResponse)), default=-1)
+    return _all_images(messages[last + 1 :]) or _all_images(messages)
+
+
+class _ResendWithoutImages(WrapperModel):
+    """Send a request its provider rejects over an image again without it.
+
+    Here rather than in the turn's retry loop so workers and side questions
+    recover too. A rejection comes before any output: adapters read the first
+    event before handing over a stream.
+    """
+
+    def __init__(self, wrapped: Model, gate: "ImageGate") -> None:
+        super().__init__(wrapped)
+        self._gate = gate
+
+    async def _send(self, messages, send, run_context=None):
+        left_out: list = []
+        reason = None
+        while True:
+            try:
+                answer = await send(messages)
+                break
+            except (ModelHTTPError, FallbackExceptionGroup) as error:
+                # A chain tries every model before it gives up, then raises them all.
+                errors = getattr(error, "exceptions", [error])
+                rejection = next((e for e in errors if _over_images(e, self.wrapped)), None)
+                suspects = _suspects(messages)
+                if not suspects or rejection is None:
+                    raise
+                reason = reason or rejection
+                left_out += suspects
+                messages = _with_notes(messages, {id(i): _note(i, REFUSED) for i in suspects})
+        if reason is not None:
+            # Only now is it known that the images were the problem.
+            for key in self._keys():
+                _refused.setdefault(key, set()).update(map(_identity, left_out))
+            if run_context is not None:
+                await self._report(run_context, len(left_out), reason)
+        return answer
+
+    def _keys(self) -> set[str]:
+        """The models that refused: every one of a failover chain, else the one wrapped."""
+        model = self.wrapped
+        while isinstance(model, WrapperModel):
+            model = model.wrapped
+        return {_model_key(candidate) for candidate in getattr(model, "models", [model])}
+
+    async def _report(self, run_context, count: int, error: ModelHTTPError) -> None:
+        what, them = ("an image", "it") if count == 1 else (f"{count} images", "them")
+        why = str(error_details(error).get("provider_message") or "").rstrip(".")
+        # Events belong to a capability, so the gate signs this one.
+        await run_context.attributed_to(self._gate).emit(
+            ImagesRefusedEvent(
+                text=command_text(
+                    f"{_model_key(self.wrapped)} refused {what}, so the request was sent again "
+                    f"without {them}{f' ({why})' if why else ''}. "
+                    f"The conversation keeps {them} for another model."
+                )
+            )
+        )
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        return await self._send(
+            messages,
+            lambda sent: self.wrapped.request(sent, model_settings, model_request_parameters),
+        )
+
+    @asynccontextmanager
+    async def request_stream(
+        self, messages, model_settings, model_request_parameters, run_context=None
+    ):
+        async with AsyncExitStack() as stack:
+            yield await self._send(
+                messages,
+                lambda sent: stack.enter_async_context(
+                    self.wrapped.request_stream(
+                        sent, model_settings, model_request_parameters, run_context
+                    )
+                ),
+                run_context,
+            )
+
+
 class ImageGate(AbstractCapability):
     """Send each request only the images it should carry; history keeps them all."""
 
+    def get_wrapper_model(self, model: Model) -> Model | None:
+        # An agent running its own loop keeps the conversation, and replays it as text.
+        return None if runs_own_loop(model) else _ResendWithoutImages(model, self)
+
     async def before_model_request(self, ctx, request_context):
-        if not any(
-            _images_in(part) for m in _requests(request_context.messages) for part in m.parts
-        ):
+        if not _all_images(request_context.messages):
             return request_context
         # The account's own answer may not be in memory yet for a model other
         # than the conversation's (a sub-agent's).

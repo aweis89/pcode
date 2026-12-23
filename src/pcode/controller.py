@@ -1321,6 +1321,15 @@ class SessionController:
             return ""
         return self._compute_context_label()
 
+    def image_input(self) -> bool | None:
+        """Whether the model takes images; None when nothing says, or before it is loaded."""
+        model = getattr(getattr(self.runtime, "agent", None), "model", None)
+        if model is None or self.startup_pending:
+            return None
+        from pcode.images import image_support
+
+        return image_support(model)
+
     def _persist_session_context(
         self, *, only_if_missing: bool = False, ignore_startup_pending: bool = False
     ) -> None:
@@ -1383,6 +1392,8 @@ class SessionController:
             "effort": self.current_effort(),
             "reasoning_deadline": self.reasoning_deadline(),
             "context": self.context_label(),
+            # False warns when an image is pasted, before the prompt is sent.
+            "image_input": self.image_input(),
             "workspace": str(self.workspace),
             "session_id": saved.info.id if saved is not None else "",
             "session_title": self.session_title(),

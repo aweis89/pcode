@@ -8,7 +8,7 @@
 #   make app-release VERSION=0.3.0    # an exact version (e.g. first tag, or 0.3.0rc1)
 #
 # Tags what origin has, never the local checkout, and refuses a commit whose
-# CI run didn't pass (FORCE=1 overrides). Pre-releases (0.3.0rc1) skip the
+# ci or macos run didn't pass (FORCE=1 overrides). Pre-releases (0.3.0rc1) skip the
 # Homebrew cask. YES=1 skips the confirmation.
 set -eu
 
@@ -53,8 +53,13 @@ if [ -n "$latest" ] && [ "$(git rev-parse "$latest^{commit}")" = "$commit" ]; th
 fi
 
 if command -v gh >/dev/null 2>&1; then
-	ci=$(gh run list --commit "$commit" --workflow ci --json status,conclusion \
-		--jq '.[0] | if . == null then "none" elif .conclusion == "" then .status else .conclusion end' 2>/dev/null || echo unknown)
+	ci=
+	for workflow in ci macos; do
+		result=$(gh run list --commit "$commit" --workflow "$workflow" --json status,conclusion \
+			--jq '.[0] | if . == null then "none" elif .conclusion == "" then .status else .conclusion end' 2>/dev/null || echo unknown)
+		[ "$result" = success ] || ci="$ci${ci:+, }$workflow: $result"
+	done
+	ci=${ci:-success}
 else
 	ci="unknown (no gh)"
 fi

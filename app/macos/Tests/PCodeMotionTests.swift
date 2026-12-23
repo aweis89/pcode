@@ -148,14 +148,16 @@ struct PCodeMotionTests {
         let minimum = active + PCodeChromeStyle.panelChannelWidth + PCodePeekOverlay.minimumCardWidth
         let session = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                       turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
-        func layout(_ target: PCodePeekTarget?, _ width: CGFloat, reserve: CGFloat = 0, allowed: Bool = true) -> PCodePeekPlacement {
+        func layout(_ target: PCodePeekTarget?, _ width: CGFloat, reserve: CGFloat = 0, allowed: Bool = true,
+                    covers: Bool = false, shifts: Bool = true) -> PCodePeekPlacement {
             PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: reserve,
-                                       canSplit: allowed, typography: typography)
+                                       canSplit: allowed, canCover: covers, canShiftWhenCovering: shifts,
+                                       typography: typography)
         }
         #expect(layout(nil, minimum).leadingReserve == 0)
-        #expect(layout(session, minimum - 1).splitWidth == nil)
-        #expect(layout(session, minimum).splitWidth == PCodePeekOverlay.minimumCardWidth)
-        #expect(layout(session, minimum + 300, reserve: 301).splitWidth == nil)
+        #expect(layout(session, minimum - 1).drawerWidth == nil)
+        #expect(layout(session, minimum).drawerWidth == PCodePeekOverlay.minimumCardWidth)
+        #expect(layout(session, minimum + 300, reserve: 301).drawerWidth == nil)
         // The conversation keeps its reading width at every size, and stays the wider column.
         for extra in stride(from: 0 as CGFloat, through: 1600, by: 50) {
             let beside = layout(session, minimum + extra + 300, reserve: 300)
@@ -164,10 +166,27 @@ struct PCodeMotionTests {
             #expect(conversation >= active)
             #expect(conversation > beside.leadingReserve)
         }
-        #expect(layout(session, minimum + 1600).splitWidth == PCodePeekOverlay.cardMaxWidth)
+        #expect(layout(session, minimum + 1600).drawerWidth == PCodePeekOverlay.cardMaxWidth)
         #expect(layout(session, minimum, allowed: false).leadingReserve == 0)
         let task = PCodePeekTarget.task(PCodeTask(id: "taskaaaa", title: "Task", body: ""), projectPath: "/tmp")
-        #expect(layout(task, minimum).splitWidth == nil)
+        #expect(layout(task, minimum).drawerWidth == nil)
+        #expect(layout(task, minimum - 1, covers: true).drawerWidth == nil)
+        #expect(layout(session, minimum).isBeside)
+
+        // Too narrow to sit beside: the drawer covers part of the conversation, which moves
+        // over only as far as its line breaks allow.
+        for width in stride(from: 300 as CGFloat, to: minimum, by: 25) {
+            let over = layout(session, width + 300, reserve: 300, covers: true)
+            let drawer = over.drawerWidth ?? 0
+            #expect(!over.isBeside)
+            #expect(drawer >= min(width, PCodePeekOverlay.minimumCardWidth))
+            #expect(drawer <= width)
+            if width >= PCodePeekOverlay.minimumCardWidth + PCodePeekOverlay.cardSideInset {
+                #expect(width - drawer >= PCodePeekOverlay.cardSideInset)
+            }
+            #expect(over.leadingReserve == max(0, floor(width - active)))
+            #expect(layout(session, width, covers: true, shifts: false).leadingReserve == 0)
+        }
     }
 
     @Test func peekControllerPromotesMatchingLiveSessionAndExpands() {
@@ -189,10 +208,10 @@ struct PCodeMotionTests {
         #expect(controller.isShowing)
         #expect(controller.lastDismissStyle == .fadeOut)
 
-        controller.placement = PCodePeekPlacement(trailingReserve: 350, splitWidth: 620)
+        controller.placement = PCodePeekPlacement(trailingReserve: 350, drawerWidth: 620)
         let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1")
         let insets = PCodePeekRevealOverlay.startInsets(
-            containerWidth: 980, detailWidth: 1600, splitWidth: promotion?.placement.splitWidth)
+            containerWidth: 980, detailWidth: 1600, drawerWidth: promotion?.placement.drawerWidth)
         #expect(insets == EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 360))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)

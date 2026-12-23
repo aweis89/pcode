@@ -147,6 +147,7 @@ OWN_HELPERS = {
         "_recorded",
         "_take",
     },
+    "pcode.images._ResendWithoutImages": {"_keys", "_report", "_send"},
     "pcode.isolated_delegation.WorkspaceSubAgentToolset": {
         "_add_model",
         "_answer_worker",

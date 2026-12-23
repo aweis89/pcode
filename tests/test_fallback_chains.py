@@ -701,6 +701,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
 
     from pcode import images, model_metadata
     from pcode.cache_settings import ANTHROPIC_CACHE_SETTINGS, ProviderCacheSettings
+    from pcode.prompt_images import Attached
 
     class FakeAnthropicModel(FunctionModel):
         @property
@@ -752,7 +753,7 @@ def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_pat
         runtime = AgentRuntime(Agent(failover))
         warnings: list[str] = []
         runtime.warning_notice = warnings.append
-        runtime._report_images(SimpleNamespace(names=["shot.png"], problems=[]), failover)
+        runtime._report_images(Attached("look", names=["shot.png"]), failover)
         assert warnings == []
     finally:
         model_metadata.catalog.public = orig_public

@@ -647,6 +647,8 @@ struct PCodeHostClientState: Equatable {
     var teams: [PCodeModelTeamInfo] = []
     var effort = ""
     var context = ""
+    /// Whether the model takes images; nil when unknown (or from an older host).
+    var imageInput: Bool? = nil
     var workspace = ""
     var sessionID = ""
     var sessionTitle = ""
@@ -700,6 +702,7 @@ struct PCodeHostClientState: Equatable {
         }
         effort = (state["effort"] as? String) ?? ""
         reasoningDeadline = (state["reasoning_deadline"] as? String) ?? ""
+        imageInput = state["image_input"] as? Bool
         context = ((state["context"] as? String) ?? "")
             .trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "^· ", with: "", options: .regularExpression)

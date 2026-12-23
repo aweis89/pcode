@@ -50,6 +50,7 @@ from pcode.delegation import ChildActivity, ChildOutput
 from pcode.diagnostics import strip_controls
 from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
+from pcode.images import ImagesRefusedEvent
 from pcode.inspection import capture
 from pcode.models import OWN_LOOP_PROVIDERS
 from pcode.plan_preview import StreamingPlanPreview
@@ -250,6 +251,8 @@ class EventTranslator:
         match event:
             case CacheBustEvent():
                 return self.on_cache_bust(event)
+            case ImagesRefusedEvent():
+                return iter((RunWarning(event.text),))
             case ResponseEnded():
                 return iter(
                     (

@@ -2121,6 +2121,11 @@ class AgentRuntime:
         if prompt is None:
             return None
         attached = await asyncio.to_thread(attach, prompt, self._workspace_dir())
+        if attached.names:
+            from pcode.model_metadata import refresh_context
+
+            # The account's own answer decides what `_report_images` says.
+            await refresh_context(model)
         # A retried attempt that sends the prompt again reads its images again,
         # but the user heard about them the first time.
         if prompt not in self._images_reported:
@@ -2129,21 +2134,11 @@ class AgentRuntime:
         return attached.content
 
     def _report_images(self, attached, model) -> None:
-        from pcode.fallback_chains import unwrap_failover
-        from pcode.images import image_support
-
-        model = unwrap_failover(model)
-        if attached.names:
-            count = len(attached.names)
-            self.notice(f"Attached {count} image{'s' * (count != 1)}: {', '.join(attached.names)}")
-            if image_support(model) is not True:
-                name = model if isinstance(model, str) else model.model_id
-                self.warning_notice(
-                    f"{name} may not see images, so it gets a note in their place. "
-                    "The conversation keeps them for a model that can."
-                )
-        for problem in attached.problems:
-            self.warning_notice(f"Image not attached: {problem}.")
+        note, warnings = attached.report(model)
+        if note:
+            self.notice(note)
+        for warning in warnings:
+            self.warning_notice(warning)
 
     @asynccontextmanager
     async def _following(self, agent: Agent):

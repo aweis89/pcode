@@ -563,12 +563,39 @@ struct PCodeTaskStoreTests {
         controller.rowHoverChanged(row, hovering: true)
         clock.advance(by: 0.2)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == row) // Floating
-        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        controller.placement = PCodePeekPlacement(drawerWidth: 480, leadingReserve: 488)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
         controller.engage()
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: false) == row)
         #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
+        // Over the conversation, Peek is what the shortcuts act on.
+        controller.placement = PCodePeekPlacement(drawerWidth: 480)
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == row)
+    }
+
+    @Test @MainActor func leavingADrawerDoesNotTakeFocusFromThePanelBesideIt() {
+        for (placement, restores) in [(PCodePeekPlacement(), 1), (PCodePeekPlacement(drawerWidth: 480), 0),
+                                      (PCodePeekPlacement(drawerWidth: 480, leadingReserve: 488), 0)] {
+            let clock = PeekClock()
+            let controller = PCodePeekController()
+            clock.attach(to: controller)
+            var pointer = CGPoint(x: 100, y: 100)
+            controller.pointerLocation = { pointer }
+            let row = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
+                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
+            controller.rowHoverChanged(row, hovering: true)
+            clock.advance(by: 0.2)
+            #expect(controller.target == row)
+            controller.placement = placement
+            var restored = 0
+            controller.onRestoreFocus = { restored += 1 }
+            pointer.y += 20
+            controller.rowHoverChanged(row, hovering: false)
+            clock.advance(by: 2)
+            #expect(controller.target == nil)
+            #expect(restored == restores)
+        }
     }
 
     @Test @MainActor func splitPeekBridgesNearbyHoversAndShortScrollsButNotExplicitDismissal() {
@@ -583,7 +610,7 @@ struct PCodeTaskStoreTests {
         }
         controller.rowHoverChanged(rows[0], hovering: true)
         clock.advance(by: 0.2)
-        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        controller.placement = PCodePeekPlacement(drawerWidth: 480, leadingReserve: 488)
         var closes = 0
         controller.onTargetChange = { [weak controller] in if controller?.target == nil { closes += 1 } }
         pointer.y += 20
