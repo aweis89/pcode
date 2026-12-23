@@ -62,12 +62,27 @@ SAVED_FIELDS = (
     "workspace_mode",
     "worktree_task_id",
     "model",
+    "model_key",
+    "model_inherited",
     "status",
     "report",
     "review",
     "review_note",
     "supersedes",
     "tokens",
+)
+# What a continued worker's claim replaces, put back if the call is refused.
+CLAIMED_FIELDS = (
+    "status",
+    "review",
+    "review_note",
+    "call_id",
+    "supersedes",
+    "task",
+    "purpose",
+    "plan_step",
+    "model",
+    "stop_requested",
 )
 WORKER_ID = re.compile(r"w(\d+)")
 # A report included in another brief is cut here; the worker's full output stays
@@ -159,7 +174,16 @@ class WorkerHandle:
     plan_step: str = ""
     workspace_mode: str = "shared"
     worktree_task_id: str = ""
+    # The model shown for it: as asked for until resolved, then as run (a failover
+    # changes it).
     model: str = ""
+    # What to pass as `model` to run it again: the menu key or spec it was last asked
+    # to run on, before any failover. Empty for an agent that decides for itself.
+    model_key: str = ""
+    # Whether `model_key` is just the session's model, which it was given by default.
+    model_inherited: bool = False
+    # The model a continued worker had, when this call asks for another one.
+    model_changed_from: str = ""
     # running, done, failed or stopped.
     status: str = "running"
     report: str = ""
@@ -185,7 +209,7 @@ class WorkerHandle:
     # Order of the latest claim (new or continued), so "newest" survives resumes.
     claimed: int = 0
     # What a continued worker was before its claim, for `WorkerHub.release`.
-    previous: tuple | None = None
+    previous: dict[str, Any] | None = None
     # Whether `delegate_task` got as far as running it since the last claim.
     started: bool = False
     # `<session>/workers` it belongs to, fixed at claim so a worker still running
@@ -449,6 +473,8 @@ class WorkerHub:
             fields = {name: data[name] for name in SAVED_FIELDS if name in data}
             if "supersedes" in fields:
                 fields["supersedes"] = _normalize_supersedes(fields["supersedes"])
+            # Saved before `model_key` existed: the model it ran on.
+            fields.setdefault("model_key", fields.get("model", ""))
             handle = WorkerHandle(**fields)
         except FileNotFoundError:
             return None
@@ -530,13 +556,7 @@ class WorkerHub:
                 raise ModelRetry(f"Worker {handle.id} is a {handle.agent!r}; use that agent_name.")
             # The previous call no longer names it, so its row stops updating.
             self._unmap(handle)
-            handle.previous = (
-                handle.status,
-                handle.review,
-                handle.review_note,
-                handle.call_id,
-                list(handle.supersedes),
-            )
+            handle.previous = {name: getattr(handle, name) for name in CLAIMED_FIELDS}
             handle.resume_from = history
             handle.status = "running"
             handle.review = handle.review_note = ""
@@ -552,34 +572,39 @@ class WorkerHub:
             )
             self._handles[handle.id] = handle
             self._trim()
+        asked = str(args.get("model") or "").strip()
+        known = {handle.model, handle.model_key}
+        # A bare name is qualified later, so it is the same model if only the provider differs.
+        same = asked in known or asked in {name.partition(":")[2] for name in known}
+        handle.model_changed_from = handle.model if asked and not same else ""
+        handle.model = asked or handle.model_key or handle.model
         handle.claimed = self._claims
         handle.started = False
         handle.call_id = call_id
         handle.task = str(args.get("task") or "")
         handle.purpose = str(args.get("purpose") or "")
         handle.plan_step = str(args.get("plan_step") or "")
-        handle.model = str(args.get("model") or "")
         handle.supersedes = self._superseded_attempts(handle.plan_step, exclude_id=handle.id)
         self._by_call[call_id] = handle
         return handle
 
-    def release(self, handle: WorkerHandle) -> None:
+    def release(self, handle: WorkerHandle, call_id: str) -> None:
         """Undo a claim whose call was refused before the worker started.
 
         A new worker is forgotten; a continued one gets back the state it had.
+        Does nothing once `call_id` no longer holds the worker, as when
+        `delegate_task` released it before `BackgroundDelegation` gets here.
         """
+        if handle.call_id != call_id:
+            return
         self._unmap(handle)
         handle.resume_from = None
+        handle.model_changed_from = ""
         if handle.previous is None:
             self._handles.pop(handle.id, None)
             return
-        (
-            handle.status,
-            handle.review,
-            handle.review_note,
-            handle.call_id,
-            handle.supersedes,
-        ) = handle.previous
+        for name, value in handle.previous.items():
+            setattr(handle, name, value)
         handle.previous = None
         self._by_call[handle.call_id] = handle
 
@@ -837,14 +862,34 @@ def resume_hint(handle: WorkerHandle) -> str:
     )
 
 
+def session_spec(model: Any) -> str:
+    """A session model's full spec, naming its account or chain; "" when it has none."""
+    from pcode.agent_policy import _unwrap_model, resolve_model_spec
+
+    tagged = getattr(_unwrap_model(model), "_pcode_model_spec", None)
+    return tagged if isinstance(tagged, str) and tagged else resolve_model_spec(model) or ""
+
+
+def continued_model(handle: WorkerHandle, session: Any) -> str | None:
+    """The `model` that keeps a continued worker on its own when the call names none.
+
+    None leaves the default, for an agent that decides for itself or a worker
+    that inherited the session's model while that has not changed (so it keeps
+    the session's live model and settings).
+    """
+    if handle.model_inherited and handle.model_key == session_spec(session):
+        return None
+    return handle.model_key or None
+
+
 def interrupted_note(handle: WorkerHandle) -> str:
     """A line for a resumed worker whose last run failed or was stopped, else ''."""
     if handle.resume_from is None or handle.previous is None:
         return ""
-    if handle.previous[0] not in ("failed", "stopped"):
+    if handle.previous["status"] not in ("failed", "stopped"):
         return ""
     return (
-        f"[pcode] Your last run was cut off ({handle.previous[0]}). A tool it was running "
+        f"[pcode] Your last run was cut off ({handle.previous['status']}). A tool it was running "
         "may have partly taken effect, so check the workspace before redoing an "
         "interrupted step.\n\n"
     )

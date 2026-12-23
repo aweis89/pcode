@@ -544,7 +544,9 @@ def setup(pcode) -> None:
             return args
         model = str(preference("manager_worker_model") or "").strip()
         agent = str(args.get("agent_name") or "worker")
-        if model and agent == "worker" and not str(args.get("model") or "").strip():
+        # A continued worker keeps the model it has.
+        named = any(str(args.get(key) or "").strip() for key in ("model", "continue_worker"))
+        if model and agent == "worker" and not named:
             if not policy.allowed_models or model in policy.allowed_models:
                 args = {**args, "model": model}
         return args

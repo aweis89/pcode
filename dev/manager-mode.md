@@ -50,7 +50,7 @@ always the top-level session.
 | `include_reports: list[str]` | Earlier workers' reports appended to the brief |
 | `plan_step` | Parent plan step id; shown on the dashboard row, stored on the handle |
 | `run_in_background` | Return at once with the worker id; result arrives later |
-| `continue_worker` | Resume a finished shared-mode worker with its own history |
+| `continue_worker` | Resume a finished shared-mode worker with its own history, on its own model unless `model` names another |
 
 (`background` and `resume` are Harness names it strips without a
 `DelegationTasks` owner, hence the different names.)

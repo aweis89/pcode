@@ -44,6 +44,7 @@ from pcode.worker_channel import (
     WorkerHub,
     _number,
     bind_worker,
+    continued_model,
     current_worker,
     interrupted_note,
     labelled,
@@ -51,6 +52,7 @@ from pcode.worker_channel import (
     render_brief,
     report_text,
     resume_hint,
+    session_spec,
     unbind_worker,
 )
 from pcode.worktree import WorktreeError, describe, setup_scripts
@@ -98,6 +100,9 @@ def _model_label(model: Any) -> str:
             model = active
             continue
         break
+    # Tagged when it runs on a named account, which the model's own id leaves out.
+    if isinstance(tagged := getattr(model, "_pcode_model_spec", None), str) and tagged:
+        return tagged
     label = getattr(model, "model_id", "") or getattr(model, "model_name", "") or ""
     return label if isinstance(label, str) else ""
 
@@ -462,7 +467,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                     )
                     + " A bare model name (no provider:) resolves against the session's "
                     "provider first. Omit it to use the sub-agent's default, the "
-                    "session's model."
+                    "session's model; with continue_worker, omitting it keeps the "
+                    "worker's model."
                 ),
             },
         }
@@ -541,6 +547,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             plan_step: Your plan step id this worker carries out.
             run_in_background: Return at once so independent workers run in parallel.
             continue_worker: Resume this finished shared-mode worker; `task` is the follow-up.
+                It stays on its model unless `model` names another.
         """
         # `purpose` is display-only: the event layer reads it from the call's arguments.
         # `run_in_background` is acted on by `BackgroundDelegation`, around this call.
@@ -555,7 +562,15 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             "workspace_mode": workspace_mode,
         }
         # Validates everything that can refuse the call before changing any state.
-        handle = self.hub.claim(ctx.tool_call_id or uuid4().hex, arguments)
+        call_id = ctx.tool_call_id or uuid4().hex
+        handle = self.hub.claim(call_id, arguments)
+        if handle.resume_from is not None:
+            try:
+                model = await self._continue_on(ctx, agent_name, handle, model)
+            except BaseException:
+                # Not started: an unusable model must not cost the worker its state.
+                self.hub.release(handle, call_id)
+                raise
         reports = [self.hub.require(worker_id) for worker_id in include_reports or ()]
         brief = interrupted_note(handle) + render_brief(
             task, context=context, boundaries=boundaries, done_when=done_when, reports=reports
@@ -675,6 +690,23 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             workspace_mode == "auto" and agent_name == "worker" and isolation_enabled()
         )
 
+    async def _continue_on(self, ctx, agent_name, handle, model) -> str | None:
+        """The checked `model` to continue `handle` on: the one named, else its own."""
+        named = (model or "").strip() or None
+        model = named or continued_model(handle, getattr(ctx, "model", None))
+        try:
+            model = await self._add_model(ctx, agent_name, model)
+            if (sub_agent := self._agents.get(agent_name)) is not None:
+                self._resolve_model_key(agent_name, sub_agent, model)
+        except ModelRetry as error:
+            if named:
+                raise
+            raise ModelRetry(
+                f"Worker {handle.id} runs on {model}, which cannot be used now: {error} "
+                "Pass `model` to continue it on another one."
+            ) from error
+        return model
+
     async def _delegate(self, ctx, agent_name, task, isolated, model, queued_base=None):
         model = await self._add_model(ctx, agent_name, model)
         handle = current_worker()
@@ -683,10 +715,12 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 handle.model = _resolved_model_label(
                     model, self._models.get(model)
                 )  # As run, not as typed.
-            elif not handle.model:
+                handle.model_key, handle.model_inherited = model, False
+            else:
+                handle.model_key, handle.model_inherited = "", False
                 sub_agent = self._agents.get(agent_name)
                 if sub_agent is not None and sub_agent.models:
-                    first = str(sub_agent.models[0])
+                    first = handle.model_key = str(sub_agent.models[0])
                     handle.model = _resolved_model_label(first, self._models.get(first))
                 else:
                     resolved = (
@@ -695,6 +729,13 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                         else getattr(ctx, "model", None)
                     )
                     handle.model = _model_label(resolved)
+                    if (
+                        sub_agent is not None
+                        and sub_agent.agent.model is None
+                        and sub_agent.models is None
+                    ):
+                        handle.model_key = session_spec(resolved)
+                        handle.model_inherited = bool(handle.model_key)
             await notify(handle, ctx, workspace=handle.workspace_mode, model=handle.model or None)
         if not isolated:
             return await super().delegate_task(ctx, agent_name, task, model)
