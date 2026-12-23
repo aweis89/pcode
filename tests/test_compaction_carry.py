@@ -243,12 +243,51 @@ def test_an_overflow_keeps_images_the_request_left_out(tmp_path):
         runtime, sent = overflow_runtime()
         runtime.agent = Agent(runtime.agent.model, capabilities=[ImageGate()])
         picture = BinaryContent(b"png bytes", media_type="image/png")
+        # Between two answers that are both kept word for word, so the picture is too.
+        runtime.history[-1] = says("earlier " * 4_000)
         runtime.history.append(ModelRequest(parts=[UserPromptPart(["See", picture])]))
-        # Enough recent text that the picture is in what is kept word for word.
-        runtime.history.append(says("seen " * 11_000))
+        runtime.history.append(says("seen " * 7_000))
         async for _ in runtime.stream("Continue"):
             pass
         assert len(sent) == 2 and "png bytes" not in str(sent[1])
+        assert "png bytes" in str(runtime.history)
+
+    asyncio.run(run())
+
+
+def test_compacting_by_size_keeps_images_the_request_left_out(monkeypatch):
+    from pydantic_ai.messages import BinaryContent
+
+    from pcode.images import ImageGate
+
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "32000")
+    sent = []
+
+    async def stream(messages, info):
+        if "context summarization assistant" in (info.instructions or ""):
+            yield SUMMARY
+        else:
+            sent.append(messages)
+            yield "done"
+
+    async def run():
+        runtime = AgentRuntime(
+            Agent(FunctionModel(stream_function=stream), capabilities=[ImageGate()])
+        )
+        runtime.auto_compact = True
+        picture = BinaryContent(b"png bytes", media_type="image/png")
+        runtime.history = [
+            user("go"),
+            says("old finding " * 12_000),
+            user("More"),
+            says("earlier " * 1_500),
+            ModelRequest(parts=[UserPromptPart(["See", picture])]),
+            says("seen " * 2_500),
+        ]
+        async for _ in runtime.stream("Continue"):
+            pass
+        [request] = sent
+        assert "old finding" not in str(request) and "png bytes" not in str(request)
         assert "png bytes" in str(runtime.history)
 
     asyncio.run(run())
