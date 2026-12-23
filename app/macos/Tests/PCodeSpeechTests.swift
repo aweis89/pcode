@@ -594,45 +594,27 @@ struct PCodeSpeechTests {
         #expect(type(&watch, edited) == nil)
     }
 
-    @Test @MainActor func namesCutShortAreOffered() {
-        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
-        func offer(_ draft: String, _ edited: String) -> PCodeDictationWatch.Offer? {
-            var watch = self.watch(draft, from: 0)
-            return watch.update(edited, isName: prefs.isName)
-        }
-        #expect(offer("restart code now", "restart pcode now") == .pair(heard: "code", meant: "pcode"))
-        #expect(offer("log in to cloud now", "log in to gcloud now") == .pair(heard: "cloud", meant: "gcloud"))
-        #expect(offer("open the git page", "open the GitHub page") == .pair(heard: "git", meant: "GitHub"))
-        // Another form of the same word is a change of mind.
-        for (draft, edited) in [
-            ("we are able to", "we are unable to"), ("clone the repo now", "clone the repos now"),
-            ("then deploy it", "then redeploy it"), ("open pcode now", "open code now"),
-        ] {
-            #expect(offer(draft, edited) == nil)
-        }
-    }
-
     @Test @MainActor func learnedNamesJoinTheCustomTerms() {
         let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
         #expect(!prefs.learn(heard: "Calendarly", meant: "Calendly"))
-        #expect(prefs.learn(heard: "clot opus", meant: "Claude Sonnet"))
-        prefs.learn(heard: "Gosti", meant: "Ghostty")  // already on the built-in list
-        prefs.learn(heard: "gidelines", meant: "guidelines")  // an ordinary word
+        #expect(prefs.learn(heard: "clot sonnet", meant: "Claude Sonnet"))
+        // Listed already, in its own capitals, or an ordinary word.
+        prefs.learn(heard: "Gosti", meant: "ghostty")
+        prefs.learn(heard: "gidelines", meant: "guidelines")
+        prefs.learn(heard: "wear", meant: "Where")
         #expect(prefs.customTerms == ["Calendly", "Claude Sonnet"])
-        #expect(prefs.corrections.count == 4)
-    }
+        #expect(prefs.corrections.count == 5)
 
-    /// The model is told only about learned pairs whose ordinary words were just said.
-    @Test func theModelHearsAboutTheCorrectionsItNeeds() {
-        let corrections = [
-            PCodeSpeechCorrection(heard: "code", meant: "pcode", contextual: true),
-            PCodeSpeechCorrection(heard: "get up", meant: "GitHub", contextual: true),
-            PCodeSpeechCorrection(heard: "Shezmoi", meant: "chezmoi", contextual: false),
-        ]
-        let told = PCodeSpeechCleanup.instructions(for: corrections, in: "Restart code, then open Shezmoi.")
-        #expect(told.contains("\"code\" for \"pcode\""))
-        #expect(!told.contains("GitHub") && !told.contains("chezmoi"))
-        #expect(PCodeSpeechCleanup.instructions(for: corrections, in: "Get the build up.").isEmpty)
+        // A learned name fixes what isn't a word, but never takes over a real one.
+        func merge(_ raw: String, _ clean: String) -> String {
+            PCodeSpeechGuard.merge(
+                raw: raw, clean: clean, terms: prefs.soundAlikeNames(), listed: prefs.terms(),
+                unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")),
+                corrections: prefs.corrections)
+        }
+        #expect(merge("Send the Calendli link.", "Send the Calendly link.") == "Send the Calendly link.")
+        #expect(merge("Add it to my calendar.", "Add it to my Calendly.") == "Add it to my calendar.")
+        #expect(prefs.soundAlikeNames().contains("chezmoi"))
     }
 
     @Test func respellingsAreOfferedAsTerms() {

@@ -90,24 +90,35 @@ final class PCodeSpeechPreferences: ObservableObject {
         }
     }
 
-    /// Whether `text` is a name rather than ordinary words: it is on the list, isn't in the
-    /// dictionary, or has a capital or digit inside it.
-    func isName(_ text: String) -> Bool {
-        if terms().contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) { return true }
-        return !Self.isOrdinary(text)
-            || text.split(separator: " ").contains { $0.dropFirst().contains(where: \.isUppercase) && $0 != $0.uppercased() }
-            || text.contains(where: \.isNumber)
-    }
-
-    /// Remembers a fix the user made to dictated text. A name also joins Custom terms, so the
-    /// other ways it can be misheard are caught too. True when the swap depends on context.
+    /// Remembers a fix the user made to dictated text. A name that isn't listed yet also joins
+    /// Custom terms, so other ways of mishearing it are caught too. True when the swap depends
+    /// on context.
     @discardableResult
     func learn(heard: String, meant: String) -> Bool {
         let contextual = Self.isOrdinary(heard)
         addCorrection(heard: heard, meant: meant, contextual: contextual)
-        let gainedCapital = heard.first?.isLowercase == true && meant.first?.isUppercase == true
-        if isName(meant) || gainedCapital, !terms().contains(meant) { addTerm(meant) }
+        // Listed already, in whatever capitals: keep that spelling.
+        let listed = terms().contains { $0.caseInsensitiveCompare(meant) == .orderedSame }
+        if !listed, Self.isName(meant) { addTerm(meant) }
         return contextual
+    }
+
+    /// Whether `text` is a name rather than ordinary words: it isn't in the dictionary, has a
+    /// capital inside it ("GitLab"), or is several words that all start with one.
+    static func isName(_ text: String) -> Bool {
+        let words = text.split(separator: " ")
+        return !isOrdinary(text)
+            || words.contains { $0.dropFirst().contains(where: \.isUppercase) && $0 != $0.uppercased() }
+            || (words.count > 1 && words.allSatisfy { $0.first?.isUppercase == true })
+    }
+
+    /// The names that may replace a real word that sounds like them. Learned ones may not:
+    /// "Calendly" would swallow "calendar". They still replace what isn't a word.
+    func soundAlikeNames() -> [String] {
+        let learned = Set(corrections.map(\.meantKey))
+        return terms().filter { term in
+            !Self.isOrdinary(term) && !learned.contains(PCodeSpeechGuard.tokens(term).map(\.key).joined())
+        }
     }
 
     /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd",

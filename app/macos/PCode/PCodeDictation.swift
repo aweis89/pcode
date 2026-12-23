@@ -302,7 +302,7 @@ final class PCodeDictation: ObservableObject {
                 self.phase = .polishing
                 let terms = prefs.terms()
                 // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
-                let names = terms.filter { !PCodeSpeechPreferences.isOrdinary($0) }
+                let names = prefs.soundAlikeNames()
                 if let cleaned = await PCodeSpeechCleanup.clean(
                     raw, terms: terms, names: names, unknown: PCodeSpeechPreferences.unknownWords(in: raw),
                     corrections: prefs.corrections) {
@@ -433,7 +433,7 @@ final class PCodeDictation: ObservableObject {
             watch?.rebase(to: text)
             return
         }
-        let offer = watch?.update(text, isName: PCodeSpeechPreferences.shared.isName)
+        let offer = watch?.update(text)
         // Typing somewhere else leaves a fix just made on offer; reworking the same words
         // replaces or withdraws it.
         if offer == nil, watch?.movedOn == true { return }
