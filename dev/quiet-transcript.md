@@ -97,7 +97,7 @@ When the model actually invokes `shell(..., background=true)`, `start_command`, 
 
 ### In-place background shell jobs
 
-- In Pcode.app, a shell launch that returns a still-running job (`[jN · running · ...]`) stays running in place (`isRunning == true`, `isBackgroundJob == true`, strictly one line; `streamsOutput` only makes its hover line count and opened output follow the job), even across `turnEnded`.
+- In Pcode.app, a shell launch that returns a still-running job (`[jN · running · ...]`) stays running in place (`isRunning == true`, `isBackgroundJob == true`, strictly one line; `streamsOutput` only decides whether hovering shows its line count), even across `turnEnded`.
 - When `JobFinished` arrives, `PCodeTranscriptEventReducer` matches the launching row by job ID (or running command fallback) and flips it from running to its settled exit status (`exit 0`, `exit N`, or failed) and quiet weight in place. Nothing is appended beneath the final answer (including for orphan `JobFinished` notices).
 - If a background job exits failed or non-zero after the turn ended, `PCodeInspectorCommandsStore.postTurnFailedJobIDs` surfaces it in the status strip's `PCodeJobsStripPill` (`1 job failed`) until clicked (which opens the command in Activity) or the next turn begins.
 - Terminal sessions still append the `JobFinished` line as before because scrollback there cannot be rewritten in place.

@@ -251,8 +251,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     var workerID: String?
     var workerPrompt: PCodeWorkerPrompt?
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
-    /// rather than the launch call's own result, so its line count is the job's progress
-    /// and opening the row shows what the job is printing.
+    /// rather than the launch call's own result, so its line count is worth showing.
     private(set) var streamsOutput: Bool
     /// The background job id this row refers to (`"j7"`), parsed once at construction so
     /// layout does not re-run regexes or scan `output`. Nil for non-job calls.

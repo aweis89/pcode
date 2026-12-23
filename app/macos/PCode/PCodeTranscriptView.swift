@@ -571,6 +571,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the least time any one card stays up (unless other rows land below its run, or the
     /// turn ends).
     var foldQuietSeconds: CFTimeInterval = 0.3
+    /// How often to check whether cards kept from folding (open, selected or above visible
+    /// answer text) can fold yet. It repeats while any is kept, so it is slower than a fold.
+    var heldCardRecheckSeconds: CFTimeInterval = 2
     private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, foldQuietSeconds) }
     private var groupIDByRawItemID: [String: String] = [:]
     /// Rows kept taller than their content so answer text below never moves up (see
@@ -2679,9 +2682,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let deadline = min(newest + cardQuietSeconds, oldest + minimumLiveCardSeconds)
             armHeldFoldTimer(after: max(0.05, deadline - now))
         } else if minimumLiveCardSeconds > 0 {
-            // Cards in use: a new batch of their own, checked again in a while.
-            heldBatchStartedAt = now
-            armHeldFoldTimer(after: max(0.05, cardQuietSeconds))
+            // Only cards in use are left: checked again in a while. The next call to settle
+            // starts a batch of its own.
+            heldBatchStartedAt = nil
+            armHeldFoldTimer(after: heldCardRecheckSeconds)
         } else {
             heldOpenSince.removeAll(keepingCapacity: false)
             heldBatchStartedAt = nil
@@ -4289,7 +4293,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
         // Rows above settle into their final height before prose lands below them: a row
-        // still held in its running look (with a live output line) or a held-open fold
+        // still held in its running look or a held-open fold
         // would otherwise shrink under the answer moments later and pull it upward.
         flushDeferredSettles()
         flushHeldOpenToolFolds()

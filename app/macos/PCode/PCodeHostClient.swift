@@ -1616,7 +1616,7 @@ final class PCodeTranscriptEventReducer {
     /// A `wait_for_job` or `job_output` call folded into the row of the job it inspects,
     /// keyed by that call's `call_id` (`foldedJobWaitTarget`).
     private var jobWaitTargetByCallID: [String: (target: String, streams: Bool)] = [:]
-    /// Only nearby launch rows from this turn may grow a live output line.
+    /// Only nearby launch rows from this turn may count a wait's streamed lines.
     private var jobCallIDsLaunchedThisTurn: Set<String> = []
     /// Top-level `wait_for_job`/`job_output` calls whose first `ToolStarted` did not name a
     /// job id yet; held off-screen until the id arrives so a folded wait never flashes a row.
@@ -2280,8 +2280,8 @@ final class PCodeTranscriptEventReducer {
                     return
                 }
                 callID = mapped
-                // A watched job can sit above the final answer, long after the turn: it
-                // keeps its fixed one-line height rather than growing a live line there.
+                // A watched job can sit above the final answer, long after the turn: its
+                // output updates without marking the row as streaming.
                 streamsJob = false
             } else if let wait = jobWaitTargetByCallID[rawCallID] {
                 guard toolCallsByID[wait.target]?.isRunning == true else { return }
@@ -2644,12 +2644,12 @@ final class PCodeTranscriptEventReducer {
         doc.upsertNote(item, reveal: reveal)
     }
 
-    /// How many transcript items may sit below a job's row for a wait to show a live line.
+    /// How many transcript items may sit below a job's row for a wait to mark it as streaming.
     static let jobWaitFoldReach = 4
 
     /// The launching row a main-session `wait_for_job` or `job_output` folds into: the job
     /// already has a spinning row with its purpose and clock, so a second row would only
-    /// repeat it. Distance affects the live line, never the identity or clock of the job.
+    /// repeat it. Distance affects the line count, never the identity or clock of the job.
     private func foldedJobWaitTarget(
         callID: String, parentCallID: String, name: String, detail: String
     ) -> String? {
@@ -2677,8 +2677,8 @@ final class PCodeTranscriptEventReducer {
             .prefix(Self.jobWaitFoldReach + 1).count <= Self.jobWaitFoldReach
     }
 
-    /// With nobody waiting on it, a still-running job's row goes back to its single line,
-    /// so it can't shrink later beneath content (or a final answer) laid out under it.
+    /// With nobody waiting on it, nothing streams into a still-running job's row, so it stops
+    /// counting lines.
     private func quietFoldedJobRow(_ target: String, in doc: any PCodeTranscriptTarget) {
         guard let job = toolCallsByID[target], job.isRunning, job.streamsOutput,
               !jobWaitTargetByCallID.values.contains(where: { $0.target == target && $0.streams })

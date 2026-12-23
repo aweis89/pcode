@@ -169,12 +169,61 @@ extension PCodeTranscriptTests {
             #expect(height(running) == height(Self.liveCall(2, output: "", running: true, isBackgroundJob: job)))
             #expect(height(running) == height(Self.liveCall(3, output: output, exitCode: 0, isBackgroundJob: job)))
 
+            // A running row doesn't peek.
+            let card = PCodeToolCardView()
+            _ = card.configure(
+                call: running, isExpanded: false,
+                attributedText: PCodeToolCardView.attributedText(
+                    for: running, isExpanded: false, typography: typography, theme: theme),
+                width: 600, theme: theme, selectedRange: nil, onToggle: {})
+            #expect(card.peekAnchorRect == nil)
+
             // Its output is a click away, while it runs.
             #expect(running.canExpand)
             let opened = PCodeToolCardView.attributedText(
                 for: running, isExpanded: true, typography: typography, theme: theme).string
             #expect(opened.contains("line 1\n") && opened.contains("line 9"))
         }
+    }
+
+    /// With the shipped fold timing, a finished call folds promptly while one the reader opened
+    /// keeps streaming, settles and stays open.
+    @Test @MainActor func anOpenedCommandStaysOpenWhileFinishedCallsFold() async throws {
+        let (scrollView, doc) = Self.activityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        let shipped = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: doc.theme)
+        doc.minimumLiveCardSeconds = shipped.minimumLiveCardSeconds
+        #expect(shipped.foldQuietSeconds + shipped.minimumRunningLookSeconds <= 1)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        func start(_ id: String) {
+            reducer.apply(.toolStarted(
+                callID: id, parentCallID: "", name: "shell", detail: "make \(id)", command: "make \(id)", purpose: ""),
+                reveal: true)
+        }
+        func settle(_ id: String, _ result: String) {
+            reducer.apply(.toolSummary(
+                callID: id, parentCallID: "", name: "shell", detail: "make \(id)", command: "make \(id)", failed: false,
+                elapsedSeconds: 1, error: "", result: result, isBackgroundJob: false), reveal: true)
+        }
+        reducer.apply(.turnStarted(prompt: "Build", isSide: false, runID: "r1"), reveal: false)
+        for id in ["a", "b", "open"] { start(id) }
+
+        let rows = (doc.accessibilityChildren() as? [PCodeTranscriptAccessibilityRowElement]) ?? []
+        #expect(rows.first { $0.itemID == "call-open" }?.accessibilityPerformPress() == true)
+        reducer.apply(.commandOutput(callID: "open", command: "make open", output: "one\ntwo"), reveal: true)
+        #expect(doc.isItemExpanded(id: "call-open"))
+
+        settle("a", "ok")
+        settle("b", "ok")
+        settle("open", "one\ntwo\nthree")
+        try await waitForMainCondition { doc.indexOfItem(id: "call-a") == nil && doc.indexOfItem(id: "call-b") == nil }
+        try await Task.sleep(for: .milliseconds(700))
+        let index = try #require(doc.indexOfItem(id: "call-open"))
+        guard case .tool(let call, let isExpanded) = doc.items[index].payload else {
+            Issue.record("Expected the opened command's own row")
+            return
+        }
+        #expect(!call.isRunning && isExpanded && call.output.contains("three"))
     }
 
     // MARK: Failures

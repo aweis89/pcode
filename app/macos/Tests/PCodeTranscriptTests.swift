@@ -3873,6 +3873,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0.4
         doc.foldQuietSeconds = 2
+        doc.heldCardRecheckSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func start() {
             reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
@@ -8308,7 +8309,7 @@ struct PCodeTranscriptTests {
     }
 
     @MainActor
-    private func waitForMainCondition(
+    func waitForMainCondition(
         maxAttempts: Int = 60,
         stepNanoseconds: UInt64 = 50_000_000,
         _ condition: () -> Bool
