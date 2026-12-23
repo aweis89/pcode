@@ -17,11 +17,18 @@ In the default **Session** scope, diffs appear as soon as the model starts gener
 2. While an edit is streaming, pulsing green dots mark the diff header, the file list, and the **Files** tab header.
 3. When the tool finishes, the real unified diff replaces the preview in place with exact line numbers, context lines, word-level intraline highlights, and `+N −M` counts.
 
-Providers that report completed tool calls without streaming previews show each diff as soon as the edit finishes. Session diffs track changes from file-editing tools (`edit_file`, `write_file`, and equivalents); for changes written by shell commands (formatters, codegen, `git apply`), switch to **Branch**.
+Providers that report completed tool calls without streaming previews show each diff as soon as the edit finishes.
 
-Under `…`, switch **Session Edits** between **Edits as They Happen** (chronological append-only stream, default) and **Combined per File** (grouped by file, most recently changed first), or toggle **Side by Side** and **Wrap Lines**. Wrapping also has its own toolbar button, and `⌥Z` toggles it while focus is in the diff; the line at the top of the view stays put either way. **Expand to Full Width** (`⇧⌘F`) is in `…` too.
+## Session or Branch
 
-When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
+- **Session** is what this session changed. In its own worktree, that includes files changed by shell commands (formatters, codegen, `git apply`) and work that has since been merged, so the list matches the counts in the title bar. In a shared checkout, only the file-editing tools' changes can be told apart from everyone else's; use **Branch** for the rest.
+- **Branch** is what differs from the branch's base: its commits, plus uncommitted and new files. The bar above the list names that base (`vs master`). Once the work is merged, nothing is left here and Session still has it.
+
+## Views and layout
+
+Under `…`, switch **Session Edits** between **Edits as They Happen** (chronological stream, default) and **Combined per File** (grouped by file, most recently changed first), or toggle **Side by Side** and **Wrap Lines**. Wrapping also has its own toolbar button, and `⌥Z` toggles it while focus is in the diff; the line at the top of the view stays put either way. **Expand to Full Width** (`⇧⌘F`) is in `…` too.
+
+The file list sits on the right, so the code stays next to the conversation. When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
 
 The pin button (**Follow incoming edits**, on by default) keeps new edits in view. Scrolling up pauses Follow automatically so you can read earlier hunks without getting pulled back down; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
 

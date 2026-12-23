@@ -360,6 +360,21 @@ struct PCodeDiffHunk: Identifiable, Equatable, Hashable, Sendable {
 }
 
 /// Aggregated diff for a single file.
+extension PCodeDiffHunk {
+    /// The same hunk under IDs of its own, for a file whose diff is several patches together.
+    func prefixingIDs(_ prefix: String) -> PCodeDiffHunk {
+        PCodeDiffHunk(
+            id: "\(prefix)-\(id)", header: header,
+            oldStart: oldStart, oldCount: oldCount, newStart: newStart, newCount: newCount,
+            lines: lines.map { line in
+                PCodeDiffLine(
+                    id: "\(prefix)-\(line.id)", kind: line.kind,
+                    oldLineNumber: line.oldLineNumber, newLineNumber: line.newLineNumber,
+                    text: line.text, intralineSpans: line.intralineSpans)
+            })
+    }
+}
+
 struct PCodeFileDiff: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     /// Display path (relative to session directory when inside it).

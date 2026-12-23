@@ -904,6 +904,14 @@ class AgentRuntime:
             async for event in events:
                 if delivered and not partial:
                     quote_delivered()
+                if partial and (
+                    isinstance(event, FunctionToolCallEvent)
+                    or (isinstance(event, PartStartEvent) and not isinstance(event.part, TextPart))
+                ):
+                    # Some providers add text to a part that already ended, and no
+                    # second end follows: whatever comes next ends it.
+                    blocks.append(partial)
+                    partial = ""
                 if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                     partial += event.part.content
                     activity = "Responding…"
@@ -926,21 +934,13 @@ class AgentRuntime:
                         # Such as a tool call, whose arguments can take a while to arrive.
                         activity = "Waiting for model…"
                 elif isinstance(event, PartStartEvent) and isinstance(
-                    event.part, NativeToolCallPart
-                ):
-                    try:
-                        args = event.part.args_as_dict()
-                    except ValueError, TypeError:
-                        args = {}
-                    where = target(event.part.tool_name, args)
-                    tools[event.part.tool_call_id] = event.part.tool_name
-                    activity = label(event.part.tool_name) + (f" · {where}" if where else "")
-                elif isinstance(event, PartStartEvent) and isinstance(
                     event.part, NativeToolReturnPart
                 ):
                     tools.pop(event.part.tool_call_id, None)
                     activity = "Waiting for model…" if not tools else activity
-                elif isinstance(event, FunctionToolCallEvent):
+                elif isinstance(event, FunctionToolCallEvent) or (
+                    isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolCallPart)
+                ):
                     try:
                         args = event.part.args_as_dict()
                     except ValueError, TypeError:
