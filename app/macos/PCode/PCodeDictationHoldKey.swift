@@ -4,10 +4,11 @@ import Combine
 import CoreGraphics
 import SwiftUI
 
-/// A modifier held by itself to talk (Settings › Speech). Right-hand keys only, so the
-/// left ⌥ and ⌘ keep their everyday chords.
+/// A modifier held by itself to talk (Settings › Speech).
 enum PCodeDictationHoldKey: String, CaseIterable, Identifiable {
-    case rightOption
+    /// Either ⌥ key.
+    case option
+    /// The right one only: the left ⌘ is held for too many shortcuts.
     case rightCommand
     case function
     case off
@@ -16,63 +17,73 @@ enum PCodeDictationHoldKey: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .rightOption: "Right Option (⌥)"
+        case .option: "Option (⌥)"
         case .rightCommand: "Right Command (⌘)"
         case .function: "Fn / Globe"
         case .off: "Off"
         }
     }
 
-    /// The short name used in sentences ("hold Right ⌥").
+    /// The short name used in sentences ("hold ⌥").
     var shortLabel: String {
         switch self {
-        case .rightOption: "Right ⌥"
+        case .option: "⌥"
         case .rightCommand: "Right ⌘"
         case .function: "Fn"
         case .off: ""
         }
     }
 
-    /// The key's virtual key code (a `flagsChanged` event's `keyCode`).
-    nonisolated var keyCode: UInt16? {
+    /// The virtual key codes that count (a `flagsChanged` event's `keyCode`).
+    nonisolated var keyCodes: Set<UInt16> {
         switch self {
-        case .rightOption: 61
-        case .rightCommand: 54
-        case .function: 63
-        case .off: nil
+        case .option: [58, 61]
+        case .rightCommand: [54]
+        case .function: [63]
+        case .off: []
         }
     }
 
-    /// The bit in an event's raw modifier flags that is set while this key is down. The
-    /// right-hand keys have their own device bits (`NX_DEVICERALTKEYMASK`,
-    /// `NX_DEVICERCMDKEYMASK`); Fn has only the shared `function` flag.
-    nonisolated var deviceMask: UInt {
+    /// The modifier flag set while either side of this key is down.
+    nonisolated private var flag: NSEvent.ModifierFlags {
         switch self {
-        case .rightOption: 0x40
-        case .rightCommand: 0x10
-        case .function: NSEvent.ModifierFlags.function.rawValue
-        case .off: 0
+        case .option: .option
+        case .rightCommand: .command
+        case .function: .function
+        case .off: []
         }
     }
 
-    /// True when a modifier other than this key is held in `rawFlags`: then the press is
-    /// part of a chord (⇧ plus Right ⌥, both ⌘ keys), not a hold.
-    nonisolated func othersHeld(in rawFlags: UInt) -> Bool {
-        let flags = NSEvent.ModifierFlags(rawValue: rawFlags)
-        var others: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
+    /// The device bit saying which side is down, by key code (`NX_DEVICELALTKEYMASK` and
+    /// friends); Fn has none.
+    nonisolated private static let sideBits: [UInt16: UInt] = [58: 0x20, 61: 0x40, 55: 0x08, 54: 0x10]
+
+    /// The device bits of both sides of this key.
+    nonisolated private var bothSides: UInt {
         switch self {
-        case .rightOption:
-            others.remove(.option)
-            if rawFlags & 0x20 != 0 { return true }  // left ⌥ too
-        case .rightCommand:
-            others.remove(.command)
-            if rawFlags & 0x08 != 0 { return true }  // left ⌘ too
-        case .function:
-            others.remove(.function)
-        case .off:
-            return false
+        case .option: 0x60
+        case .rightCommand: 0x18
+        case .function, .off: 0
         }
-        return !flags.intersection(others).isEmpty
+    }
+
+    /// Whether the event flags say `keyCode` went down, not up. Without any side bits the
+    /// shared flag has to do.
+    nonisolated func isPress(keyCode: UInt16, rawFlags: UInt) -> Bool {
+        guard rawFlags & flag.rawValue != 0 else { return false }
+        return rawFlags & bothSides == 0 || rawFlags & (Self.sideBits[keyCode] ?? 0) != 0
+    }
+
+    /// Whether the system-wide modifier state still has this key down, on either side:
+    /// `flagsChanged` has already told the two apart.
+    nonisolated func isDown(in systemFlags: UInt) -> Bool { systemFlags & flag.rawValue != 0 }
+
+    /// True when a modifier besides `keyCode` is held in `rawFlags`: then the press is part of
+    /// a chord (⇧ plus ⌥, both ⌘ keys), not a hold.
+    nonisolated func othersHeld(with keyCode: UInt16, in rawFlags: UInt) -> Bool {
+        let others = NSEvent.ModifierFlags([.shift, .control, .option, .command, .function]).subtracting(flag)
+        return !NSEvent.ModifierFlags(rawValue: rawFlags).isDisjoint(with: others)
+            || rawFlags & bothSides & ~(Self.sideBits[keyCode] ?? 0) != 0
     }
 }
 
@@ -98,6 +109,8 @@ struct PCodeHoldKeyTracker: Equatable {
 
     var key: PCodeDictationHoldKey
     private(set) var pressedAt: TimeInterval?
+    /// Which key is down, where either side counts.
+    private var pressedCode: UInt16?
     private(set) var spoiled = false
     private(set) var engaged = false
     private(set) var engagedAt: TimeInterval?
@@ -113,13 +126,17 @@ struct PCodeHoldKeyTracker: Equatable {
     }
 
     mutating func flagsChanged(keyCode: UInt16, rawFlags: UInt, at time: TimeInterval) -> Output {
-        guard let code = key.keyCode else { return .none }
-        guard keyCode == code else { return otherInput(at: time) }
-        if rawFlags & key.deviceMask != 0 {
+        guard key != .off else { return .none }
+        // The other ⌥ joining in is a chord too.
+        guard key.keyCodes.contains(keyCode), pressedCode == nil || pressedCode == keyCode else {
+            return otherInput(at: time)
+        }
+        if key.isPress(keyCode: keyCode, rawFlags: rawFlags) {
             guard pressedAt == nil else { return .none }
             pressedAt = time
+            pressedCode = keyCode
             engaged = false
-            spoiled = key.othersHeld(in: rawFlags)
+            spoiled = key.othersHeld(with: keyCode, in: rawFlags)
             return spoiled ? .none : .arm
         }
         let wasEngaged = engaged
@@ -151,6 +168,7 @@ struct PCodeHoldKeyTracker: Equatable {
 
     mutating func reset() {
         pressedAt = nil
+        pressedCode = nil
         spoiled = false
         engaged = false
         engagedAt = nil
@@ -175,7 +193,7 @@ final class PCodeDictationHoldKeyPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        holdKey = defaults.string(forKey: Key.holdKey).flatMap(PCodeDictationHoldKey.init(rawValue:)) ?? .rightOption
+        holdKey = defaults.string(forKey: Key.holdKey).flatMap(PCodeDictationHoldKey.init(rawValue:)) ?? .option
         everywhere = defaults.object(forKey: Key.everywhere) as? Bool ?? false
     }
 }
@@ -351,7 +369,7 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
                 // A release can go unseen (Pcode lost the keyboard, a stalled main thread):
                 // only engage if the key really is still down.
                 let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
-                guard flags & self.tracker.key.deviceMask != 0 else {
+                guard self.tracker.key.isDown(in: flags) else {
                     self.tracker.reset()
                     return
                 }

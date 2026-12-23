@@ -188,10 +188,11 @@ struct PCodeQuickKeyMap: Equatable {
         .init(.surface(.sessions), "d", .app(.toggleShell), "Shell drawer"),
         .init(.surface(.sessions), "y", .app(.forkSession), "Fork session…"),
         .init(.surface(.sessions), "q", .quick(.sideChat), "Side question"),
-        .init(.surface(.sessions), "v", .app(.togglePlan), "Plan"),
+        .init(.surface(.sessions), "v", .app(.dictate), "Voice dictation"),
         .init(.surface(.sessions), "o", .app(.openInEditor), "Open in editor"),
 
         .init(.surface(.sessions), "ii", .app(.toggleInspector), "Show or hide"),
+        .init(.surface(.sessions), "ip", .app(.togglePlan), "Plan"),
         .init(.surface(.sessions), "if", .app(.inspectorFiles), "Files"),
         .init(.surface(.sessions), "ia", .app(.inspectorActivity), "Activity"),
         .init(.surface(.sessions), "ib", .app(.inspectorBrowser), "Browser"),
@@ -356,7 +357,7 @@ enum PCodeQuickTrigger: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Right Option is left alone: dictation holds it by default.
+    /// Left ⌥ only. Dictation can share it: that takes a hold, this a tap.
     var keyCodes: Set<UInt16> {
         switch self {
         case .control: [59, 62]

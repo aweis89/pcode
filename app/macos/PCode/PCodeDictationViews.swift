@@ -25,8 +25,8 @@ struct PCodeDictationMicButton: View {
     }
 }
 
-/// Takes the toolbar's place while a composer is dictating: live input levels, the
-/// elapsed time, and Cancel / Done.
+/// Takes the controls row's place while a composer is dictating (`PCodeComposerFrame`): live
+/// input levels, the elapsed time, and Cancel / Done. The draft stays in view beside it.
 struct PCodeDictationBar: View {
     @ObservedObject var dictation: PCodeDictation
     let accent: NSColor

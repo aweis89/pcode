@@ -468,7 +468,7 @@ struct PCodeNativeSessionPaneContent: View {
                             style: style, theme: theme, background: baseBackgroundNSColor,
                             focused: isFocused, tint: draftTint),
                         showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
-                        dictating: dictation.isActive(for: session),
+                        dictation: dictation.isActive(for: session) ? dictation : nil, dictationAccent: theme.accent,
                         hidesControlsFromAccessibility: !showsActivityStrip && !interactive
                     ) {
                         fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
@@ -794,7 +794,7 @@ struct PCodeNativeSessionPaneContent: View {
     ) -> some View {
         PCodeComposerEditorRow(
             placement: placement, height: .measured(editorHeight),
-            dictation: dictation.isActive(for: session) ? dictation : nil, accent: theme.accent,
+            dictating: dictation.isActive(for: session),
             onTap: { if interactive { session.focus() } }
         ) {
             leadingControls(inlineAgents: inlineAgents)

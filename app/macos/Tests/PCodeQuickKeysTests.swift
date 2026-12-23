@@ -109,7 +109,9 @@ struct PCodeQuickKeysTests {
         #expect(store.label(for: .app(.splitBoard)) == "⌃ W K")
         #expect(store.label(for: .app(.moveSplitLeft)) == "⌃ W ⇧H")
         #expect(store.label(for: .app(.modelPicker)) == "⌃ M")
-        #expect(store.label(for: .app(.dictate)) == nil)
+        #expect(store.label(for: .app(.dictate)) == "⌃ V")
+        #expect(store.label(for: .app(.togglePlan)) == "⌃ I P")
+        #expect(store.label(for: .app(.commandPalette)) == nil)
         store.trigger = .command
         #expect(store.label(for: .app(.showTerminal)) == "⌘ T")
     }

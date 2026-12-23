@@ -12,7 +12,7 @@ struct PCodeDictationHoldKeyTests {
 
     @Test func localClicksSpoilHoldWithoutReadingMouseKeyCode() throws {
         for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
-            var tracker = PCodeHoldKeyTracker(key: .rightOption)
+            var tracker = PCodeHoldKeyTracker(key: .option)
             let click = try #require(NSEvent.mouseEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
@@ -24,7 +24,7 @@ struct PCodeDictationHoldKeyTests {
     }
 
     @Test func holdingAloneEngagesAndReleaseFinishes() {
-        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+        var tracker = PCodeHoldKeyTracker(key: .option)
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
         #expect(tracker.tick(at: 0.1, threshold: 0.25) == .none)
         #expect(tracker.tick(at: 0.25, threshold: 0.25) == .engage)
@@ -35,7 +35,7 @@ struct PCodeDictationHoldKeyTests {
     }
 
     @Test func quickTapDoesNothing() {
-        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+        var tracker = PCodeHoldKeyTracker(key: .option)
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 0.1) == .none)
         // A late timer for the old press finds nothing to engage.
@@ -44,20 +44,20 @@ struct PCodeDictationHoldKeyTests {
 
     @Test func chordsNeverEngage() {
         // ⌥E: a key typed while held.
-        var typed = PCodeHoldKeyTracker(key: .rightOption)
+        var typed = PCodeHoldKeyTracker(key: .option)
         _ = typed.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
         _ = typed.otherInput(at: 0.1)
         #expect(typed.tick(at: 1, threshold: 0.25) == .none)
         #expect(typed.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 1.1) == .none)
 
         // ⇧ already down when Right ⌥ goes down.
-        var shifted = PCodeHoldKeyTracker(key: .rightOption)
+        var shifted = PCodeHoldKeyTracker(key: .option)
         let withShift = Self.rightOptionDown | NSEvent.ModifierFlags.shift.rawValue
         #expect(shifted.flagsChanged(keyCode: 61, rawFlags: withShift, at: 0) == .none)
         #expect(shifted.tick(at: 1, threshold: 0.25) == .none)
 
         // Another modifier added while held.
-        var added = PCodeHoldKeyTracker(key: .rightOption)
+        var added = PCodeHoldKeyTracker(key: .option)
         _ = added.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
         _ = added.flagsChanged(keyCode: 55, rawFlags: Self.rightOptionDown | 0x08, at: 0.1)
         #expect(added.tick(at: 1, threshold: 0.25) == .none)
@@ -73,20 +73,38 @@ struct PCodeDictationHoldKeyTests {
         #expect(tracker.flagsChanged(keyCode: 54, rawFlags: 0, at: 0.6) == .none)
 
         // Another modifier just after engaging cancels too.
-        var shifted = PCodeHoldKeyTracker(key: .rightOption)
+        var shifted = PCodeHoldKeyTracker(key: .option)
         _ = shifted.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
         _ = shifted.tick(at: 0.25, threshold: 0.25)
         #expect(shifted.flagsChanged(keyCode: 56, rawFlags: Self.rightOptionDown | 0x2, at: 0.3) == .cancel)
     }
 
-    @Test func leftKeyIsIgnored() {
-        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+    @Test func eitherOptionKeyWorksButNotBoth() {
         // Left ⌥ is key code 58 with device bit 0x20.
-        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: NSEvent.ModifierFlags.option.rawValue | 0x20, at: 0) == .none)
+        let left = NSEvent.ModifierFlags.option.rawValue | 0x20
+        var tracker = PCodeHoldKeyTracker(key: .option)
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: left, at: 0) == .arm)
+        // The other one joining in before it engages is a chord.
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: left | 0x40, at: 0.1) == .none)
         #expect(tracker.tick(at: 1, threshold: 0.25) == .none)
-        // Right ⌥ while left ⌥ is held is a chord too.
-        let both = NSEvent.ModifierFlags.option.rawValue | 0x20 | 0x40
-        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: both, at: 1) == .none)
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: left, at: 1.1) == .none)
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: Self.released, at: 1.2) == .none)
+
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: left, at: 2) == .arm)
+        #expect(tracker.tick(at: 2.3, threshold: 0.25) == .engage)
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: Self.released, at: 3) == .release)
+
+        // Events without side bits (some remapping tools) still count.
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: NSEvent.ModifierFlags.option.rawValue, at: 4) == .arm)
+    }
+
+    @Test func leftCommandIsIgnored() {
+        var tracker = PCodeHoldKeyTracker(key: .rightCommand)
+        let left = NSEvent.ModifierFlags.command.rawValue | 0x08
+        #expect(tracker.flagsChanged(keyCode: 55, rawFlags: left, at: 0) == .none)
+        #expect(tracker.tick(at: 1, threshold: 0.25) == .none)
+        #expect(tracker.flagsChanged(keyCode: 54, rawFlags: left | 0x10, at: 1) == .none)
+        #expect(tracker.tick(at: 2, threshold: 0.25) == .none)
     }
 
     @Test func rightCommandAndFunction() {
@@ -106,7 +124,7 @@ struct PCodeDictationHoldKeyTests {
     @MainActor @Test func holdKeyPreferencePersists() {
         let defaults = UserDefaults(suiteName: "PCodeDictationHoldKeyTests-\(UUID().uuidString)")!
         let prefs = PCodeDictationHoldKeyPreferences(defaults: defaults)
-        #expect(prefs.holdKey == .rightOption)
+        #expect(prefs.holdKey == .option)
         #expect(prefs.everywhere == false)
         prefs.holdKey = .function
         prefs.everywhere = true

@@ -39,14 +39,35 @@ extension PCodeComposerSession: PCodeDictationTarget {
     func dictationToast(_ text: String, seconds: TimeInterval) { showToast(text, seconds: seconds) }
 }
 
+/// What turns the microphone into text: `PCodeSpeechEngine`, or a stand-in in tests.
+@MainActor
+protocol PCodeSpeechTranscribing: AnyObject {
+    /// Returns once transcription runs. The microphone may be listening well before that.
+    func start() async throws
+    /// Stops listening and returns all the text, waiting for `start` if it is still going.
+    func finish() async -> String
+    func cancel() async
+}
+
+/// What an engine reports while it runs. `level` comes from the audio thread.
+struct PCodeSpeechEvents {
+    /// The microphone opened, or closed again while the language model downloads.
+    let listening: @MainActor (Bool) -> Void
+    let text: @MainActor (_ finalized: String, _ volatile: String) -> Void
+    let level: @Sendable (Float) -> Void
+    /// The audio route changed and the microphone stopped.
+    let interrupted: @MainActor () -> Void
+}
+
 @MainActor
 final class PCodeDictation: ObservableObject {
     static let shared = PCodeDictation()
 
     enum Phase: Equatable {
         case idle
-        /// Asking for the microphone, installing the model, starting audio.
+        /// Opening the microphone, or downloading the language model.
         case preparing
+        /// The microphone is on. The model may still be loading; what is said waits for it.
         case listening
         /// Waiting for the recogniser's last words.
         case finishing
@@ -71,7 +92,8 @@ final class PCodeDictation: ObservableObject {
 
     private weak var session: (any PCodeDictationTarget)?
     private var transaction: PCodeDictationTransaction?
-    private var engine: AnyObject?
+    private var engine: (any PCodeSpeechTranscribing)?
+    private let makeEngine: @MainActor (PCodeSpeechEvents) -> (any PCodeSpeechTranscribing)?
     private var startTask: Task<Void, Never>?
     private var generation = 0
     private var holdMonitor: Any?
@@ -100,6 +122,17 @@ final class PCodeDictation: ObservableObject {
     static let suggestionLifetime: TimeInterval = 15
     /// How long to wait for the recogniser's last words before landing what was shown.
     static let finishDeadline: TimeInterval = 3
+    /// The same while the model is still loading: a short dictation can be over before it is.
+    static let startingFinishDeadline: TimeInterval = 10
+    /// The engine hasn't finished starting.
+    private var starting = false
+
+    init(makeEngine: @escaping @MainActor (PCodeSpeechEvents) -> (any PCodeSpeechTranscribing)? = { events in
+        if #available(macOS 26.0, *) { return PCodeSpeechEngine(events: events) }
+        return nil
+    }) {
+        self.makeEngine = makeEngine
+    }
 
     func isActive(for session: any PCodeDictationTarget) -> Bool {
         phase != .idle && targetID == ObjectIdentifier(session)
@@ -146,7 +179,12 @@ final class PCodeDictation: ObservableObject {
             Self.explainMicrophoneAccess(session)
             return
         }
-        guard #available(macOS 26.0, *) else { return }
+        begin(session, pressed: pressed)
+    }
+
+    /// Start listening, with permission and settings already checked.
+    func begin(_ session: any PCodeDictationTarget, pressed: UInt16? = nil) {
+        guard phase == .idle else { return }
         session.focus()
         // The pane may not have mounted its editor yet.
         guard let textView = session.dictationTextView else { return }
@@ -156,7 +194,7 @@ final class PCodeDictation: ObservableObject {
         let generation = generation
         self.session = session
         targetID = ObjectIdentifier(session)
-        transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction = PCodeDictationTransaction(textView: textView, session: session, meter: meter)
         meter.reset()
         startedAt = Date()
         phase = .preparing
@@ -164,27 +202,34 @@ final class PCodeDictation: ObservableObject {
         if let pressed { watchForRelease(of: pressed) }
 
         let meter = meter
-        let engine = PCodeSpeechEngine(
-            onText: { [weak self] finalized, volatile in
+        let events = PCodeSpeechEvents(
+            listening: { [weak self] on in
+                guard let self, self.generation == generation else { return }
+                if on, self.phase == .preparing { self.phase = .listening }
+                if !on, self.phase == .listening { self.phase = .preparing }
+            },
+            text: { [weak self] finalized, volatile in
                 guard let self, self.generation == generation, self.phase != .idle else { return }
                 self.heard = PCodeDictationTransaction.joined(finalized, volatile)
                 self.transaction?.show(finalized: finalized, volatile: volatile)
             },
-            onLevel: { level in
+            level: { level in
                 DispatchQueue.main.async { meter.push(level) }
             },
-            onInterrupted: { [weak self] in
+            interrupted: { [weak self] in
                 // The microphone changed (a headset plugged in): land what was heard.
                 guard let self, self.generation == generation else { return }
                 session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
                 self.finish()
             })
+        guard let engine = makeEngine(events) else { return end(restoring: true) }
         self.engine = engine
+        starting = true
         startTask = Task { [weak self] in
             do {
                 try await engine.start()
                 guard let self, self.generation == generation else { return await engine.cancel() }
-                if self.phase == .preparing { self.phase = .listening }
+                self.starting = false
             } catch {
                 // Always release the microphone and analyzer, even after a cancel.
                 await engine.cancel()
@@ -208,13 +253,15 @@ final class PCodeDictation: ObservableObject {
         case .listening:
             break
         }
-        guard #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine else { return cancel() }
+        guard let engine else { return cancel() }
         phase = .finishing
+        meter.reset()
+        let deadline = starting ? Self.startingFinishDeadline : Self.finishDeadline
         let generation = generation
         let session = session
         let shown = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { [weak self] in
-            let final = await PCodeDeadline.run(seconds: Self.finishDeadline) { await engine.finish() }
+            let final = await PCodeDeadline.run(seconds: deadline) { await engine.finish() }
             // An empty or late answer never discards words the user watched appear.
             var raw = (final ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty { raw = shown }
@@ -259,9 +306,7 @@ final class PCodeDictation: ObservableObject {
     /// Stop and put the draft back as it was.
     func cancel() {
         guard phase != .idle else { return }
-        if #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine {
-            Task { await engine.cancel() }
-        }
+        if let engine { Task { await engine.cancel() } }
         end(restoring: true)
     }
 
@@ -274,6 +319,7 @@ final class PCodeDictation: ObservableObject {
         transaction?.close()
         transaction = nil
         engine = nil
+        starting = false
         heard = ""
         phase = .idle
         startedAt = nil
@@ -424,9 +470,7 @@ final class PCodeDictation: ObservableObject {
     /// listening and leave their text alone.
     func draftEdited(in session: any PCodeDictationTarget) {
         guard isActive(for: session) else { return }
-        if #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine {
-            Task { await engine.cancel() }
-        }
+        if let engine { Task { await engine.cancel() } }
         transaction?.abandon()
         end(restoring: false)
     }
@@ -541,8 +585,10 @@ final class PCodeDictationTransaction {
     private var liveRange: NSRange
     /// The whole draft as the last update left it; anything else means the user edited it.
     private var expected: String
+    /// The caret that marks where the words are going, until the dictation ends.
+    private var caret: PCodeDictationCaret?
 
-    init(textView: NSTextView, session: any PCodeDictationTarget) {
+    init(textView: NSTextView, session: any PCodeDictationTarget, meter: PCodeDictationMeter? = nil) {
         self.textView = textView
         self.session = session
         let range = textView.selectedRange()
@@ -555,12 +601,13 @@ final class PCodeDictationTransaction {
         undoManager = textView.undoManager
         undoManager?.disableUndoRegistration()
         undoDisabled = true
+        caret = PCodeDictationCaret(textView: textView, meter: meter)
     }
 
     /// Whether the draft is still as the dictation left it.
     private var intact: Bool { textView?.string == expected }
 
-    /// Replace the live text with `finalized` + `volatile`, the volatile tail muted.
+    /// Replace the live text with `finalized` + `volatile`, tinted, the volatile tail muted.
     func show(finalized: String, volatile: String) {
         guard let textView, intact else { return }
         let parts = Self.spaced(Self.joined(finalized, volatile), in: textView.string as NSString, replacing: liveRange)
@@ -569,7 +616,12 @@ final class PCodeDictationTransaction {
         liveRange = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
         let color = textView.textColor ?? .textColor
         textView.textStorage?.addAttribute(.foregroundColor, value: color, range: liveRange)
+        clearTint()
         let bodyStart = liveRange.location + parts.prefixLength
+        if parts.bodyLength > 0, let tint = caret?.color.withAlphaComponent(0.14) {
+            textView.textStorage?.addAttribute(
+                .backgroundColor, value: tint, range: NSRange(location: bodyStart, length: parts.bodyLength))
+        }
         let volatileStart = bodyStart + min(committedLength, parts.bodyLength)
         let volatileLength = bodyStart + parts.bodyLength - volatileStart
         if volatileLength > 0 {
@@ -581,7 +633,13 @@ final class PCodeDictationTransaction {
         let caret = NSRange(location: bodyStart + parts.bodyLength, length: 0)
         textView.setSelectedRange(caret)
         textView.scrollRangeToVisible(caret)
+        self.caret?.update()
         expected = textView.string
+    }
+
+    private func clearTint() {
+        guard let storage = textView?.textStorage else { return }
+        storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
     }
 
     /// Land `text` as one undoable edit. False when the user changed the draft meanwhile
@@ -589,6 +647,7 @@ final class PCodeDictationTransaction {
     @discardableResult
     func commit(_ text: String) -> Bool {
         guard let textView, intact else { return false }
+        clearTint()
         replace(liveRange, with: originalText)
         enableUndo()
         guard !text.isEmpty else {
@@ -619,6 +678,7 @@ final class PCodeDictationTransaction {
             textView.textStorage?.addAttribute(
                 .foregroundColor, value: textView.textColor ?? .textColor, range: NSRange(location: 0, length: length))
         }
+        clearTint()
         textView.typingAttributes = typingAttributes
         enableUndo()
         undoManager?.removeAllActions()
@@ -636,6 +696,7 @@ final class PCodeDictationTransaction {
     /// Put the draft and selection back as they were.
     func restore() {
         guard let textView, intact else { return }
+        clearTint()
         replace(liveRange, with: originalText)
         let color = textView.textColor ?? .textColor
         textView.textStorage?.addAttribute(
@@ -646,6 +707,8 @@ final class PCodeDictationTransaction {
     }
 
     func close() {
+        caret?.remove()
+        caret = nil
         enableUndo()
     }
 
