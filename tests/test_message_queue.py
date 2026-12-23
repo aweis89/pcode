@@ -1011,10 +1011,6 @@ async def test_messages_behind_a_compaction_run_after_it_or_are_said_to_be_dropp
         assert stage.said[-1] == "next"
 
 
-@bug(
-    "A cancelled compaction clears the queue a second time as it ends, "
-    "with what was sent since in it."
-)
 @scenario
 async def test_a_message_sent_as_a_cancelled_compaction_unwinds_still_runs():
     async with staged() as stage:

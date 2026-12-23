@@ -2880,7 +2880,8 @@ class SessionController:
             finally:
                 if success:
                     self._persist_session_context()
-                else:
+                elif not task.cancelling():
+                    # One asked to stop saw to the queue then: what was sent since stays.
                     self.clear_queue()
                 self.compact_task = None
                 self.refresh_busy()
