@@ -10,6 +10,7 @@ struct PCodeGeneralSettingsPane: View {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
+    @State private var doneAfterDays: Int = PCodeHistoryStore.savedDoneAfterDays
     @State private var conductorModel: String = PCodeConductor.loadModel()
     @State private var conductorEffort: String = PCodeConductor.loadEffort()
     @State private var conductorProfileID: UUID = PCodeConductor.loadProfileID()
@@ -32,6 +33,21 @@ struct PCodeGeneralSettingsPane: View {
                         detail: PCodeShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
                 }
                 .settingsAnchor("general.taskBoard")
+                Picker(selection: $doneAfterDays) {
+                    ForEach(PCodeSessionDone.quietDayOptions, id: \.self) { days in
+                        Text(PCodeSessionDone.title(quietDays: days)).tag(days)
+                    }
+                } label: {
+                    PCodeSettingLabel(
+                        "Move to Done after",
+                        detail: "How long a session goes without activity before the sidebar's To Do view "
+                            + "counts it as done.")
+                }
+                .settingsAnchor("general.doneAfter")
+                .onChange(of: doneAfterDays) { _, next in
+                    PCodeHistoryStore.saveDoneAfterDays(
+                        next, open: PCodeWorkspaceController.existing?.workspace.resources.sessionHistory)
+                }
             }
 
             Section {
@@ -172,6 +188,7 @@ struct PCodeGeneralSettingsPane: View {
         keepAwake.start()
         keepAwake.refreshPowerSource()
         sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
+        doneAfterDays = PCodeHistoryStore.savedDoneAfterDays
         conductorModel = PCodeConductor.loadModel()
         conductorEffort = PCodeConductor.loadEffort()
         profileStore.reload()

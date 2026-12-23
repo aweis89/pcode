@@ -2480,10 +2480,23 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle", "To Do", "Done"])
     }
 
-    @Test func sortControlHelpNamesSortOnlyForProjects() {
-        #expect(PCodeSidebarSortControl.help(groupMode: .project, sortMode: .classic)
+    @Test func optionsHelpNamesSortOnlyForProjects() {
+        #expect(PCodeSidebarOptionsControl.help(groupMode: .project, sortMode: .classic)
             == "Sidebar View: Projects, Sort Within Projects: Recent")
-        #expect(PCodeSidebarSortControl.help(groupMode: .status, sortMode: .classic) == "Sidebar View: Status")
+        #expect(PCodeSidebarOptionsControl.help(groupMode: .status, sortMode: .classic) == "Sidebar View: Status")
+    }
+
+    @Test func filterBadgeIsTheProjectsInitialsOrACount() {
+        #expect(PCodeSidebarFilterControl.initials("platform-engineering") == "PE")
+        #expect(PCodeSidebarFilterControl.initials("pcode") == "PC")
+        #expect(PCodeSidebarFilterControl.initials(".dotfiles") == "DO")
+        #expect(PCodeSidebarFilterControl.initials("x") == "X")
+        #expect(PCodeSidebarFilterControl.initials("~") == "~")
+    }
+
+    @Test func filterSummaryKeepsUnreadSeparateFromProjects() {
+        #expect(PCodeSidebarFilterControl.summary(projects: [], filter: [], unreadOnly: false) == "All Projects")
+        #expect(PCodeSidebarFilterControl.summary(projects: [], filter: [], unreadOnly: true) == "unread only")
     }
 
     @Test func buildProjectGroupsResolvesConductorProfileDisplayNamesInsteadOfRawUUIDs() throws {
