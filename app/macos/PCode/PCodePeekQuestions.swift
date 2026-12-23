@@ -176,25 +176,14 @@ struct PCodeClosedPeekResultView: View {
     @ObservedObject var workspace: PCodeWorkspace
     let theme: PCodeTranscriptTheme
     let onShowTranscript: () -> Void
-    /// The commit the session's worktree is on now, so a pull request that merged before later
-    /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
-    @State private var head: String?
 
     var body: some View {
-        let item = workspace.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
             tree: digest.tree,
-            review: item?.snapshot,
-            reviewCheckedAt: item?.checkedAt,
-            head: head,
             trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
-        var actions = PCodeResultCardActions()
-        if let item {
-            actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
-        }
         return PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
             PCodeResultCard(
-                results: results, scope: .full, theme: theme, directory: directory, actions: actions,
+                results: results, scope: .full, theme: theme, directory: directory,
                 attention: workspace.resources.attention.event(for: sessionID),
                 lead: AnyView(PCodeEarlierQuestionsView(
                     questions: PCodeSessionResults.earlierQuestions(in: digest.tree),
@@ -205,11 +194,6 @@ struct PCodeClosedPeekResultView: View {
                     else { return .unreadable }
                     return PCodeEarlierAnswer(to: question, in: tree)
                 }))
-        }
-        .task(id: directory) {
-            let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: directory)
-            guard !Task.isCancelled else { return }
-            head = checkout?.split(separator: " ").last.map(String.init)
         }
     }
 }

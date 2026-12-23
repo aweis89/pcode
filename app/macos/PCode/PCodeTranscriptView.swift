@@ -5057,31 +5057,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Live turn and result footers
 
-    /// How far up from the bottom of the viewport the margin status can reach
-    /// (`PCodeWorkMarginStatus`).
-    private static let marginStatusHeight: CGFloat = 72
-    /// A wide row (code, a diff, a table) slid left into the margin where that status sits.
-    private(set) var isMarginCovered = false
-    var onMarginCoveredChanged: (() -> Void)?
-
-    private func updateMarginCovered() {
-        let viewport = pcodeClipViewportRect
-        let bottom = viewport.maxY - (enclosingScrollView?.contentInsets.bottom ?? 0)
-        let spot = CGRect(x: 0, y: bottom - Self.marginStatusHeight, width: viewport.width, height: Self.marginStatusHeight)
-        let width = max(bounds.width, viewport.width)
-        let column = columnMetrics(forAvailableWidth: width)
-        let covered = layoutEngine.visibleRange(in: spot).contains { index in
-            guard items.indices.contains(index), !isFullBleedBand(items[index]) else { return false }
-            let row = layoutEngine.entries[index]
-            guard row.yOffset < spot.maxY, row.yOffset + row.height > spot.minY else { return false }
-            let span = rowHorizontalSpan(for: items[index], column: column, availableWidth: width)
-            return span.x < column.originX - PCodeToolRowHeader.hang - 1
-        }
-        guard covered != isMarginCovered else { return }
-        isMarginCovered = covered
-        onMarginCoveredChanged?()
-    }
-
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
     private var answerStartedAt: TimeInterval?
@@ -6305,7 +6280,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         defer { if pass == 0 { validateRowPeek() } }
         let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
-        defer { if pass == 0 { positionNewDivider(); updateMarginCovered() } }
+        defer { if pass == 0 { positionNewDivider() } }
         // Rows moved or changed depth: redraw the guides beside the nested ones.
         defer { if pass == 0 { updateNestingGuides() } }
         guard !items.isEmpty else {
@@ -7698,8 +7673,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     let newVisible = layoutEngine.visibleRange(in: mountingRect(including: pcodeClipViewportRect))
                     if newVisible != lastMountedRange {
                         mountViews(in: pcodeClipViewportRect)
-                    } else {
-                        updateMarginCovered()
                     }
                 }
             } else {

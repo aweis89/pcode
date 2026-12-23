@@ -11,7 +11,7 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 
 A session has one view. While a turn runs you watch the transcript, and the line at its end names the plan step in progress. When the turn finishes, its work folds into one **Worked for** row and the answer stands right under your prompt. Opening an idle session lands in the same place.
 
-**Changes** stay in the left margin the whole time: files changed, lines added and removed, and where they stand. The counts grow as the agent edits, so you can watch the work build up without leaving the conversation. When the turn ends, the status says whether the changes are uncommitted, merged or in a pull request. In a narrow pane the same status moves to the row of controls by the editor.
+**Changes** stay beside the project's name in the title bar the whole time: lines added and removed, and where they stand. The counts grow as the agent edits, so you can watch the work build up without leaving the conversation. When the turn ends, the status says whether the changes are uncommitted, merged or in a pull request. With sessions side by side, each has its own next to its name, and [Peek](sessions.md) shows it in the card's header.
 
 Click it for the details:
 

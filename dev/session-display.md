@@ -15,7 +15,7 @@ An earlier version of this design answered with two views, Activity and Results,
 
 > One scrollback. The answer is the last thing in it.
 
-A session has one view: its transcript, which ends in the final answer. While a turn runs the transcript is a live view of the work. When it ends the work folds into one row, and the answer stands under the prompt as ordinary text. What the session changed stays in the margin throughout. History is a scroll up, not another tab.
+A session has one view: its transcript, which ends in the final answer. While a turn runs the transcript is a live view of the work. When it ends the work folds into one row, and the answer stands under the prompt as ordinary text. What the session changed stays beside its name throughout. History is a scroll up, not another tab.
 
 ## While a turn runs
 
@@ -31,7 +31,7 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 
 Sub-agents are participants. Delegation adds no rows to the conversation. The editor toolbar shows the team; choosing a worker changes the transcript and editor together. The split opens only on request.
 
-What accumulates during a turn shows where it already lives: the plan in the strip's meter and its card at the bottom right of the transcript, the changes in the left margin, attention in the banner above it, approvals above the composer. A transient footer at the end of the transcript shows the elapsed time, the plan step in flight and the plan's count (`· Fixing the footer · 3/6`). It has one fixed height, so nothing moves as the step changes. Scrolling away offers Latest above the editor in place of the ordinary jump button. Stop stays there independently of the draft and dictation.
+What accumulates during a turn shows where it already lives: the plan in the strip's meter and its card at the bottom right of the transcript, the changes in the title bar, attention in the banner above it, approvals above the composer. A transient footer at the end of the transcript shows the elapsed time, the plan step in flight and the plan's count (`· Fixing the footer · 3/6`). It has one fixed height, so nothing moves as the step changes. Scrolling away offers Latest above the editor in place of the ordinary jump button. Stop stays there independently of the draft and dictation.
 
 The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them with the editor. The composer style (`PCodeComposerStyle`, also in Settings → Editor) decides whether that row shares the editor's card, floats above it, or sits under the text.
 
@@ -40,23 +40,24 @@ The native editor grows with its text, not focus or turn state. Model and effort
 The result is what came out of the session, and nothing else. It should be readable in a few seconds. Three places show it:
 
 1. **The final answer**, in the transcript: the model's own text, drawn like any other. A finished turn is its prompt, a "Worked for" row and the answer, so the answer needs no heading, recap or tint; an earlier version had all three and repeated what was already on screen. Only when finished work is left open (**Settings > Transcript**) does a plain grey line mark where the answer starts.
-2. **The changes**, in the left margin (below).
+2. **The changes**, beside the session's name (below).
 3. **Follow-ups**, under the answer, and usually nothing: a tracked work item that asks a question, or whose named check failed.
 
-Peek has no margin to spare, so its card holds the question and answer, the tracked work ([work-types.md](work-types.md)) and the changes together.
+Peek has the changes in its header too, and its card holds the question, the answer and the tracked work ([work-types.md](work-types.md)).
 
 The plan is not part of the result. It is how the work was done, it is the model's claim, and the strip's meter keeps it one click away.
 
-### Changes stay in the margin
+### Changes sit with the session's name
 
-The files and line counts, then the pull request's or merge's status, sit at the bottom of the transcript's left margin. They build up while the session works and stay in the same spot when it ends. A line under the answer was considered and dropped because it can't be seen during the work.
+The line counts, then the pull request's or merge's status, are one item in the title bar right after the project and worktree: that is the branch they are about. They build up while the session works and stay in the same spot when it ends. Two earlier places were dropped: under the answer, which can't be seen during the work, and the transcript's left margin, which repeated the title bar's counts and had no room in narrow panes.
 
-- **Nothing shows until there is something**: a session that only answered a question has an empty margin.
-- **Only the status has colour.** Green is merged or passing, orange needs a commit or a push, red is failing.
+- **Nothing shows until there is something**: a session that only answered a question has no item.
+- **Only the status has colour of its own.** Green is merged or passing, orange needs a commit or a push, red is failing. Uncommitted edits come before the pull request, however well that is doing.
 - **During a turn** the merge state is left out, since the files are still changing. The pull request stays and is followed, so one opened midway appears.
 - **Clicking it** opens the details: the pull request, changed files, tracked work, Review, Refresh and Open PR.
-- **In a narrow pane** the same status is an item in the composer's strip, beside the plan meter.
-- **Wide rows** (code, tables) can slide left into the margin. The status fades out while one is behind it.
+- **In a session split** each column's name carries its own.
+- **In Peek** it leads the header, so the card doesn't list changes again. A closed session shows only its pull request and tracked work, because its files aren't loaded.
+- **Where it is tight** the project's name shortens first, then the status drops its words. The counts and the mark stay.
 
 What a work type adds to the result is what its agent reports on the work item. A `WORK.md` is prose and declares no schema, so "work type specifics" are the item's phase, summary, next step and attachments, written as that brief asks.
 
@@ -96,7 +97,7 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 | Open an idle session | Where you left it, or the unread mark; otherwise the end of the transcript, on the latest answer |
 | Open a review notification | The end of the transcript |
 | Open a worker question | That worker's stream and its question |
-| Next turn starts | Follow-ups go away and the changes stay in the margin |
+| Next turn starts | Follow-ups go away and the changes stay by the session's name |
 
 Never steal the reader's position. Follow-ups live below the last row, so they can never move answer text by changing on its own: it grows and shrinks into space below everything the reader is on. This extends the rule that answer text on screen never moves up on its own.
 
@@ -112,11 +113,11 @@ A request often gets more than one reply: the model stops to wait for a reviewer
 
 ## Peek
 
-Peek is for a glance, so it shows the result instead of the session. A finished session's Peek card holds the question, the final answer, tracked work and changes, with **Show transcript** to read everything and the usual composer to reply. A closed session's card is built from disk without constructing transcript rows. A session that is still running peeks at its live transcript, because there is no result yet.
+Peek is for a glance, so it shows the result instead of the session. A finished session's Peek card holds the question, the final answer and tracked work, with **Show transcript** to read everything and the usual composer to reply. A closed session's card is built from disk without constructing transcript rows. A session that is still running peeks at its live transcript, because there is no result yet.
 
 The last question often means nothing alone ("do #1"), so Peek lists the **earlier questions** above it: the newest three, with the rest behind **Show N more**. Opening one shows it in full with its answer. This is the one place earlier answers appear in a result, and only when asked for.
 
-The card opens with a **status line** (`PCodeSessionResults.statusFacts`): how the last turn ended, what waits on the user, the pull request and the changes. It holds observed state only, and an open pull request not checked lately says how old that look is.
+The card opens with a **status line** (`PCodeSessionResults.statusFacts`): how the last turn ended and what waits on the user. The header has the changes, where an open pull request not checked lately says how old that look is.
 
 There is no generated summary of the session. An on-device model was tried on 14 real sessions in December 2026 and got facts wrong (an open pull request "merged", a comparison reversed). `AGENT_INSTRUCTIONS` asks the agent to open its final reply with the outcome instead. Try again only with a stronger model, written from the original messages rather than an earlier summary.
 
@@ -160,9 +161,9 @@ The session is the authoritative place to understand that session. The Inbox is 
 The result is in `app/macos/PCode`:
 
 - `PCodeSessionResults.swift`: `PCodeSessionResults`, the value model, with `build(tree:isRunning:review:reviewCheckedAt:reviewable:changes:commands:trackedWork:)`. It reads the existing stores and keeps no state. `checks(for:commands:)` turns `check` artifacts into `Check` values and matches each against the most recently started shell call in which that exact command was one step (`shellSteps`: `make lint` matches `cd app && make lint 2>&1`, never `make lint-all`, `make lint FIX=1` or `echo make lint`). A step whose status the line's exit code does not carry is `.ran`, never passed. `commands` is nil for a closed session, where a check is shown as reported with nothing said about whether it ran.
-- `PCodeResultCard.swift`: `PCodeResultCard`, the card itself, drawn from a `PCodeSessionResults` value and a `PCodeResultCardActions` of optional closures (a control is left out where its action is nil). Its `scope` says how much: all of it (Peek), the work (the margin's details) or the follow-ups (under the transcript). `PCodePaneResultView` builds the value from an open pane's stores. `PCodeTranscriptResultFooter` hosts it under the transcript. `PCodePeekResultView` and `PCodeClosedPeekResultView` are Peek's cards. `PCodeSessionResultPlacement` and `PCodePeekResultPlacement` decide which panes show which.
+- `PCodeResultCard.swift`: `PCodeResultCard`, the card itself, drawn from a `PCodeSessionResults` value and a `PCodeResultCardActions` of optional closures (a control is left out where its action is nil). Its `scope` says how much: all of it (Peek), the work (the status's details) or the follow-ups (under the transcript). `PCodePaneResultView` builds the value from an open pane's stores. `PCodeTranscriptResultFooter` hosts it under the transcript. `PCodePeekResultView` and `PCodeClosedPeekResultView` are Peek's cards. `PCodeSessionResultPlacement` and `PCodePeekResultPlacement` decide which panes show which.
 - `PCodeConversationTurnNode.finalAnswer` (`PCodeConversationTree.swift`) is the answer source. It applies the transcript's rule for the row that gets the copy button: the last top-level message of a completed turn with no tool call or edit after it.
-- `PCodeWorkStatus.swift`: `PCodeWorkGlance` is the margin's few lines as a value. Each pane has one `PCodeWorkWatch` with what Git and GitHub say, kept current by `PCodeWorkWatcher` while the pane is on screen, and read by the margin, the strip, the details and Peek. `PCodeWorkStatusLayout.marginWidth` decides between margin and strip. `PCodeTranscriptDocumentView.isMarginCovered` reports a wide row over the spot.
+- `PCodeWorkStatus.swift`: `PCodeWorkGlance` is the status as a value. Each pane has one `PCodeWorkWatch` with what Git and GitHub say, kept current by `PCodeWorkWatcher` while the pane is on screen, and read by the title and the details. `PCodeWorkTitleStatus` draws it for an open session and `PCodeClosedWorkStatus` for a closed one; both are a `PCodeWorkStatusButton`.
 - The line above an answer whose work is left open (`answerRule`) is drawn in the gap the rows already have, so it takes no part in the layout.
 - **The footer is not a row.** `PCodeTranscriptDocumentView.installResultFooter` adds the hosting view as a subview and `setResultFooterHeight` reserves room for it in the layout engine's bottom padding (`PCodeTranscriptLayoutEngine.setBottomPadding`). Every pin, answer-hold and height rule therefore sees it as content below the last row. A reader following the bottom follows it, short of the answer hold, and stops at the result's top edge when the result is taller than the room left (`holdAtResultTopIfNeeded`, once per result; `scrollToBottomAndPin` goes to its end); anyone else stays put. When it shrinks, the existing bottom slack keeps the origin, so on-screen text does not drop.
 - The footer shows only when no turn is in flight and there are follow-ups (`PCodeSessionResults.followUps`).

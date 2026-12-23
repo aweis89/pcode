@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 // A session's result (`dev/session-display.md`): the question and final answer, and the
-// session's work. Peek draws all of it, the margin status opens the work
+// session's work. Peek draws the answer, the status by the session's name opens the work
 // (`PCodeWorkStatus.swift`), and the transcript shows only what needs following up.
 
 enum PCodeSessionResultPlacement {
@@ -35,9 +35,9 @@ struct PCodeResultCardActions {
 /// Peek all draw the same thing.
 struct PCodeResultCard: View {
     enum Scope {
-        /// Peek: the question, the answer and the work.
+        /// Peek: the question, the answer and the tracked work. Its header has the changes.
         case full
-        /// The session's changes and tracked work, from the margin status.
+        /// The session's changes and tracked work, from its status (`PCodeWorkStatusButton`).
         case work
         /// Under the transcript's answer: `PCodeSessionResults.followUps`.
         case followUps
@@ -83,9 +83,6 @@ struct PCodeResultCard: View {
             }
             if !items.isEmpty {
                 workItemsSection(items)
-            }
-            if scope == .full, let work = results.work {
-                sessionWorkSection(work)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

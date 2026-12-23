@@ -174,27 +174,6 @@ struct PCodeRequestResultsTests {
 
     // MARK: Status line
 
-    private static func pullRequest(
-        _ state: PCodeBranchPR.State, checkedAt: Date
-    ) -> PCodeSessionResults.PullRequest {
-        .init(number: 12, title: "Fix", url: nil, status: nil, state: state, checksLabel: "Checks passed",
-              reviewLabel: "", checkedAt: checkedAt)
-    }
-
-    @Test func theStatusLineSaysHowOldAnOpenPullRequestIs() throws {
-        let now = Date()
-        var results = try Self.results([Self.start("a", nil, "First")] + Self.say("a", "One") + [Self.end("a")])
-        func pr(_ state: PCodeBranchPR.State, hours: Double) -> String? {
-            results.work = .init(pullRequest: Self.pullRequest(state, checkedAt: now.addingTimeInterval(-hours * 3600)))
-            return results.statusFacts(now: now).first { $0.id == "pr" }?.text
-        }
-        #expect(pr(.open, hours: 0.1) == "PR #12 open · Checks passed")
-        #expect(pr(.open, hours: 5) == "PR #12 open · Checks passed · 5h ago")
-        #expect(pr(.open, hours: 72) == "PR #12 open · Checks passed · 3d ago")
-        #expect(pr(.merged, hours: 72) == "PR #12 merged")
-        #expect(results.statusFacts(now: now).first?.text == "Finished")
-    }
-
     @Test func theStatusLineShowsAFailureAndWhatTheSessionWaitsFor() throws {
         let results = try Self.results([Self.start("a", nil, "First"), Self.end("a", "turn_failed")])
         let question = PCodeSessionAttention(id: "1", sessionID: "s", kind: "question", message: "", question: "Ship?")

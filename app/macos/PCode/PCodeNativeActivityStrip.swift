@@ -68,10 +68,6 @@ struct PCodeNativeActivityStrip: View {
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.
     var showsCompactStop = false
-    /// The session's changes, where the margin has no room for them.
-    var work: PCodeWorkGlance?
-    var workPopoverShown: Binding<Bool> = .constant(false)
-    var workDetails: (() -> AnyView)?
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
     /// Jumps to a waiting worker's stream in Activity when clicked from the strip.
@@ -235,7 +231,7 @@ struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: density.showsLabels ? 8 : 4)
 
-            if !activityBadges.isEmpty || showsJobsPill || work != nil || !tasks.isEmpty || mcpIndicatorShown {
+            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || mcpIndicatorShown {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -258,10 +254,6 @@ struct PCodeNativeActivityStrip: View {
                             onOpenJobsPill?()
                         }
                         .allowsHitTesting(interactive && onOpenJobsPill != nil)
-                    }
-
-                    if let work, let workDetails {
-                        PCodeWorkStripStatus(glance: work, isShown: workPopoverShown, details: workDetails)
                     }
 
                     if !tasks.isEmpty {

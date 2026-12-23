@@ -4656,14 +4656,6 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    func openInspectorChanges(in pane: PCodeSessionPane) {
-        select(pane)
-        MainActor.assumeIsolated {
-            dismissDockedConductorIfNeeded()
-            pane.inspectorState.openChanges(scope: .session)
-        }
-    }
-
     func openQuickFilePicker() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {

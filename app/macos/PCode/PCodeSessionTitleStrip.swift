@@ -131,7 +131,10 @@ struct PCodeSessionColumnTitle: View {
                     workspace: workspace, column: { _ in columnID }, target: $dropTarget))
                 .onDrag { PCodeSessionColumnDrop.provider(for: columnID) }
         } else {
-            label
+            HStack(spacing: 0) {
+                label
+                changes
+            }
         }
     }
 
@@ -161,7 +164,10 @@ struct PCodeSessionColumnTitle: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                     .help(workspace.sessionSplit.zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
             }
-            if split { buttons.opacity(focused || hovered ? 1 : 0) }
+            if split {
+                changes
+                buttons.opacity(focused || hovered ? 1 : 0)
+            }
         }
         .padding(.horizontal, 8)
         .frame(height: 22)
@@ -184,6 +190,10 @@ struct PCodeSessionColumnTitle: View {
         .allowsHitTesting(split)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(split && focused ? "\(title), focused" : title)
+    }
+
+    private var changes: some View {
+        PCodeWorkTitleStatus(pane: pane, workspace: workspace).layoutPriority(1)
     }
 
     private var project: String {

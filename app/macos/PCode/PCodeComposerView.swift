@@ -70,10 +70,6 @@ struct PCodeNativeSessionPaneContent: View {
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
     @State private var planPopoverShown = false
-    /// The details of the session's changes, opened from the margin or the strip.
-    @State private var workPopoverShown = false
-    /// There are changes to show, wherever they go (`PCodeWorkWatch.glance`).
-    @State private var hasWork = false
     /// The plan the inspector shows inline (Activity, or the Files page before the first
     /// edit), mirrored from `pane.inspectorState`; the floating copies defer to it.
     @State private var inspectorInlinePlan: PCodeInlinePlanSurface?
@@ -364,12 +360,8 @@ struct PCodeNativeSessionPaneContent: View {
             let showsPlanCard = workerID == nil && interactive && !peekResult && PCodePlanPlacement.showsFloatingCard(
                 pinned: session.planCardPinned, cardFits: planCardWidth != nil,
                 hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
-            let workMarginWidth = PCodeWorkStatusLayout.marginWidth(
-                paneWidth: geometry.size.width, typography: typography.snapshot)
-            let showsWork = showsResult && workerID == nil
             let hideComposer = overviewHidesComposer
-            let workInStrip = showsWork && hasWork && workMarginWidth == nil && !hideComposer
-            let showStrip = workInStrip || workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
+            let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
                 || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
@@ -438,23 +430,6 @@ struct PCodeNativeSessionPaneContent: View {
                     PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
                     value: pane.isBlank)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
-                .background {
-                    if let workspace, showsResult || peekResult {
-                        PCodeWorkWatcher(
-                            pane: pane, workspace: workspace, canShow: showsWork,
-                            hasWork: $hasWork, detailsShown: $workPopoverShown)
-                    }
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if showsWork, let workspace, let workMarginWidth {
-                        PCodeWorkMarginStatus(
-                            pane: pane, isShown: $workPopoverShown,
-                            details: { workDetails(workspace) })
-                            .frame(width: workMarginWidth, alignment: .leading)
-                            .padding(.leading, PCodeWorkStatusLayout.leadingMargin)
-                            .padding(.bottom, PCodeWorkStatusLayout.bottomMargin)
-                    }
-                }
                 .overlay(alignment: .bottomTrailing) {
                     ZStack(alignment: .bottomTrailing) {
                         if showsPlanCard, let planCardWidth {
@@ -492,7 +467,7 @@ struct PCodeNativeSessionPaneContent: View {
                         dictating: dictation.isActive(for: session),
                         hidesControlsFromAccessibility: !showsActivityStrip && !interactive
                     ) {
-                        fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest, work in
+                        fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
                             if let workerID {
                                 PCodeWorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
                                     .pcodeIdealWidth(atMost: 260)
@@ -521,9 +496,6 @@ struct PCodeNativeSessionPaneContent: View {
                                 viewingWorker: workerID != nil,
                                 colorScheme: colorScheme,
                                 showsCompactStop: session.isTurnRunning && interactive,
-                                work: showsWork && workMarginWidth == nil ? work : nil,
-                                workPopoverShown: $workPopoverShown,
-                                workDetails: workspace.map { workspace in { workDetails(workspace) } },
                                 onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
                                 onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
                                     pane.showActiveAgent(agentID)
@@ -667,10 +639,6 @@ struct PCodeNativeSessionPaneContent: View {
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
-            .onChange(of: workPopoverShown) { _, shown in
-                syncPopoverCount()
-                if shown { onInteract?() }
-            }
             .onChange(of: session.modelPopover != nil) { _, shown in
                 if shown { onInteract?() }
             }
@@ -719,7 +687,6 @@ struct PCodeNativeSessionPaneContent: View {
             + (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
             + (planPopoverShown ? 1 : 0)
-            + (workPopoverShown ? 1 : 0)
     }
 
     /// A click on the strip's plan meter, or Cmd+Shift+K: the card where the pane has room
@@ -742,12 +709,6 @@ struct PCodeNativeSessionPaneContent: View {
                 pane.inspectorState.isPlanExpanded = false
             }
         }
-    }
-
-    private func workDetails(_ workspace: PCodeWorkspace) -> AnyView {
-        AnyView(PCodeWorkDetails(
-            pane: pane, workspace: workspace, theme: theme, canOpenInspector: canOpenInspector,
-            onClose: { workPopoverShown = false }))
     }
 
     /// The inspector's inline plan while the reader can see it.
@@ -895,19 +856,17 @@ struct PCodeNativeSessionPaneContent: View {
     /// The row above the editor at the widest density that fits. What its width depends on
     /// is read out here, above the candidates (see `PCodeComposerStripFit`).
     private func fittedStrip<Row: View>(
-        ownsModel: Bool, @ViewBuilder row: @escaping (PCodeModelEffortRow?, Bool, PCodeWorkGlance?) -> Row
+        ownsModel: Bool, @ViewBuilder row: @escaping (PCodeModelEffortRow?, Bool) -> Row
     ) -> some View {
         PCodeTranscriptLatestReader(pane: pane) { showsLatest in
-            PCodeWorkGlanceReader(watch: pane.workWatch) { work in
-                if ownsModel {
-                    PCodeModelEffortHost(
-                        pane: pane, session: session, interactive: interactive, aboveEditor: true
-                    ) { modelControls in
-                        PCodeComposerStripFit { HStack(spacing: 4) { row(modelControls, showsLatest, work) } }
-                    }
-                } else {
-                    PCodeComposerStripFit { HStack(spacing: 4) { row(nil, showsLatest, work) } }
+            if ownsModel {
+                PCodeModelEffortHost(
+                    pane: pane, session: session, interactive: interactive, aboveEditor: true
+                ) { modelControls in
+                    PCodeComposerStripFit { HStack(spacing: 4) { row(modelControls, showsLatest) } }
                 }
+            } else {
+                PCodeComposerStripFit { HStack(spacing: 4) { row(nil, showsLatest) } }
             }
         }
     }

@@ -1613,27 +1613,22 @@ struct PCodeSidebarTests {
     }
 
     @Test func changeStatsCompactCountFormatsThresholdsCleanly() {
-        #expect(PCodeSessionChangeStatsChip.compactCount(-5) == "0")
-        #expect(PCodeSessionChangeStatsChip.compactCount(0) == "0")
-        #expect(PCodeSessionChangeStatsChip.compactCount(42) == "42")
-        #expect(PCodeSessionChangeStatsChip.compactCount(999) == "999")
-        #expect(PCodeSessionChangeStatsChip.compactCount(1_000) == "1k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(1_049) == "1k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(1_050) == "1.1k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(2_884) == "2.9k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(3_200) == "3.2k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(9_949) == "9.9k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(9_950) == "10k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(12_400) == "12k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(999_499) == "999k")
-        #expect(PCodeSessionChangeStatsChip.compactCount(999_500) == "1m")
-        #expect(PCodeSessionChangeStatsChip.compactCount(1_240_000) == "1.2m")
-        #expect(PCodeSessionChangeStatsChip.compactCount(9_950_000) == "10m")
-
-        #expect(PCodeSessionChangeStatsChip.summary(added: 2_884, removed: 186, files: 1)
-            == "Show changes: 1 file, 2884 added, 186 removed")
-        #expect(PCodeSessionChangeStatsChip.summary(added: 12, removed: 0, files: 3)
-            == "Show changes: 3 files, 12 added, 0 removed")
+        #expect(PCodeWorkGlance.compactCount(-5) == "0")
+        #expect(PCodeWorkGlance.compactCount(0) == "0")
+        #expect(PCodeWorkGlance.compactCount(42) == "42")
+        #expect(PCodeWorkGlance.compactCount(999) == "999")
+        #expect(PCodeWorkGlance.compactCount(1_000) == "1k")
+        #expect(PCodeWorkGlance.compactCount(1_049) == "1k")
+        #expect(PCodeWorkGlance.compactCount(1_050) == "1.1k")
+        #expect(PCodeWorkGlance.compactCount(2_884) == "2.9k")
+        #expect(PCodeWorkGlance.compactCount(3_200) == "3.2k")
+        #expect(PCodeWorkGlance.compactCount(9_949) == "9.9k")
+        #expect(PCodeWorkGlance.compactCount(9_950) == "10k")
+        #expect(PCodeWorkGlance.compactCount(12_400) == "12k")
+        #expect(PCodeWorkGlance.compactCount(999_499) == "999k")
+        #expect(PCodeWorkGlance.compactCount(999_500) == "1m")
+        #expect(PCodeWorkGlance.compactCount(1_240_000) == "1.2m")
+        #expect(PCodeWorkGlance.compactCount(9_950_000) == "10m")
     }
 
     @Test func unreadDotYieldsTheStatusSlotToActivity() {

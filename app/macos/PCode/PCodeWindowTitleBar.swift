@@ -582,6 +582,7 @@ enum PCodeTitleBarGeometry {
         leadingMin: CGFloat = 0,
         trailingMin: CGFloat = 0,
         trailingReserve: CGFloat = 0,
+        leadingReserve: CGFloat = 80,
         spacing: CGFloat = 12
     ) -> Placement {
         let avail = max(0, availableWidth)
@@ -592,7 +593,7 @@ enum PCodeTitleBarGeometry {
         let minCenter = hasCenter ? min(centerIdeal, 180) : 0
         let effectiveLeadingMin = hasLeading ? min(leadingIdeal, max(0, leadingMin)) : 0
         let effectiveTrailingMin = hasTrailing ? min(trailingIdeal, max(0, trailingMin)) : 0
-        let reservedLeading = hasLeading ? max(effectiveLeadingMin, min(leadingIdeal, 80)) : 0
+        let reservedLeading = hasLeading ? max(effectiveLeadingMin, min(leadingIdeal, leadingReserve)) : 0
 
         let gapForLeading: CGFloat = (hasLeading && hasCenter) ? spacing : 0
         let gapForTrailing: CGFloat = (hasTrailing && (hasCenter || hasLeading)) ? spacing : 0
@@ -720,6 +721,9 @@ private struct PCodeTitleBarLayout: Layout {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
+    /// Room the leading zone keeps when the title and controls press on it: enough for the
+    /// change counts and their mark.
+    var leadingReserve: CGFloat = 120
     var spacing: CGFloat = 12
     var showsLabels = false
     var labelWidth: CGFloat = 0
@@ -757,6 +761,7 @@ private struct PCodeTitleBarLayout: Layout {
             leadingMin: leadingMinWidth,
             trailingMin: trailingMinWidth,
             trailingReserve: trailingReserve,
+            leadingReserve: leadingReserve,
             spacing: spacing
         )
 
@@ -1186,6 +1191,19 @@ private struct PCodeActiveSessionTitleContent: View {
         .allowsHitTesting(false)
     }
 
+    /// The project, then what the session changed in it. Without room for both, the project's
+    /// name shortens before the status does.
+    private var leadingCluster: some View {
+        HStack(spacing: 6) {
+            projectPill
+            // A split's names carry their own, each above its column.
+            if !workspace.sessionSplit.isSplit {
+                PCodeWorkTitleStatus(pane: pane, workspace: workspace)
+                    .layoutPriority(1)
+            }
+        }
+    }
+
     private var titleCluster: some View {
         let resolution = workspace.statusResolution(for: .pane(pane))
         return HStack(spacing: 7) {
@@ -1209,14 +1227,7 @@ private struct PCodeActiveSessionTitleContent: View {
     }
 
     private var trailingCluster: some View {
-        HStack(spacing: 6) {
-            PCodeSessionChangeStatsChip(changesStore: pane.changesStore) {
-                workspace.openInspectorChanges(in: pane)
-            }
-
-            usageButton
-                .layoutPriority(1)
-        }
+        usageButton
     }
 
     private var usageButton: some View {
@@ -1237,8 +1248,6 @@ private struct PCodeActiveSessionTitleContent: View {
             PCodeSessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer)
                 .layoutPriority(1)
             ViewThatFits(in: .horizontal) {
-                trailingCluster
-                // Without room for both, the change counts go first.
                 usageButton
                 Color.clear.frame(width: 0, height: 0)
             }
@@ -1261,7 +1270,7 @@ private struct PCodeActiveSessionTitleContent: View {
                 trailingReserve: controls
                     ? PCodeWindowTitleBarMetrics.minControlsWidth(modelInTitleBar: placement == .titleBar) : 0
             ) {
-                projectPill
+                leadingCluster
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
                     .clipped()
                 Group {

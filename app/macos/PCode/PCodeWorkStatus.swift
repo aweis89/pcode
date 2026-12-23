@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-// What a session has changed so far, kept on screen while it works and after
-// (`dev/session-display.md`, "Changes stay in the margin"): a few short lines at the bottom
-// of the transcript's left margin, or one item in the composer's strip where the margin is
-// too narrow. Clicking either opens the details.
+// What a session has changed and where that stands, kept on screen while it works and after
+// (`dev/session-display.md`, "Changes sit with the session's name"): beside the project in the
+// title bar, beside the name above a split's column, and in Peek's header. Clicking it opens
+// the details.
 
 /// The changes and pull request at a glance.
 struct PCodeWorkGlance: Equatable {
@@ -21,6 +21,8 @@ struct PCodeWorkGlance: Equatable {
         let added: Int
         let removed: Int
 
+        /// A rename or a binary file counts no lines.
+        var isEmpty: Bool { added == 0 && removed == 0 }
         var filesLabel: String { "\(files) file\(files == 1 ? "" : "s")" }
     }
 
@@ -28,15 +30,15 @@ struct PCodeWorkGlance: Equatable {
     var status: Status?
 
     /// Nil when there is nothing to show: a session that only answered a question.
-    init?(work: PCodeSessionResults.Work?, trackedWork: [PCodeTrackedWorkItem] = []) {
+    init?(work: PCodeSessionResults.Work?, trackedWork: [PCodeTrackedWorkItem] = [], now: Date = Date()) {
         lines = work?.changes.map { Lines(files: $0.fileCount, added: $0.added, removed: $0.removed) }
         if case .uncommitted = work?.changes?.mergeState, let merge = work?.changes?.mergeState {
             // Not in the pull request yet, however well that one is doing.
             var uncommitted = Self.status(of: merge)
-            if let pr = work?.pullRequest.map(Self.status) { uncommitted.help += "\n\(pr.text) · \(pr.help)" }
+            if let pr = work?.pullRequest.map({ Self.status(of: $0, now: now) }) { uncommitted.help += "\n\(pr.text) · \(pr.help)" }
             status = uncommitted
         } else if let pr = work?.pullRequest {
-            status = Self.status(of: pr)
+            status = Self.status(of: pr, now: now)
         } else if let merge = work?.changes?.mergeState {
             status = Self.status(of: merge)
         } else if lines == nil, work?.canReview == true {
@@ -49,7 +51,24 @@ struct PCodeWorkGlance: Equatable {
         if lines == nil, status == nil { return nil }
     }
 
-    private static func status(of pr: PCodeSessionResults.PullRequest) -> Status {
+    /// How old an answer about an open pull request is, once that matters: it can move on
+    /// without the app.
+    private static func age(_ checkedAt: Date?, now: Date) -> String? {
+        guard let checkedAt, now.timeIntervalSince(checkedAt) >= 3600 else { return nil }
+        let hours = Int(now.timeIntervalSince(checkedAt) / 3600)
+        return hours < 48 ? "\(hours)h ago" : "\(hours / 24)d ago"
+    }
+
+    private static func status(of pr: PCodeSessionResults.PullRequest, now: Date) -> Status {
+        var status = currentStatus(of: pr)
+        if pr.state != .merged, pr.state != .closed, let age = age(pr.checkedAt, now: now) {
+            status = Status(
+                text: "\(status.text) · \(age)", symbol: status.symbol, tone: .neutral, help: status.help)
+        }
+        return status
+    }
+
+    private static func currentStatus(of pr: PCodeSessionResults.PullRequest) -> Status {
         let number = "#\(pr.number)"
         let help = [pr.title, pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }.joined(separator: "\n")
         switch pr.state {
@@ -88,6 +107,28 @@ struct PCodeWorkGlance: Equatable {
         }
     }
 
+    /// Compact line count: exact under 1,000, then `1.2k` / `12k` / `1.2m`.
+    static func compactCount(_ count: Int) -> String {
+        guard count >= 0 else { return "0" }
+        if count < 1_000 { return "\(count)" }
+        if count < 9_950 {
+            let tenths = (count + 50) / 100
+            let whole = tenths / 10
+            let frac = tenths % 10
+            return frac == 0 ? "\(whole)k" : "\(whole).\(frac)k"
+        }
+        if count < 999_500 {
+            return "\((count + 500) / 1_000)k"
+        }
+        if count < 9_950_000 {
+            let tenths = (count + 50_000) / 100_000
+            let whole = tenths / 10
+            let frac = tenths % 10
+            return frac == 0 ? "\(whole)m" : "\(whole).\(frac)m"
+        }
+        return "\((count + 500_000) / 1_000_000)m"
+    }
+
     var accessibilityLabel: String {
         let changed = lines.map { "\($0.filesLabel) changed, \($0.added) added, \($0.removed) removed" }
         return [changed, status?.text].compactMap { $0 }.joined(separator: ", ")
@@ -111,8 +152,8 @@ extension PCodeWorkGlance.Status.Tone {
 
 // MARK: - Watching
 
-/// What Git and GitHub say about a pane's changes. One per pane, so the margin, the strip,
-/// Peek and the details agree. Filled in by `PCodeWorkWatcher` while one is on screen.
+/// What Git and GitHub say about a pane's changes. One per pane, so the title bar, Peek
+/// and the details agree. Filled in by `PCodeWorkWatcher` while one is on screen.
 @MainActor
 final class PCodeWorkWatch: ObservableObject {
     @Published private(set) var mergeState: PCodeMergeState?
@@ -242,20 +283,10 @@ extension PCodeSessionPane {
 struct PCodeWorkWatcher: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var workspace: PCodeWorkspace
-    /// The margin or the strip is on screen to show it.
-    let canShow: Bool
-    @Binding var hasWork: Bool
-    @Binding var detailsShown: Bool
     @ObservedObject private var changesStore: PCodeSessionChangesStore
     @ObservedObject private var watch: PCodeWorkWatch
 
-    init(
-        pane: PCodeSessionPane, workspace: PCodeWorkspace, canShow: Bool,
-        hasWork: Binding<Bool>, detailsShown: Binding<Bool>
-    ) {
-        self.canShow = canShow
-        _hasWork = hasWork
-        _detailsShown = detailsShown
+    init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
         self.pane = pane
         self.workspace = workspace
         changesStore = pane.changesStore
@@ -263,13 +294,14 @@ struct PCodeWorkWatcher: View {
     }
 
     var body: some View {
-        let review = pane.sessionID.flatMap { workspace.reviewItems[$0] }?.snapshot
+        let item = pane.sessionID.flatMap { workspace.reviewItems[$0] }
+        let review = item?.snapshot
         let mergeCheck = mergeCheck(review: review)
         let prCheck = PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
         let glance = PCodeWorkGlance(
             work: PCodeSessionResults.work(
-                review: review, reviewCheckedAt: nil, reviewable: review?.showsChange ?? false,
-                branchPR: watch.branchPR?.pr, branchPRCheckedAt: nil, head: watch.head,
+                review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
+                branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
                 changes: changesStore.sessionFiles, mergeState: watch.mergeState),
             trackedWork: pane.sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
         Color.clear
@@ -277,14 +309,7 @@ struct PCodeWorkWatcher: View {
             .accessibilityHidden(true)
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
-            .onChange(of: glance, initial: true) { _, glance in
-                watch.show(glance)
-                hasWork = glance != nil
-            }
-            .onChange(of: canShow && glance != nil) { _, shown in
-                // Its anchor is gone: the card must not reopen by itself with the next change.
-                if !shown { detailsShown = false }
-            }
+            .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
     }
 
     private func mergeCheck(review: PCodeWorkSnapshot?) -> PCodeWorkWatch.MergeCheck {
@@ -300,159 +325,176 @@ struct PCodeWorkWatcher: View {
     }
 }
 
-/// Hands a pane's glance to a control whose width depends on it (`PCodeComposerStripFit`).
-struct PCodeWorkGlanceReader<Content: View>: View {
-    @ObservedObject var watch: PCodeWorkWatch
-    @ViewBuilder let content: (PCodeWorkGlance?) -> Content
-
-    var body: some View { content(watch.glance) }
-}
-
 // MARK: - Drawing
 
-enum PCodeWorkStatusLayout {
-    static let leadingMargin: CGFloat = 16
-    static let bottomMargin: CGFloat = 10
-    /// Clear space between the status and the rows' chevrons, which hang left of the column.
-    static let columnGap: CGFloat = 8
-    /// Room for `+1234 −1234` and `#1234 Merged`.
-    static let minWidth: CGFloat = 96
-    static let maxWidth: CGFloat = 160
-    static let detailsWidth: CGFloat = 440
-    static let detailsMaxHeight: CGFloat = 420
-
-    /// The status's width in a margin that ends where the prose starts, or nil when it
-    /// doesn't fit and the composer's strip shows it instead.
-    static func marginWidth(proseMinX: CGFloat) -> CGFloat? {
-        let room = floor(proseMinX - PCodeToolRowHeader.hang - columnGap - leadingMargin)
-        return room >= minWidth ? min(maxWidth, room) : nil
-    }
-
-    static func marginWidth(paneWidth: CGFloat, typography: PCodeTypographySnapshot) -> CGFloat? {
-        marginWidth(proseMinX: PCodeTranscriptDocumentView.columnMetrics(
-            forAvailableWidth: paneWidth, typography: typography).originX)
-    }
-}
-
-private struct PCodeWorkLineCounts: View {
-    let lines: PCodeWorkGlance.Lines
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(verbatim: "+\(lines.added)").foregroundStyle(Color.green.opacity(0.9))
-            Text(verbatim: "−\(lines.removed)").foregroundStyle(Color.red.opacity(0.9))
-        }
-    }
-}
-
-/// The status in the transcript's left margin.
-struct PCodeWorkMarginStatus: View {
-    let pane: PCodeSessionPane
-    @Binding var isShown: Bool
-    let details: () -> AnyView
+/// The status as one item: counts and where they stand, or without the words where it is tight.
+struct PCodeWorkStatusButton<Details: View>: View {
+    let glance: PCodeWorkGlance?
+    var onShow: (() -> Void)?
+    @ViewBuilder let details: (_ close: @escaping () -> Void) -> Details
+    @State private var isShown = false
     @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        PCodeWorkGlanceReader(watch: pane.workWatch) { glance in
-            PCodeTranscriptLatestReader(pane: pane, reads: \.isMarginCovered) { covered in
-                let hidden = covered && !isShown
-                ZStack(alignment: .bottomLeading) {
-                    if let glance {
-                        Button { isShown.toggle() } label: { label(glance) }
-                            .buttonStyle(.plain)
-                            .onHover { hovered = $0 }
-                            .help(glance.help)
-                            .accessibilityLabel(glance.accessibilityLabel)
-                            .accessibilityHint("Shows the changes")
-                            .floatingCard(isPresented: $isShown, alignment: .leading, card: details)
+        ZStack {
+            if let glance {
+                Button {
+                    isShown.toggle()
+                    if isShown { onShow?() }
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        label(glance, showsText: true)
+                        label(glance, showsText: false)
                     }
                 }
-                .opacity(hidden ? 0 : 1)
-                .allowsHitTesting(!hidden)
-                .accessibilityHidden(hidden)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hidden)
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help(glance.help)
+                .accessibilityLabel(glance.accessibilityLabel)
+                .accessibilityHint("Shows the changes")
+                .floatingCard(isPresented: $isShown, edge: .below, alignment: .leading) {
+                    details { isShown = false }
+                }
             }
+        }
+        // The card must not reopen by itself with the next change.
+        .onChange(of: glance == nil) { _, gone in
+            if gone { isShown = false; hovered = false }
         }
     }
 
-    private func label(_ glance: PCodeWorkGlance) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func label(_ glance: PCodeWorkGlance, showsText: Bool) -> some View {
+        HStack(spacing: 4) {
             if let lines = glance.lines {
-                Text(lines.filesLabel).foregroundStyle(.secondary)
-                PCodeWorkLineCounts(lines: lines)
+                if lines.isEmpty {
+                    Text(lines.filesLabel).foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: "+\(PCodeWorkGlance.compactCount(lines.added))")
+                        .foregroundStyle(Color.green.opacity(0.88))
+                    Text(verbatim: "\u{2212}\(PCodeWorkGlance.compactCount(lines.removed))")
+                        .foregroundStyle(Color.red.opacity(0.88))
+                }
             }
             if let status = glance.status {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: status.symbol).font(.system(size: 9.5, weight: .semibold))
-                    Text(status.text)
+                    if showsText { Text(status.text) }
                 }
                 .foregroundStyle(status.tone.tint)
+                .padding(.leading, glance.lines == nil ? 0 : 2)
             }
         }
         .font(.system(size: 11, weight: .medium).monospacedDigit())
         .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .opacity(hovered || isShown ? 1 : 0.8)
-        .contentShape(Rectangle())
+        .fixedSize()
+        .padding(.horizontal, 7)
+        .frame(height: 19)
+        .background(Capsule(style: .continuous).fill(Color.primary.opacity(hovered || isShown ? 0.11 : 0.06)))
+        .contentShape(Capsule())
     }
 }
 
-/// The same status as one item of the composer's strip.
-struct PCodeWorkStripStatus: View {
-    let glance: PCodeWorkGlance
-    @Binding var isShown: Bool
-    let details: () -> AnyView
-    @State private var hovered = false
-
-    var body: some View {
-        Button { isShown.toggle() } label: {
-            HStack(spacing: 4) {
-                if let lines = glance.lines { PCodeWorkLineCounts(lines: lines) }
-                if let status = glance.status {
-                    Image(systemName: status.symbol)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(status.tone.tint)
-                    if glance.lines == nil { Text(status.text).foregroundStyle(status.tone.tint) }
-                }
-            }
-            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-            .lineLimit(1)
-            .fixedSize()
-            .opacity(hovered || isShown ? 1 : 0.8)
-            .padding(.horizontal, 4)
-            .frame(height: PCodeComposerStatus.stripHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(([glance.status?.text].compactMap { $0 } + [glance.help]).joined(separator: "\n"))
-        .accessibilityLabel(glance.accessibilityLabel)
-        .accessibilityHint("Shows the changes")
-        .floatingCard(isPresented: $isShown, alignment: .trailing, card: details)
-    }
-}
-
-/// What the status opens: the pull request, the changed files and the tracked work.
-struct PCodeWorkDetails: View {
+/// An open session's status, which it also keeps current while on screen.
+struct PCodeWorkTitleStatus: View {
     let pane: PCodeSessionPane
     let workspace: PCodeWorkspace
-    let theme: PCodeTranscriptTheme
-    let canOpenInspector: Bool
-    let onClose: () -> Void
+    /// In Peek there is no Inspector to open files in.
+    var inPeek = false
+    var onShow: (() -> Void)?
+    @ObservedObject private var watch: PCodeWorkWatch
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+
+    init(pane: PCodeSessionPane, workspace: PCodeWorkspace, inPeek: Bool = false, onShow: (() -> Void)? = nil) {
+        self.pane = pane
+        self.workspace = workspace
+        self.inPeek = inPeek
+        self.onShow = onShow
+        watch = pane.workWatch
+    }
+
+    var body: some View {
+        PCodeWorkStatusButton(glance: watch.glance, onShow: onShow) { close in
+            PCodeWorkDetails {
+                PCodePaneResultView(
+                    pane: pane, workspace: workspace, scope: .work, theme: .make(for: surfaceColors),
+                    canOpenInspector: !inPeek,
+                    onLeave: {
+                        close()
+                        guard !inPeek else { return }
+                        // The status can belong to a split's other column.
+                        workspace.select(pane)
+                        workspace.dismissDockedConductorIfNeeded()
+                    })
+            }
+        }
+        .background { PCodeWorkWatcher(pane: pane, workspace: workspace) }
+        // Two sessions in one folder have the same checks to run, for different watches.
+        .id(pane.id)
+    }
+}
+
+/// A closed session's status: its pull request and tracked work. Its files aren't loaded.
+struct PCodeClosedWorkStatus: View {
+    let sessionID: String
+    let directory: String
+    @ObservedObject var workspace: PCodeWorkspace
+    var onShow: (() -> Void)?
+    /// The commit the session's worktree is on now, so a pull request that merged before later
+    /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
+    @State private var head: String?
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+
+    var body: some View {
+        let item = workspace.reviewItems[sessionID]
+        let results = PCodeSessionResults.build(
+            tree: PCodeConversationTree(), review: item?.snapshot, reviewCheckedAt: item?.checkedAt, head: head,
+            trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
+        PCodeWorkStatusButton(
+            glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork), onShow: onShow
+        ) { _ in
+            PCodeWorkDetails {
+                PCodeResultCard(
+                    results: results, scope: .work, theme: .make(for: surfaceColors), directory: directory,
+                    actions: actions(item))
+            }
+        }
+        .task(id: directory) {
+            let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: directory)
+            guard !Task.isCancelled else { return }
+            head = checkout?.split(separator: " ").last.map(String.init)
+        }
+    }
+
+    private func actions(_ item: PCodeReviewItem?) -> PCodeResultCardActions {
+        var actions = PCodeResultCardActions()
+        if let item {
+            actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
+        }
+        return actions
+    }
+}
+
+extension PCodeTranscriptTheme {
+    @MainActor static func make(for colors: PCodeSurfaceColors) -> Self {
+        make(background: NSColor(colors.background), foreground: NSColor(colors.foreground))
+    }
+}
+
+/// The card the status opens: as tall as its content, up to a limit, then it scrolls.
+struct PCodeWorkDetails<Content: View>: View {
+    static var width: CGFloat { 440 }
+    static var maxHeight: CGFloat { 420 }
+
+    @ViewBuilder let content: () -> Content
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         ScrollView(.vertical) {
-            PCodePaneResultView(
-                pane: pane, workspace: workspace, scope: .work, theme: theme,
-                canOpenInspector: canOpenInspector, onLeave: onClose)
+            content()
                 .padding(12)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(
-            width: PCodeWorkStatusLayout.detailsWidth,
-            height: min(max(contentHeight, 60), PCodeWorkStatusLayout.detailsMaxHeight))
+        .frame(width: Self.width, height: min(max(contentHeight, 60), Self.maxHeight))
     }
 }

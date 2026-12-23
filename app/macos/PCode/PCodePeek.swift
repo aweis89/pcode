@@ -2292,15 +2292,19 @@ struct PCodePeekOverlay: View {
         return VStack(spacing: 0) {
             peekHeader(target: target) {
                 PCodeLivePeekTitle(pane: pane, workspace: workspace)
+            } status: {
+                PCodeWorkTitleStatus(pane: pane, workspace: workspace, inPeek: true, onShow: { peek.engage() })
             }
             paneView
         }
     }
 
-    /// Header row of a session Peek card: the session's name, then the open and close buttons.
-    private func peekHeader<Title: View>(
+    /// Header row of a session Peek card: what the session changed, its name, then the open and
+    /// close buttons.
+    private func peekHeader<Title: View, Status: View>(
         target: PCodePeekTarget,
-        @ViewBuilder title: @escaping () -> Title
+        @ViewBuilder title: @escaping () -> Title,
+        @ViewBuilder status: @escaping () -> Status
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
         let drawer = placement.splitWidth != nil
@@ -2309,7 +2313,7 @@ struct PCodePeekOverlay: View {
                 workspace: workspace, target: target, pinned: peek.pinned, showsBadge: drawer,
                 cardBackground: cardBackground,
                 onOpen: { onOpen(target) }, onOpenAlongside: { onOpenAlongside(target) },
-                onClose: { peek.dismiss() }, title: title)
+                onClose: { peek.dismiss() }, title: title, status: status)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
@@ -2329,7 +2333,15 @@ struct PCodePeekOverlay: View {
                 colorScheme: transcriptColorScheme,
                 typography: typography,
                 header: {
-                    peekHeader(target: target) { PCodePeekTitle(title: target.title) }
+                    peekHeader(target: target) {
+                        PCodePeekTitle(title: target.title)
+                    } status: {
+                        if let sessionID = target.sessionID, !sessionID.isEmpty {
+                            PCodeClosedWorkStatus(
+                                sessionID: sessionID, directory: target.directory, workspace: workspace,
+                                onShow: { peek.engage() })
+                        }
+                    }
                 },
                 onForkFromTurn: { turnID, turnNumber, excerpt in
                     onForkFromTurn(target, turnID, turnNumber, excerpt)

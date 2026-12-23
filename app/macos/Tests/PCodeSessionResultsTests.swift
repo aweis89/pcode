@@ -766,11 +766,21 @@ struct PCodeSessionResultsTests {
         #expect(Self.glance((.open, "No checks reported"))?.status?.text == "#412 Open")
     }
 
-    @Test func theGlanceTakesTheMarginOnlyWhereItFits() {
-        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 24) == nil)
-        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 142) == 96)
-        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 141) == nil)
-        #expect(PCodeWorkStatusLayout.marginWidth(proseMinX: 600) == PCodeWorkStatusLayout.maxWidth)
+    @Test func theGlanceSaysHowOldAnOpenPullRequestIs() {
+        let now = Date()
+        func status(_ state: PCodeBranchPR.State, hours: Double) -> PCodeWorkGlance.Status? {
+            var work = PCodeSessionResults.Work()
+            work.pullRequest = .init(
+                number: 12, title: "Fix", url: nil, status: nil, state: state, checksLabel: "Checks passed",
+                reviewLabel: "", checkedAt: now.addingTimeInterval(-hours * 3600))
+            return PCodeWorkGlance(work: work, now: now)?.status
+        }
+        #expect(status(.open, hours: 0.1)?.text == "#12 Checks")
+        #expect(status(.open, hours: 5)?.text == "#12 Checks · 5h ago")
+        // Old news isn't good news.
+        #expect(status(.open, hours: 5)?.tone == .neutral)
+        #expect(status(.open, hours: 72)?.text == "#12 Checks · 3d ago")
+        #expect(status(.merged, hours: 72)?.text == "#12 Merged")
     }
 
     @Test @MainActor func onlyAnOpenPullRequestCarriesOverToTheNextCommit() throws {

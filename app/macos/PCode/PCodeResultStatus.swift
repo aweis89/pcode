@@ -5,7 +5,7 @@ extension PCodeSessionResults {
     /// Only what the app, Git or GitHub observed, or what a tracked item is asking for. What
     /// the model claims about its own work stays in the sections below, labelled as claims.
     struct StatusFact: Identifiable, Equatable {
-        enum Tone: Equatable { case good, neutral, attention, merged }
+        enum Tone: Equatable { case neutral, attention }
         /// The kind of fact: a line has one of each at most.
         let id: String
         let text: String
@@ -15,7 +15,7 @@ extension PCodeSessionResults {
     }
 
     /// - Parameter attention: what the session is flagged for in the Inbox, if anything.
-    func statusFacts(attention: PCodeSessionAttention? = nil, now: Date = Date()) -> [StatusFact] {
+    func statusFacts(attention: PCodeSessionAttention? = nil) -> [StatusFact] {
         var facts: [StatusFact] = []
         switch pending {
         case nil:
@@ -43,39 +43,7 @@ extension PCodeSessionResults {
                 id: "attention", text: attention.label, symbol: attention.symbolName, tone: .attention,
                 help: attention.question.isEmpty ? attention.message : attention.question))
         }
-        if let pr = work?.pullRequest { facts.append(Self.fact(for: pr, now: now)) }
-        if let changes = work?.changes {
-            let files = "\(changes.fileCount) file\(changes.fileCount == 1 ? "" : "s")"
-            var tone = StatusFact.Tone.neutral
-            if case .uncommitted = changes.mergeState { tone = .attention }
-            if case .merged = changes.mergeState { tone = .good }
-            facts.append(StatusFact(
-                id: "changes", text: [files, changes.mergeState?.label].compactMap { $0 }.joined(separator: " · "),
-                symbol: "doc.text", tone: tone, help: changes.mergeState?.detail ?? ""))
-        }
         return facts
-    }
-
-    /// An open pull request can move on without the app, so an old look at one says its age.
-    private static func fact(for pr: PullRequest, now: Date) -> StatusFact {
-        let state: (text: String, tone: StatusFact.Tone)
-        switch pr.state {
-        case .merged: state = ("merged", .merged)
-        case .closed: state = ("closed", .neutral)
-        case .open: state = (pr.isDraft ? "draft" : "open", .neutral)
-        case nil: state = ("", .neutral)
-        }
-        let settled = pr.state == .merged || pr.state == .closed
-        var parts = [["PR #\(pr.number)", state.text].filter { !$0.isEmpty }.joined(separator: " ")]
-        if !settled, !pr.checksLabel.isEmpty { parts.append(pr.checksLabel) }
-        if !settled, let checkedAt = pr.checkedAt, now.timeIntervalSince(checkedAt) >= 3600 {
-            let hours = Int(now.timeIntervalSince(checkedAt) / 3600)
-            parts.append(hours < 48 ? "\(hours)h ago" : "\(hours / 24)d ago")
-        }
-        return StatusFact(
-            id: "pr", text: parts.joined(separator: " · "),
-            symbol: pr.state == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull", tone: state.tone,
-            help: pr.checkedAt.map { "\(pr.title)\nChecked \($0.formatted())" } ?? pr.title)
     }
 }
 
@@ -104,10 +72,8 @@ struct PCodeResultStatusLine: View {
 
     private static func tint(_ tone: PCodeSessionResults.StatusFact.Tone) -> Color {
         switch tone {
-        case .good: return .green
         case .neutral: return .secondary
         case .attention: return .orange
-        case .merged: return .green
         }
     }
 }

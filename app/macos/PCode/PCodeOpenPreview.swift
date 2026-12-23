@@ -189,7 +189,7 @@ extension PCodeWorkspace {
 
 /// The top row of a session Peek card: its name, then the buttons that open it. Each button
 /// shows where the session would land, and hovering one says so in place of the name.
-struct PCodePeekHeader<Title: View>: View {
+struct PCodePeekHeader<Title: View, Status: View>: View {
     private enum Choice { case open, alongside }
 
     @ObservedObject var workspace: PCodeWorkspace
@@ -201,28 +201,38 @@ struct PCodePeekHeader<Title: View>: View {
     let onOpenAlongside: () -> Void
     let onClose: () -> Void
     @ViewBuilder let title: () -> Title
+    /// What the session changed, at the leading end.
+    @ViewBuilder let status: () -> Status
     @State private var hovered: Choice?
+    @State private var leadingWidth: CGFloat = 0
 
     /// Space kept clear on each side of the centered name: three 26pt buttons 6pt apart, plus a gap.
     private static var buttonsClearance: CGFloat { 102 }
+    /// The most the status takes of the row; past it, it drops its words.
+    private static var leadingMaxWidth: CGFloat { 240 }
 
     var body: some View {
         let open = workspace.previewOpening(target)
         let alongside = workspace.previewOpeningAlongside(target)
         // Centered like the window's title. Both sides keep the buttons' width clear, so the
-        // name stays centered on the card and is cut off before it reaches them.
+        // name stays centered on the card and is cut off before it reaches them. A status
+        // wider than that moves it over.
         ZStack(alignment: .trailing) {
             title()
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, Self.buttonsClearance)
+                .padding(.leading, max(Self.buttonsClearance, leadingWidth + 10))
+                .padding(.trailing, Self.buttonsClearance)
                 .opacity(hovered == nil ? 1 : 0)
-            if showsBadge {
-                // Makes way for a button's caption, like the name.
-                PCodePeekBadge()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(hovered == nil ? 1 : 0)
-                    .allowsHitTesting(false)
+            // Makes way for a button's caption, like the name.
+            HStack(spacing: 6) {
+                if showsBadge { PCodePeekBadge().allowsHitTesting(false) }
+                status()
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leadingWidth = $0 }
+            .frame(maxWidth: Self.leadingMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(hovered == nil ? 1 : 0)
+            .allowsHitTesting(hovered == nil)
             if let hovered {
                 Text((hovered == .open ? open : alongside).caption(title: workspace.openPreviewTitle))
                     .font(.system(size: 12, weight: .medium))
