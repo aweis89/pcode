@@ -57,8 +57,9 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
         PCodeSmoothScrollGlide(
             minSpeed: 900.0,
             maxSpeed: 8500.0,
-            catchUpSeconds: 0.28,
-            maxOffset: 100_000.0
+            catchUpSeconds: 0.2,
+            maxOffset: 100_000.0,
+            landingDeceleration: 12_000.0
         )
     }
 

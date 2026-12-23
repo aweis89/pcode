@@ -2,17 +2,17 @@ import AppKit
 import SwiftUI
 
 @MainActor
-extension PCodeWorkspace {
-    var browserBookmarkProject: String? {
-        displayedBrowserStore.projectPath ?? browserCurrentProjectPath
+extension PCodeWindowBrowser {
+    var bookmarkProject: String? {
+        displayedStore.projectPath ?? currentProjectPath
     }
 
     func openLibraryBookmark(_ id: UUID) {
-        guard let item = browserRegistry.libraryBookmarks.first(where: { $0.id == id }),
-              globalBrowserStore.settings.profile(id: item.profileID) != nil,
+        guard let item = registry.libraryBookmarks.first(where: { $0.id == id }),
+              globalStore.settings.profile(id: item.profileID) != nil,
               let url = URL(string: item.url),
-              let tab = browserRegistry.openExternalLink(url, profileID: item.profileID) else { return }
-        showBrowserTab(tab.id)
+              let tab = registry.openExternalLink(url, profileID: item.profileID) else { return }
+        showTab(tab.id)
     }
 }
 
@@ -458,21 +458,21 @@ struct PCodeBrowserPaletteRequest: Identifiable, Equatable {
 
 @MainActor
 struct PCodeBrowserPaletteView: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     /// The session pane it was opened beside (the inspector's tab list), else the Browser.
     let pane: PCodeSessionPane?
     var mode: PCodeBrowserPalette.Mode = .all
-    /// Where a new tab goes outside the full-width Browser (`newBrowserTab(forProject:)`).
+    /// Where a new tab goes outside the full-width Browser (`newTab(forProject:)`).
     var newTabProject: String? = nil
     let dismiss: () -> Void
     @State private var detectedBookmarkLocations: [PCodeBrowserBookmarkLocation] = []
 
-    private var store: PCodeInspectorBrowserStore { pane?.browserStore ?? workspace.displayedBrowserStore }
+    private var store: PCodeInspectorBrowserStore { pane?.browserStore ?? browser.displayedStore }
 
     private func buildPalette(query: String, mode current: PCodeBrowserPalette.Mode) -> PCodeBrowserPalette {
-        var entries = registry.entries.filter { $0.belongs(to: workspace.activeSpace) }
-        let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
+        var entries = registry.entries.filter { $0.belongs(to: browser.activeSpace) }
+        let project = pane?.projectPath ?? newTabProject ?? browser.bookmarkProject
         if pane != nil || project != nil {
             let order = PCodeBrowserTabOrder(sessionID: pane?.id, projectPath: project)
             entries = entries.enumerated().sorted {
@@ -487,7 +487,7 @@ struct PCodeBrowserPaletteView: View {
             uniquingKeysWith: { first, _ in first }
         )
         let visibleEntries = current == .all ? entries.filter { $0.favoriteID == nil } : entries
-        let favorites: [PCodeBrowserPalette.Favorite] = current == .all ? registry.favorites(in: workspace.activeSpaceID).map { fav in
+        let favorites: [PCodeBrowserPalette.Favorite] = current == .all ? registry.favorites(in: browser.activeSpaceID).map { fav in
             let live = openFavorites[fav.id]
             let profile = store.settings.profile(id: fav.profileID)?.name
             let details = [profile, live?.title, live?.url].compactMap { $0 }.filter { !$0.isEmpty }
@@ -557,7 +557,7 @@ struct PCodeBrowserPaletteView: View {
         PCodeBrowserPaletteContent(
             mode: mode,
             showsModePicker: pane == nil,
-            showsBesideSessionHint: pane == nil && workspace.selectedPane != nil,
+            showsBesideSessionHint: pane == nil && browser.selectedPane != nil,
             width: pane == nil ? 580 : 440,
             buildPalette: buildPalette,
             onAction: perform,
@@ -575,18 +575,18 @@ struct PCodeBrowserPaletteView: View {
         dismiss()
         switch action {
         case .switchTo(let id, let beside):
-            workspace.showBrowserTab(id, beside: beside ? (pane ?? workspace.selectedPane) : pane)
-        case .restore(.project, let id), .restore(.shared, let id): workspace.openLibraryBookmark(id)
-        case .restore(.pin, let id): workspace.reopenPinnedBrowserTab(id)
-        case .restore(.archive, let id): workspace.restoreArchivedBrowserTab(id)
+            browser.showTab(id, beside: beside ? (pane ?? browser.selectedPane) : pane)
+        case .restore(.project, let id), .restore(.shared, let id): browser.openLibraryBookmark(id)
+        case .restore(.pin, let id): browser.reopenPinnedTab(id)
+        case .restore(.archive, let id): browser.restoreArchivedTab(id)
         case .restore(.recent, let id):
-            if !workspace.reopenClosedBrowserTab(id: id) { NSSound.beep() }
+            if !browser.reopenClosedTab(id: id) { NSSound.beep() }
         case .openFavorite(let id, let newTab):
-            workspace.openBrowserFavorite(id, newTab: newTab)
+            browser.openFavorite(id, newTab: newTab)
         case .load(let url, newTab: false):
             loadInCurrentTab(current, url: url)
         case .load(let url, newTab: true):
-            let assistantScoped = workspace.browserAssistant.isTabScoped(current.id)
+            let assistantScoped = browser.assistant.isTabScoped(current.id)
             let canReuse: Bool
             if let pane {
                 canReuse = pane.browserPreviewID == nil
@@ -594,8 +594,8 @@ struct PCodeBrowserPaletteView: View {
                         current, in: store, registry: registry, isGlobalBrowser: false,
                         hasExplicitProject: false, isAssistantScoped: assistantScoped)
             } else {
-                canReuse = (workspace.isGlobalBrowserFullWidth || workspace.globalBrowser.isPoppedOut)
-                    && store === workspace.globalBrowserStore
+                canReuse = (browser.isFullWidth || browser.presentation.isPoppedOut)
+                    && store === browser.globalStore
                     && PCodeBrowserPalette.canReuseBlankTab(
                         current, in: store, registry: registry, isGlobalBrowser: true,
                         hasExplicitProject: newTabProject != nil, isAssistantScoped: assistantScoped)
@@ -606,7 +606,7 @@ struct PCodeBrowserPaletteView: View {
                 newTab(url: url)
             }
         case .ask(let prompt):
-            workspace.askBrowserAgent(tabIDs: [current.id], prompt: prompt)
+            browser.askAgent(tabIDs: [current.id], prompt: prompt)
         case .newBlankTab:
             newTab(url: nil)
         case .command(let command):
@@ -619,15 +619,15 @@ struct PCodeBrowserPaletteView: View {
         case .toggleMute:
             tab.toggleAudioMuted()
         case .library:
-            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, section: .bookmarks, source: pane?.browserStore)
+            PCodeBrowserHistoryWindow.show(browser: browser, profileID: tab.historyProfileID, section: .bookmarks, source: pane?.browserStore)
         case .bookmark(let local):
-            let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
+            let project = pane?.projectPath ?? newTabProject ?? browser.bookmarkProject
             guard !local || project != nil, let url = URL(string: tab.currentURLString),
                   registry.saveBookmark(url: url, title: tab.pageTitle, profileID: tab.historyProfileID,
                                         projectPath: local ? project : nil) != nil else { NSSound.beep(); return }
             PCodeBrowserToast.shared.show(local ? "Bookmarked for this project" : "Bookmarked for all projects")
         case .showHistory:
-            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, source: pane?.browserStore)
+            PCodeBrowserHistoryWindow.show(browser: browser, profileID: tab.historyProfileID, source: pane?.browserStore)
         case .importBookmarks(let location):
             // After the sheet closes, so the alert isn't stacked on a dismissing sheet.
             DispatchQueue.main.async { PCodeBrowserBookmarksController.importBookmarks(from: location) }
@@ -641,14 +641,14 @@ struct PCodeBrowserPaletteView: View {
     private func loadInCurrentTab(_ tab: PCodeBrowserTab, url: URL) {
         tab.open(url)
         registry.refresh()
-        workspace.showBrowserTab(tab.id, beside: pane)
+        browser.showTab(tab.id, beside: pane)
     }
 
     private func newTab(url: URL?) {
         if let newTabProject, pane == nil {
-            workspace.newBrowserTab(forProject: newTabProject, url: url)
+            browser.newTab(forProject: newTabProject, url: url)
         } else {
-            workspace.newContextualBrowserTab(beside: pane, url: url)
+            browser.newContextualTab(beside: pane, url: url)
         }
     }
 }

@@ -242,27 +242,27 @@ final class PCodeBrowserRegistry: ObservableObject {
         return global === self.global && global.activeTabID == tabID
     }
 
-    func start(workspace: PCodeWorkspace) {
+    func start(_ browser: PCodeWindowBrowser) {
         guard !started else { return }
         started = true
         // The active Space is a command target, not a visibility predicate:
         // a second display may still be showing a page in another Space.
-        isGlobalBrowserVisible = { [weak workspace] in
-            workspace?.presentations.contains { $0.isGlobalBrowserVisible } == true
+        isGlobalBrowserVisible = { [weak browser] in
+            browser?.host.windows().contains { $0.isVisible } == true
         }
-        globalBrowserSplitTabIDs = { [weak workspace] in
+        globalBrowserSplitTabIDs = { [weak browser] in
             var ids = Set<UUID>()
-            for scene in workspace?.presentations ?? [] where scene.isGlobalBrowserVisible {
-                if scene.globalBrowser.splitTabIDs.isEmpty {
-                    ids.insert(scene.globalBrowserStore.activeTabID)
+            for scene in browser?.host.windows() ?? [] where scene.isVisible {
+                if scene.presentation.splitTabIDs.isEmpty {
+                    ids.insert(scene.globalStore.activeTabID)
                 } else {
-                    ids.formUnion(scene.globalBrowser.splitTabIDs)
+                    ids.formUnion(scene.presentation.splitTabIDs)
                 }
             }
             return ids
         }
-        if isGlobalBrowserVisible() { prepareContentBlockerIfEnabled(for: workspace.globalBrowserStore) }
-        sync(workspace: workspace)
+        if isGlobalBrowserVisible() { prepareContentBlockerIfEnabled(for: browser.globalStore) }
+        sync(browser)
         restore()
         archiveInactiveTabs()
         archiveTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
@@ -302,16 +302,13 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
     }
 
-    func sync(workspace: PCodeWorkspace) {
+    func sync(_ browser: PCodeWindowBrowser) {
         guard started else { return }
-        sync(global: workspace.globalBrowserStore, sessions: workspace.panes.map { pane in
-            // The window that triggered a sync may close before the next refresh.
-            (pane.id, { [weak owner = workspace.serviceOwner, weak pane] in
-                guard let owner, let pane else { return "" }
-                return owner.displayTitle(for: pane)
-            }, pane.browserStore)
+        let title = browser.host.sessionTitle
+        sync(global: browser.globalStore, sessions: browser.panes.map { pane in
+            (pane.id, { [weak pane] in pane.map(title) ?? "" }, pane.browserStore)
         })
-        for pane in workspace.panes {
+        for pane in browser.panes {
             pane.$title.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
         }
     }

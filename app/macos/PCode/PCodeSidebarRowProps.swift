@@ -13,7 +13,6 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
     func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date?
     func isUnread(_ row: PCodeSidebarRow) -> Bool
     func isStarred(_ sessionID: String?) -> Bool
-    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction?
     func scheduleTitle(forSession sessionID: String?) -> String?
     func info(for pane: PCodeSessionPane) -> PCodeSessionInfo?
     func hostStatus(forSession sessionID: String) -> PCodeHostStatus?
@@ -22,7 +21,6 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
 extension PCodeSidebarRowPropsSource {
     var reviewItems: [String: PCodeReviewItem] { [:] }
     func reviewOverride(sessionID: String) -> PCodeReviewMode? { nil }
-    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction? { nil }
 }
 
 extension PCodeWorkspace: PCodeSidebarRowPropsSource {
@@ -200,6 +198,7 @@ struct PCodeSidebarRowProps: Equatable {
         folderPath: String? = nil,
         forkEntry: PCodeSidebarForkTree.Entry? = nil,
         flatSection: PCodeSidebarFlatSectionKind? = nil,
+        doneAction: PCodeDoneAction? = nil,
         titleDetail: String? = nil,
         currentDate: () -> Date = Date.init
     ) -> PCodeSidebarRowProps {
@@ -268,7 +267,7 @@ struct PCodeSidebarRowProps: Equatable {
             isSelected: isSelected,
             isPeeked: isPeeked(paneID, sessionID),
             isPinned: source.isStarred(sessionID),
-            doneAction: source.doneAction(for: row),
+            doneAction: doneAction,
             scheduleTitle: source.scheduleTitle(forSession: sessionID),
             forkLayout: forkEntry.map(forkLayout(of:)),
             activitySince: activitySince,

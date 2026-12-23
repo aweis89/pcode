@@ -15,6 +15,10 @@ enum PCodeComposerDraftMode: Equatable {
 
     var isCommand: Bool { self == .command || self == .partialCommand || self == .unknownCommand }
 
+    /// Whether the strip above the editor carries a badge for it. A recognized command has
+    /// none, so typing one never opens the strip.
+    var showsBadge: Bool { self == .shell || self == .unknownCommand }
+
     static func classify(_ raw: String, catalog: PCodeCommandCatalog) -> Self {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .normal }
@@ -363,7 +367,7 @@ struct PCodeNativeSessionPaneContent: View {
             let hideComposer = overviewHidesComposer
             let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
-                || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
+                || draftMode.showsBadge || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
@@ -898,11 +902,9 @@ struct PCodeNativeSessionPaneContent: View {
         }
         if draftMode == .shell {
             modeBadge(icon: "terminal", title: "Shell", tint: .orange)
-        } else if draftMode == .command || draftMode == .unknownCommand {
-            PCodeComposerCommandBadge(
-                draft: session.draftCommand, recognized: draftMode == .command,
-                catalog: session.completion.catalog, accent: theme.accent, isDark: theme.isDark)
-                .pcodeIdealWidth(atMost: 140)
+        } else if draftMode == .unknownCommand {
+            PCodeComposerUnknownCommandBadge(
+                draft: session.draftCommand, catalog: session.completion.catalog, isDark: theme.isDark)
         }
         if status.sendModeOnce || status.sendMode != "steering" { sendModeButton(status: status) }
     }
@@ -1164,9 +1166,20 @@ struct PCodeNativeSessionPaneContent: View {
 
 /// New sessions lead with where the prompt runs, followed by the model and effort.
 struct PCodeDraftProjectControls: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The saved session's project and worktree: an open session is always in the published slice.
+    @ObservedObject private var history: PCodeHistoryStore
+    /// A profile's own folder is named after it.
+    @ObservedObject private var profiles = PCodeProfileStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+
+    init(workspace: PCodeWorkspace, pane: PCodeSessionPane, session: PCodeComposerSession) {
+        self.workspace = workspace
+        history = workspace.resources.sessionHistory
+        self.pane = pane
+        self.session = session
+    }
 
     private var checkout: String {
         let branch = pane.sessionContext.branch

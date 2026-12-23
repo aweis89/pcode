@@ -167,13 +167,13 @@ struct PCodeBrowserPaletteTests {
         let store = PCodeInspectorBrowserStore(supportsAgent: false, settings: PCodeBrowserProfileTrustTests.makeSettings())
         defer { store.teardown() }
         let second = store.newTab()
-        #expect(!PCodeWorkspace.isEmptyBrowser(store))
+        #expect(!PCodeWindowBrowser.isEmpty(store))
         for tab in store.tabs where tab.id != second.id { store.closeTab(tab.id) }
         second.addressBarText = "typed"
-        #expect(!PCodeWorkspace.isEmptyBrowser(store))
+        #expect(!PCodeWindowBrowser.isEmpty(store))
         store.closeTab(second.id)
         #expect(store.tabs.count == 1)
-        #expect(PCodeWorkspace.isEmptyBrowser(store))
+        #expect(PCodeWindowBrowser.isEmpty(store))
     }
 
     @Test

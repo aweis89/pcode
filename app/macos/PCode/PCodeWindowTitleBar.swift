@@ -155,7 +155,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var showingBrowserToolbar: Bool {
-        showingGlobalBrowserTitle && workspace.globalBrowser.splitTabIDs.isEmpty
+        showingGlobalBrowserTitle && workspace.browser.presentation.splitTabIDs.isEmpty
     }
 
     private var browserLeadingClearance: CGFloat {
@@ -183,8 +183,8 @@ struct PCodeWindowTitleBar: View {
                 let trailing = trailingClearance
                 if showingBrowserToolbar {
                     PCodeBrowserTitleBarChrome(
-                        workspace: workspace,
-                        store: workspace.displayedBrowserStore,
+                        browser: workspace.browser,
+                        store: workspace.browser.displayedStore,
                         leadingClearance: browserLeadingClearance,
                         trailingClearance: trailing,
                         sidebarVisible: sidebar.visible
@@ -192,13 +192,13 @@ struct PCodeWindowTitleBar: View {
                     .onChange(of: PCodeBrowserTitleBarLayout.fitsAddress(
                         width: titleBarWidth - browserLeadingClearance - trailing
                     ), initial: true) { _, fits in
-                        if workspace.globalBrowser.toolbarFitsAddress != fits {
-                            workspace.globalBrowser.toolbarFitsAddress = fits
+                        if workspace.browser.presentation.toolbarFitsAddress != fits {
+                            workspace.browser.presentation.toolbarFitsAddress = fits
                         }
                     }
                 } else if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
-                        store: workspace.displayedBrowserStore,
+                        store: workspace.browser.displayedStore,
                         leadingClearance: leading,
                         trailingClearance: trailing
                     )
@@ -544,8 +544,8 @@ private struct PCodeSpaceLayoutMenu: View {
             Button("Close Other Pane") { workspace.closeOtherSpace() }
                 .disabled(!layout.isSplit && !layout.maximized)
             Divider()
-            Button("Pop Out Browser") { workspace.popOutGlobalBrowser() }
-                .disabled(workspace.globalBrowser.isPoppedOut)
+            Button("Pop Out Browser") { workspace.browser.popOut() }
+                .disabled(workspace.browser.presentation.isPoppedOut)
         } label: {
             Image(systemName: "rectangle.split.2x1")
                 .font(PCodeChromeStyle.titleBarIconFont)

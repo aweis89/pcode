@@ -12,7 +12,7 @@ import SwiftUI
 // - Everything page-derived (element snippet, console errors, failed requests, source hints)
 //   sits inside PCodeBrowserBrief's untrusted labels, sanitized and bounded. Console text is
 //   already scrubbed of tokens by the store; URL queries are stripped again here.
-// - The draft is inserted, never sent. Sharing the tab goes through `shareBrowser`, the same
+// - The draft is inserted, never sent. Sharing the tab goes through `PCodeWindowBrowser.share`, the same
 //   path as `/browser`, and only when the user leaves the checkbox on.
 
 // MARK: - Brief text
@@ -231,19 +231,19 @@ enum PCodeBrowserFixHandoff {
     /// tab when `share` is on and the session can take it. Never sends anything.
     static func deliver(
         _ base: PCodeBrowserFixBrief.Context, to target: PCodeBrowserFixTarget, share: Bool,
-        tab: PCodeBrowserTab, workspace: PCodeWorkspace,
+        tab: PCodeBrowserTab, browser: PCodeWindowBrowser,
         canStillShare: @escaping () -> Bool = { true }
     ) {
         let pane: PCodeSessionPane
         switch target {
         case .pane(let id):
-            guard let found = workspace.panes.first(where: { $0.id == id }) else { return NSSound.beep() }
+            guard let found = browser.panes.first(where: { $0.id == id }) else { return NSSound.beep() }
             pane = found
         case .newSession(let path):
             let directory = PCodePaths.normalize(path)
-            let before = workspace.selectedPane
-            guard let created = workspace.newSession(directory: directory, reuseDraft: false),
-                  workspace.projectPath(for: created) == directory,
+            let before = browser.selectedPane
+            guard let created = browser.host.newSession(directory),
+                  browser.host.projectPath(created) == directory,
                   created !== before || created.isBlank else {
                 return NSSound.beep()
             }
@@ -256,14 +256,14 @@ enum PCodeBrowserFixHandoff {
         context.sharesTab = sharing
         if sharing {
             if composer.connection == .attached {
-                workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
+                browser.share(.share(tab.id), with: pane, toast: { composer.showToast($0) })
             } else {
                 shareWhenAttached(
-                    tab: tab, pane: pane, composer: composer, workspace: workspace, canStillShare: canStillShare)
+                    tab: tab, pane: pane, composer: composer, browser: browser, canStillShare: canStillShare)
             }
         }
 
-        workspace.select(pane)
+        browser.host.selectSession(pane)
         guard let draft = PCodeBrowserFixBrief.composerText(context) else { return }
         composer.insert(draft)
     }
@@ -273,7 +273,7 @@ enum PCodeBrowserFixHandoff {
         tab: PCodeBrowserTab,
         pane: PCodeSessionPane,
         composer: PCodeComposerSession,
-        workspace: PCodeWorkspace,
+        browser: PCodeWindowBrowser,
         canStillShare: @escaping () -> Bool
     ) {
         final class Flag { var handled = false }
@@ -293,16 +293,16 @@ enum PCodeBrowserFixHandoff {
                         if !flag.handled { composer?.showToast("Couldn't share the tab yet. Run /browser to share it.") }
                     }
                 },
-                receiveValue: { [weak tab, weak pane, weak composer, weak workspace] state in
+                receiveValue: { [weak tab, weak pane, weak composer, weak browser] state in
                     MainActor.assumeIsolated {
-                        guard state == .attached, let tab, !tab.isClosed, let pane, let composer, let workspace,
-                              workspace.panes.contains(where: { $0 === pane }) else { return }
+                        guard state == .attached, let tab, !tab.isClosed, let pane, let composer, let browser,
+                              browser.panes.contains(where: { $0 === pane }) else { return }
                         flag.handled = true
                         guard canStillShare() else {
                             composer.showToast("Page changed, so the tab wasn't shared. Run /browser to share it.")
                             return
                         }
-                        workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
+                        browser.share(.share(tab.id), with: pane, toast: { composer.showToast($0) })
                     }
                 })
     }
@@ -313,7 +313,7 @@ enum PCodeBrowserFixHandoff {
 /// The review step: the user's description, what will be attached, the target session, and
 /// a preview of the exact draft. Inserting adds it to the composer unsent.
 struct PCodeBrowserFixReview: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var tab: PCodeBrowserTab
     let pick: PCodeBrowserPointPick
     let isStillAllowed: () -> Bool
@@ -338,10 +338,10 @@ struct PCodeBrowserFixReview: View {
     @State private var problems: (console: [String], requests: [String])
 
     init(
-        workspace: PCodeWorkspace, tab: PCodeBrowserTab, pick: PCodeBrowserPointPick,
+        browser: PCodeWindowBrowser, tab: PCodeBrowserTab, pick: PCodeBrowserPointPick,
         isStillAllowed: @escaping () -> Bool, dismiss: @escaping () -> Void
     ) {
-        self.workspace = workspace
+        self.browser = browser
         self.tab = tab
         self.pick = pick
         self.isStillAllowed = isStillAllowed
@@ -352,15 +352,15 @@ struct PCodeBrowserFixReview: View {
     }
 
     private var targets: [PCodeBrowserFixTarget] {
-        let project = workspace.browserRegistry.entries.first { $0.id == tab.id }?.projectPath
+        let project = browser.registry.entries.first { $0.id == tab.id }?.projectPath
             .map(PCodePaths.normalize)
-        let panes = workspace.panes.map { pane in
+        let panes = browser.panes.map { pane in
             PCodeBrowserFixTargets.Candidate(
-                id: pane.id, projectPath: workspace.projectPath(for: pane),
+                id: pane.id, projectPath: browser.host.projectPath(pane),
                 ownsTab: pane.browserStore.tab(withID: tab.id) === tab)
         }
         return PCodeBrowserFixTargets.ordered(
-            panes: panes, tabProject: project, projects: workspace.browserProjectPaths.map(PCodePaths.normalize))
+            panes: panes, tabProject: project, projects: browser.projectPaths.map(PCodePaths.normalize))
     }
 
     private var target: PCodeBrowserFixTarget? {
@@ -372,7 +372,7 @@ struct PCodeBrowserFixReview: View {
     /// Whether the target can share a tab (`/browser`).
     private var targetCanShare: Bool {
         switch target {
-        case .pane(let id): return workspace.panes.contains { $0.id == id }
+        case .pane(let id): return browser.panes.contains { $0.id == id }
         case .newSession: return true
         case nil: return false
         }
@@ -465,8 +465,8 @@ struct PCodeBrowserFixReview: View {
     private func label(_ option: PCodeBrowserFixTarget) -> String {
         switch option {
         case .pane(let id):
-            guard let pane = workspace.panes.first(where: { $0.id == id }) else { return "Session" }
-            return "\(workspace.projectName(for: pane)) \u{2014} \(workspace.displayTitle(for: pane))"
+            guard let pane = browser.panes.first(where: { $0.id == id }) else { return "Session" }
+            return "\(browser.host.projectName(pane)) \u{2014} \(browser.host.sessionTitle(pane))"
         case .newSession(let path):
             let name = (path as NSString).lastPathComponent
             return "New Session in \(name.isEmpty ? path : name)\u{2026}"
@@ -505,7 +505,7 @@ struct PCodeBrowserFixReview: View {
         if includeScreenshot, case .ready(let data) = screenshot { capture = data }
         let png = capture, prepared = base
         let share = share && targetCanShare
-        let tab = tab, workspace = workspace, allowed = isStillAllowed,
+        let tab = tab, browser = browser, allowed = isStillAllowed,
             expectedURL = PCodeBrowserFixBrief.pageURL(pick.pageURL)
         let canStillShare: () -> Bool = { [weak tab] in
             guard let tab, !tab.isClosed, allowed() else { return false }
@@ -521,7 +521,7 @@ struct PCodeBrowserFixReview: View {
                 if let saved, saved.unsendable == nil { context.screenshotReference = saved.reference }
             }
             PCodeBrowserFixHandoff.deliver(
-                context, to: target, share: share, tab: tab, workspace: workspace, canStillShare: canStillShare)
+                context, to: target, share: share, tab: tab, browser: browser, canStillShare: canStillShare)
         }
     }
 }

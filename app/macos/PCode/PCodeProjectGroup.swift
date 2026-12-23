@@ -106,6 +106,14 @@ struct PCodeProjectGroup: Identifiable {
 
     var id: String { path }
 
+    /// Every profile's name, for `displayName(forPath:profileName:)`. Empty off the main thread.
+    static func currentProfileNames() -> [UUID: String] {
+        guard Thread.isMainThread else { return [:] }
+        return MainActor.assumeIsolated {
+            Dictionary(uniqueKeysWithValues: PCodeProfileStore.shared.profiles.map { ($0.id, $0.name) })
+        }
+    }
+
     /// Centralized display name for a project path: Conductor profile workspaces resolve to
     /// `"Conductor (<profile>)"` or `"Conductor"` (never a raw UUID), home resolves to `"~"`,
     /// and regular directories use their last path component.

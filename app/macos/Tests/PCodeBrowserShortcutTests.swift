@@ -393,7 +393,7 @@ struct PCodeBrowserShortcutTests {
         defer { store.teardown() }
         let tab = store.activeTab
 
-        #expect(PCodeWorkspace.copyableBrowserURL(of: tab) == nil)
+        #expect(PCodeWindowBrowser.copyableURL(of: tab) == nil)
 
         let failedURL = try #require(URL(string: "http://unreachable.invalid/path"))
         let error = NSError(
@@ -405,7 +405,7 @@ struct PCodeBrowserShortcutTests {
             ]
         )
         tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
-        #expect(PCodeWorkspace.copyableBrowserURL(of: tab) == failedURL.absoluteString)
+        #expect(PCodeWindowBrowser.copyableURL(of: tab) == failedURL.absoluteString)
 
         // ⌘F does not open web find or bump PDF find focus while a navigation error is showing.
         let beforeFocus = tab.find.focusRequest

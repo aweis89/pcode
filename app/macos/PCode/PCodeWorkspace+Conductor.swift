@@ -39,7 +39,8 @@ extension PCodeWorkspace {
         }
         conductor.isPoppedOut = false
         resources.conductorPresenter = nil
-        objectWillChange.send()
+        // Through the resources, as `claimConductor` does: views read `conductorPane` from there.
+        resources.objectWillChange.send()
     }
 
     /// Active profile ID for Conductor, falling back to Default if the saved profile no longer exists.
@@ -52,7 +53,7 @@ extension PCodeWorkspace {
     @MainActor
     func conductorProjectGroups(profileStore: PCodeProfileStore = .shared) -> [PCodeProjectGroup] {
         PCodeConductor.filterProjects(
-            projectGroups,
+            sidebarList.projectGroups,
             forProfile: conductorProfileID,
             profileStore: profileStore
         )

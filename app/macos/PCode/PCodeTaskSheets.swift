@@ -39,7 +39,7 @@ struct PCodeQuickAddTaskOverlay: View {
     private var projectChoices: [(name: String, path: String)] {
         Self.projectChoices(
             initial: initialProjectPath,
-            scopedPaths: workspace.projectGroups.map(\.path),
+            scopedPaths: workspace.sidebarList.projectGroups.map(\.path),
             includesProject: { workspace.includesProject($0) }
         )
     }
@@ -276,7 +276,8 @@ enum PCodeTaskDateFormatter {
 }
 
 struct PCodeTaskDetailSheet: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject private var taskBoard: PCodeTaskBoardStore
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var typography = PCodeTypography.shared
 
@@ -307,6 +308,7 @@ struct PCodeTaskDetailSheet: View {
         onDismiss: @escaping () -> Void
     ) {
         self.workspace = workspace
+        taskBoard = workspace.resources.taskBoard
         self.projectPath = projectPath
         self.original = task
         self.onDismiss = onDismiss
@@ -353,7 +355,7 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var candidateBlockers: [PCodeTask] {
-        workspace.resources.taskBoard.tasks(for: projectPath).filter { $0.id != original.id && !$0.done }
+        taskBoard.tasks(for: projectPath).filter { $0.id != original.id && !$0.done }
     }
 
     private var activeBlockedByIDs: Set<String> {
@@ -362,11 +364,11 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var liveTask: PCodeTask? {
-        workspace.resources.taskBoard.tasks(for: projectPath).first(where: { $0.id == savedTask.id })
+        taskBoard.tasks(for: projectPath).first(where: { $0.id == savedTask.id })
     }
 
     private var activeBlockerTitles: [String] {
-        let all = Dictionary(workspace.resources.taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let all = Dictionary(taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return blockedBy.compactMap { id in
             guard let t = all[id], !t.done else { return nil }
             return t.title
@@ -396,13 +398,6 @@ struct PCodeTaskDetailSheet: View {
 
     private var activeJira: PCodeJiraIssue? {
         savedTask.jira
-    }
-
-    private var dateSummary: (label: String, tooltip: String)? {
-        PCodeTaskDateFormatter.relativeSummary(
-            createdAt: savedTask.createdAt,
-            updatedAt: savedTask.updatedAt
-        )
     }
 
     var body: some View {
@@ -495,42 +490,44 @@ struct PCodeTaskDetailSheet: View {
             }
 
             if !savedTask.discoveredFrom.isEmpty {
-                let sourceTitle = workspace.sessionTitle(forID: savedTask.discoveredFrom)
-                Button {
-                    workspace.openSessionByID(savedTask.discoveredFrom)
-                    onDismiss()
-                } label: {
-                    Label(
-                        "From \(PCodeTaskSourceLabel.text(sessionID: savedTask.discoveredFrom, title: sourceTitle))",
-                        systemImage: "sparkle"
-                    )
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 240, alignment: .leading)
+                PCodeTaskSessionName(workspace: workspace, sessionID: savedTask.discoveredFrom) { sourceTitle in
+                    Button {
+                        workspace.openSessionByID(savedTask.discoveredFrom)
+                        onDismiss()
+                    } label: {
+                        Label(
+                            "From \(PCodeTaskSourceLabel.text(sessionID: savedTask.discoveredFrom, title: sourceTitle))",
+                            systemImage: "sparkle"
+                        )
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 240, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.discoveredFrom, title: sourceTitle)), which filed this task")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.discoveredFrom, title: sourceTitle)), which filed this task")
             }
 
             if !savedTask.sessionID.isEmpty {
-                let linkedTitle = workspace.sessionTitle(forID: savedTask.sessionID)
-                let linkedLabel = linkedTitle.map { "Session: \($0)" }
-                    ?? "Session \(String(savedTask.sessionID.prefix(8)))"
-                Button {
-                    workspace.openSessionByID(savedTask.sessionID)
-                    onDismiss()
-                } label: {
-                    Label(linkedLabel, systemImage: "bubble.left.and.bubble.right")
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 240, alignment: .leading)
+                PCodeTaskSessionName(workspace: workspace, sessionID: savedTask.sessionID) { linkedTitle in
+                    let linkedLabel = linkedTitle.map { "Session: \($0)" }
+                        ?? "Session \(String(savedTask.sessionID.prefix(8)))"
+                    Button {
+                        workspace.openSessionByID(savedTask.sessionID)
+                        onDismiss()
+                    } label: {
+                        Label(linkedLabel, systemImage: "bubble.left.and.bubble.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 240, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .help("Open linked \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.sessionID, title: linkedTitle))")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .help("Open linked \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.sessionID, title: linkedTitle))")
             }
 
             Spacer(minLength: 8)
@@ -591,7 +588,8 @@ struct PCodeTaskDetailSheet: View {
         PCodeTaskDocumentBody(
             title: title,
             bodyText: bodyText,
-            dateSummary: dateSummary,
+            createdAt: savedTask.createdAt,
+            updatedAt: savedTask.updatedAt,
             hasUnsavedChanges: hasUnsavedChanges,
             activeBlockerTitles: activeBlockerTitles,
             typography: snap,
@@ -850,7 +848,7 @@ struct PCodeTaskDetailSheet: View {
             defer { isRefreshingJira = false }
             do {
                 let fresh = try await PCodeJira.refresh(project: project, taskID: taskID)
-                workspace.resources.taskBoard.reloadTasks(projectPath: project)
+                taskBoard.reloadTasks(projectPath: project)
                 if let latest = PCodeTaskStore.get(id: taskID, projectPath: project) {
                     // Edits may have started while the network request was in flight.
                     if title == savedTask.title { title = latest.title }
@@ -873,7 +871,7 @@ struct PCodeTaskDetailSheet: View {
         updated.effort = effort
         updated.done = done
         updated.blockedBy = Array(activeBlockedByIDs).sorted()
-        guard let saved = workspace.resources.taskBoard.saveTask(updated, projectPath: projectPath) else {
+        guard let saved = taskBoard.saveTask(updated, projectPath: projectPath) else {
             return nil
         }
         let latest = PCodeTaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
@@ -1281,7 +1279,7 @@ struct PCodeTaskPromptEditor: View {
 /// text for this session, appended to the task when it starts, plus the task's model and
 /// effort, which save as soon as they're picked.
 struct PCodeTaskStartBox: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     let projectPath: String
     let task: PCodeTask
     let canStart: Bool
@@ -1370,7 +1368,7 @@ struct PCodeTaskStartBox: View {
 /// The explicit "Start Session" footer button for a backlog task's detail views; the start
 /// box's arrow and ⌘↩ do the same thing, but read as "send" rather than "start".
 struct PCodeTaskStartSessionButton: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     let projectPath: String
     let task: PCodeTask
     let canStart: Bool
@@ -1475,6 +1473,18 @@ extension PCodeWorkspace {
             return PCodeTaskSourceLabel.meaningfulTitle(info.name) ?? PCodeTaskSourceLabel.meaningfulTitle(info.title)
         }
         return nil
+    }
+}
+
+/// Draws the name of a session a task links to. The name can come from any open pane or
+/// saved session, so this alone follows the whole workspace, not the task view around it.
+private struct PCodeTaskSessionName<Content: View>: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let sessionID: String
+    @ViewBuilder let content: (_ title: String?) -> Content
+
+    var body: some View {
+        content(workspace.sessionTitle(forID: sessionID))
     }
 }
 
@@ -1639,7 +1649,8 @@ enum PCodeTaskMarkdown {
 struct PCodeTaskDocumentBody: View {
     let title: String
     let bodyText: String
-    let dateSummary: (label: String, tooltip: String)?
+    let createdAt: String
+    let updatedAt: String
     var hasUnsavedChanges: Bool = false
     let activeBlockerTitles: [String]
     let typography: PCodeTypographySnapshot
@@ -1650,7 +1661,12 @@ struct PCodeTaskDocumentBody: View {
     var onAddDetails: (() -> Void)? = nil
     let onCopyCode: (String) -> Void
 
+    private func dateSummary(now: Date) -> (label: String, tooltip: String)? {
+        PCodeTaskDateFormatter.relativeSummary(createdAt: createdAt, updatedAt: updatedAt, now: now)
+    }
+
     var body: some View {
+        let hasDate = dateSummary(now: Date()) != nil
         let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Untitled task"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1666,13 +1682,18 @@ struct PCodeTaskDocumentBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
 
-                if dateSummary != nil || hasUnsavedChanges {
+                if hasDate || hasUnsavedChanges {
                     HStack(spacing: 10) {
-                        if let date = dateSummary {
-                            Text(date.label)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .help(date.tooltip)
+                        if hasDate {
+                            // The age moves on while the task stays open.
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                if let date = dateSummary(now: context.date) {
+                                    Text(date.label)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .help(date.tooltip)
+                                }
+                            }
                         }
                         if hasUnsavedChanges {
                             Text("Unsaved draft")
@@ -1772,7 +1793,8 @@ struct PCodeTaskDocumentBody: View {
 
 /// Floating hover-peek card for sidebar backlog items, mounted inside `PCodePeekOverlay`.
 struct PCodeTaskPeekCard: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject private var taskBoard: PCodeTaskBoardStore
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var typography = PCodeTypography.shared
 
@@ -1788,8 +1810,27 @@ struct PCodeTaskPeekCard: View {
     @State private var transientNotice: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    init(
+        workspace: PCodeWorkspace,
+        projectPath: String,
+        taskID: String,
+        fallbackTask: PCodeTask,
+        onOpenDetail: @escaping (_ startInEditMode: Bool) -> Void,
+        onDismiss: @escaping (_ restoreFocus: Bool) -> Void,
+        onEngage: @escaping () -> Void = {}
+    ) {
+        self.workspace = workspace
+        taskBoard = workspace.resources.taskBoard
+        self.projectPath = projectPath
+        self.taskID = taskID
+        self.fallbackTask = fallbackTask
+        self.onOpenDetail = onOpenDetail
+        self.onDismiss = onDismiss
+        self.onEngage = onEngage
+    }
+
     private var task: PCodeTask {
-        workspace.resources.taskBoard.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
+        taskBoard.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
     }
 
     private var surfaceBackground: Color {
@@ -1819,7 +1860,7 @@ struct PCodeTaskPeekCard: View {
     }
 
     private var activeBlockerTitles: [String] {
-        let all = Dictionary(workspace.resources.taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let all = Dictionary(taskBoard.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return PCodeTaskBoard.activeBlockers(for: task, in: all).map(\.title).sorted()
     }
 
@@ -1834,10 +1875,6 @@ struct PCodeTaskPeekCard: View {
             hasSession: !current.sessionID.isEmpty,
             isBlocked: !activeBlockerTitles.isEmpty
         )
-        let dateSummary = PCodeTaskDateFormatter.relativeSummary(
-            createdAt: current.createdAt,
-            updatedAt: current.updatedAt
-        )
 
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -1849,23 +1886,24 @@ struct PCodeTaskPeekCard: View {
                     .lineLimit(1)
 
                 if !current.discoveredFrom.isEmpty {
-                    let sourceTitle = workspace.sessionTitle(forID: current.discoveredFrom)
-                    Button {
-                        onDismiss(false)
-                        workspace.openSessionByID(current.discoveredFrom)
-                    } label: {
-                        Label(
-                            "From \(PCodeTaskSourceLabel.text(sessionID: current.discoveredFrom, title: sourceTitle))",
-                            systemImage: "sparkle"
-                        )
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 200, alignment: .leading)
+                    PCodeTaskSessionName(workspace: workspace, sessionID: current.discoveredFrom) { sourceTitle in
+                        Button {
+                            onDismiss(false)
+                            workspace.openSessionByID(current.discoveredFrom)
+                        } label: {
+                            Label(
+                                "From \(PCodeTaskSourceLabel.text(sessionID: current.discoveredFrom, title: sourceTitle))",
+                                systemImage: "sparkle"
+                            )
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 200, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: current.discoveredFrom, title: sourceTitle)), which filed this task")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: current.discoveredFrom, title: sourceTitle)), which filed this task")
                 }
 
                 Spacer(minLength: 8)
@@ -1919,7 +1957,8 @@ struct PCodeTaskPeekCard: View {
             PCodeTaskDocumentBody(
                 title: current.title,
                 bodyText: current.body,
-                dateSummary: dateSummary,
+                createdAt: current.createdAt,
+                updatedAt: current.updatedAt,
                 activeBlockerTitles: activeBlockerTitles,
                 typography: typography.snapshot,
                 surfaceBackground: surfaceBackground,
@@ -2070,7 +2109,8 @@ private struct PCodeTaskSheetWindowSizer: NSViewRepresentable {
 // MARK: - Native `/todo` Picker Sheet
 
 struct PCodeTodoPickerSheet: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject private var taskBoard: PCodeTaskBoardStore
     let projectPath: String
     let currentPane: PCodeSessionPane?
     let onDismiss: () -> Void
@@ -2078,8 +2118,19 @@ struct PCodeTodoPickerSheet: View {
     @State private var query: String = ""
     @State private var quickTitle: String = ""
 
+    init(
+        workspace: PCodeWorkspace, projectPath: String, currentPane: PCodeSessionPane?,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.workspace = workspace
+        taskBoard = workspace.resources.taskBoard
+        self.projectPath = projectPath
+        self.currentPane = currentPane
+        self.onDismiss = onDismiss
+    }
+
     private var allTasks: [PCodeTask] {
-        workspace.resources.taskBoard.tasks(for: projectPath)
+        taskBoard.tasks(for: projectPath)
     }
 
     private var pendingTasks: [PCodeTask] {
@@ -2217,7 +2268,7 @@ struct PCodeTodoPickerSheet: View {
     private func addQuick() {
         let trimmed = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        _ = workspace.resources.taskBoard.addTask(title: trimmed, projectPath: projectPath)
+        _ = taskBoard.addTask(title: trimmed, projectPath: projectPath)
         quickTitle = ""
     }
 }

@@ -3,19 +3,19 @@ import SwiftUI
 
 /// The browser assistant's side panel: a conversation about the tabs the user shares, with
 /// the approval card for page-changing actions and Pause/Stop while a request runs.
-/// Visibility is `workspace.browserAssistant.isPresented`; the host view decides placement.
+/// Visibility is `browser.assistant.isPresented`; the host view decides placement.
 struct BrowserAssistantPanel: View {
     @ObservedObject private var assistant: PCodeBrowserAssistant
 
-    private let workspace: PCodeWorkspace?
+    private let browser: PCodeWindowBrowser?
 
-    init(workspace: PCodeWorkspace) {
-        self.workspace = workspace
-        _assistant = ObservedObject(wrappedValue: workspace.browserAssistant)
+    init(browser: PCodeWindowBrowser) {
+        self.browser = browser
+        _assistant = ObservedObject(wrappedValue: browser.assistant)
     }
 
     init(assistant: PCodeBrowserAssistant) {
-        workspace = nil
+        browser = nil
         _assistant = ObservedObject(wrappedValue: assistant)
     }
 
@@ -51,7 +51,7 @@ struct BrowserAssistantPanel: View {
             if showingHistory {
                 BrowserAssistantHistory(assistant: assistant, isShown: $showingHistory)
             } else {
-                BrowserAssistantTranscript(assistant: assistant, workspace: workspace)
+                BrowserAssistantTranscript(assistant: assistant, browser: browser)
             }
             if let approval = assistant.pendingApproval, !assistant.isPaused {
                 BrowserAssistantApprovalCard(approval: approval) { assistant.respond($0) }
@@ -60,8 +60,8 @@ struct BrowserAssistantPanel: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             Divider()
-            if let workspace {
-                BrowserAssistantWorkspaceComposer(assistant: assistant, workspace: workspace)
+            if let browser {
+                BrowserAssistantWorkspaceComposer(assistant: assistant, browser: browser)
             } else {
                 BrowserAssistantComposer(
                     assistant: assistant,
@@ -690,7 +690,7 @@ private struct BrowserAssistantModelPopover: View {
 
 private struct BrowserAssistantTranscript: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
-    let workspace: PCodeWorkspace?
+    let browser: PCodeWindowBrowser?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -705,8 +705,8 @@ private struct BrowserAssistantTranscript: View {
                     ForEach(assistant.turns) { turn in
                         BrowserAssistantTurnView(turn: turn, isPaused: assistant.isPaused && turn.id == assistant.activeTurnID)
                             .id(turn.id)
-                        if let workspace, turn.state == .done, !turn.answer.isEmpty, !workspace.panes.isEmpty {
-                            BrowserBriefButton(workspace: workspace, text: turn.answer)
+                        if let browser, turn.state == .done, !turn.answer.isEmpty, !browser.panes.isEmpty {
+                            BrowserBriefButton(browser: browser, text: turn.answer)
                                 .controlSize(.small)
                         }
                     }
@@ -1006,13 +1006,13 @@ struct BrowserAssistantScopeSnapshot: Equatable {
 
 private struct BrowserAssistantWorkspaceComposer: View {
     let assistant: PCodeBrowserAssistant
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
 
     var body: some View {
         BrowserAssistantStoreComposer(
             assistant: assistant,
-            registry: workspace.browserRegistry,
-            store: workspace.displayedBrowserStore
+            registry: browser.registry,
+            store: browser.displayedStore
         )
     }
 }

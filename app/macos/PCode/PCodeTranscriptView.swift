@@ -2034,22 +2034,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     payload: item.payload,
                     spacingAfter: item.spacingAfter,
                     revision: bumpedRev,
-                    depth: item.depth)
+                    depth: item.depth, turnID: item.turnID,
+                    isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
                 return rawIdx
             }
-            let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
-            if targetIdx == rawItems.count {
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = targetIdx
-            } else {
-                noteRawItemsMutation(from: targetIdx)
-                rawItems.insert(item, at: targetIdx)
-                for idx in targetIdx..<rawItems.count {
-                    rawItemIndexByID[rawItems[idx].id] = idx
-                }
-            }
-            return targetIdx
+            return insertRawItem(item, at: insertAt)
         }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { PCodeToolGrouper.isActive($0) } ?? false
@@ -2072,56 +2061,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {
             activeSinceByRawID.removeValue(forKey: item.id)
-            // Keep settled cards readable below a collapsed group pill, then fold them as a
-            // batch (`holdOpen`). That only works at the tail: a card with later rows under
-            // it folds once its run's deferred settles finish (unless the reader is in it),
-            // so those rows move once and at once.
-            // When the group is already expanded, the row stays in place at the same depth so
-            // it settles immediately with no hold, ghost, or pulse.
             if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
-                let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
-                if isInTailRun(rawIndex: existingRawIdx) {
-                    holdOpen(item.id, now: now)
-                    settlesLive = false
-                } else if let rawIdx = existingRawIdx, hasPendingDeferredSibling(forRawIndex: rawIdx) {
-                    // Sibling cards in this run are still finishing their running look: hold
-                    // briefly so the whole run folds above the prose in one motion.
-                    if inUse {
-                        holdOpen(item.id, now: now)
-                    } else {
-                        heldOpenSince[item.id] = now
-                        if heldFoldToken == 0 {
-                            armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
-                        }
-                    }
-                    settlesLive = false
-                } else if let rawIdx = existingRawIdx {
-                    // No more deferred siblings in this non-tail run: fold any waiting non-in-use
-                    // siblings immediately (even if this card itself is `inUse` and stays open).
-                    for heldID in Array(heldOpenIDs) {
-                        guard let heldIdx = rawItemIndexByID[heldID],
-                              areInSameToolRun(rawIdx, heldIdx),
-                              !isInUse(rawItem: rawItems[heldIdx]),
-                              !foldWouldMoveVisibleAnswer(heldID)
-                        else { continue }
-                        removeHeldOpen(heldID)
-                        foldingBatchIDs.append(heldID)
-                    }
-                    // Folding above answer text on screen would pull it up: wait, as
-                    // `foldHeldOpenCards` does, until it has scrolled out of view.
-                    if inUse || foldWouldMoveVisibleAnswer(item.id) {
-                        holdOpen(item.id, now: now)
-                        settlesLive = false
-                    } else if !foldingBatchIDs.isEmpty {
-                        foldingBatchIDs.append(item.id)
-                    }
-                    if !foldingBatchIDs.isEmpty {
-                        foldingBatchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
-                    }
-                } else if inUse {
-                    holdOpen(item.id, now: now)
-                    settlesLive = false
-                }
+                (settlesLive, foldingBatchIDs) = holdOrFoldSettledCard(
+                    item.id, existingRaw: existingRaw, rawIndex: existingRawIdx, now: now)
             }
         }
 
@@ -2154,22 +2096,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
             finalRawIdx = rawIdx
         } else {
-            let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
-            if targetIdx == rawItems.count {
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = targetIdx
-            } else {
-                noteRawItemsMutation(from: targetIdx)
-                rawItems.insert(item, at: targetIdx)
-                // Only rows at or after the insert point move. Nested calls land inside their
-                // parent's window near the tail, so this stays cheap where a full rebuild per
-                // insert made replaying a sub-agent-heavy history quadratic.
-                for idx in targetIdx..<rawItems.count {
-                    rawItemIndexByID[rawItems[idx].id] = idx
-                }
-            }
-            finalRawIdx = targetIdx
+            finalRawIdx = insertRawItem(item, at: insertAt)
         }
 
         // Hidden thinking lives only in `rawItems` until the preference changes.
@@ -2187,20 +2114,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
         // spacing and whether its nested group shows a live preview line, so any grouped
         // update must re-project instead of taking the direct in-place fast path.
-        let hasRawNestedChildren: Bool = {
-            guard groupTools else { return false }
-            let parentDepth = rawItems[finalRawIdx].depth
-            var next = finalRawIdx + 1
-            while next < rawItems.count {
-                let candidate = rawItems[next]
-                if !showThinking && candidate.kind == .thinking {
-                    next += 1
-                    continue
-                }
-                return candidate.depth > parentDepth
-            }
-            return false
-        }()
+        let hasRawNestedChildren = groupTools && hasNestedChildren(rawIndex: finalRawIdx)
 
         // Fast path: ungrouped mode, OR non-groupable item appended at tail / updated in place.
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
@@ -2250,6 +2164,97 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 // A listed row gliding from the running tail into its section.
                 || (reveal && listedRowChangedState && existingRawIdx != nil))
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
+    }
+
+    /// Insert a new row into `rawItems` (at the end without `insertAt`) and return its index.
+    private func insertRawItem(_ item: PCodeTranscriptItem, at insertAt: Int?) -> Int {
+        let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
+        noteRawItemsMutation(from: targetIdx)
+        if targetIdx == rawItems.count {
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = targetIdx
+        } else {
+            rawItems.insert(item, at: targetIdx)
+            // Only rows at or after the insert point move. Nested calls land inside their
+            // parent's window near the tail, so this stays cheap where a full rebuild per
+            // insert made replaying a sub-agent-heavy history quadratic.
+            for idx in targetIdx..<rawItems.count {
+                rawItemIndexByID[rawItems[idx].id] = idx
+            }
+        }
+        return targetIdx
+    }
+
+    /// Whether the next row (past hidden thinking) is nested under this one.
+    private func hasNestedChildren(rawIndex: Int) -> Bool {
+        let parentDepth = rawItems[rawIndex].depth
+        var next = rawIndex + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if !showThinking && candidate.kind == .thinking {
+                next += 1
+                continue
+            }
+            return candidate.depth > parentDepth
+        }
+        return false
+    }
+
+    /// Decide whether a card that just settled folds now, and which waiting cards fold with it.
+    ///
+    /// Keep settled cards readable below a collapsed group pill, then fold them as a
+    /// batch (`holdOpen`). That only works at the tail: a card with later rows under
+    /// it folds once its run's deferred settles finish (unless the reader is in it),
+    /// so those rows move once and at once.
+    /// When the group is already expanded, the row stays in place at the same depth so
+    /// it settles immediately with no hold, ghost, or pulse; don't ask then.
+    private func holdOrFoldSettledCard(
+        _ id: String, existingRaw: PCodeTranscriptItem?, rawIndex: Int?, now: CFTimeInterval
+    ) -> (foldsNow: Bool, batchIDs: [String]) {
+        let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
+        if isInTailRun(rawIndex: rawIndex) {
+            holdOpen(id, now: now)
+            return (false, [])
+        }
+        guard let rawIndex else {
+            if inUse { holdOpen(id, now: now) }
+            return (!inUse, [])
+        }
+        if hasPendingDeferredSibling(forRawIndex: rawIndex) {
+            // Sibling cards in this run are still finishing their running look: hold
+            // briefly so the whole run folds above the prose in one motion.
+            if inUse {
+                holdOpen(id, now: now)
+            } else {
+                heldOpenSince[id] = now
+                if heldFoldToken == 0 {
+                    armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
+                }
+            }
+            return (false, [])
+        }
+        // No more deferred siblings in this non-tail run: fold any waiting non-in-use
+        // siblings immediately (even if this card itself is `inUse` and stays open).
+        var batchIDs: [String] = []
+        for heldID in Array(heldOpenIDs) {
+            guard let heldIdx = rawItemIndexByID[heldID],
+                  areInSameToolRun(rawIndex, heldIdx),
+                  !isInUse(rawItem: rawItems[heldIdx]),
+                  !foldWouldMoveVisibleAnswer(heldID)
+            else { continue }
+            removeHeldOpen(heldID)
+            batchIDs.append(heldID)
+        }
+        // Folding above answer text on screen would pull it up: wait, as
+        // `foldHeldOpenCards` does, until it has scrolled out of view.
+        let foldsNow = !inUse && !foldWouldMoveVisibleAnswer(id)
+        if !foldsNow {
+            holdOpen(id, now: now)
+        } else if !batchIDs.isEmpty {
+            batchIDs.append(id)
+        }
+        batchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
+        return (foldsNow, batchIDs)
     }
 
     /// Which currently expanded group (`tool-group-...` or `work-group-...`), if any, keeps
@@ -2965,30 +2970,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return targetIdx
     }
 
-    private static func displayItemsMatch(_ lhs: PCodeTranscriptItem, _ rhs: PCodeTranscriptItem) -> Bool {
-        guard lhs.id == rhs.id,
-              lhs.kind == rhs.kind,
-              lhs.depth == rhs.depth,
-              abs(lhs.spacingAfter - rhs.spacingAfter) < 0.001
-        else { return false }
-        if case .tool(let aCall, let aExp) = lhs.payload, case .tool(let bCall, let bExp) = rhs.payload {
-            return aExp == bExp && aCall == bCall
-        }
-        if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
-            return a == b
-        }
-        // Projected notes (headings, timeline markers) carry no revision: their text is all they are.
-        if case .note(let a, let aTone) = lhs.payload, case .note(let b, let bTone) = rhs.payload,
-           aTone.isProjected || bTone.isProjected
-        {
-            return aTone == bTone && a == b
-        }
-        if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
-            return a == b
-        }
-        return lhs.revision == rhs.revision
-    }
-
+    /// Project `rawItems` again and bring the rows on display in line with the result: first
+    /// work out what changed (`PCodeTranscriptChange`), then apply and animate it.
+    ///
+    /// The order below matters. Everything read "before" (motion, selection, anchors, saved
+    /// heights) is captured while rows and layout are still the old ones; the scroll origin
+    /// is corrected before any row mounts; motion comes last, measured from where rows ended up.
     private func syncProjectedItems(
         revealNewIDs: Set<String>,
         foldSnapshot: FoldSnapshot?,
@@ -3010,146 +2997,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()
         }
-        // When toggling Thinking on (`false -> true`), a single expanded work group, digest,
-        // edit/command section, or tool group can split across `.thinking` separators into
-        // newly-ID'd trailing groups. Inherit open state onto each newly split group's own ID
-        // (unless the reader previously collapsed it) so visible rows don't vanish, while
-        // keeping every split group independent for later expand/collapse actions.
         if groupTools && !items.isEmpty && inheritSplitWorkGroupOpenState {
-            var directlyVisibleUnderExpandedGroupIDs: Set<String> = []
-            var nestedEntriesUnderExpandedWorkGroupIDs: Set<String> = []
-            var expandedTopGroupIsWorkGroup: Bool? = nil
-            for oldItem in items {
-                if oldItem.depth == 0 {
-                    if case .toolGroup(let oldPayload) = oldItem.payload,
-                       oldPayload.isExpanded
-                    {
-                        expandedTopGroupIsWorkGroup = oldPayload.isWorkGroup
-                    } else {
-                        expandedTopGroupIsWorkGroup = nil
-                    }
-                } else if let isWorkGroup = expandedTopGroupIsWorkGroup {
-                    directlyVisibleUnderExpandedGroupIDs.insert(oldItem.id)
-                    if isWorkGroup, case .toolGroup(let inner) = oldItem.payload {
-                        for entry in inner.entries {
-                            nestedEntriesUnderExpandedWorkGroupIDs.insert(entry.id)
-                        }
-                    }
-                }
-            }
-            if !directlyVisibleUnderExpandedGroupIDs.isEmpty {
-                for _ in 0..<2 {
-                    let probe = projectRawItems()
-                    var inherited = false
-                    for projectedItem in probe.items {
-                        guard case .toolGroup(let payload) = projectedItem.payload,
-                              !payload.isExpanded,
-                              !collapsedGroupIDs.contains(projectedItem.id),
-                              itemIndexByID[projectedItem.id] == nil
-                        else { continue }
-                        let shouldInherit: Bool
-                        if payload.isWorkGroup {
-                            let stepMatch = payload.workSteps.contains { step in
-                                switch step {
-                                case .note(let id, _, _), .toolGroup(let id, _, _, _, _):
-                                    return directlyVisibleUnderExpandedGroupIDs.contains(id)
-                                case .entry(let entry):
-                                    return directlyVisibleUnderExpandedGroupIDs.contains(entry.id)
-                                        || nestedEntriesUnderExpandedWorkGroupIDs.contains(entry.id)
-                                case .marker:
-                                    return false
-                                }
-                            }
-                            let entryMatch = payload.entries.contains {
-                                directlyVisibleUnderExpandedGroupIDs.contains($0.id)
-                                    || nestedEntriesUnderExpandedWorkGroupIDs.contains($0.id)
-                            }
-                            shouldInherit = stepMatch || entryMatch
-                        } else {
-                            // Covers `isEditSection`, `isCommandSection`, and plain tool groups
-                            // whose entries were visibly mounted under an expanded group.
-                            shouldInherit = payload.entries.contains {
-                                directlyVisibleUnderExpandedGroupIDs.contains($0.id)
-                            }
-                        }
-                        if shouldInherit {
-                            expandedGroupIDs.insert(projectedItem.id)
-                            inherited = true
-                        }
-                    }
-                    if !inherited { break }
-                }
-            }
+            openGroupsSplitFromOpenOnes()
         }
 
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItemsHoldingFolds(
             bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
-
-        // If a brand-new collapsed work group forms while the reader already has one of its
-        // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
-        // instead of shutting what they were reading. Once the work group already existed,
-        // explicit collapses keep it collapsed.
-        if groupTools && !items.isEmpty {
-            func isRawItemExpanded(_ rawID: String) -> Bool {
-                guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
-                    return false
-                }
-                switch rawItems[rawIdx].payload {
-                case .tool(_, true), .diff(_, true): return true
-                default: return false
-                }
-            }
-            /// Open because the reader opened it, not a live edit that opened itself.
-            func isOpenedByReader(_ rawID: String) -> Bool {
-                guard isRawItemExpanded(rawID) else { return false }
-                if case .diff? = item(withID: rawID)?.payload { return readerToggledDiffIDs.contains(rawID) }
-                return true
-            }
-            var autoOpened = false
-            for projectedItem in projection.items {
-                guard case .toolGroup(let payload) = projectedItem.payload,
-                      !payload.isExpanded, !collapsedGroupIDs.contains(projectedItem.id),
-                      itemIndexByID[projectedItem.id] == nil
-                else { continue }
-                if payload.isWorkGroup {
-                    let hasExpandedChild = payload.workSteps.contains { step in
-                        switch step {
-                        case .note(let id, _, _): return expandedNoteIDs.contains(id)
-                        case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                        case .entry(let entry):
-                            let isOpen = payload.turnWork == nil && payload.section == nil
-                                ? isRawItemExpanded(entry.id) : isOpenedByReader(entry.id)
-                            return (isOpen && itemIndexByID[entry.id] != nil)
-                                || expandedGroupIDs.contains("tool-group-\(entry.id)")
-                        // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
-                        case .marker: return false
-                        }
-                    }
-                    if hasExpandedChild {
-                        expandedGroupIDs.insert(projectedItem.id)
-                        autoOpened = true
-                    }
-                } else if !payload.isNestedGroup, projectedItem.depth > 0 {
-                    // An expanded single-run work group grew a second tool run, materializing
-                    // an inner tool group over rows that were already mounted directly at depth 1.
-                    let hadVisibleInlinedChild = payload.entries.contains { entry in
-                        guard let oldIdx = itemIndexByID[entry.id], items.indices.contains(oldIdx) else {
-                            return false
-                        }
-                        return items[oldIdx].depth == 1
-                    }
-                    if hadVisibleInlinedChild {
-                        expandedGroupIDs.insert(projectedItem.id)
-                        autoOpened = true
-                    }
-                }
-            }
-            if autoOpened {
-                projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
-            }
+        if groupTools && !items.isEmpty && openNewGroupsOverOpenRows(in: projection) {
+            projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
         }
-
         if let pulseRawID = pulseForRawItemID,
            let targetGroupID = projection.groupIDByRawItemID[pulseRawID],
            !expandedGroupIDs.contains(targetGroupID)
@@ -3158,7 +3015,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             projection = projectRawItems()
         }
 
-        let oldItems = items
         let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
         let firstHeld = holdTickers(in: &newItems)
@@ -3166,36 +3022,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
 
-        let oldCount = oldItems.count
-        let newCount = newItems.count
-        // Ticker dwell can change even if projection inputs didn't. Never skip a held row
-        // (or its spacing predecessor) on either side of the comparison.
-        let stableLimit = firstHeld.map { max(0, $0 - 1) } ?? newCount
-        var prefix = min(matchingDisplayPrefix, stableLimit)
-        lastSkippedDisplayComparisons = prefix
-        #if DEBUG
-        if PCodeIncrementalProjector.verifiesAgainstFullProjection {
-            for i in 0..<prefix where !Self.displayItemsMatch(oldItems[i], newItems[i]) {
-                PCodeIncrementalProjector.recordMismatch("display prefix differs at \(i)")
-                prefix = i
-                break
-            }
-        }
-        #endif
-        while prefix < oldCount && prefix < newCount && Self.displayItemsMatch(oldItems[prefix], newItems[prefix]) {
-            prefix += 1
-        }
-        matchingDisplayPrefix = min(prefix, stableLimit)
-        var suffix = 0
-        while suffix < (oldCount - prefix) && suffix < (newCount - prefix)
-            && Self.displayItemsMatch(oldItems[oldCount - 1 - suffix], newItems[newCount - 1 - suffix])
-        {
-            suffix += 1
-        }
-
-        if prefix + suffix == oldCount && oldCount == newCount {
-            return
-        }
+        let change = displayChange(to: newItems, firstHeld: firstHeld)
+        if change.isEmpty { return }
 
         // Bulk presentation toggles (`showThinking`, `groupTools`) are not live streaming folds:
         // drop `bottomSlack` so hiding rows never leaves the viewport stranded in blank space,
@@ -3209,180 +3037,222 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         defer { isSettlingBottom = wasSettling }
 
-        // Capture where mounted rows are drawn now (frame plus any in-flight shift) so surviving
-        // rows can glide smoothly when heights shift.
-        var previousRowFrames: [String: CGRect] = [:]
-        let shouldAnimateMotion = window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let previousClipOriginY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
-        let previousTotalHeight = layoutEngine.totalHeight
-        if shouldAnimateMotion && (animateShift || animateExpandedGroupID != nil) {
-            previousRowFrames.reserveCapacity(mountedViews.count)
-            for (id, view) in mountedViews {
-                previousRowFrames[id] = view.frame.offsetBy(dx: 0, dy: Self.inFlightShift(of: view))
-            }
-        }
-
-        // Capture selection endpoints by stable item ID so selection never jumps onto wrong rows
-        // when items are inserted/removed above it.
-        let savedSelectionEndpoints: (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
-        if let sel = selection,
-           oldItems.indices.contains(sel.anchor.itemIndex),
-           oldItems.indices.contains(sel.focus.itemIndex)
-        {
-            savedSelectionEndpoints = (
-                oldItems[sel.anchor.itemIndex].id, sel.anchor.utf16Offset,
-                oldItems[sel.focus.itemIndex].id, sel.focus.utf16Offset)
-        } else {
-            savedSelectionEndpoints = nil
-        }
-
-        // Capture top-visible anchor when scrolled up so layout mutations above the viewport
-        // don't jump visible content. Skip rows removed by this projection (e.g. hidden thinking
-        // or newly grouped tools) so the viewport stays anchored on surviving content.
-        var savedViewportAnchor: (id: String, offsetFromTop: CGFloat, viewportTop: CGFloat)?
-        if !stickyBottom.shouldProgrammaticallyPin,
-           let scrollView = enclosingScrollView,
-           !layoutEngine.entries.isEmpty
-        {
-            let viewportTop = scrollView.contentView.bounds.origin.y
-            let vis = layoutEngine.visibleRange(in: CGRect(x: 0, y: viewportTop, width: 1, height: max(1, scrollView.contentView.bounds.height)))
-            let survivingIDs = Set(newItems.map(\.id))
-            var cachedRawByOldNarration: [String: String]?
-            func firstSurvivingRaw(forNoteID noteID: String) -> String? {
-                if cachedRawByOldNarration == nil {
-                    var built: [String: String] = [:]
-                    for raw in rawItems {
-                        if let mapped = oldNarrationMap[raw.id],
-                           built[mapped] == nil,
-                           survivingIDs.contains(raw.id)
-                        {
-                            built[mapped] = raw.id
-                        }
-                    }
-                    cachedRawByOldNarration = built
-                }
-                return cachedRawByOldNarration?[noteID]
-            }
-            func survivingAnchorID(for oldItem: PCodeTranscriptItem) -> String? {
-                if survivingIDs.contains(oldItem.id) { return oldItem.id }
-                if let groupedID = groupIDByRawItemID[oldItem.id], survivingIDs.contains(groupedID) {
-                    return groupedID
-                }
-                if let noteID = narrationIDByRawItemID[oldItem.id], survivingIDs.contains(noteID) {
-                    return noteID
-                }
-                if case .toolGroup(let group) = oldItem.payload {
-                    if group.isWorkGroup {
-                        for step in group.workSteps {
-                            let childID = step.id
-                            if survivingIDs.contains(childID) { return childID }
-                            if let mappedGroupID = groupIDByRawItemID[childID], survivingIDs.contains(mappedGroupID) {
-                                return mappedGroupID
-                            }
-                            if case .note(let noteID, _, _) = step,
-                               let rawAnchor = firstSurvivingRaw(forNoteID: noteID)
-                            {
-                                return rawAnchor
-                            }
-                        }
-                    }
-                    for entry in group.entries where survivingIDs.contains(entry.id) {
-                        return entry.id
-                    }
-                    for entry in group.entries {
-                        if let mergedGroupID = groupIDByRawItemID[entry.id], survivingIDs.contains(mergedGroupID) {
-                            return mergedGroupID
-                        }
-                    }
-                }
-                if case .narration = oldItem.payload {
-                    return firstSurvivingRaw(forNoteID: oldItem.id)
-                }
-                return nil
-            }
-            let suffixStart = oldCount - suffix
-            // For automatic re-projections (settling a job into its section, folding a tool),
-            // anchor on visible answer text below the changed range when scrolled up so
-            // rows reordering above it can never pull the reader's prose upward.
-            if !isUserToggle && !settlePresentationToggle, suffixStart < oldCount {
-                for idx in vis where idx >= suffixStart && oldItems.indices.contains(idx) {
-                    if Self.isAnswerText(oldItems[idx].kind),
-                       let anchorID = survivingAnchorID(for: oldItems[idx])
-                    {
-                        savedViewportAnchor = (
-                            id: anchorID,
-                            offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
-                            viewportTop: viewportTop)
-                        break
-                    }
-                }
-            }
-            if savedViewportAnchor == nil {
-                for idx in vis where oldItems.indices.contains(idx) {
-                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
-                        savedViewportAnchor = (
-                            id: anchorID,
-                            offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
-                            viewportTop: viewportTop)
-                        break
-                    }
-                }
-            }
-            if savedViewportAnchor == nil {
-                for idx in vis.upperBound..<oldItems.count {
-                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
-                        savedViewportAnchor = (id: anchorID, offsetFromTop: 0, viewportTop: viewportTop)
-                        break
-                    }
-                }
-            }
-            if savedViewportAnchor == nil {
-                for idx in stride(from: min(vis.lowerBound, oldItems.count) - 1, through: 0, by: -1) {
-                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
-                        savedViewportAnchor = (id: anchorID, offsetFromTop: 0, viewportTop: viewportTop)
-                        break
-                    }
-                }
-            }
-        }
-
-        let oldMid = prefix..<(oldCount - suffix)
-        let newMid = prefix..<(newCount - suffix)
-        let newMidIDs = Set(newItems[newMid].map(\.id))
-
-        // While pinned to the bottom, a mutation wholly above the viewport shifts every
-        // visible suffix row without moving the viewport origin unless we report the shift
-        // to `applyDocumentHeight` as `pinnedShiftAbove` (otherwise a shrink turns into
-        // `bottomSlack` and pulls visible answer text upward).
-        let offscreenPinnedOldSuffixY: CGFloat?
-        if stickyBottom.shouldProgrammaticallyPin && !settlePresentationToggle,
-           suffix > 0,
-           let scrollView = enclosingScrollView,
-           layoutEngine.entries.indices.contains(oldCount - suffix)
-        {
-            let viewportTop = scrollView.contentView.bounds.origin.y
-            let aboveViewport: Bool
-            if !oldMid.isEmpty, layoutEngine.entries.indices.contains(oldMid.upperBound - 1) {
-                let lastOld = layoutEngine.entries[oldMid.upperBound - 1]
-                aboveViewport = lastOld.yOffset + lastOld.height <= viewportTop + 0.5
-            } else {
-                aboveViewport = layoutEngine.entries[oldCount - suffix].yOffset <= viewportTop + 0.5
-            }
-            offscreenPinnedOldSuffixY = aboveViewport ? layoutEngine.entries[oldCount - suffix].yOffset : nil
-        } else {
-            offscreenPinnedOldSuffixY = nil
-        }
+        let motionStart = captureMotionStart(rowFrames: animateShift || animateExpandedGroupID != nil)
+        let selectionEndpoints = selectionEndpointsByRowID()
+        let anchor = scrolledUpAnchor(
+            for: change, newItems: newItems, oldNarrationMap: oldNarrationMap,
+            prefersAnswerText: !isUserToggle && !settlePresentationToggle)
+        let pinnedTailTop = settlePresentationToggle ? nil : self.pinnedTailTop(ifOffscreen: change)
 
         notifySearchContentWillChange()
-        for idx in oldMid {
-            let oldID = oldItems[idx].id
-            if oldMid.count == newMid.count,
-               Self.displayItemsMatch(oldItems[idx], newItems[idx])
-            {
-                continue
+        forgetReplacedRows(change, newItems: newItems)
+        if change.isInPlace {
+            updateRowsInPlace(change, newItems: newItems)
+        } else {
+            replaceRows(change, newItems: newItems)
+        }
+        rebuildItemIndexMap()
+        invalidateSearchIndex()
+        remapSelection(from: selectionEndpoints)
+        compensateScroll(for: change, anchor: anchor, pinnedTailTop: pinnedTailTop)
+
+        trackChangedRows(change.newRows, revealNewIDs: revealNewIDs)
+        syncLiveRunningTimer()
+        if !revealNewIDs.isEmpty && stickyBottom.mode == .userScrolledUp {
+            setHasUnreadStreamingContent(true)
+        }
+
+        mountViews(in: pcodeClipViewportRect)
+        if !settlePresentationToggle {
+            markUnreadIfOverflowedWhilePaused()
+        }
+
+        if let motionStart {
+            animateChange(
+                change, from: motionStart, foldSnapshot: foldSnapshot, expandedGroupID: animateExpandedGroupID)
+        }
+    }
+
+    // MARK: Working out a projection's change
+
+    /// When toggling Thinking on (`false -> true`), a single expanded work group, digest,
+    /// edit/command section, or tool group can split across `.thinking` separators into
+    /// newly-ID'd trailing groups. Inherit open state onto each newly split group's own ID
+    /// (unless the reader previously collapsed it) so visible rows don't vanish, while
+    /// keeping every split group independent for later expand/collapse actions.
+    private func openGroupsSplitFromOpenOnes() {
+        let openRows = PCodeTranscriptOpenRows(in: items)
+        guard !openRows.isEmpty else { return }
+        // Twice: opening a work group brings up the groups inside it.
+        for _ in 0..<2 {
+            let probe = projectRawItems()
+            var inherited = false
+            for projectedItem in probe.items {
+                guard let payload = newClosedGroup(projectedItem), openRows.isAnyInside(payload) else { continue }
+                expandedGroupIDs.insert(projectedItem.id)
+                inherited = true
             }
+            if !inherited { break }
+        }
+    }
+
+    /// The payload of a collapsed group that is not on display yet and that the reader never
+    /// closed: the only kind that may open on its own.
+    private func newClosedGroup(_ item: PCodeTranscriptItem) -> PCodeToolGroupPayload? {
+        guard case .toolGroup(let payload) = item.payload,
+              !payload.isExpanded, !collapsedGroupIDs.contains(item.id),
+              itemIndexByID[item.id] == nil
+        else { return nil }
+        return payload
+    }
+
+    /// If a brand-new collapsed work group forms while the reader already has one of its
+    /// notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
+    /// instead of shutting what they were reading. Once the work group already existed,
+    /// explicit collapses keep it collapsed. Returns whether any opened.
+    private func openNewGroupsOverOpenRows(in projection: PCodeToolGrouper.Projection) -> Bool {
+        func isRawItemExpanded(_ rawID: String) -> Bool {
+            guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
+                return false
+            }
+            switch rawItems[rawIdx].payload {
+            case .tool(_, true), .diff(_, true): return true
+            default: return false
+            }
+        }
+        /// Open because the reader opened it, not a live edit that opened itself.
+        func isOpenedByReader(_ rawID: String) -> Bool {
+            guard isRawItemExpanded(rawID) else { return false }
+            if case .diff? = item(withID: rawID)?.payload { return readerToggledDiffIDs.contains(rawID) }
+            return true
+        }
+        var opened = false
+        for projectedItem in projection.items {
+            guard let payload = newClosedGroup(projectedItem) else { continue }
+            if payload.isWorkGroup {
+                let hasExpandedChild = payload.workSteps.contains { step in
+                    switch step {
+                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
+                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
+                    case .entry(let entry):
+                        let isOpen = payload.turnWork == nil && payload.section == nil
+                            ? isRawItemExpanded(entry.id) : isOpenedByReader(entry.id)
+                        return (isOpen && itemIndexByID[entry.id] != nil)
+                            || expandedGroupIDs.contains("tool-group-\(entry.id)")
+                    // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
+                    case .marker: return false
+                    }
+                }
+                if hasExpandedChild {
+                    expandedGroupIDs.insert(projectedItem.id)
+                    opened = true
+                }
+            } else if !payload.isNestedGroup, projectedItem.depth > 0 {
+                // An expanded single-run work group grew a second tool run, materializing
+                // an inner tool group over rows that were already mounted directly at depth 1.
+                let hadVisibleInlinedChild = payload.entries.contains { entry in
+                    guard let oldIdx = itemIndexByID[entry.id], items.indices.contains(oldIdx) else {
+                        return false
+                    }
+                    return items[oldIdx].depth == 1
+                }
+                if hadVisibleInlinedChild {
+                    expandedGroupIDs.insert(projectedItem.id)
+                    opened = true
+                }
+            }
+        }
+        return opened
+    }
+
+    /// Compare `newItems` with the rows on display, skipping the prefix already proven to
+    /// match (`matchingDisplayPrefix`) and recording how far the next comparison may skip.
+    private func displayChange(to newItems: [PCodeTranscriptItem], firstHeld: Int?) -> PCodeTranscriptChange {
+        // Ticker dwell can change even if projection inputs didn't. Never skip a held row
+        // (or its spacing predecessor) on either side of the comparison.
+        let stableLimit = firstHeld.map { max(0, $0 - 1) } ?? newItems.count
+        var knownPrefix = min(matchingDisplayPrefix, stableLimit)
+        lastSkippedDisplayComparisons = knownPrefix
+        #if DEBUG
+        if PCodeIncrementalProjector.verifiesAgainstFullProjection {
+            for i in 0..<knownPrefix where !PCodeTranscriptChange.rowsMatch(items[i], newItems[i]) {
+                PCodeIncrementalProjector.recordMismatch("display prefix differs at \(i)")
+                knownPrefix = i
+                break
+            }
+        }
+        #endif
+        let change = PCodeTranscriptChange(from: items, to: newItems, knownPrefix: knownPrefix)
+        matchingDisplayPrefix = min(change.prefix, stableLimit)
+        return change
+    }
+
+    /// The anchor that keeps visible content still when scrolled up, so layout mutations above
+    /// the viewport don't jump it; nil while the view follows the bottom.
+    private func scrolledUpAnchor(
+        for change: PCodeTranscriptChange,
+        newItems: [PCodeTranscriptItem],
+        oldNarrationMap: [String: String],
+        prefersAnswerText: Bool
+    ) -> PCodeTranscriptAnchor? {
+        guard !stickyBottom.shouldProgrammaticallyPin,
+              let scrollView = enclosingScrollView,
+              !layoutEngine.entries.isEmpty
+        else { return nil }
+        let viewport = scrollView.contentView.bounds
+        let visible = layoutEngine.visibleRange(
+            in: CGRect(x: 0, y: viewport.origin.y, width: 1, height: max(1, viewport.height)))
+        var search = PCodeTranscriptAnchorSearch(
+            newIDs: Set(newItems.map(\.id)),
+            groupIDByRawItemID: groupIDByRawItemID,
+            narrationIDByRawItemID: narrationIDByRawItemID,
+            oldNarrationIDByRawItemID: oldNarrationMap,
+            rawItems: rawItems)
+        // For automatic re-projections (settling a job into its section, folding a tool),
+        // anchor on visible answer text below the changed range when scrolled up so
+        // rows reordering above it can never pull the reader's prose upward.
+        return search.anchor(
+            in: items,
+            entries: layoutEngine.entries,
+            visible: visible,
+            viewportTop: viewport.origin.y,
+            answerTextFrom: prefersAnswerText ? change.oldRows.upperBound : nil)
+    }
+
+    /// While pinned to the bottom, a mutation wholly above the viewport shifts every
+    /// visible suffix row without moving the viewport origin unless we report the shift
+    /// to `applyDocumentHeight` as `pinnedShiftAbove` (otherwise a shrink turns into
+    /// `bottomSlack` and pulls visible answer text upward). This is where that suffix starts.
+    private func pinnedTailTop(ifOffscreen change: PCodeTranscriptChange) -> CGFloat? {
+        guard stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView else { return nil }
+        return change.tailTop(ifAbove: scrollView.contentView.bounds.origin.y, in: layoutEngine.entries)
+    }
+
+    // MARK: Applying a projection's change
+
+    /// The selection's endpoints by stable item ID, so selection never jumps onto wrong rows
+    /// when items are inserted/removed above it.
+    private func selectionEndpointsByRowID()
+        -> (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
+    {
+        guard let sel = selection,
+              items.indices.contains(sel.anchor.itemIndex),
+              items.indices.contains(sel.focus.itemIndex)
+        else { return nil }
+        return (
+            items[sel.anchor.itemIndex].id, sel.anchor.utf16Offset,
+            items[sel.focus.itemIndex].id, sel.focus.utf16Offset)
+    }
+
+    /// Drop everything cached or mounted for the rows a change replaces. A row that stays in
+    /// the changed range keeps its view, which updates in place when it next mounts.
+    private func forgetReplacedRows(_ change: PCodeTranscriptChange, newItems: [PCodeTranscriptItem]) {
+        let newIDs = Set(newItems[change.newRows].map(\.id))
+        for idx in change.oldRows {
+            if change.isInPlace, PCodeTranscriptChange.rowsMatch(items[idx], newItems[idx]) { continue }
+            let oldID = items[idx].id
             removeAttributedCache(for: oldID)
-            if !newMidIDs.contains(oldID) {
+            if !newIDs.contains(oldID) {
                 revealQueue.remove(itemID: oldID)
                 accessibilityRowProxies.removeValue(forKey: oldID)
                 if let oldView = mountedViews.removeValue(forKey: oldID) {
@@ -3394,115 +3264,96 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 appliedStates.removeValue(forKey: oldID)
             }
         }
+    }
 
-        var oldLayoutByID: [String: (
-            height: CGFloat,
-            isMeasured: Bool,
-            minHeight: CGFloat,
-            kind: PCodeTranscriptItem.Kind
-        )] = [:]
-        for idx in oldMid where layoutEngine.entries.indices.contains(idx) {
-            let old = oldItems[idx]
-            let entry = layoutEngine.entries[idx]
-            oldLayoutByID[old.id] = (entry.height, entry.isMeasured, entry.minHeight, old.kind)
+    /// The layout of a replaced row, for the same row to start from at its new index.
+    private struct SavedRowLayout {
+        let entry: PCodeTranscriptLayoutEngine.Entry
+        let kind: PCodeTranscriptItem.Kind
+    }
+
+    private func savedLayouts(of rows: Range<Int>) -> [String: SavedRowLayout] {
+        var layouts: [String: SavedRowLayout] = [:]
+        for idx in rows where layoutEngine.entries.indices.contains(idx) {
+            layouts[items[idx].id] = SavedRowLayout(entry: layoutEngine.entries[idx], kind: items[idx].kind)
         }
+        return layouts
+    }
 
-        if oldMid.count == newMid.count {
-            for offset in 0..<newMid.count {
-                let idx = prefix + offset
-                let oldItem = items[idx]
-                let newItem = newItems[idx]
-                if Self.displayItemsMatch(oldItem, newItem) {
-                    continue
-                }
-                if oldItem.id == newItem.id && oldItem.kind == newItem.kind {
-                    // Only synthetic rows (compared by payload equality, not
-                    // revision) bump their revision locally; raw-backed items keep
-                    // `newItem.revision` so `rawItems` and `items` never drift and break
-                    // minimal prefix/suffix diffing.
-                    let nextRevision: UInt64 = newItem.isProjectionOnly
-                        ? max(newItem.revision, oldItem.revision &+ 1)
-                        : newItem.revision
-                    nextDiffWriteIndex = idx
-                    items[idx] = PCodeTranscriptItem(
-                        id: newItem.id,
-                        payload: newItem.payload,
-                        spacingAfter: newItem.spacingAfter,
-                        revision: nextRevision,
-                        depth: newItem.depth,
-                        turnID: newItem.turnID,
-                        isMainTurnPrompt: newItem.isMainTurnPrompt, promptSource: newItem.promptSource)
-                    layoutEngine.updateSpacingAfter(at: idx, spacingAfter: newItem.spacingAfter)
-                    if mountedViews[newItem.id] == nil { layoutEngine.markUnmeasured(at: idx) }
-                } else {
-                    nextDiffWriteIndex = idx
-                    items[idx] = newItem
-                    if let saved = oldLayoutByID[newItem.id], saved.kind == newItem.kind {
-                        layoutEngine.replaceEntry(
-                            at: idx,
-                            id: newItem.id,
-                            height: saved.height,
-                            spacingAfter: newItem.spacingAfter,
-                            measured: saved.isMeasured,
-                            minHeight: saved.minHeight)
-                    } else {
-                        layoutEngine.replaceEntry(at: idx, id: newItem.id, spacingAfter: newItem.spacingAfter)
-                    }
-                }
-            }
-        } else {
-            var oldProjectedByID: [String: PCodeTranscriptItem] = [:]
-            for idx in oldMid {
-                let old = oldItems[idx]
-                if old.isProjectionOnly {
-                    oldProjectedByID[old.id] = old
-                }
-            }
-            for idx in oldMid.reversed() {
-                layoutEngine.remove(at: idx)
-            }
-            nextDiffWriteIndex = oldMid.lowerBound
-            items.replaceSubrange(oldMid, with: newItems[newMid])
-            for idx in newMid {
-                var it = items[idx]
-                if let old = oldProjectedByID[it.id], !Self.displayItemsMatch(old, it) {
-                    it = PCodeTranscriptItem(
-                        id: it.id,
-                        payload: it.payload,
-                        spacingAfter: it.spacingAfter,
-                        revision: max(it.revision, old.revision &+ 1),
-                        depth: it.depth,
-                        turnID: it.turnID,
-                        isMainTurnPrompt: it.isMainTurnPrompt, promptSource: it.promptSource)
-                    nextDiffWriteIndex = idx
-                    items[idx] = it
-                }
-                if let saved = oldLayoutByID[it.id], saved.kind == it.kind {
-                    layoutEngine.insert(
+    /// Apply a change that leaves the row count alone, touching only the rows that differ.
+    private func updateRowsInPlace(_ change: PCodeTranscriptChange, newItems: [PCodeTranscriptItem]) {
+        let oldLayouts = savedLayouts(of: change.oldRows)
+        for idx in change.newRows {
+            switch PCodeTranscriptChange.rowUpdate(from: items[idx], to: newItems[idx]) {
+            case .keep:
+                continue
+            case .update(let item):
+                nextDiffWriteIndex = idx
+                items[idx] = item
+                layoutEngine.updateSpacingAfter(at: idx, spacingAfter: item.spacingAfter)
+                if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: idx) }
+            case .replace(let item):
+                nextDiffWriteIndex = idx
+                items[idx] = item
+                if let saved = oldLayouts[item.id], saved.kind == item.kind {
+                    layoutEngine.replaceEntry(
                         at: idx,
-                        id: it.id,
-                        height: saved.height,
-                        spacingAfter: it.spacingAfter,
-                        measured: saved.isMeasured,
-                        minHeight: saved.minHeight)
+                        id: item.id,
+                        height: saved.entry.height,
+                        spacingAfter: item.spacingAfter,
+                        measured: saved.entry.isMeasured,
+                        minHeight: saved.entry.minHeight)
                 } else {
-                    layoutEngine.insert(
-                        at: idx,
-                        id: it.id,
-                        height: heightEstimator.height(for: it),
-                        spacingAfter: it.spacingAfter,
-                        measured: false)
+                    layoutEngine.replaceEntry(at: idx, id: item.id, spacingAfter: item.spacingAfter)
                 }
             }
         }
+    }
 
-        rebuildItemIndexMap()
-        invalidateSearchIndex()
-        remapSelection(from: savedSelectionEndpoints)
+    /// Apply a change that adds or removes rows. Rows that were on display keep their height.
+    private func replaceRows(_ change: PCodeTranscriptChange, newItems: [PCodeTranscriptItem]) {
+        let oldLayouts = savedLayouts(of: change.oldRows)
+        var oldProjectedByID: [String: PCodeTranscriptItem] = [:]
+        for old in items[change.oldRows] where old.isProjectionOnly {
+            oldProjectedByID[old.id] = old
+        }
+        for idx in change.oldRows.reversed() {
+            layoutEngine.remove(at: idx)
+        }
+        nextDiffWriteIndex = change.prefix
+        items.replaceSubrange(change.oldRows, with: newItems[change.newRows])
+        for idx in change.newRows {
+            var it = items[idx]
+            if let old = oldProjectedByID[it.id], !PCodeTranscriptChange.rowsMatch(old, it) {
+                it = it.revised(after: old)
+                nextDiffWriteIndex = idx
+                items[idx] = it
+            }
+            if let saved = oldLayouts[it.id], saved.kind == it.kind {
+                layoutEngine.insert(
+                    at: idx,
+                    id: it.id,
+                    height: saved.entry.height,
+                    spacingAfter: it.spacingAfter,
+                    measured: saved.entry.isMeasured,
+                    minHeight: saved.entry.minHeight)
+            } else {
+                layoutEngine.insert(
+                    at: idx,
+                    id: it.id,
+                    height: heightEstimator.height(for: it),
+                    spacingAfter: it.spacingAfter,
+                    measured: false)
+            }
+        }
+    }
 
-        // Compensate scroll origin when scrolled up and rows above the viewport changed height,
-        // or when pinned to the bottom and the replaced slice sits wholly above the viewport.
-        if let anchor = savedViewportAnchor,
+    /// Compensate scroll origin when scrolled up and rows above the viewport changed height,
+    /// or when pinned to the bottom and the replaced slice sits wholly above the viewport.
+    private func compensateScroll(
+        for change: PCodeTranscriptChange, anchor: PCodeTranscriptAnchor?, pinnedTailTop: CGFloat?
+    ) {
+        if let anchor,
            let newAnchorIdx = itemIndexByID[anchor.id],
            layoutEngine.entries.indices.contains(newAnchorIdx)
         {
@@ -3515,10 +3366,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     pinIfNeeded: false,
                     allowSmoothGlide: false)
             }
-        } else if let oldSuffixY = offscreenPinnedOldSuffixY,
-                  layoutEngine.entries.indices.contains(newCount - suffix)
-        {
-            let offscreenShift = layoutEngine.entries[newCount - suffix].yOffset - oldSuffixY
+        } else if let pinnedTailTop, layoutEngine.entries.indices.contains(change.newRows.upperBound) {
+            let offscreenShift = layoutEngine.entries[change.newRows.upperBound].yOffset - pinnedTailTop
             if abs(offscreenShift) > 0.5 {
                 applyDocumentHeight(
                     layoutEngine.totalHeight,
@@ -3528,8 +3377,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     pinnedShiftAbove: offscreenShift)
             }
         }
+    }
 
-        for idx in newMid {
+    private func trackChangedRows(_ rows: Range<Int>, revealNewIDs: Set<String>) {
+        for idx in rows {
             let it = items[idx]
             if case .tool(let call, _) = it.payload, call.isRunning && call.startedAt != nil {
                 runningToolIDs.insert(it.id)
@@ -3540,67 +3391,94 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 enqueueRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
             }
         }
-        syncLiveRunningTimer()
-        if !revealNewIDs.isEmpty && stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
-        }
+    }
 
-        mountViews(in: pcodeClipViewportRect)
-        if !settlePresentationToggle {
-            markUnreadIfOverflowedWhilePaused()
-        }
+    // MARK: Animating a projection's change
 
-        // CoreAnimation polish (GPU-only, never mutates layout). Motion is measured on screen:
-        // pinned to the bottom, a fold also moves the scroll origin, so document-space deltas
-        // would slide rows that never moved and snap the ones that did.
-        if shouldAnimateMotion {
-            let originShift = (enclosingScrollView?.contentView.bounds.origin.y ?? 0) - previousClipOriginY
-            let maxShift = max(400, enclosingScrollView?.contentView.bounds.height ?? 400)
-            let tailShift = previousTotalHeight - layoutEngine.totalHeight
-            if let snap = foldSnapshot,
-               let targetGroupID = snap.targetGroupID ?? snap.rawItemID.flatMap({ groupIDByRawItemID[$0] }),
-               let groupView = mountedViews[targetGroupID],
-               snap.rawItemID.map({ itemIndexByID[$0] == nil }) ?? true
-            {
-                // Anchor the clip strictly below the post-collapse group card (shifted by any
-                // in-flight/origin offset) so windowed groups that grow on collapse never show
-                // collapsing child snapshots bleeding behind their translucent rows.
-                let groupStartTop = previousRowFrames[targetGroupID].map { $0.minY + originShift } ?? groupView.frame.minY
-                let clipStartTop = groupStartTop + groupView.frame.height
-                animateFoldSnapshot(
-                    snap,
-                    clipStartTop: clipStartTop,
-                    groupEndBottom: groupView.frame.maxY,
-                    originShift: originShift,
-                    tailShift: tailShift,
-                    maxShift: maxShift)
-            }
-            if !previousRowFrames.isEmpty {
-                animateVerticalShifts(
-                    from: previousRowFrames,
-                    originShift: originShift,
-                    unchangedAbove: prefix,
-                    unchangedFrom: newCount - suffix,
-                    tailShift: tailShift,
-                    maxShift: maxShift)
-            }
-            if let expandedID = animateExpandedGroupID,
-               let groupIdx = itemIndexByID[expandedID],
-               case .toolGroup(let payload) = items[groupIdx].payload,
-               payload.isExpanded
-            {
-                let parentDepth = items[groupIdx].depth
-                var childIDs: [String] = []
-                var scan = groupIdx + 1
-                while scan < items.count && items[scan].depth > parentDepth && childIDs.count < 12 {
-                    if !PCodeToolGrouper.isActive(items[scan]) {
-                        childIDs.append(items[scan].id)
-                    }
-                    scan += 1
-                }
-                animateExpandedGroupChildren(childIDs)
+    /// Where things were drawn before a change, for motion to start from.
+    private struct MotionStart {
+        /// Each mounted row's frame plus any in-flight shift; empty when rows should not slide.
+        var rowFrames: [String: CGRect] = [:]
+        let clipOriginY: CGFloat
+        let totalHeight: CGFloat
+    }
+
+    /// Capture where mounted rows are drawn now so surviving rows can glide smoothly when
+    /// heights shift; nil when nothing may move (no window, or Reduce Motion).
+    private func captureMotionStart(rowFrames: Bool) -> MotionStart? {
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return nil }
+        var start = MotionStart(
+            clipOriginY: enclosingScrollView?.contentView.bounds.origin.y ?? 0,
+            totalHeight: layoutEngine.totalHeight)
+        if rowFrames {
+            start.rowFrames.reserveCapacity(mountedViews.count)
+            for (id, view) in mountedViews {
+                start.rowFrames[id] = view.frame.offsetBy(dx: 0, dy: Self.inFlightShift(of: view))
             }
         }
+        return start
+    }
+
+    /// CoreAnimation polish (GPU-only, never mutates layout). Motion is measured on screen:
+    /// pinned to the bottom, a fold also moves the scroll origin, so document-space deltas
+    /// would slide rows that never moved and snap the ones that did.
+    private func animateChange(
+        _ change: PCodeTranscriptChange,
+        from start: MotionStart,
+        foldSnapshot: FoldSnapshot?,
+        expandedGroupID: String?
+    ) {
+        let originShift = (enclosingScrollView?.contentView.bounds.origin.y ?? 0) - start.clipOriginY
+        let maxShift = max(400, enclosingScrollView?.contentView.bounds.height ?? 400)
+        let tailShift = start.totalHeight - layoutEngine.totalHeight
+        if let snap = foldSnapshot,
+           let targetGroupID = snap.targetGroupID ?? snap.rawItemID.flatMap({ groupIDByRawItemID[$0] }),
+           let groupView = mountedViews[targetGroupID],
+           snap.rawItemID.map({ itemIndexByID[$0] == nil }) ?? true
+        {
+            // Anchor the clip strictly below the post-collapse group card (shifted by any
+            // in-flight/origin offset) so windowed groups that grow on collapse never show
+            // collapsing child snapshots bleeding behind their translucent rows.
+            let groupStartTop = start.rowFrames[targetGroupID].map { $0.minY + originShift } ?? groupView.frame.minY
+            let clipStartTop = groupStartTop + groupView.frame.height
+            animateFoldSnapshot(
+                snap,
+                clipStartTop: clipStartTop,
+                groupEndBottom: groupView.frame.maxY,
+                originShift: originShift,
+                tailShift: tailShift,
+                maxShift: maxShift)
+        }
+        if !start.rowFrames.isEmpty {
+            animateVerticalShifts(
+                from: start.rowFrames,
+                originShift: originShift,
+                unchangedAbove: change.prefix,
+                unchangedFrom: change.newRows.upperBound,
+                tailShift: tailShift,
+                maxShift: maxShift)
+        }
+        if let expandedGroupID {
+            animateExpandedGroupChildren(settledRows(inExpandedGroup: expandedGroupID))
+        }
+    }
+
+    /// The first settled rows listed under an expanded group.
+    private func settledRows(inExpandedGroup groupID: String) -> [String] {
+        guard let groupIdx = itemIndexByID[groupID],
+              case .toolGroup(let payload) = items[groupIdx].payload,
+              payload.isExpanded
+        else { return [] }
+        let parentDepth = items[groupIdx].depth
+        var childIDs: [String] = []
+        var scan = groupIdx + 1
+        while scan < items.count && items[scan].depth > parentDepth && childIDs.count < 12 {
+            if !PCodeToolGrouper.isActive(items[scan]) {
+                childIDs.append(items[scan].id)
+            }
+            scan += 1
+        }
+        return childIDs
     }
 
     /// Keep each one-line ticker (a sub-agent row's, a nested group's window) on what it
@@ -6838,14 +6716,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Row kinds that make up an answer the reader may be reading.
-    private static func isAnswerText(_ kind: PCodeTranscriptItem.Kind) -> Bool {
-        switch kind {
-        case .prose, .codeBlock, .table, .narration: return true
-        default: return false
-        }
-    }
-
     /// Whether answer text below row `index` is in the viewport.
     private func answerTextVisible(below index: Int, viewportTop: CGFloat, viewportHeight: CGFloat) -> Bool {
         let viewportBottom = viewportTop + viewportHeight
@@ -6853,7 +6723,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         while j < items.count, j < layoutEngine.entries.count {
             let entry = layoutEngine.entries[j]
             if entry.yOffset >= viewportBottom { return false }
-            if entry.yOffset + entry.height > viewportTop, Self.isAnswerText(items[j].kind) { return true }
+            if entry.yOffset + entry.height > viewportTop, items[j].kind.isAnswerText { return true }
             j += 1
         }
         return false

@@ -2,52 +2,34 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// The toolbar badge for a `/command` draft: what a recognized one does (truncating first
-/// when the toolbar is tight), or that an unknown one names nothing. Observes only the
-/// draft's command word, so typing redraws the badge rather than the whole pane.
-struct PCodeComposerCommandBadge: View {
+/// The toolbar badge for a `/word` draft that names no command. A recognized command gets
+/// none: its tinted word and the card's border already show it. Observes only the draft's
+/// command word, so typing redraws the badge rather than the whole pane.
+struct PCodeComposerUnknownCommandBadge: View {
     @ObservedObject var draft: PCodeComposerDraftCommand
-    let recognized: Bool
     let catalog: PCodeCommandCatalog
-    let accent: NSColor
     let isDark: Bool
 
     var body: some View {
         let word = draft.word ?? "/"
-        if recognized {
-            let command = catalog.find(word)
-            // An alias shows what it runs (`/resume` → `/switch`); a router-answered
-            // terminal command has no entry, so it shows its own name.
-            let title = command.map { $0.name == word ? $0.description : "\($0.name) · \($0.description)" } ?? word
-            badge(icon: "checkmark.circle.fill", title: title.isEmpty ? word : title, tint: Color(nsColor: accent))
-                .frame(maxWidth: 260, alignment: .leading)
-                .help(command.map { "\($0.name): \($0.description)" } ?? word)
-                .accessibilityLabel("Command \(command?.name ?? word)")
-        } else {
-            let excluded = catalog.excludedCommands.contains(word)
-            badge(icon: "questionmark.circle", title: excluded ? "Not available here" : "Unknown command", tint: .red)
-                .fixedSize(horizontal: true, vertical: false)
-                .help(excluded
-                      ? "\(word) isn't available in this session."
-                      : "pcode has no \(word) command. Type / to see the ones it has.")
-                .accessibilityLabel(excluded ? "\(word) not available here" : "Unknown command \(word)")
-        }
-    }
-
-    private func badge(icon: String, title: String, tint: Color) -> some View {
+        let excluded = catalog.excludedCommands.contains(word)
         HStack(spacing: 3.5) {
-            Image(systemName: icon)
+            Image(systemName: "questionmark.circle")
                 .font(.system(size: 9.5, weight: .semibold))
-            Text(title)
+            Text(excluded ? "Not available here" : "Unknown command")
                 .font(.system(size: 10.5, weight: .semibold))
                 .lineLimit(1)
-                .truncationMode(.tail)
         }
-        .foregroundStyle(tint.opacity(0.95))
+        .foregroundStyle(Color.red.opacity(0.95))
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(Capsule(style: .continuous).fill(tint.opacity(isDark ? 0.16 : 0.12)))
+        .background(Capsule(style: .continuous).fill(Color.red.opacity(isDark ? 0.16 : 0.12)))
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)
+        .help(excluded
+              ? "\(word) isn't available in this session."
+              : "pcode has no \(word) command. Type / to see the ones it has.")
+        .accessibilityLabel(excluded ? "\(word) not available here" : "Unknown command \(word)")
     }
 }
 

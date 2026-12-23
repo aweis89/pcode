@@ -199,7 +199,7 @@ extension PCodeWorkspace {
         guard space != .terminal || !focusOtherTerminalOwner(), space != spaceLayout.focused else { return }
         switch space {
         case .board: openBoard(for: effectiveBoardProjectPath)
-        case .browser: openGlobalBrowser()
+        case .browser: browser.open()
         case .terminal:
             if showingBoard { leaveNavigationLocation() }
             spaceLayout.activate(.terminal)
@@ -216,7 +216,7 @@ extension PCodeWorkspace {
         var next = spaceLayout
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }
-        if space == .browser && globalBrowser.isPoppedOut { dockGlobalBrowser() }
+        if space == .browser && browser.presentation.isPoppedOut { browser.dock() }
         else if space == .sessions || !spaceLayout.visible.contains(space) { activateSurface(space) }
         spaceLayout = next
     }

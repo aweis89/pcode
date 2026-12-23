@@ -27,9 +27,9 @@ struct PCodeBitwardenProfileSetting: View {
                             profile.openProfile(from: tab)
                             return
                         }
-                        guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
-                        workspace.presentGlobalBrowser()
-                        profile.openProfile(from: workspace.displayedBrowserStore.activeTab)
+                        guard let browser = PCodeWorkspaceController.existing?.workspace.browser else { return }
+                        browser.present()
+                        profile.openProfile(from: browser.displayedStore.activeTab)
                     }
                 }
             }
@@ -120,7 +120,7 @@ struct PCodeBitwardenSessionControls: View {
 }
 
 /// Scope the protected page and its navigation controls to one tab.
-/// The human-only store must not become `displayedBrowserStore`.
+/// The human-only store must not become `displayedStore`.
 struct PCodeBrowserProfileSurface<Standard: View, Vault: View>: View {
     let source: PCodeBrowserTab
     @ViewBuilder let standard: () -> Standard

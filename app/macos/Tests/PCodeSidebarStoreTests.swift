@@ -1,0 +1,220 @@
+import AppKit
+import Combine
+import SwiftUI
+import Testing
+@testable import Pcode
+
+/// `PCodeSidebarStore` and the views that watch it instead of the whole workspace: what
+/// they draw must follow every input, and nothing else should make them work.
+@Suite(.serialized)
+@MainActor
+struct PCodeSidebarStoreTests {
+    /// A window on its own Space with saved sessions in two projects and two open panes.
+    @MainActor
+    private final class Fixture {
+        let workspace: PCodeWorkspace
+        let panes: [PCodeSessionPane]
+        let root = PCodePaths.normalize("/tmp/sidebar-store-\(UUID())")
+        let ids = (0..<3).map { "\($0)-\(UUID().uuidString.lowercased())" }
+        private let saved: [String: Any?]
+        private static let keys = [
+            "PCodeWorkspaceSidebarLayoutMode", "PCodeWorkspaceSidebarSortMode", "PCodeWorkspaceCollapsedFolders",
+        ]
+
+        var list: PCodeSidebarStore { workspace.sidebarList }
+        var one: String { root + "/one" }
+        var two: String { root + "/two" }
+
+        init(mode: PCodeSidebarGroupMode) throws {
+            let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+            saved = Dictionary(uniqueKeysWithValues: Self.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+            workspace = PCodeWorkspace(ghostty: ghostty)
+            let root = root
+            panes = (0..<2).map { index in
+                let session = PCodeComposerSession(
+                    directory: root + "/one", resumeSessionID: nil, launchHostID: "cafe000\(index)",
+                    existingHostID: "cafe000\(index)")
+                return PCodeSessionPane(
+                    composer: session, directory: root + "/one", projectPath: root + "/one",
+                    sessionID: "pane\(index)-\(UUID())")
+            }
+            workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+            workspace.updateProjectScope(.explicit([one, two]), in: workspace.activeSpaceID)
+            list.groupMode = mode
+            workspace.resources.panes = panes
+            workspace.resources.sessionHistory.allHistory = try [
+                PCodeSessionSearchTests.info(ids[0], name: "First saved", workspace: one),
+                PCodeSessionSearchTests.info(ids[1], name: "Second saved", workspace: two),
+                PCodeSessionSearchTests.info(ids[2], name: "Third saved", workspace: two),
+            ]
+            workspace.resources.sessionHistory.publish()
+        }
+
+        func tearDown() {
+            for id in ids {
+                workspace.resources.readState.forgetUnread(id)
+                workspace.resources.sessionHistory.setStarred(false, sessionID: id)
+            }
+            workspace.resources.sessionHistory.forgetDone(Set(ids))
+            for pane in panes {
+                pane.browserStore.teardown()
+                pane.composer.stop()
+            }
+            for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) }
+            workspace.browserRegistry.stop()
+        }
+
+        /// The sidebar as the app hosts it, in a window that is never shown.
+        func mount() -> NSWindow {
+            let hosting = NSHostingView(rootView: PCodeSidebarView(
+                workspace: workspace, folderDrag: PCodeSidebarFolderDragState(), spaceEditor: .constant(nil),
+                onEditProjectSettings: { _ in }
+            ).environment(\.colorScheme, .light))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.borderless],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            return window
+        }
+    }
+
+    private func settle(_ window: NSWindow) async throws {
+        try await Task.sleep(for: .milliseconds(700))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func picture(of window: NSWindow) throws -> Data {
+        let view = try #require(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return try #require(rep.tiffRepresentation)
+    }
+
+    /// Each change is made to a sidebar already on screen, which must then look like one
+    /// opened afterwards.
+    @Test(arguments: PCodeSidebarGroupMode.allCases)
+    func theMountedSidebarFollowsEveryInput(mode: PCodeSidebarGroupMode) async throws {
+        let fixture = try Fixture(mode: mode)
+        let (workspace, list) = (fixture.workspace, fixture.list)
+        let resources = workspace.resources
+        let window = fixture.mount()
+        defer {
+            window.contentView = nil
+            fixture.tearDown()
+        }
+        try await settle(window)
+        var last = try picture(of: window)
+        func follows(_ what: String, _ change: () -> Void) async throws {
+            change()
+            let fresh = fixture.mount()
+            defer { fresh.contentView = nil }
+            // Rows animate into place; well short of the age clock, which redraws them all.
+            let deadline = ContinuousClock.now + .seconds(4)
+            var shown = last
+            var matches = false
+            while !matches, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                shown = try picture(of: window)
+                matches = try shown != last && picture(of: fresh) == shown
+            }
+            #expect(shown != last, "\(what) changed nothing")
+            #expect(matches, "\(what) left the sidebar stale")
+            last = shown
+        }
+        try await follows("selecting") { workspace.selected = fixture.panes[0].id }
+        try await follows("selecting another") { workspace.selected = fixture.panes[1].id }
+        try await follows("an unread reply") { resources.readState.markUnread(fixture.ids[1]) }
+        try await follows("pinning") { workspace.setStarred(true, sessionID: fixture.ids[0]) }
+        try await follows("closing a pane") { resources.panes = [fixture.panes[1]] }
+        try await follows("filtering by project") { list.setProjectFilter([fixture.two]) }
+        try await follows("clearing the filter") { list.setProjectFilter([]) }
+        try await follows("unread only") { list.unreadFilterOn = true }
+        try await follows("every session again") { list.unreadFilterOn = false }
+        try await follows("the Space losing a project") {
+            workspace.updateProjectScope(.explicit([fixture.one]), in: workspace.activeSpaceID)
+        }
+        if mode == .project {
+            try await follows("collapsing a folder") { list.toggleCollapsed(fixture.one) }
+        }
+        if mode == .todo {
+            let row = PCodeSidebarRow.recent(try PCodeSessionSearchTests.info(
+                fixture.ids[0], name: "First saved", workspace: fixture.one))
+            workspace.setStarred(false, sessionID: fixture.ids[0])
+            try await follows("marking done") { workspace.setDone(list.doneAction(for: row) == .markDone, row: row) }
+        }
+    }
+
+    @Test func windowChangesTheListDoesNotDrawLeaveItAlone() async throws {
+        let fixture = try Fixture(mode: .status)
+        let workspace = fixture.workspace
+        let window = fixture.mount()
+        defer {
+            window.contentView = nil
+            fixture.tearDown()
+        }
+        try await settle(window)
+        // Laying out the rows looks up the selected one; the Space bar's badge, which does
+        // watch the workspace, only reads the groups.
+        let selected = fixture.list.selectedPane
+        var reads = 0
+        fixture.list.selectedPane = {
+            reads += 1
+            return selected()
+        }
+        workspace.spaceFraction = 0.4
+        workspace.showingArchivedSessions = true
+        workspace.showingArchivedSessions = false
+        try await settle(window)
+        #expect(reads == 0)
+        workspace.selected = fixture.panes[0].id
+        try await settle(window)
+        #expect(reads > 0)
+    }
+
+    @Test func listChangesReachTheWorkspaceAndOnlyItsOwnWindow() throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let first = fixture.workspace
+        let second = PCodeWorkspace(ghostty: first.ghostty, sharing: first)
+        var workspaceChanges = 0, otherListChanges = 0
+        let watches = [
+            first.objectWillChange.sink { workspaceChanges += 1 },
+            second.sidebarList.objectWillChange.sink { otherListChanges += 1 },
+        ]
+        defer { watches.forEach { $0.cancel() } }
+        first.sidebarList.hideInactiveProjects = true
+        first.sidebarList.unreadFilterOn = true
+        first.sidebarList.collapsedForkParents = ["parent"]
+        #expect(workspaceChanges >= 3)
+        #expect(otherListChanges == 0)
+        #expect(!second.sidebarList.hideInactiveProjects && !second.sidebarList.unreadFilterOn)
+        #expect(second.sidebarList.collapsedForkParents.isEmpty)
+    }
+
+    /// Rebuilding the groups sorts every saved session, so only their inputs may cause it.
+    @Test func onlyGroupInputsRebuildTheGroups() async throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let list = fixture.list
+        func builds(after change: () -> Void) async throws -> Int {
+            // A change also invalidates once more on the next turn.
+            try await Task.sleep(for: .milliseconds(50))
+            _ = list.projectGroups
+            let before = list.projectGroupsCache.buildCount
+            change()
+            try await Task.sleep(for: .milliseconds(50))
+            _ = list.projectGroups
+            return list.projectGroupsCache.buildCount - before
+        }
+        #expect(try await builds { list.unreadFilterOn = true } == 0)
+        #expect(try await builds { list.setProjectFilter([fixture.one]) } == 0)
+        #expect(try await builds { list.toggleForkCollapsed("parent") } == 0)
+        #expect(try await builds { fixture.workspace.spaceFraction = 0.4 } == 0)
+        #expect(try await builds { fixture.workspace.selected = fixture.panes[0].id } == 0)
+        #expect(try await builds { list.sortMode = list.sortMode == .classic ? .stable : .classic } > 0)
+        #expect(try await builds { list.groupMode = .project } > 0)
+        #expect(try await builds { fixture.workspace.resources.readState.markUnread(fixture.ids[0]) } > 0)
+    }
+}

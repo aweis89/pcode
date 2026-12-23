@@ -115,7 +115,7 @@ extension PCodeWorkspace {
         MainActor.assumeIsolated {
             guard let space = browserRegistry.spaces.first(where: { $0.id == id }) else { return 0 }
             if space.projectScope == .all { return unreadCount }
-            return allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
+            return sidebarList.allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
         }
     }
 
@@ -149,8 +149,8 @@ extension PCodeWorkspace {
     }
 
     func reconcileSpaceMembership() {
-        setProjectFilter(projectFilter.filter(includesProject))
-        if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+        sidebarList.setProjectFilter(sidebarList.projectFilter.filter(includesProject))
+        sidebarList.publishPages()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
         if let id = terminals.pinnedID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
             terminals.pinnedID = nil
@@ -172,8 +172,8 @@ extension PCodeWorkspace {
             }
         }
         MainActor.assumeIsolated {
-            reconcileGlobalBrowserSplit()
-            if let path = globalBrowser.focusStore?.projectPath, !includesProject(path) { globalBrowser.focusStore = nil }
+            browser.reconcileSplit()
+            if let path = browser.presentation.focusStore?.projectPath, !includesProject(path) { browser.presentation.focusStore = nil }
             if sessionSearch.isActive { endSessionSearch() }
         }
         syncOcclusion()
@@ -207,8 +207,8 @@ extension PCodeWorkspace {
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
-                workspace.globalBrowser.focusStore === pane.browserStore
-                    || workspace.globalBrowser.splitStoreIDs.contains(pane.browserStore.storeID)
+                workspace.browser.presentation.focusStore === pane.browserStore
+                    || workspace.browser.presentation.splitStoreIDs.contains(pane.browserStore.storeID)
                     || workspace.peek.target?.paneID == pane.id
             } ?? self
         }
@@ -273,21 +273,21 @@ extension PCodeWorkspace {
         state.fraction = spaceFraction
         state.boardProject = boardProjectPath
         state.boardSearch = boardSearch
-        state.collapsed = collapsedFolders
-        state.hideInactiveProjects = hideInactiveProjects
-        state.projectFilter = projectFilter
+        state.collapsed = sidebarList.collapsedFolders
+        state.hideInactiveProjects = sidebarList.hideInactiveProjects
+        state.projectFilter = sidebarList.projectFilter
         state.expandedBacklogs = expandedBacklogFolders
         state.collapsedSchedules = collapsedScheduleFolders
-        state.collapsedForks = collapsedForkParents
-        state.expandedForks = expandedActiveForkParents
-        state.unreadOnly = unreadFilterOn
+        state.collapsedForks = sidebarList.collapsedForkParents
+        state.expandedForks = sidebarList.expandedActiveForkParents
+        state.unreadOnly = sidebarList.unreadFilterOn
         state.sidebarWidth = sidebarWidth
-        state.groupMode = sidebarGroupMode.rawValue
-        state.sortMode = sidebarSortMode.rawValue
+        state.groupMode = sidebarList.groupMode.rawValue
+        state.sortMode = sidebarList.sortMode.rawValue
         state.navigation = navigator.history
         MainActor.assumeIsolated {
-            state.browserTab = globalBrowser.focusStore?.activeTabID
-            if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowser.split.snapshot }
+            state.browserTab = browser.presentation.focusStore?.activeTabID
+            if state.layout.visible.contains(.browser) { state.browserSplit = browser.presentation.split.snapshot }
         }
         resources.spacePresentations[id] = state
     }
@@ -300,8 +300,8 @@ extension PCodeWorkspace {
             endSessionSearch()
             peek.dismiss(restoreFocus: false)
             releaseConductor()
-            if globalBrowser.isPoppedOut { dockGlobalBrowser() }
-            browserPalette = nil
+            if browser.presentation.isPoppedOut { browser.dock() }
+            browser.palette = nil
             commandPalette = nil
         }
         navigator.supersede()
@@ -315,7 +315,7 @@ extension PCodeWorkspace {
         // browser and shell before another window can present their Space.
         spaceLayout = PCodeSpaceLayout()
         // Clear connected focus only once hidden: nil means display the standalone page.
-        globalBrowser.focusStore = nil
+        browser.presentation.focusStore = nil
         linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
@@ -341,21 +341,21 @@ extension PCodeWorkspace {
             let state = saved ?? PCodeSpacePresentation()
             navigator.history = state.navigation
             if saved != nil || previousSpaceID != nil {
-                collapsedFolders = state.collapsed
+                sidebarList.collapsedFolders = state.collapsed
             }
-            hideInactiveProjects = state.hideInactiveProjects
-            projectFilter = state.projectFilter // Its page is published below.
-            collapsedForkParents = state.collapsedForks
-            expandedActiveForkParents = state.expandedForks
+            sidebarList.hideInactiveProjects = state.hideInactiveProjects
+            sidebarList.projectFilter = state.projectFilter // Its page is published below.
+            sidebarList.collapsedForkParents = state.collapsedForks
+            sidebarList.expandedActiveForkParents = state.expandedForks
             expandedBacklogFolders = state.expandedBacklogs
             collapsedScheduleFolders = state.collapsedSchedules
-            unreadFilterOn = state.unreadOnly
-            if let mode = state.groupMode.flatMap(PCodeSidebarGroupMode.init(rawValue:)), mode != sidebarGroupMode {
-                sidebarGroupMode = mode // didSet republishes history.
+            sidebarList.unreadFilterOn = state.unreadOnly
+            if let mode = state.groupMode.flatMap(PCodeSidebarGroupMode.init(rawValue:)), mode != sidebarList.groupMode {
+                sidebarList.groupMode = mode // didSet republishes history.
             } else {
-                if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+                sidebarList.publishPages()
             }
-            if let mode = state.sortMode.flatMap(PCodeSidebarSortMode.init(rawValue:)) { sidebarSortMode = mode }
+            if let mode = state.sortMode.flatMap(PCodeSidebarSortMode.init(rawValue:)) { sidebarList.sortMode = mode }
             if let width = state.sidebarWidth { sidebarWidth = width }
             boardProjectPath = state.boardProject.flatMap { includesProject($0) ? $0 : nil }
             boardSearch = state.boardSearch
@@ -363,13 +363,13 @@ extension PCodeWorkspace {
             if !PCodeTaskBoardVisibility.shared.enabled { layout.remove(.board) }
             spaceLayout = layout
             spaceFraction = min(0.95, max(0.05, state.fraction))
-            applyBrowserSpaceSelection()
+            browser.applySpaceSelection()
             if layout.visible.contains(.browser), let split = state.browserSplit,
-               let focused = globalBrowser.split.restore(split, isAvailable: { browserSplitTab($0) != nil }) {
-                focusBrowserSplitTab(focused)
-                syncGlobalBrowserSplit()
+               let focused = browser.presentation.split.restore(split, isAvailable: { browser.splitTab($0) != nil }) {
+                browser.focusSplitTab(focused)
+                browser.syncSplit()
             } else if let tab = state.browserTab {
-                focusBrowserSplitTab(tab)
+                browser.focusSplitTab(tab)
             }
             waitingForSceneRestore = !hasRestored || resources.restoring
             if !waitingForSceneRestore { restoreSpacePanes(saved) }

@@ -244,7 +244,7 @@ struct PCodeBrowserDormantRow: View {
 /// Icon-only favourites above the tab list: the active space's own plus the shared ones.
 @MainActor
 struct PCodeBrowserFavoritesGrid: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     let selectedID: UUID?
     @Binding var dropTarget: String?
@@ -253,12 +253,12 @@ struct PCodeBrowserFavoritesGrid: View {
         let open = Dictionary(registry.entries.compactMap { entry in entry.favoriteID.map { ($0, entry) } },
                               uniquingKeysWith: { first, _ in first })
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 38, maximum: 64), spacing: 6)], spacing: 6) {
-            ForEach(registry.favorites(in: workspace.activeSpaceID)) { favorite in
+            ForEach(registry.favorites(in: browser.activeSpaceID)) { favorite in
                 let entry = open[favorite.id]
                 PCodeBrowserFavoriteTile(
                     favorite: favorite, title: entry?.title ?? favorite.title, isOpen: entry != nil,
                     selected: entry != nil && entry?.id == selectedID, tab: entry?.tab
-                ) { workspace.openBrowserFavorite(favorite.id) }
+                ) { browser.openFavorite(favorite.id) }
                     .contextMenu { menu(favorite, entry: entry) }
                     .draggable(PCodeBrowserFavoriteDrag.payload(favorite.id))
                     .modifier(FavoriteDrop { items in drop(items, onto: favorite.id) })
@@ -266,10 +266,10 @@ struct PCodeBrowserFavoritesGrid: View {
         }
         .padding(4)
         .modifier(TabDrop(key: "favorites:", dropTarget: $dropTarget, registry: registry) { ids in
-            for id in ids { registry.addFavorite(from: id, in: workspace.activeSpaceID) }
+            for id in ids { registry.addFavorite(from: id, in: browser.activeSpaceID) }
         } openLink: { url in
-            let profileID = registry.profileID(in: workspace.activeSpaceID) ?? PCodeBrowserProfile.defaultID
-            registry.addFavorite(url: url, profileID: profileID, in: workspace.activeSpaceID)
+            let profileID = registry.profileID(in: browser.activeSpaceID) ?? PCodeBrowserProfile.defaultID
+            registry.addFavorite(url: url, profileID: profileID, in: browser.activeSpaceID)
         })
     }
 
@@ -280,7 +280,7 @@ struct PCodeBrowserFavoritesGrid: View {
             registry.moveFavorite(id, onto: target)
             return true
         }
-        let space = workspace.activeSpaceID
+        let space = browser.activeSpaceID
         var added = PCodeBrowserTabDrag.ids(from: items, among: Set(registry.entries.map(\.id)))
             .compactMap { registry.addFavorite(from: $0, in: space) }
         if added.isEmpty {
@@ -294,11 +294,11 @@ struct PCodeBrowserFavoritesGrid: View {
 
     @ViewBuilder
     private func menu(_ favorite: PCodeBrowserFavorite, entry: PCodeBrowserEntry?) -> some View {
-        Button("Open") { workspace.openBrowserFavorite(favorite.id) }
+        Button("Open") { browser.openFavorite(favorite.id) }
         if let entry {
             Button("Go Back to Saved Address") { registry.resetFavorite(favorite.id) }
                 .disabled(PCodeBrowserRegistry.safeURL(entry.url) == favorite.url)
-            Button("Close Tab") { workspace.closeBrowserTabs([entry.id]) }
+            Button("Close Tab") { browser.closeTabs([entry.id]) }
             Button("Unload Tab") { registry.unload([entry.id]) }
                 .disabled(!registry.canUnload(entry))
             PCodeBrowserMuteMenuItem(tab: entry.tab)
@@ -317,7 +317,7 @@ struct PCodeBrowserFavoritesGrid: View {
         if registry.spaces.count > 1 {
             Toggle("Show in All Spaces", isOn: Binding(
                 get: { favorite.isShared },
-                set: { registry.setFavoriteShared(favorite.id, $0, in: workspace.activeSpaceID) }))
+                set: { registry.setFavoriteShared(favorite.id, $0, in: browser.activeSpaceID) }))
         }
         Divider()
         Button("Remove from Favourites") { registry.removeFavorite(favorite.id) }
@@ -435,7 +435,7 @@ struct PCodeSpaceBar: View {
                 .accessibilityLabel("Archived tabs")
                 .help("Archived tabs")
                 .popover(isPresented: $showingArchive, arrowEdge: .top) {
-                    PCodeBrowserArchiveList(workspace: workspace, registry: registry) { showingArchive = false }
+                    PCodeBrowserArchiveList(browser: workspace.browser, registry: registry) { showingArchive = false }
                 }
             }
             Menu {
@@ -553,13 +553,13 @@ struct PCodeSpaceBar: View {
 /// The active space's Archive: tabs closed by auto-archive or by hand, newest first.
 @MainActor
 struct PCodeBrowserArchiveList: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     let dismiss: () -> Void
     @State private var query = ""
 
     var body: some View {
-        let space = workspace.activeSpaceID
+        let space = browser.activeSpaceID
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let items = registry.archive.filter {
             ($0.spaceID ?? space) == space && (search.isEmpty || $0.matches(search))
@@ -568,7 +568,7 @@ struct PCodeBrowserArchiveList: View {
             HStack {
                 Text("Archived").font(.headline)
                 Spacer()
-                Text(registry.state.spaces.count > 1 ? workspace.activeSpace.name : "")
+                Text(registry.state.spaces.count > 1 ? browser.activeSpace.name : "")
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField("Search archived tabs", text: $query).textFieldStyle(.roundedBorder)
@@ -599,14 +599,14 @@ struct PCodeBrowserArchiveList: View {
     }
 
     private func row(_ item: PCodeBrowserArchivedTab) -> some View {
-        let profile = workspace.globalBrowserStore.settings.profile(id: item.profileID)
+        let profile = browser.globalStore.settings.profile(id: item.profileID)
         let foreignProfile: PCodeBrowserProfile? = PCodeBrowserTabPresentation.isForeignProfile(
-            item.profileID, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
+            item.profileID, spaceProfileID: registry.profileID(in: browser.activeSpaceID)
         ) ? profile : nil
         return HStack(spacing: 6) {
             Button {
                 dismiss()
-                workspace.restoreArchivedBrowserTab(item.id)
+                browser.restoreArchivedTab(item.id)
             } label: {
                 HStack(spacing: 7) {
                     PCodeBrowserSiteIcon(url: item.url, foreignProfile: foreignProfile, allowFetch: false)

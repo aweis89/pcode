@@ -59,7 +59,10 @@ private extension View {
 
 /// One project folder section in the sidebar: auto-fits its sessions until the user drags its bottom divider.
 struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject var list: PCodeSidebarStore
+    /// For the header's unread count.
+    @ObservedObject var readState: PCodeReadStateStore
     @ObservedObject var height: PCodeFolderHeights.Height
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     @ObservedObject private var profileStore = PCodeProfileStore.shared
@@ -87,7 +90,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     private static var scrollSpace: String { "PCodeFolderScroll" }
 
     var body: some View {
-        let collapsed = workspace.collapsedFolders.contains(group.path)
+        let collapsed = list.collapsedFolders.contains(group.path)
         let customHeight = height.value
         let effectiveHeight = customHeight.map {
             PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
@@ -103,8 +106,8 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             PCodeFolderHeader(
                 group: group,
                 isCollapsed: collapsed,
-                unreadCount: group.unreadCount(workspace.resources.readState.unseenIDs),
-                onToggle: { workspace.toggleCollapsed(group.path) },
+                unreadCount: group.unreadCount(readState.unseenIDs),
+                onToggle: { list.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) },
                 onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
@@ -133,6 +136,8 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     ScrollView(.vertical) {
                         PCodeFolderRowsView(
                             workspace: workspace,
+                            list: list,
+                            resources: workspace.resources,
                             peekTarget: workspace.peekTargetMirror,
                             pendingSelection: workspace.pendingSelection,
                             paneTitles: workspace.paneTitles,
@@ -176,6 +181,8 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 } else {
                     PCodeFolderRowsView(
                         workspace: workspace,
+                        list: list,
+                        resources: workspace.resources,
                         peekTarget: workspace.peekTargetMirror,
                         pendingSelection: workspace.pendingSelection,
                         paneTitles: workspace.paneTitles,
@@ -244,7 +251,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {
                         workspace.resources.sessionHistory.moveFolder(
                             moving, relativeTo: target, edge: edge,
-                            visiblePaths: workspace.sidebarProjectGroups.map(\.path))
+                            visiblePaths: list.folderGroups.map(\.path))
                     }
                 }
             )
@@ -318,7 +325,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     orientation: .vertical,
                     verticalConstraint: cursorDirection,
                     onHover: { handleHovered = $0 },
-                    onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
+                    onDoubleClick: { list.resetFolderHeight(for: group.path) },
                     onDragStart: {
                         dragStartHeight = visibleHeight
                         dragLastProposedHeight = nil
@@ -336,13 +343,13 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         ) {
                         case .custom(let clamped):
                             dragDidResize = true
-                            workspace.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
+                            list.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
                         case .autoFit:
                             // Keep the ScrollView mounted at full content height until release so dragging
                             // back up never remounts mid-drag, while still showing zero empty space.
                             // Ignore downward nudges when already at full height so a remembered cap isn't lost.
-                            if dragDidResize, workspace.folderHeights.custom[group.path] != nil {
-                                workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
+                            if dragDidResize, list.folderHeights.custom[group.path] != nil {
+                                list.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
                             }
                         }
                     },
@@ -353,18 +360,18 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                                proposedHeight: proposed,
                                contentHeight: measuredHeight
                            ) == .autoFit {
-                            workspace.resetFolderHeight(for: group.path)
+                            list.resetFolderHeight(for: group.path)
                         }
                         endFolderDragState()
                     }
                 )
                 .modifier(PCodeDividerControls(
                     label: "\(group.name) folder height", size: visibleHeight, growth: .down,
-                    actionTitle: "Fit folder", action: { workspace.resetFolderHeight(for: group.path) },
+                    actionTitle: "Fit folder", action: { list.resetFolderHeight(for: group.path) },
                     resize: { height in
                         switch PCodeSidebarLayout.resolvedFolderResize(proposedHeight: height, contentHeight: contentHeight) {
-                        case .custom(let clamped): workspace.setFolderHeight(clamped, maxHeight: contentHeight, for: group.path)
-                        case .autoFit: workspace.resetFolderHeight(for: group.path)
+                        case .custom(let clamped): list.setFolderHeight(clamped, maxHeight: contentHeight, for: group.path)
+                        case .autoFit: list.resetFolderHeight(for: group.path)
                         }
                     }
                 ))
@@ -387,7 +394,9 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
 /// Mounted only while a project folder is expanded so `PCodeSidebarFolderTransitionState`
 /// resets cleanly when the folder collapses or switches between auto-fit and custom-height scroll.
 private struct PCodeFolderRowsView<RowMenu: View>: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject var list: PCodeSidebarStore
+    @ObservedObject var resources: PCodeWorkspace.Resources
     /// Observed here, not by each row: a Peek change re-resolves this folder's row props
     /// and redraws only the rows whose `isPeeked` flipped.
     @ObservedObject var peekTarget: PCodePeekTargetMirror
@@ -458,9 +467,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         case .none:
                             return nil
                         case .manual:
-                            return { workspace.toggleForkCollapsed(sid) }
+                            return { list.toggleForkCollapsed(sid) }
                         case .activeQuiet:
-                            return { workspace.toggleActiveForksExpanded(sid) }
+                            return { list.toggleActiveForksExpanded(sid) }
                         }
                     }()
                     PCodeSidebarRowView(
@@ -473,6 +482,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             now: now,
                             folderPath: group.abbreviatedPath,
                             forkEntry: entry,
+                            doneAction: list.doneAction(for: entry.row),
                             titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                         ),
                         onToggleForkCollapse: toggleAction,
@@ -493,7 +503,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 case .quietForksToggle(let toggle, let section):
                     PCodeSidebarQuietForksRow(
                         toggle: toggle,
-                        onExpand: { workspace.toggleActiveForksExpanded(toggle.parentSessionID) }
+                        onExpand: { list.toggleActiveForksExpanded(toggle.parentSessionID) }
                     )
                     .transition(
                         PCodeSidebarMotion.rowTransition(
@@ -509,7 +519,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 let remaining = group.remainingRecentCount
                 let next = min(remaining, PCodeHistoryStore.recentPageSize)
                 Button {
-                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
+                    resources.sessionHistory.showMoreRecent(group.path, stable: list.showsStableOrder)
                 } label: {
                     Text(next == remaining ? "Show \(remaining) more…" : "Show \(next) more of \(remaining)…")
                         .font(.caption)
@@ -520,7 +530,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 .buttonStyle(.plain)
                 .padding(.top, renderItems.isEmpty ? 0 : 2)
                 .quickJump(in: workspace, more: "Show more", clearsAge: true) {
-                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
+                    resources.sessionHistory.showMoreRecent(group.path, stable: list.showsStableOrder)
                 }
             }
 

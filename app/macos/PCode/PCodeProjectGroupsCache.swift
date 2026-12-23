@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Keeps one build of `PCodeWorkspace.projectGroups` until something it reads may
+/// Keeps one build of `PCodeSidebarStore.projectGroups` until something it reads may
 /// have changed.
 ///
 /// Shared resource publications, the two local ordering preferences, profile
@@ -10,7 +10,7 @@ import Foundation
 /// read each turn checks the few pane inputs that can change without publishing
 /// (notably a background browser tab pausing) rather than sorting history again.
 ///
-/// Main thread only; `PCodeWorkspace.projectGroups` builds afresh off the main thread.
+/// Main thread only; `PCodeSidebarStore.projectGroups` builds afresh off the main thread.
 final class PCodeProjectGroupsCache {
     private var groups: [PCodeProjectGroup]?
     private var ownerSubscription: AnyCancellable?

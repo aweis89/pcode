@@ -164,18 +164,18 @@ struct PCodeSessionDoneTests {
         let row = PCodeSidebarRow.recent(info)
 
         // Other views never offer it.
-        workspace.sidebarGroupMode = .status
-        #expect(workspace.doneAction(for: row) == nil)
+        workspace.sidebarList.groupMode = .status
+        #expect(workspace.sidebarList.doneAction(for: row) == nil)
 
-        workspace.sidebarGroupMode = .todo
+        workspace.sidebarList.groupMode = .todo
         func section() -> PCodeSidebarFlatSectionKind? {
-            workspace.flatSidebarSections().first { $0.entries.contains { $0.row.sessionID == id } }?.kind
+            workspace.sidebarList.flatSections().first { $0.entries.contains { $0.row.sessionID == id } }?.kind
         }
         #expect(section() == .todo)
-        #expect(workspace.doneAction(for: row) == .markDone)
+        #expect(workspace.sidebarList.doneAction(for: row) == .markDone)
         workspace.setDone(true, row: row)
         #expect(section() == .done)
-        #expect(workspace.doneAction(for: row) == .reopen)
+        #expect(workspace.sidebarList.doneAction(for: row) == .reopen)
         workspace.setDone(false, row: row)
         #expect(section() == .todo)
     }

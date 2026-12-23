@@ -100,7 +100,8 @@ struct PCodeWorkTarget: Identifiable {
 }
 
 struct PCodeWorkTypesSheet: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject private var taskBoard: PCodeTaskBoardStore
     let target: PCodeWorkTarget
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: PCodeWorkCatalog?
@@ -116,13 +117,19 @@ struct PCodeWorkTypesSheet: View {
     @State private var raw: String?
     @State private var restoring: PCodeWorkCatalog.Revision?
 
+    init(workspace: PCodeWorkspace, target: PCodeWorkTarget) {
+        self.workspace = workspace
+        taskBoard = workspace.resources.taskBoard
+        self.target = target
+    }
+
     private enum Page: Hashable {
         case outcomes, type(String), proposal(String), fromSession, describe
     }
 
     private var outcomes: [PCodeTrackedWorkItem] {
         guard let id = target.sessionID else { return [] }
-        return workspace.resources.taskBoard.trackedWork(for: id)
+        return taskBoard.trackedWork(for: id)
     }
 
     private var current: PCodeWorkCatalog.Definition? {

@@ -8,7 +8,7 @@ extension PCodeWorkspace {
     /// Nothing that takes typing is over the window, and no text is being composed.
     var canStartQuickKeys: Bool {
         guard let window, window.isKeyWindow || !NSApp.isActive, window.attachedSheet == nil,
-              commandPalette == nil, browserPalette == nil, !showingDirectoryPicker, !showingQuickAddTask,
+              commandPalette == nil, browser.palette == nil, !showingDirectoryPicker, !showingQuickAddTask,
               PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil else { return false }
         return (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
     }
@@ -157,11 +157,11 @@ extension PCodeWorkspace {
 
     private func canPerformQuick(_ action: PCodeQuickAction, card: PCodeBoardCard?) -> Bool {
         let shells = quickTerminalPane?.shells.count ?? 0
-        let page = displayedBrowserStore.activeTab
+        let page = browser.displayedStore.activeTab
         switch action {
         case .jump, .newSession, .archivedSessions, .settings, .shortcutSettings, .boardFilter, .newBrowserTab: return true
         case .lastSession: return previousSelection != nil
-        case .nextSession, .previousSession: return steppedRows.contains { $0.key != selectedRowKey }
+        case .nextSession, .previousSession: return steppedRows.contains { $0.key != sidebarList.selectedRowKey }
         case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
         case .onlyPane, .closePane, .swapPanes: return spaceLayout.isSplit || quickColumns
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
@@ -175,7 +175,7 @@ extension PCodeWorkspace {
         case .findOnPage, .reloadPage, .editAddress, .closeBrowserTab: return !page.isClosed
         case .pageBack: return page.canGoBack
         case .pageForward: return page.canGoForward
-        case .copyAddress, .openExternally: return Self.copyableBrowserURL(of: page) != nil
+        case .copyAddress, .openExternally: return PCodeWindowBrowser.copyableURL(of: page) != nil
         case .reopenBrowserTab: return !page.settings.isBitwardenIsolated
         case .boardRun: return card.map(canRunBoardCard) ?? false
         case .boardEdit, .boardCopyID: return card?.task != nil
@@ -183,7 +183,7 @@ extension PCodeWorkspace {
         case .boardInbox: return boardHasInbox
         // It prompts Conductor, so never for an empty Inbox.
         case .boardSummarize: return !isConductorRunning && boardHasInbox
-        case .boardNextProject, .boardPreviousProject: return projectGroups.count > 1
+        case .boardNextProject, .boardPreviousProject: return sidebarList.projectGroups.count > 1
         }
     }
 
@@ -220,7 +220,7 @@ extension PCodeWorkspace {
     }
 
     private func performQuick(_ action: PCodeQuickAction) {
-        let page = displayedBrowserStore.activeTab
+        let page = browser.displayedStore.activeTab
         switch action {
         case .jump: PCodeQuickKeys.shared.startJump(in: self)
         case .newSession:
@@ -263,16 +263,16 @@ extension PCodeWorkspace {
             guard let pane = terminalPane else { return }
             terminals.pinnedID = terminals.pinnedID == pane.id ? nil : pane.id
 
-        case .newBrowserTab: showBrowserPalette()
+        case .newBrowserTab: browser.showPalette()
         case .findOnPage: page.showFind()
         case .reloadPage: page.reloadOrStop()
         case .pageBack: page.goBack()
         case .pageForward: page.goForward()
         case .editAddress: page.requestAddressFocus()
-        case .copyAddress: copyBrowserURL(of: page)
+        case .copyAddress: browser.copyURL(of: page)
         case .openExternally: page.openInDefaultBrowser()
-        case .closeBrowserTab: closeBrowserTabs([page.id])
-        case .reopenBrowserTab: if !reopenClosedBrowserTab() { NSSound.beep() }
+        case .closeBrowserTab: browser.closeTabs([page.id])
+        case .reopenBrowserTab: if !browser.reopenClosedTab() { NSSound.beep() }
 
         case .boardRun: selectedBoardCard.map(runBoardCard)
         case .boardEdit:
@@ -293,31 +293,12 @@ extension PCodeWorkspace {
         NSApp.orderedWindows.filter { $0.windowController is PCodeWorkspaceController && $0.isVisible }
     }
 
-    /// Open a browser tab from its letter. Unlike a click, that has to move the keyboard too.
-    func jumpToBrowserTab(_ open: () -> Void) {
-        open()
-        if spaceLayout.focused == .browser { focusSurfaceInput() }
-    }
-
     private func focusSurfaceInput() {
         switch spaceLayout.focused {
         case .sessions: selectedPane?.focusInput()
         case .board: boardKeyboard.takeFocus()
         case .terminal: terminalPane?.shell.map { Ghostty.moveFocus(to: $0) }
-        case .browser:
-            // A tab that was in the background isn't in the window until the next display.
-            PCodePendingSelection.afterDisplay { [weak self] in
-                guard let self, self.spaceLayout.focused == .browser, self.window?.attachedSheet == nil else { return }
-                let page = self.displayedBrowserStore.activeTab
-                if Self.copyableBrowserURL(of: page) == nil {
-                    // A blank tab: the next thing typed is an address.
-                    page.requestAddressFocus()
-                } else {
-                    // Still loading its view, it takes no keys, but nor does the pane just left.
-                    let view = page.loadedWebView
-                    self.window?.makeFirstResponder(view?.window === self.window ? view : nil)
-                }
-            }
+        case .browser: browser.focusPage()
         }
     }
 
@@ -335,14 +316,14 @@ extension PCodeWorkspace {
 
     /// Next/previous session works through what is left to do, not what is folded into Done.
     private var steppedRows: [PCodeSidebarRow] {
-        guard sidebarGroupMode == .todo else { return sidebarRows }
-        return flatSidebarSections().filter { $0.kind != .done }.flatMap { $0.entries.map(\.row) }
+        guard sidebarList.groupMode == .todo else { return sidebarList.rows }
+        return sidebarList.flatSections().filter { $0.kind != .done }.flatMap { $0.entries.map(\.row) }
     }
 
     private func stepSession(_ offset: Int) {
         let rows = steppedRows
         guard !rows.isEmpty else { return }
-        let current = rows.firstIndex { $0.key == selectedRowKey } ?? (offset > 0 ? -1 : 0)
+        let current = rows.firstIndex { $0.key == sidebarList.selectedRowKey } ?? (offset > 0 ? -1 : 0)
         choose(rows[(current + offset + rows.count) % rows.count])
     }
 

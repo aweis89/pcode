@@ -11,7 +11,7 @@ import SwiftUI
 @MainActor
 final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
     let store: PCodeInspectorBrowserStore
-    weak var workspace: PCodeWorkspace?
+    weak var browser: PCodeWindowBrowser?
     var homeSpaceID: UUID?
     /// Where each tab moved in from the main Browser sat, so it goes back there on close
     /// (the registry forgets a tab's folder, space and name once it leaves).
@@ -125,13 +125,13 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         case .zoom(let action):
             tab.zoom(action)
         case .copyURL:
-            (workspace ?? PCodeWorkspaceController.existing?.workspace)?.copyBrowserURL(of: tab)
+            (browser ?? PCodeWorkspaceController.existing?.workspace.browser)?.copyURL(of: tab)
         case .print:
             if !tab.printPage() { NSSound.beep() }
         case .reopenClosedTab:
             guard !store.settings.isBitwardenIsolated else { return true }
             // Closed tabs reopen in the main Browser, which owns the closed-tab list.
-            if workspace?.reopenClosedBrowserTab(in: homeSpaceID) != true { NSSound.beep() }
+            if browser?.reopenClosedTab(in: homeSpaceID) != true { NSSound.beep() }
         }
         return true
     }
@@ -260,19 +260,19 @@ private struct PCodeBrowserWindowTabPill: View {
 // MARK: - Workspace
 
 @MainActor
-extension PCodeWorkspace {
+extension PCodeWindowBrowser {
     /// Opens a new Browser window: blank, or holding `tabID` moved out of the main Browser.
     @discardableResult
-    func openBrowserWindow(movingTab tabID: UUID? = nil) -> PCodeBrowserWindowController? {
+    func openWindow(movingTab tabID: UUID? = nil) -> PCodeBrowserWindowController? {
         // With the main window closed the registry is stopped, and tabs handed back on close
         // would go to a store nothing saves. Bring the workspace back first.
-        if !browserRegistry.started { PCodeWorkspaceController.show(ghostty) }
+        if !registry.started { PCodeWorkspaceController.show(ghostty) }
         let anchor = NSApp.keyWindow
         let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false)
         var home: (folder: String?, spaceID: UUID?, customTitle: String?)?
         if let tabID {
-            guard canMoveBrowserTabToNewWindow(tabID),
-                  let entry = browserRegistry.entries.first(where: { $0.id == tabID })
+            guard canMoveTabToNewWindow(tabID),
+                  let entry = registry.entries.first(where: { $0.id == tabID })
             else {
                 store.teardown()
                 NSSound.beep()
@@ -280,7 +280,7 @@ extension PCodeWorkspace {
             }
             home = (entry.folder, entry.spaceID, entry.customTitle)
             // A split can't show a tab that has left the registry.
-            if globalBrowser.splitState.tabIDs.contains(tabID) { clearGlobalBrowserSplit() }
+            if presentation.splitState.tabIDs.contains(tabID) { clearSplit() }
             entry.store.transferTab(tabID, to: store)
         } else {
             // Swap the store's lazy placeholder for a tab in the current space's profile.
@@ -289,38 +289,38 @@ extension PCodeWorkspace {
             store.closeTab(placeholder)
         }
         let controller = PCodeBrowserWindowController(store: store, ghostty: ghostty) { [weak self] closed in
-            self?.browserWindowDidClose(closed)
+            self?.windowDidClose(closed)
         }
-        controller.workspace = self
+        controller.browser = self
         controller.homeSpaceID = home?.spaceID ?? activeSpaceID
         if let tabID, let home { controller.homes[tabID] = home }
-        browserWindowControllers.append(controller)
-        installBrowserWindowTerminateObserver()
+        windowControllers.append(controller)
+        installTerminateObserver()
         controller.present(cascadingFrom: anchor)
         return controller
     }
 
     /// Only the main Browser's own tabs move: a session's tabs stay with its agent, and pinned
     /// and favourite tabs keep their sidebar slot (a moved one would show as closed there).
-    func canMoveBrowserTabToNewWindow(_ tabID: UUID) -> Bool {
-        guard let entry = browserRegistry.entries.first(where: { $0.id == tabID }) else { return false }
-        return browserRegistry.isGlobal(entry.store) && !entry.pinned && entry.favoriteID == nil
+    func canMoveTabToNewWindow(_ tabID: UUID) -> Bool {
+        guard let entry = registry.entries.first(where: { $0.id == tabID }) else { return false }
+        return registry.isGlobal(entry.store) && !entry.pinned && entry.favoriteID == nil
             && entry.store.canTransferTab(tabID)
     }
 
     /// Hands every Browser window's tabs back to the main Browser and closes the windows,
     /// so quitting or closing the workspace keeps (and saves) them.
-    func closeBrowserWindows() {
-        let controllers = browserWindowControllers
-        browserWindowControllers.removeAll()
+    func closeWindows() {
+        let controllers = windowControllers
+        windowControllers.removeAll()
         for controller in controllers {
             handBackTabs(of: controller)
             controller.closeProgrammatically()
         }
     }
 
-    private func browserWindowDidClose(_ controller: PCodeBrowserWindowController) {
-        browserWindowControllers.removeAll { $0 === controller }
+    private func windowDidClose(_ controller: PCodeBrowserWindowController) {
+        windowControllers.removeAll { $0 === controller }
         handBackTabs(of: controller)
     }
 
@@ -333,26 +333,26 @@ extension PCodeWorkspace {
         }
         let returning = Set(store.tabs.map(\.id))
         let home = controller.homeSpaceID ?? activeSpaceID
-        store.retireTabs(to: browserRegistry.globalStore(for: home), activate: false)
-        guard browserRegistry.started else { return }
-        browserRegistry.refresh()
+        store.retireTabs(to: registry.globalStore(for: home), activate: false)
+        guard registry.started else { return }
+        registry.refresh()
         for (id, home) in controller.homes where returning.contains(id) {
-            guard browserRegistry.entries.contains(where: { $0.id == id }) else { continue }
-            if let folder = home.folder { browserRegistry.move(id, toFolder: folder) }
-            if let space = home.spaceID { browserRegistry.move([id], toSpace: space) }
-            if let title = home.customTitle { browserRegistry.rename(id, to: title) }
+            guard registry.entries.contains(where: { $0.id == id }) else { continue }
+            if let folder = home.folder { registry.move(id, toFolder: folder) }
+            if let space = home.spaceID { registry.move([id], toSpace: space) }
+            if let title = home.customTitle { registry.rename(id, to: title) }
         }
     }
 
-    private func installBrowserWindowTerminateObserver() {
-        guard browserWindowTerminateObserver == nil else { return }
-        browserWindowTerminateObserver = NotificationCenter.default.addObserver(
+    private func installTerminateObserver() {
+        guard terminateObserver == nil else { return }
+        terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.browserWindowControllers.isEmpty else { return }
-                self.closeBrowserWindows()
-                self.browserRegistry.flush()
+                guard let self, !self.windowControllers.isEmpty else { return }
+                self.closeWindows()
+                self.registry.flush()
             }
         }
     }
@@ -381,7 +381,7 @@ final class PCodeBrowserWindowMenu: NSObject {
 
     @objc private func newBrowserWindow(_ sender: Any?) {
         MainActor.assumeIsolated {
-            _ = PCodeWorkspaceController.existing?.workspace.openBrowserWindow()
+            _ = PCodeWorkspaceController.existing?.workspace.browser.openWindow()
         }
     }
 }

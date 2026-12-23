@@ -60,7 +60,7 @@ enum PCodeBrowserBrief {
 /// it will go to. Inserting puts it in that session's composer and focuses it; nothing is
 /// ever sent.
 struct BrowserBriefButton: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     let text: String
 
     @State private var reviewing = false
@@ -71,25 +71,25 @@ struct BrowserBriefButton: View {
         } label: {
             Label("Add to Session Prompt\u{2026}", systemImage: "arrow.turn.down.right")
         }
-        .disabled(PCodeBrowserBrief.composerText(for: text) == nil || workspace.panes.isEmpty)
+        .disabled(PCodeBrowserBrief.composerText(for: text) == nil || browser.panes.isEmpty)
         .help("Review this text, then add it to a session's prompt without sending")
         .popover(isPresented: $reviewing, arrowEdge: .bottom) {
-            PCodeBrowserBriefReview(workspace: workspace, text: text) { reviewing = false }
+            PCodeBrowserBriefReview(browser: browser, text: text) { reviewing = false }
         }
     }
 }
 
 /// The review step of `BrowserBriefButton`.
 private struct PCodeBrowserBriefReview: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     let text: String
     let dismiss: () -> Void
 
     @State private var targetID: UUID?
 
     private var target: PCodeSessionPane? {
-        let id = targetID ?? workspace.selectedPane?.id ?? workspace.panes.first?.id
-        return workspace.panes.first { $0.id == id }
+        let id = targetID ?? browser.selectedPane?.id ?? browser.panes.first?.id
+        return browser.panes.first { $0.id == id }
     }
 
     var body: some View {
@@ -112,10 +112,10 @@ private struct PCodeBrowserBriefReview: View {
             .frame(minHeight: 80, maxHeight: 240)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
 
-            if workspace.panes.count > 1 {
+            if browser.panes.count > 1 {
                 Picker("Session", selection: Binding(get: { target?.id }, set: { targetID = $0 })) {
-                    ForEach(workspace.panes) { pane in
-                        Text("\(workspace.projectName(for: pane)) \u{2014} \(workspace.displayTitle(for: pane))")
+                    ForEach(browser.panes) { pane in
+                        Text("\(browser.host.projectName(pane)) \u{2014} \(browser.host.sessionTitle(pane))")
                             .tag(Optional(pane.id))
                     }
                 }
@@ -138,7 +138,7 @@ private struct PCodeBrowserBriefReview: View {
     private func insert() {
         guard let pane = target else { return }
         dismiss()
-        workspace.select(pane)
+        browser.host.selectSession(pane)
         guard let draft = PCodeBrowserBrief.composerText(for: text) else { return }
         pane.composer.insert(draft)
     }

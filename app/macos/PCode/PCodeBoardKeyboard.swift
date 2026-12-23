@@ -142,7 +142,7 @@ extension PCodeWorkspace {
 
     /// Step to the next project's board, in sidebar order.
     func stepBoardProject(_ offset: Int) {
-        let paths = projectGroups.map { PCodePaths.normalize($0.path) }
+        let paths = sidebarList.projectGroups.map { PCodePaths.normalize($0.path) }
         guard paths.count > 1 else { return NSSound.beep() }
         let index = paths.firstIndex(of: effectiveBoardProjectPath) ?? 0
         openBoard(for: paths[(index + offset + paths.count) % paths.count])

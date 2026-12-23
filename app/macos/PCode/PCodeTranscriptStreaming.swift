@@ -405,8 +405,9 @@ struct PCodeSmoothScrollGlide: Equatable {
     /// Gentle speed multiplier used while catching up after returning to a paused pane.
     var resumeSpeedMultiplier: CGFloat = 0.8
 
-    /// Braking rate into the bottom, in points/sec².
-    private static let landingDeceleration: CGFloat = 700
+    /// Braking rate into the bottom, in points/sec². Low for streamed text, which should come to
+    /// rest softly; it caps the speed of a long glide, so a quick catch-up needs a higher one.
+    var landingDeceleration: CGFloat
     /// Growth further apart than this has no rhythm worth pacing to.
     private static let longestArrivalGap: CGFloat = 1.0
     /// Smoothed time between growths. Kept when the glide lands, so a stream whose lines are
@@ -424,12 +425,14 @@ struct PCodeSmoothScrollGlide: Equatable {
         minSpeed: CGFloat = 180.0,
         maxSpeed: CGFloat = 1400.0,
         catchUpSeconds: CGFloat = 1.2,
-        maxOffset: CGFloat = 2400.0
+        maxOffset: CGFloat = 2400.0,
+        landingDeceleration: CGFloat = 700.0
     ) {
         self.minSpeed = max(20, minSpeed)
         self.maxSpeed = max(self.minSpeed, maxSpeed)
         self.catchUpSeconds = max(0.2, catchUpSeconds)
         self.maxOffset = max(64, maxOffset)
+        self.landingDeceleration = max(100, landingDeceleration)
     }
 
     mutating func reset() {
@@ -517,7 +520,7 @@ struct PCodeSmoothScrollGlide: Equatable {
             if untilDue > 0 { floorSpeed = min(effMin, remainingOffset / untilDue) }
         }
         let cruise = min(effMax, max(floorSpeed, remainingOffset / effCatchUp))
-        let landing = sqrt(2 * Self.landingDeceleration * mult * remainingOffset)
+        let landing = sqrt(2 * landingDeceleration * mult * remainingOffset)
         let rawTarget = max(12, min(cruise, landing))
 
         // Ease in, so new blocks never kick, but brake promptly enough to follow the landing.

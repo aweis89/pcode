@@ -990,7 +990,7 @@ struct PCodeSessionSearchPanel: View {
             search.showAllMatches(ofSession: row.id)
         case .tab(let tab):
             workspace.endSessionSearch(openedID: target.id)
-            workspace.showBrowserTab(tab.id)
+            workspace.browser.showTab(tab.id)
         }
     }
 
