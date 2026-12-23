@@ -33,6 +33,8 @@ class McpServers:
         # Servers marked enabled in mcp.json, enabled without a browser after a
         # conversation starts (startup, /new, resume).
         self.defaults_requested = False
+        # They wait for the change in progress, and start as it ends.
+        self._defaults_wait = False
         # Per-session MCP status details for Pcode.app's native indicator and popover.
         self._enabling_defaults = False
         self._enabling_names: set[str] = set()
@@ -448,6 +450,10 @@ class McpServers:
 
     def start_defaults(self) -> None:
         self.defaults_requested = False
+        if self.task is not None:
+            # One change at a time, so that Ctrl+C and a move find all there is.
+            self._defaults_wait = True
+            return
         if self.controller.conductor_mode or getattr(self.runtime, "mcp", None) is None:
             return
         from pcode.mcp import default_servers
@@ -597,13 +603,17 @@ class McpServers:
                 # One asked to stop saw to the queue then: what was sent since stays.
                 if not success and not task.cancelling() and not beside_turn:
                     self.controller.clear_queue()
-                if self.task is task:  # Else other work started beside it.
-                    self.task = None
-                    if not self.controller.turns.running:
-                        self.activity.status = ""
-                    self.status = ""
-                    self._enabling_defaults = False
-                    self._enabling_names.clear()
+                self.task = None
+                if not self.controller.turns.running:
+                    self.activity.status = ""
+                self.status = ""
+                self._enabling_defaults = False
+                self._enabling_names.clear()
+                defaults, self._defaults_wait = self._defaults_wait, False
+                if defaults and task.cancelling():
+                    self.view.warning("Default MCP enable cancelled; those servers stay off.")
+                elif defaults:
+                    self.start_defaults()  # Before what waits for this may go.
                 self.controller.queue.mcp_ended(work)
                 self.controller.refresh_busy()
                 self.view.redraw()

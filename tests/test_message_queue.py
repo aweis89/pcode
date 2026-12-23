@@ -1309,25 +1309,44 @@ async def test_steering_reaches_its_turn_after_a_pending_mcp_enable_was_cancelle
         assert stage.said == ["first", "before", "after"]
 
 
-@pytest.mark.parametrize("order", ["in turn", "the last first"])
+@pytest.mark.parametrize("ending", ["done", "ctrl_c"])
 @scenario
-async def test_messages_wait_for_all_mcp_work_and_run_once_the_last_is_done(docs_server, order):
-    """Servers on by default start after a resume, beside one the user turned on meanwhile."""
+async def test_servers_on_by_default_wait_for_the_one_being_turned_on(
+    docs_server, monkeypatch, ending
+):
+    """A resume ends with them, whatever the user turned on meanwhile. Ctrl+C stops both."""
+    monkeypatch.setattr("pcode.mcp.default_servers", lambda: ["usual"])
     async with staged() as stage:
-        servers, first, second = stage.controller.mcp_servers, Hold(), Hold()
-        servers.start_task("one", first.wait(), status="", cancelled="")
-        servers.start_task("two", second.wait(), status="", cancelled="")
-        sooner, later = (first, second) if order == "in turn" else (second, first)
-        async with later:
-            async with sooner:
-                pass
-            await stage.turn_over()
-            assert stage.activity.busy
-            stage.send("next")
-            await stage.turn_over()
-            assert stage.said == []
+        servers, usual = stage.controller.mcp_servers, stage.hold("enabling usual")
+        servers.set_enabled("docs", True)
+        async with stage.hold("enabling docs"):
+            servers.start_defaults()
+            stage.send("waits")
+            if ending == "ctrl_c":
+                stage.ctrl_c()
+                stage.send("next")
+        if ending == "done":
+            async with usual:
+                await stage.turn_over()
+                assert stage.said == [] and stage.activity.busy
+        else:
+            stage.holds.clear()
         await stage.rest()
-        assert stage.said == ["next"]
+        assert stage.said == (["next"] if ending == "ctrl_c" else ["waits"])
+        assert list(stage.model.mcp.enabled) == ([] if ending == "ctrl_c" else ["docs", "usual"])
+
+
+@scenario
+async def test_a_move_given_up_on_as_the_turn_unwinds_continues_it():
+    async with staged() as stage:
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            moving = asyncio.create_task(stage.controller.settle_for_handoff())
+            async with stopping:
+                moving.cancel()
+                await asyncio.gather(moving, return_exceptions=True)
+                assert stage.controller.turns.to_continue
 
 
 @scenario

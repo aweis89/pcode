@@ -2087,7 +2087,12 @@ class SessionController:
         turn = self.turns.current if self.turns.running else None
         if turn is not None:
             # The queue stays: a failed turn would otherwise clear it (`turn_ended`).
-            self.turns.ask_to_stop(Stop.MOVE)
+            asked = self.turns.ask_to_stop(Stop.MOVE)
+            # A `!command`, or Antigravity's own wake-up, has no request to continue.
+            # From now on, so that a Ctrl+C until the end of the move says otherwise
+            # and a move given up on resumes the turn.
+            resumable = turn.message.mode not in ("shell", "provider_wake")
+            self.turns.to_continue = asked and resumable
             # As Ctrl+C: a command the turn waits on stops with it, so the
             # continued turn never finds a twin of the one it starts again.
             if self.runtime is not None:
@@ -2097,9 +2102,8 @@ class SessionController:
         # Until `consume` is between messages, `after_turn` included. A message
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
         await self.turns.settled()
-        # Not one Ctrl+C stopped, or an interrupt: those are not to be continued.
-        if turn is not None and turn.stop is Stop.MOVE:
-            self._carry_on(turn)
+        if self.turns.to_continue:
+            self.turns.to_continue = self._continues(turn)
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
@@ -2109,13 +2113,12 @@ class SessionController:
         await asyncio.gather(*work, return_exceptions=True)
         return self.turns.to_continue
 
-    def _carry_on(self, turn: RunningTurn) -> None:
-        """Have the next process, or this one, go on with a turn stopped for a move."""
+    def _continues(self, turn: RunningTurn) -> bool:
+        """Whether a turn stopped for a move is one to `/continue`; else its prompt goes
+        back on the queue, if anything of it is to run again."""
         message = turn.message
-        if message.mode in ("shell", "provider_wake"):
-            return  # A `!command`, or Antigravity's own wake-up, has no request to continue.
         if isinstance(message.owner, GuardedMessageOwner):
-            return  # Neither replay nor `/continue` carries the guard to another host.
+            return False  # Neither replay nor `/continue` carries the guard to another host.
         if message.mode in RESENT_MODES and self._active_node() == turn.node:
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
@@ -2125,8 +2128,8 @@ class SessionController:
             # and where the message runs next nobody answers it.
             self.queue.put_back(message)
             self.refresh_busy()
-            return
-        self.turns.to_continue = True
+            return False
+        return True
 
     def _active_node(self) -> str | None:
         return getattr(getattr(self.runtime, "tree", None), "active", None)

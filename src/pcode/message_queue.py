@@ -209,8 +209,7 @@ class MessageQueue:
         self._commands: list[QueuedCommand] = []
         # The command the command loop is running.
         self._running: QueuedCommand | None = None
-        # The MCP work under way. Usually one, but servers on by default can
-        # start beside one the user just turned on.
+        # The MCP work under way: one piece, or two as one follows on another.
         self._mcp: list[McpWork] = []
         # How many times the waiting commands were dropped.
         self.drops = 0
