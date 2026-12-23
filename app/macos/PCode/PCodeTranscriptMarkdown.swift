@@ -153,6 +153,21 @@ enum PCodeTranscriptMarkdown {
         return false
     }
 
+    /// Estimate only the rare rows with image syntax, using the same parser so code
+    /// examples, remote links and incomplete streaming images don't reserve space.
+    static func localImageCount(_ markdown: String, referenceDefinitions: String) -> Int {
+        guard markdown.contains("![") else { return 0 }
+        struct Counter: MarkupWalker {
+            var count = 0
+            mutating func visitImage(_ image: Image) {
+                if PCodeMarkdownImage.localPath(image.source ?? "") != nil { count += 1 }
+            }
+        }
+        var counter = Counter()
+        counter.visit(Document(parsing: markdown + "\n\n" + referenceDefinitions))
+        return counter.count
+    }
+
     /// Split a Markdown string into top-level virtualized blocks.
     ///
     /// Each top-level prose element (paragraph, heading, list, blockquote, thematic break)
@@ -834,9 +849,25 @@ enum PCodeTranscriptMarkdown {
         return PCodeMarkdownTable(headers: headers, alignments: alignments, rows: rows)
     }
 
+    /// Grid cells don't host preview buttons. Keep the path in both the visible cell
+    /// and the table's copy/selection text instead of silently dropping it.
+    private struct TableImagePaths: MarkupRewriter {
+        mutating func visitImage(_ image: Image) -> (any Markup)? {
+            guard let path = PCodeMarkdownImage.localPath(image.source ?? "") else { return image }
+            return InlineCode(image.plainText.isEmpty ? path : "\(image.plainText): \(path)")
+        }
+    }
+
     private static func extractCell(_ cell: Table.Cell) -> PCodeMarkdownTableCell {
-        let md = cell.children.map { $0.format() }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        let plain = cell.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var md = cell.children.map { $0.format() }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        var plain = cell.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if md.contains("![") {
+            var paths = TableImagePaths()
+            if let rewritten = paths.visit(cell) as? Table.Cell {
+                md = rewritten.children.map { $0.format() }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                plain = rewritten.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         return PCodeMarkdownTableCell(markdown: md, plainText: plain)
     }
 }
@@ -1934,7 +1965,23 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitImage(_ image: Image) {
         let alt = image.plainText
-        appendInlineText(alt.isEmpty ? "[image]" : "[\(alt)]")
+        let source = image.source ?? ""
+        if let path = PCodeMarkdownImage.localPath(source) {
+            let start = result.length
+            // A relative reference is still useful in a surface with no session directory.
+            let relative = !path.hasPrefix("/") && !path.hasPrefix("~/")
+            appendInlineText(alt.isEmpty ? path : (relative ? "[\(alt)] \(path)" : "[\(alt)]"))
+            result.addAttribute(PCodeMarkdownImage.pathKey, value: path,
+                                range: NSRange(location: start, length: result.length - start))
+        } else if linkDepth == 0, let url = URL(string: source),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            // Remote images are links, never requests. A wrapping link takes precedence.
+            activeLinkURL = url
+            appendInlineText(alt.isEmpty ? source : "[\(alt)]")
+            activeLinkURL = nil
+        } else {
+            appendInlineText(alt.isEmpty ? "[image]" : "[\(alt)]")
+        }
     }
 
     private mutating func appendInlineText(_ string: String) {

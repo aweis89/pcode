@@ -15,8 +15,8 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
 
     let version: Int
     /// The worktree, and the main checkout of its repository.
-    let root: String
-    let main: String
+    private(set) var root: String
+    private(set) var main: String
     let base: String
     /// The commit checked out, empty when the session's commits aren't all in it.
     let head: String
@@ -26,12 +26,16 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
     /// The session's commits not yet seen in `base`, and on its remote where it has one.
     let unlanded: [String]
     let files: [File]
+    /// The session's own commits, oldest first.
+    let commits: [String]?
 
+    /// When this was saved. An edit after it isn't counted here yet.
+    private(set) var savedAt = Date.distantPast
     /// Whether the worktree was there when this was read.
     private(set) var hasWorktree = true
 
     private enum CodingKeys: String, CodingKey {
-        case version, root, main, base, head, uncommitted, merged, pushed, unlanded, files
+        case version, root, main, base, head, uncommitted, merged, pushed, unlanded, files, commits
     }
 
     static func load(sessionID: String, sessions: URL = PCodeSessionInfo.root) -> Self? {
@@ -39,6 +43,10 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
         let file = sessions.appendingPathComponent(sessionID, isDirectory: true).appendingPathComponent("changes.json")
         guard let data = try? Data(contentsOf: file),
               var recorded = try? JSONDecoder().decode(Self.self, from: data), recorded.version == 1 else { return nil }
+        recorded.root = recorded.root.withoutPrivatePrefix
+        recorded.main = recorded.main.withoutPrivatePrefix
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        recorded.savedAt = attributes?[.modificationDate] as? Date ?? .distantPast
         recorded.hasWorktree = FileManager.default.fileExists(atPath: recorded.root)
         return recorded
     }
@@ -47,8 +55,13 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
     /// replaces the edit tools', except that a file edited since the last look during a turn
     /// is shown at once.
     func files(with edits: [PCodeFileDiff], in directory: String, isRunning: Bool) -> [PCodeFileDiff] {
+        diffs + unrecorded(edits, in: directory, isRunning: isRunning)
+    }
+
+    /// The `edits` that `files` doesn't stand for.
+    func unrecorded(_ edits: [PCodeFileDiff], in directory: String, isRunning: Bool) -> [PCodeFileDiff] {
         let known = knownNames
-        return diffs + edits.filter { edit in
+        return edits.filter { edit in
             let path = edit.resolvedPath(in: directory)
             if path.hasPrefix(root + "/") {
                 return isRunning && !known.contains(String(path.dropFirst(root.count + 1)))
@@ -91,7 +104,19 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
 
 extension PCodeFileDiff {
     func resolvedPath(in directory: String) -> String {
-        if let absolutePath { return absolutePath }
-        return path.hasPrefix("/") ? path : (directory as NSString).appendingPathComponent(path)
+        let path = absolutePath
+            ?? (path.hasPrefix("/") ? path : (directory as NSString).appendingPathComponent(path))
+        return path.withoutPrivatePrefix
+    }
+}
+
+private extension String {
+    /// `/tmp/x` for `/private/tmp/x`: Git and Python name the second, Foundation the first, but
+    /// only for a file that exists.
+    var withoutPrivatePrefix: String {
+        for name in ["/tmp/", "/var/"] where hasPrefix("/private" + name) {
+            return String(dropFirst("/private".count))
+        }
+        return self
     }
 }

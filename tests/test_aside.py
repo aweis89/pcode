@@ -657,6 +657,67 @@ def test_a_side_run_reports_the_main_status_rows_words(tmp_path):
     assert reports == ["Thinking…", "Run shell · ls", "Responding…", ""]
 
 
+def test_a_side_run_says_when_its_text_is_over(tmp_path):
+    from pydantic_ai import (
+        FunctionToolCallEvent,
+        FunctionToolResultEvent,
+        PartEndEvent,
+        PartStartEvent,
+        TextPart,
+        ToolCallPart,
+        ToolReturnPart,
+    )
+
+    call = ToolCallPart("shell", {"command": "ls"}, tool_call_id="a")
+
+    async def events():
+        yield PartStartEvent(index=0, part=TextPart(content="Looking."))
+        yield PartEndEvent(index=0, part=TextPart(content="Looking."), next_part_kind="tool-call")
+        yield FunctionToolCallEvent(call)
+        yield PartStartEvent(index=0, part=TextPart(content="Do"))
+        # Settling beside text still being written doesn't end the text.
+        yield FunctionToolResultEvent(ToolReturnPart("shell", "x", tool_call_id="a"))
+        yield PartEndEvent(index=0, part=TextPart(content="Done."))
+
+    runtime = AgentRuntime(Agent(TestModel(), capabilities=[create_coder(tmp_path)]))
+    reports = []
+    asyncio.run(runtime._aside_answer(events(), lambda *report: reports.append(report)))
+    assert reports[:5] == [
+        ("Looking.", "Responding…"),
+        ("Looking.", "Waiting for model…"),
+        ("Looking.", "Run shell · ls"),
+        ("Looking.\n\nDo", "Responding…"),
+        ("Looking.\n\nDo", "Responding…"),
+    ]
+    assert reports[-1] == ("Looking.\n\nDone.", "")
+
+
+def test_a_tool_call_ends_side_text_added_after_its_part_ended(tmp_path):
+    from pydantic_ai import (
+        FunctionToolCallEvent,
+        PartDeltaEvent,
+        PartEndEvent,
+        PartStartEvent,
+        TextPart,
+        TextPartDelta,
+        ToolCallPart,
+    )
+
+    async def events():
+        yield PartStartEvent(index=0, part=TextPart(content="Hello"))
+        yield PartEndEvent(index=0, part=TextPart(content="Hello"), next_part_kind="thinking")
+        yield PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="world"))
+        yield FunctionToolCallEvent(ToolCallPart("shell", {"command": "ls"}, tool_call_id="a"))
+
+    runtime = AgentRuntime(Agent(TestModel(), capabilities=[create_coder(tmp_path)]))
+    reports = []
+    asyncio.run(runtime._aside_answer(events(), lambda *report: reports.append(report)))
+    assert reports[-2:] == [
+        ("Hello\n\nworld", "Run shell · ls"),
+        ("Hello\n\nworld", ""),
+    ]
+
+
 def test_aside_browser_streams_the_answer_and_marks_it_read():
     from pcode.aside_ui import AsideBrowser
 

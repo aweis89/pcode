@@ -97,10 +97,11 @@ struct PCodeTranscriptHeightEstimator {
                 ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
                 : 0
             return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra
-        case .prose(let markdown, _, _, _, _, _):
+        case .prose(let markdown, let definitions, _, _, _, _):
             let lines = Self.wrappedLineCount(of: markdown, charsPerLine: charsPerLine(), cap: 40)
-            // Plus the row's own `textInsetY` above and below its text, which every prose row has.
+            let images = PCodeTranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions)
             return CGFloat(lines) * typography.lineHeight() + PCodeProseRowView.textInsetY * 2
+                + CGFloat(images) * PCodeMarkdownImageButton.slotHeight
         case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)

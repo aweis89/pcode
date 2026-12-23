@@ -21,6 +21,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
     let itemKind: PCodeTranscriptItem.Kind = .prose
     let textView = PCodeTextKit2BlockView()
+    private(set) var imageButtons: [PCodeMarkdownImageButton] = []
     let copyButton = PCodeBlockActionButton(
         title: "",
         symbol: "doc.on.doc",
@@ -214,6 +215,8 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         showsBranchButton = false
         showsMoreButton = false
         showsQuoteCopyButton = false
+        imageButtons.forEach { $0.removeFromSuperview() }
+        imageButtons.removeAll()
         copyPayload = nil
         quoteCopyPayload = nil
         turnActions = nil
@@ -250,13 +253,29 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         width: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
-        turnActions: PCodeTurnRowActions? = nil
+        turnActions: PCodeTurnRowActions? = nil,
+        imageFiles: [URL] = []
     ) -> CGFloat {
         let insets = NSEdgeInsets(
             top: Self.textInsetY, left: Self.textInsetX, bottom: Self.textInsetY, right: Self.textInsetX)
         let textWidth = max(1, width - insets.left - insets.right)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
+
+        if imageButtons.map(\.file) != imageFiles {
+            imageButtons.forEach { $0.removeFromSuperview() }
+            imageButtons = imageFiles.map { PCodeMarkdownImageButton(file: $0) }
+            imageButtons.forEach { addSubview($0) }
+        }
+        func includingImages(_ height: CGFloat) -> CGFloat {
+            var y = height
+            for button in imageButtons {
+                y += PCodeMarkdownImageButton.slotHeight
+                let height = PCodeMarkdownImageButton.height
+                button.frame = CGRect(x: insets.left, y: y - height, width: textWidth, height: height)
+            }
+            return y
+        }
 
         copyPayload = copyMarkdown
         quoteCopyPayload = quoteCopyText
@@ -339,7 +358,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
             applyButtonAppearance()
             layoutCopyButton()
-            return topExtra + textHeight + insets.top + insets.bottom
+            return includingImages(topExtra + textHeight + insets.top + insets.bottom)
         }
 
         quoteCopyButton.frame = .zero
@@ -352,7 +371,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
             branchButton.frame = .zero
             moreButton.frame = .zero
             clearButtonTrackingAreas()
-            return textHeight + insets.top + insets.bottom
+            return includingImages(textHeight + insets.top + insets.bottom)
         }
 
         let lastLine = textView.lastLineFrame
@@ -371,7 +390,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
         applyButtonAppearance()
         layoutCopyButton()
-        return textHeight + insets.top + insets.bottom + extraHeight
+        return includingImages(textHeight + insets.top + insets.bottom + extraHeight)
     }
 
     private func layoutCopyButton() {

@@ -888,7 +888,10 @@ class AgentRuntime:
 
         def publish() -> None:
             if report is not None:
-                report("\n\n".join([*blocks, partial] if partial else blocks), activity)
+                # Pcode.app takes any other phase to mean the text so far is whole, so
+                # a tool that settles beside unfinished text must not replace this one.
+                phase = "Responding…" if partial else activity
+                report("\n\n".join([*blocks, partial] if partial else blocks), phase)
 
         def quote_delivered() -> None:
             if delivered:
@@ -901,6 +904,14 @@ class AgentRuntime:
             async for event in events:
                 if delivered and not partial:
                     quote_delivered()
+                if partial and (
+                    isinstance(event, FunctionToolCallEvent)
+                    or (isinstance(event, PartStartEvent) and not isinstance(event.part, TextPart))
+                ):
+                    # Some providers add text to a part that already ended, and no
+                    # second end follows: whatever comes next ends it.
+                    blocks.append(partial)
+                    partial = ""
                 if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                     partial += event.part.content
                     activity = "Responding…"
@@ -919,22 +930,17 @@ class AgentRuntime:
                     if event.part.content:
                         blocks.append(event.part.content)
                     partial = ""
-                elif isinstance(event, PartStartEvent) and isinstance(
-                    event.part, NativeToolCallPart
-                ):
-                    try:
-                        args = event.part.args_as_dict()
-                    except ValueError, TypeError:
-                        args = {}
-                    where = target(event.part.tool_name, args)
-                    tools[event.part.tool_call_id] = event.part.tool_name
-                    activity = label(event.part.tool_name) + (f" · {where}" if where else "")
+                    if event.next_part_kind is not None:
+                        # Such as a tool call, whose arguments can take a while to arrive.
+                        activity = "Waiting for model…"
                 elif isinstance(event, PartStartEvent) and isinstance(
                     event.part, NativeToolReturnPart
                 ):
                     tools.pop(event.part.tool_call_id, None)
                     activity = "Waiting for model…" if not tools else activity
-                elif isinstance(event, FunctionToolCallEvent):
+                elif isinstance(event, FunctionToolCallEvent) or (
+                    isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolCallPart)
+                ):
                     try:
                         args = event.part.args_as_dict()
                     except ValueError, TypeError:

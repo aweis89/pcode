@@ -1024,6 +1024,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         var actions: [NSAccessibilityCustomAction] = []
         switch item.payload {
+        case .prose:
+            if let row = mountedViews[item.id] as? PCodeProseRowView {
+                for button in row.imageButtons {
+                    let name = button.file.lastPathComponent
+                    if button.image != nil {
+                        actions.append(action("Enlarge \(name)") { [weak button] in button?.performClick(nil) })
+                    }
+                    actions.append(action("Copy path for \(name)", copy(button.file.path)))
+                }
+            }
         case .tool(let call, _):
             if let inspect = toolInspectAction(itemID: item.id, call: call) {
                 let name = call.isDelegate
@@ -5214,7 +5224,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let actions = showCopyButton
                 ? menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
                 : nil
-            return view.configure(
+            let files = markdown.contains("![")
+                ? PCodeMarkdownImage.files(in: attr, directory: pathLinkBaseDirectories.first) : []
+            let measuring = attributedCache.isMeasuringOffscreen
+            let height = view.configure(
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
                 showCopyButton: showCopyButton,
@@ -5222,7 +5235,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: width,
                 theme: theme,
                 selectedRange: localSel,
-                turnActions: actions)
+                turnActions: actions,
+                imageFiles: measuring ? [] : files)
+            // Offscreen measurements need the same space but must not enqueue file reads.
+            return measuring ? height + CGFloat(files.count) * PCodeMarkdownImageButton.slotHeight : height
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
             view.pasteboard = textSelection.pasteboard
