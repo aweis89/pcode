@@ -20,6 +20,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `p` | New session in another project |
 | `⌃` then `c` | Show or hide Conductor |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
+| `⌃` then `1`–`9` | Move to another message editor: sessions side by side, [`/btw`](../side-questions.md), Conductor. With more than one on screen, each shows its number |
 | `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
 | `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
@@ -155,7 +156,7 @@ live Peek card when focused.
 | `⇧⌘A` | Open the `@` file picker |
 | `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
 | `⌃` then `v` | Dictate: again to stop |
-| `⇧⌘K` | Show or hide the plan checklist beside the composer |
+| `⇧⌘K` | Show or hide the plan checklist |
 | `Ctrl+S` | Cycle send mode (`steering`, `queue`, `interrupt`) |
 | `Ctrl+Return` | Interrupt the running turn and send immediately |
 | `Ctrl+C` | Discard draft (undoable with `⌘Z`), or interrupt an active turn when empty |

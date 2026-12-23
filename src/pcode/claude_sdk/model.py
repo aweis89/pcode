@@ -139,6 +139,10 @@ class ClaudeModel(AnthropicModel):
                 # The system prompt is fixed per process; mid-conversation
                 # system text must travel as user text instead.
                 supports_inline_system_prompts=False,
+                # Pydantic AI explains that text at the top of the system prompt.
+                # Adding it at the first such message, the default, rewrites the
+                # whole cached conversation, so it is there from the start.
+                default_framing_announcement="always",
             ),
         )
 

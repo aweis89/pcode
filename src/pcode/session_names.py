@@ -98,23 +98,14 @@ class SessionNames:
             # A side question's deadline: a stalled provider must not hold off
             # every later /rename, and a host's idle stop, for good.
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
-                options = (
-                    await self.controller.target_options(SideTarget())
-                    if self.controller._pending_failover_model is not None
-                    else {}
-                )
+                options = await self.controller.session_model.target_options(SideTarget())
                 # Sent as it is: the side question framing would ask for an answer.
                 reply = await self.runtime.aside(
                     RENAME_REQUEST, framing=str, headless=True, **options
                 )
         except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
             # The warning is redacted as a turn's is, so the frames go where a turn's do.
-            agent = getattr(self.runtime, "agent", None)
-            ctx_model = (
-                self.controller.model
-                if self.controller._pending_failover_model is not None and self.controller.model
-                else (agent.model if agent is not None else None)
-            )
+            ctx_model = self.controller.session_model.requested
             session.record_error(
                 error,
                 run_id="rename",

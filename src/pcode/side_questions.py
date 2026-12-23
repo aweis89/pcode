@@ -6,8 +6,8 @@ journals them as branches of its tree, and merges or summarizes a thread on
 request. The records themselves are `pcode.aside.Asides`.
 
 A terminal attached to a host has a `RemoteSideQuestions` in its place, with the
-members the terminal uses. Which model a `$MODEL` word means is the controller's
-to say (`check_effort`, `target_options`), since a turn can be sent to one too.
+members the terminal uses. Which model a `$MODEL` word means is
+`session_model.target_options` to say, since a turn can be sent to one too.
 """
 
 from __future__ import annotations
@@ -58,6 +58,10 @@ class SideQuestions:
         self._fanouts_summarized: set[str] = set()
 
     @property
+    def session_model(self):
+        return self.controller.session_model
+
+    @property
     def view(self):
         return self.controller.view
 
@@ -90,7 +94,7 @@ class SideQuestions:
         if self.controller.startup_pending or self.controller.startup_error is not None:
             raise ValueError("/btw is unavailable until the agent has started.")
         for target in models:
-            self.controller.check_effort(target)
+            self.controller.effort.check(target)
         started = await self.start(question, models)
         if isinstance(started, list) and started:
             await self._apply_request(await self.view.read_asides(thread=started[-1].thread))
@@ -105,7 +109,7 @@ class SideQuestions:
         that path, with the effort applied to its settings for that question.
         """
         models = models or [SideTarget()]
-        options = [await self.controller.target_options(target) for target in models]
+        options = [await self.session_model.target_options(target) for target in models]
         labels = model_labels(models)
         tree = getattr(self.runtime, "tree", None)
         fanout = uuid4().hex if len(models) > 1 else ""
@@ -156,7 +160,10 @@ class SideQuestions:
                         temporary_after = after_reply
                     chosen = {**chosen, "after": after_reply}
                 if target is not None:
-                    chosen = {**chosen, **await self.controller.target_options(target)}
+                    chosen = {
+                        **chosen,
+                        **await self.session_model.target_options(target),
+                    }
                 result = await self.runtime.aside(
                     question, report=report, steers=aside.steers, **chosen
                 )
@@ -181,11 +188,11 @@ class SideQuestions:
                 follows.reply = reply
             if (
                 resolve_model
-                and self.controller._pending_failover_model is not None
+                and self.session_model.adopting
                 and follows.model == ""
                 and reply.model is None
             ):
-                chosen = await self.controller.target_options(SideTarget(effort=follows.effort))
+                chosen = await self.session_model.target_options(SideTarget(effort=follows.effort))
                 model = chosen.get("model")
                 conv_fn = getattr(self.runtime, "_model_conversation", None)
                 conversation_id = (
@@ -203,13 +210,8 @@ class SideQuestions:
             return reply
         messages = await self.runtime.side_history(follows.id)
         chosen = (
-            await self.controller.target_options(SideTarget(follows.model, follows.effort))
+            await self.session_model.target_options(SideTarget(follows.model, follows.effort))
             if resolve_model
-            and (
-                follows.model
-                or follows.effort
-                or self.controller._pending_failover_model is not None
-            )
             else {}
         )
         return SideReply(
@@ -240,7 +242,7 @@ class SideQuestions:
             raise ValueError("A follow-up asks one model; start a new /btw to ask several.")
         if (running := self.asides.running_in(thread)) is not None:
             if models:
-                self.controller.check_effort(models[0])
+                self.controller.effort.check(models[0])
                 question = asked
             self.asides.steer(running, question, queue=mode == "queue" or bool(models))
             return
@@ -274,7 +276,7 @@ class SideQuestions:
             and follows.reply is not None
             and follows.reply.model is None
             and (
-                self.controller._pending_failover_model is not None
+                self.session_model.adopting
                 or (
                     follows.reply.agent is not None
                     and follows.reply.agent is not getattr(self.runtime, "agent", None)
@@ -283,7 +285,7 @@ class SideQuestions:
         )
         if not stale_home and (target.model, target.effort) == (follows.model, follows.effort):
             return None
-        self.controller.check_effort(target)
+        self.controller.effort.check(target)
         return target
 
     def cancel(self) -> int:
@@ -378,16 +380,7 @@ class SideQuestions:
         saved = getattr(self.runtime, "session", None)
         if saved is None:
             return
-        agent = getattr(self.runtime, "agent", None)
-        ctx_model = (
-            aside.model
-            or (
-                self.controller.model
-                if self.controller._pending_failover_model is not None and self.controller.model
-                else None
-            )
-            or (agent.model if agent is not None else None)
-        )
+        ctx_model = aside.model or self.session_model.requested
         saved.record_error(
             error,
             run_id=f"aside {aside.id}",

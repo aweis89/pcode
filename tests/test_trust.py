@@ -709,7 +709,7 @@ def test_trust_during_startup_rebuilds_when_runtime_finishes(tmp_path, monkeypat
     stale_local.authority = "none"
     runtime = AgentRuntime(stale_agent)
 
-    asyncio.run(app.controller._finish_startup(runtime))
+    asyncio.run(app.controller.start_runtime(runtime))
     assert app.controller.reload_pending is False
     rebuilt_local = next(
         c

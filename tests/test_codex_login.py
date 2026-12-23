@@ -372,7 +372,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
         switched_to.append(target)
 
     monkeypatch.setattr(app, "after_command", noop_after_command)
-    monkeypatch.setattr(app.controller, "switch_model", fake_switch_model)
+    monkeypatch.setattr(app.controller.session_model, "switch", fake_switch_model)
     controller = app.controller
     controller.ready.set()
 

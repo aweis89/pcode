@@ -70,6 +70,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Whether the transcript this controller draws into shows any row
     /// (`PCodeBlankPane`: a pane with rows isn't blank).
     @Published private(set) var hasItems = false
+    /// The transcript's find bar is up, as its scroll view reports it.
+    @Published var findBarShown = false
 
     /// Asked when the host does not appear in time (or when the user clicks Reopen).
     /// Receives `(isManual, unavailableDuration)` where `unavailableDuration` is how long

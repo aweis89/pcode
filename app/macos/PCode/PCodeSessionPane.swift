@@ -1113,6 +1113,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         return view === text || view.isDescendant(of: text)
     }
 
+    /// Whether `editor` is this session's main, sub-agent or `/btw` one.
+    func ownsEditor(_ editor: PCodeComposerTextView) -> Bool {
+        editor === composer.textView || editor === workerEditor || editor === composer.btwInput.textView
+    }
+
     /// True when `responder` belongs to this pane's input, terminal surface, or live transcript.
     func ownsFocus(_ responder: NSResponder?) -> Bool {
         guard let view = responder as? NSView else { return false }
