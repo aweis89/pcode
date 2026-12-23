@@ -70,25 +70,22 @@ struct PCodeSidebarView: View {
         Button { workspace.toggleConductor() } label: {
             HStack(spacing: 8) {
                 PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
-                // The notice needs the running dot's space too at the default width.
                 PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal) {
-                    HStack(spacing: 8) {
-                        ViewThatFits(in: .horizontal) {
-                            Text("Conductor")
-                                .font(PCodeSidebarActionRow.labelFont)
-                                .foregroundStyle(Color.primary.opacity(0.9))
-                                .fixedSize()
-                                .quickBadge(.app(.toggleConductor), in: workspace)
-                            Color.clear.frame(width: 0, height: 0)
-                                .quickBadge(.app(.toggleConductor), in: workspace)
-                        }
-                        if workspace.isConductorRunning {
-                            Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        Text("Conductor")
+                            .font(PCodeSidebarActionRow.labelFont)
+                            .foregroundStyle(Color.primary.opacity(0.9))
+                            .fixedSize()
+                            .quickBadge(.app(.toggleConductor), in: workspace)
+                        Color.clear.frame(width: 0, height: 0)
+                            .quickBadge(.app(.toggleConductor), in: workspace)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if workspace.isConductorRunning {
+                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(PCodeSidebarActionRowStyle(
             active: workspace.conductor.isShowing || workspace.conductor.isPoppedOut))
@@ -102,7 +99,7 @@ struct PCodeSidebarView: View {
     @ViewBuilder
     private var sessionControls: some View {
         let searching = workspace.sessionSearch.isActive
-        sidebarIconButton("magnifyingglass", help: PCodeShortcutAction.findSession.help("Search sessions and open tabs"),
+        sidebarIconButton("magnifyingglass", help: searching ? "Close search" : PCodeShortcutAction.findSession.help("Search sessions and open tabs"),
                           active: searching) {
             if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
         }
@@ -132,6 +129,8 @@ struct PCodeSidebarView: View {
         )
         .disabled(searching)
         sidebarIconButton("square.and.pencil", help: newConversationHelp) { workspace.newSession() }
+            .accessibilityLabel(newConversationLabel)
+            .accessibilityHint("Command N")
             .overlay(alignment: .topTrailing) {
                 PCodeQuickBadge(workspace: workspace, command: .quick(.newSession))
                     .fixedSize()
@@ -143,6 +142,12 @@ struct PCodeSidebarView: View {
     private var newConversationHelp: String {
         workspace.selectedPane.map { "New conversation in \(workspace.projectName(for: $0)) (⌘N)" }
             ?? "Choose a project for a new conversation (⌘N)"
+    }
+
+    /// VoiceOver's name for the same button, with the home folder's "~" in words.
+    private var newConversationLabel: String {
+        guard let project = workspace.selectedPane.map(workspace.projectName(for:)) else { return "New Conversation" }
+        return "New Conversation in \(project == "~" ? "Home" : project)"
     }
 
     private func sidebarIconButton(
@@ -717,14 +722,14 @@ private struct PCodeNothingUnreadNotice<Label: View>: View {
     var body: some View {
         ZStack(alignment: .leading) {
             if shownFor != nil {
-                // Small enough for the default sidebar width; a narrower one has just the nudge.
+                // The words fit the default sidebar width; a narrower one gets a checkmark.
                 ViewThatFits(in: .horizontal) {
                     Text(PCodeUnread.nothingUnreadNotice)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
                         .fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
+                    Image(systemName: "checkmark.circle")
                 }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
                 .transition(.opacity)
                 // The workspace announces it; this copy is for sight.
                 .accessibilityHidden(true)
