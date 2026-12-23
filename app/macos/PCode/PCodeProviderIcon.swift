@@ -4,7 +4,9 @@ import SwiftUI
 /// T3 Code, github.com/pingdotgg/t3code, MIT). Color logos keep their own colors; the
 /// black-and-white ones are template images and take the text color around them.
 enum PCodeProviderLogo: String, CaseIterable {
-    case anthropic, antigravity, claude, google, grok, ollama, openai, openrouter
+    case anthropic, antigravity, google, grok, ollama, openai, openrouter
+    /// Not `claude`: a global gitignore for `CLAUDE.*` would silently drop `claude.imageset`.
+    case claude = "claude-code"
 
     /// `id` is a model spec's provider, with or without its account (`claude@work`).
     /// Nil for a provider without a bundled logo.
