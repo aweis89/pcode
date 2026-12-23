@@ -75,7 +75,9 @@ extension PCodeWorkspace {
         return [
             changes($spaceLayout), changes($presentedSpaceID), changes($selected),
             changes($showingDirectoryPicker), changes($showingQuickAddTask), changes($editingTask),
-            changes(resources.$panes), changes(sessionSearch.$isActive), changes(peek.$target),
+            changes(resources.$panes), changes(sessionSearch.$isActive),
+            // Opening and closing only: a Peek moving between rows draws nothing here.
+            peek.$target.map { $0 != nil }.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
             // Tabs, Spaces and, through them, the names of the sessions they belong to.
             browserRegistry.objectWillChange.eraseToAnyPublisher(),
             // Session titles and the projects listed for a new one.

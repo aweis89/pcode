@@ -143,8 +143,10 @@ final class PCodeWorkspaceWindows: NSObject {
         open.remove(at: index)
         open.insert(controller, at: 0)
         if previous !== controller {
-            previous?.workspace.objectWillChange.send()
-            controller.workspace.objectWillChange.send()
+            for workspace in [previous?.workspace, controller.workspace].compactMap({ $0 }) {
+                workspace.objectWillChange.send()
+                workspace.browser.objectWillChange.send()
+            }
         }
         PCodeInspectorState.workspaceWindow = controller.window
         controller.workspace.browserRegistry.selectSpace(controller.workspace.activeSpaceID)

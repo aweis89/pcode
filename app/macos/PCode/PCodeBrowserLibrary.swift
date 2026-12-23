@@ -173,6 +173,9 @@ struct PCodeBrowserLibraryList: View {
     }
 
     private func open(_ row: Row) {
+        // The Library can outlive the window it was opened from, whose Browser then has nowhere to show a page.
+        let browser = browser.window == nil
+            ? PCodeWorkspaceController.navigationWorkspace()?.browser ?? browser : browser
         switch row.kind {
         case .bookmark: browser.openLibraryBookmark(row.id)
         case .archive: browser.restoreArchivedTab(row.id)
