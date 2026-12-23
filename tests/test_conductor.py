@@ -804,7 +804,7 @@ def test_host_ask_aside_validates_effort_and_surfaces_startup_error(tmp_path):
                 loaded, tools = _load_conductor(tmp_path)
                 mod = _conductor_mod(loaded)
                 with patch.object(mod, "_current_pid", return_value=-1):
-                    # Invalid +effort is rejected by check_effort -> ModelRetry in ask_host.
+                    # Invalid +effort is rejected by effort.check -> ModelRetry in ask_host.
                     with pytest.raises(ModelRetry, match="Effort control"):
                         await tools["ask_host"](
                             _ctx("parent-00000000"), "err1", "Status?", model="test:fake+high"

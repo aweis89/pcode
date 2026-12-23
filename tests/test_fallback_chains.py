@@ -2381,7 +2381,7 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
         lambda spec, *, side=False: agy_m if spec == "antigravity:gemini-4-neon" else claude_m,
     )
 
-    # 1. Confirming the fallback model while `_adopt_failover_model` is in flight must
+    # 1. Confirming the fallback model while `adopt_failover` is in flight must
     #    NOT take the no-op fast path; `runtime.agent` and `session.json` must adopt it.
     entered = threading.Event()
     release = threading.Event()

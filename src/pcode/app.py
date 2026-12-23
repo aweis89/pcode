@@ -165,7 +165,7 @@ def restore_signal_handler(loop, signum: int, previous) -> None:
 
 
 def _controller_attribute(name: str) -> property:
-    """A session attribute the terminal reads and sets on its controller."""
+    """A session attribute on the terminal's controller; the controller says which can be set."""
     return property(
         lambda self: getattr(self.controller, name),
         lambda self, value: setattr(self.controller, name, value),
@@ -397,7 +397,8 @@ class PreviewApp:
         """The session shown: `/attach` and a move into a host swap it."""
         return self.connection.controller
 
-    # The session's state, read and set through the controller that owns it.
+    # The session's state, through the controller that owns it. The model, its team and
+    # its fallback are read-only: `controller.session_model` changes them.
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
     rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")

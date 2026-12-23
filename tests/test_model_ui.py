@@ -460,7 +460,7 @@ def test_picker_shortcut_uses_serialized_command_flow(command, busy, monkeypatch
     asyncio.run(run())
 
 
-@pytest.mark.in_process("stubs the controller's activate_model with one setting the terminal's")
+@pytest.mark.in_process("stubs the session model's activate with one setting the terminal's")
 def test_model_chosen_mid_run_is_adopted_without_waiting_for_the_turn(monkeypatch):
     """The switch lands while the turn runs; a queued prompt starts on the new model."""
     monkeypatch.setattr("pcode.models.active_providers", lambda _: PROVIDERS)
