@@ -5597,7 +5597,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .typed
+        doc.reveals.paceMode = .typed
         doc.resumingDwellDuration = 5.0
 
         doc.beginStreamingTurn(prompt: "Typed reveal test")
@@ -5605,21 +5605,21 @@ struct PCodeTranscriptTests {
         for i in 0..<20 {
             doc.appendStreamingDelta("Visible streaming paragraph \(i).\n\n")
         }
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Leaving completes in-flight reveals so unfocused splits never freeze half-hidden,
         // and new blocks arriving while paused do not enqueue stale reveals.
         doc.setPaneActive(false)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         for i in 0..<15 {
             doc.appendStreamingDelta("Missed paragraph \(i) while away.\n\n")
         }
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
 
         // Returning enters dwell with zero pending reveals (no double-pace), then starts resume glide.
         doc.setPaneActive(true)
         #expect(doc.stickyBottom.mode == .resumingDwell)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
 
         doc.completeResumingDwellIfNeeded()
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
@@ -6184,7 +6184,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         // Fill well past the 500pt viewport so scrolling to .zero pushes the table below the fold.
@@ -6237,7 +6237,7 @@ struct PCodeTranscriptTests {
         }
         #expect(tableView != nil)
         #expect(maskLead > 0.05 && maskLead < 0.95)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Scroll up just above the table so its yOffset >= visMaxY - 2, then keep it mounted via
         // overscan prepareContent so we verify stepDisplayLink clears the mask on a mounted view.
@@ -6277,7 +6277,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         let filler = (0..<12).map { idx in
@@ -6302,7 +6302,7 @@ struct PCodeTranscriptTests {
         doc.prepareContent(in: CGRect(x: 0, y: 0, width: 760, height: 1400))
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         #expect(!doc.isDisplayLinkRunningForTesting)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Growing the window height while unpinned brings the already-mounted overscan row into
         // visibleRect; layout() must wake the paused display link via wakeRevealIfVisible().
@@ -6326,7 +6326,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
         let filler = (0..<25).map { idx in
             PCodeTranscriptItem(
@@ -6355,13 +6355,13 @@ struct PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 100))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         for _ in 0..<5 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0) }
-        #expect(doc.revealProgressForTesting(itemID: tableID) == 0)
+        #expect(doc.reveals.progress(of: tableID) == 0)
 
         // Table top now 60pt above the dock's top edge: the reader can see it, so it reveals.
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 260))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
-        #expect((doc.revealProgressForTesting(itemID: tableID) ?? .infinity) > 0)
+        #expect((doc.reveals.progress(of: tableID) ?? .infinity) > 0)
         window.contentView = nil
     }
 
@@ -6386,7 +6386,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = paceMode
+        doc.reveals.paceMode = paceMode
         doc.setPaneActive(true)
         doc.beginStreamingTurn(prompt: "Stream one tall block")
         doc.beginStreamingMessage(id: "msg-tall")
@@ -6398,10 +6398,10 @@ struct PCodeTranscriptTests {
         var samples = 0
         var heldFrames = 0
         var lastProgress: CGFloat = -1
-        for _ in 0..<3000 where doc.pendingRevealCount > 0 {
+        for _ in 0..<3000 where doc.reveals.pendingCount > 0 {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
             guard let idx = doc.items.firstIndex(where: { $0.kind == kind }),
-                  let progress = doc.revealProgressForTesting(itemID: doc.items[idx].id)
+                  let progress = doc.reveals.progress(of: doc.items[idx].id)
             else { continue }
             if progress > 0, progress == lastProgress { heldFrames += 1 }
             lastProgress = progress
@@ -6415,7 +6415,7 @@ struct PCodeTranscriptTests {
             overshoot = max(overshoot, bottom - fold)
             samples += 1
         }
-        return (overshoot, samples, heldFrames, doc.pendingRevealCount == 0)
+        return (overshoot, samples, heldFrames, doc.reveals.pendingCount == 0)
     }
 
     /// A tall paragraph's ink sweep outruns the scroll glide; it must wait at the fold rather
@@ -6478,7 +6478,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         let tableMD = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\n"
@@ -6489,11 +6489,11 @@ struct PCodeTranscriptTests {
 
         let tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
         #expect(tableView?.layer?.mask != nil)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Detaching from the window must clear in-flight masks and stop the display link.
         window.contentView = nil
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(tableView?.layer?.mask == nil)
     }
@@ -9457,8 +9457,8 @@ extension PCodeTranscriptTests {
         #expect(controller.hasItems)
         #expect(doc.items.count == 1)
         #expect(!doc.items[0].id.hasPrefix(PCodeLocalPrompt.idPrefix))
-        #expect(doc.revealProgressForTesting(itemID: doc.items[0].id) == nil)
-        #expect(!doc.hasActiveReveal)
+        #expect(doc.reveals.progress(of: doc.items[0].id) == nil)
+        #expect(!doc.reveals.isActive)
     }
 
     @Test @MainActor func showsJumpToBottomHidesAndClearsUnreadWhenContentFits() {

@@ -601,7 +601,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// The turn and message being written, and the rows they become.
     let liveTurn = PCodeLiveTurn()
-    private var revealQueue = PCodeRevealQueue()
+    /// The rows still typing out, and how fast and in what look they do.
+    let reveals = PCodeTranscriptReveals()
     private var smoothGlide = PCodeSmoothScrollGlide()
     /// A running command's output is live too, and background jobs outlast their turn.
     private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
@@ -657,31 +658,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var windowActivity: PCodeWindowActivityState = .active
     private var trackingArea: NSTrackingArea?
 
-    /// Reveal style matching pcode's `paced_scrollback` preference (`typed`, `rows`, `off`).
-    var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
-    /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
-    var streamingSpeedMultiplier: CGFloat = 1.0
-    /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
-    /// Standalone views (tests) stay on `.feather`; `PCodeTranscriptScrollView` applies Settings.
-    var revealEffect: PCodeRevealEffect = .feather {
-        didSet {
-            guard revealEffect != oldValue else { return }
-            syncRevealEffectState()
-        }
-    }
-    var revealEffectParams = PCodeRevealEffectParams() {
-        didSet {
-            guard revealEffectParams != oldValue else { return }
-            syncRevealEffectState()
-        }
-    }
-    /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the effect too.
-    var revealEffectOnBlocks = false
-    /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
-    var curtainRevealEffect: PCodeRevealEffect { revealEffectOnBlocks ? revealEffect : .feather }
-    /// True while at least one settled block is still traversing the reveal queue.
-    var hasActiveReveal: Bool { !revealQueue.isEmpty }
-
     /// True when new streaming content has arrived while the user is scrolled up or away.
     private(set) var hasUnreadStreamingContent: Bool = false
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
@@ -720,11 +696,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var lastNotifiedVisibleTurnID: String?
     /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
     private var taggedTurnIndices: [(index: Int, turnID: String)] = []
-    /// Number of items currently queued in the visual reveal queue.
-    var pendingRevealCount: Int { revealQueue.entries.count }
     /// True while either the reveal queue or the 120Hz smooth-scroll conveyor has active work.
     var isStreamingAnimationActive: Bool {
-        !revealQueue.isEmpty || smoothGlide.isActive
+        reveals.isActive || smoothGlide.isActive
     }
     /// True while gently catching up after returning to a paused pane.
     var isResumeGlideActive: Bool {
@@ -746,6 +720,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         super.init(frame: .zero)
         wantsLayer = true
         autoresizingMask = [.width]
+        reveals.onLookChange = { [weak self] in
+            guard let self else { return }
+            for rowView in mountedViews.values { applyRevealLook(to: rowView.primaryTextView) }
+        }
     }
 
     @available(*, unavailable)
@@ -1209,7 +1187,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         textSelection.rowsReplaced()
         hoveredItemID = nil
         liveTurn.rowsReplaced()
-        revealQueue.reset()
+        reveals.rowsReplaced()
         cancelResumingDwellTimer()
         resetSmoothGlide()
         setHasUnreadStreamingContent(false)
@@ -2155,7 +2133,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let selectionEndpoints { restoreSelection(selectionEndpoints) }
 
         if reveal {
-            enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
+            startRevealIfNeeded(for: item, estimatedHeight: estHeight)
         }
         if stickyBottom.mode == .userScrolledUp {
             setHasUnreadStreamingContent(true)
@@ -2338,7 +2316,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let oldID = items[idx].id
             removeAttributedCache(for: oldID)
             if !newIDs.contains(oldID) {
-                revealQueue.remove(itemID: oldID)
+                reveals.forget(oldID)
                 accessibilityRowProxies.removeValue(forKey: oldID)
                 if let oldView = mountedViews.removeValue(forKey: oldID) {
                     recycle(oldView)
@@ -2473,7 +2451,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 runningToolIDs.remove(it.id)
             }
             if revealNewIDs.contains(it.id) {
-                enqueueRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
+                startRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
             }
         }
     }
@@ -2858,7 +2836,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         guard let idx = itemIndexByID[id] else { return }
         find.contentWillChange()
-        revealQueue.remove(itemID: id)
+        reveals.forget(id)
         removeAttributedCache(for: id)
         accessibilityRowProxies.removeValue(forKey: id)
         if let oldView = mountedViews.removeValue(forKey: id) {
@@ -2985,7 +2963,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Show what is certain of the block still being written.
     private func updateStreamingDraft(of message: PCodeLiveMessage) {
-        guard paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
+        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
         switch message.updateDraft(minimumInterval: liveTurn.minimumDraftInterval) {
         case .unchanged:
             return
@@ -3013,14 +2991,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
     /// shown, so what comes next types out without fading anything on screen again.
     private func resumeDraftRevealIfNeeded(for item: PCodeTranscriptItem) {
-        guard revealQueue.state(for: item.id) == nil, isRevealRowInView(item.id),
+        guard reveals.state(of: item.id) == nil, isRevealRowInView(item.id),
               let shown = mountedViews[item.id]?.primaryTextView?.totalInkSweepLength
         else { return }
-        enqueueRevealIfNeeded(
-            for: item,
-            estimatedHeight: 0,
-            isOpen: true,
-            progress: shown + PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
+        startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -3093,7 +3067,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             markContentMutation()
             for itemID in finished.extraRowIDs {
                 if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                revealQueue.remove(itemID: itemID)
+                reveals.forget(itemID)
                 removeAttributedCache(for: itemID)
                 accessibilityRowProxies.removeValue(forKey: itemID)
                 if let oldView = mountedViews.removeValue(forKey: itemID) {
@@ -3171,7 +3145,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         itemIndexByID[item.id] = idx
         layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         if reveal {
-            enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight, isOpen: isOpen)
+            startRevealIfNeeded(for: item, estimatedHeight: estHeight, isOpen: isOpen)
         }
     }
 
@@ -3181,12 +3155,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let kindChanged = itemIndexByID[item.id].map { items[$0].kind != item.kind } ?? false
         updateStreamedItem(item)
         if kindChanged {
-            revealQueue.remove(itemID: item.id)
-            if reveal { enqueueRevealIfNeeded(for: item, estimatedHeight: heightEstimator.height(for: item)) }
+            reveals.forget(item.id)
+            if reveal { startRevealIfNeeded(for: item, estimatedHeight: heightEstimator.height(for: item)) }
         } else {
-            revealQueue.close(itemID: item.id)
+            reveals.textFinished(item.id)
         }
-        if !revealQueue.isEmpty { ensureDisplayLinkRunning() }
+        if reveals.isActive { ensureDisplayLinkRunning() }
     }
 
     /// Replace a streamed row's content in place.
@@ -3219,25 +3193,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         markUnreadIfOverflowedWhilePaused()
     }
 
-    private func applyRevealEffect(to textView: PCodeTextKit2BlockView?) {
+    private func applyRevealLook(to textView: PCodeTextKit2BlockView?) {
         guard let textView else { return }
-        if textView.revealEffect != revealEffect { textView.revealEffect = revealEffect }
-        if textView.revealEffectParams != revealEffectParams { textView.revealEffectParams = revealEffectParams }
+        let look = reveals.look
+        if textView.revealEffect != look.effect { textView.revealEffect = look.effect }
+        if textView.revealEffectParams != look.params { textView.revealEffectParams = look.params }
     }
 
-    private func syncRevealEffectState() {
-        revealQueue.updateFeatherMargin(PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
-        for rowView in mountedViews.values {
-            applyRevealEffect(to: rowView.primaryTextView)
-        }
-    }
-
-    private func enqueueRevealIfNeeded(
-        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, progress: CGFloat = 0
+    /// Reveal a row that just arrived, if the reader is there to see it.
+    private func startRevealIfNeeded(
+        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) {
         guard window != nil,
               isPaneActive,
-              paceMode != .off,
               stickyBottom.mode != .pausedAway,
               stickyBottom.mode != .resumingDwell
         else { return }
@@ -3245,27 +3213,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // reveal later, when they scroll to it.
         guard followsLiveOutput || stickyBottom.mode == .pinnedToBottom || isRevealRowInView(item.id)
         else { return }
-        let style: PCodeRevealQueue.Style
-        switch paceMode {
-        case .off:
-            return
-        case .rows:
-            style = .curtain
-        case .typed:
-            // Ghostty Smooth parity: ink-sweep for prose, curtain for code/tables/tools/diffs/prompts.
-            style = (item.kind == .prose) ? .inkSweep : .curtain
+        if reveals.start(item, estimatedHeight: estimatedHeight, isOpen: isOpen, alreadyShown: alreadyShown) {
+            ensureDisplayLinkRunning()
         }
-        let initialExtent: CGFloat = (style == .inkSweep)
-            ? max(120, CGFloat(item.plainText.count) * 7.5)
-            : max(20, estimatedHeight)
-        revealQueue.enqueue(
-            itemID: item.id,
-            style: style,
-            targetExtent: initialExtent,
-            featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams),
-            isOpen: isOpen,
-            progress: progress)
-        ensureDisplayLinkRunning()
     }
 
     /// Append a tool card to the live stream (settling any preceding open assistant message).
@@ -3436,7 +3386,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        if !revealQueue.isEmpty {
+        if reveals.isActive {
             ensureDisplayLinkRunning()
         }
         updateVisibleTurnIfNeeded()
@@ -4469,9 +4419,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func completeAllReveals() {
-        guard !revealQueue.isEmpty else { return }
-        let updates = revealQueue.completeEntries { _ in true }
-        for update in updates {
+        clearReveals(reveals.finish())
+    }
+
+    /// Leave no mask on rows that show in full.
+    private func clearReveals(_ finished: [PCodeTranscriptReveals.Update]) {
+        for update in finished {
             guard let rowView = mountedViews[update.itemID] else { continue }
             rowView.primaryTextView?.inkSweepFrontier = nil
             rowView.setCurtainRevealProgress(nil)
@@ -4480,20 +4433,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Whether any of the row is inside the part of the viewport the reader can see.
     private func isRevealRowInView(_ itemID: String) -> Bool {
-        guard let idx = itemIndexByID[itemID], layoutEngine.entries.indices.contains(idx) else { return true }
+        revealWindow.shows(rowSpan(itemID))
+    }
+
+    private func rowSpan(_ itemID: String) -> PCodeTranscriptReveals.RowSpan? {
+        guard let idx = itemIndexByID[itemID], layoutEngine.entries.indices.contains(idx) else { return nil }
         let entry = layoutEngine.entries[idx]
-        return entry.yOffset < revealVisibleMaxY - 2 && entry.yOffset + entry.height > pcodeClipViewportRect.minY
+        return .init(top: entry.yOffset, bottom: entry.yOffset + entry.height)
     }
 
     /// Finish every queued reveal whose row the reader cannot see, leaving no mask on it.
     private func completeUnseenReveals() {
-        guard !revealQueue.isEmpty else { return }
-        let updates = revealQueue.completeEntriesMatching { !isRevealRowInView($0.itemID) }
-        for update in updates {
-            guard let rowView = mountedViews[update.itemID] else { continue }
-            rowView.primaryTextView?.inkSweepFrontier = nil
-            rowView.setCurtainRevealProgress(nil)
-        }
+        guard reveals.isActive else { return }
+        let window = revealWindow
+        clearReveals(reveals.finish { !window.shows(rowSpan($0)) })
     }
 
     /// A turn just ended. Reveals still queued below a reader who scrolled up (or is held at
@@ -4832,7 +4785,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         mountViewsUnlessCovered(in: pcodeClipViewportRect)
         updateVisibleTurnIfNeeded()
-        if !revealQueue.isEmpty, window != nil {
+        if reveals.isActive, window != nil {
             ensureDisplayLinkRunning()
         }
     }
@@ -4920,7 +4873,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func mountedState(for requestedRect: NSRect) -> MountedState? {
         // Animating rows change on their own between calls; always walk them.
-        guard !items.isEmpty, revealQueue.isEmpty, heldShrinkIDs.isEmpty, !isSettlingBottom,
+        guard !items.isEmpty, !reveals.isActive, heldShrinkIDs.isEmpty, !isSettlingBottom,
               !smoothGlide.isActive, !isReloadingHistory
         else { return nil }
         return MountedState(
@@ -5076,13 +5029,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
                 // Update reveal queue's exact measured extent (horizontal line span for ink-sweep,
                 // or pixel-rounded height for curtain).
-                if let revealState = revealQueue.state(for: item.id) {
+                if let revealState = reveals.state(of: item.id) {
                     switch revealState.style {
                     case .inkSweep:
                         let span = rowView.primaryTextView?.totalInkSweepLength ?? max(120, measured * 4)
-                        revealQueue.updateExtent(for: item.id, targetExtent: span)
+                        reveals.measured(item.id, extent: span)
                     case .curtain:
-                        revealQueue.updateExtent(for: item.id, targetExtent: measured)
+                        reveals.measured(item.id, extent: measured)
                     }
                 }
             } else {
@@ -5108,16 +5061,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
 
             // Apply active reveal state (or clear if fully revealed).
-            if let revealState = revealQueue.state(for: item.id) {
+            if let revealState = reveals.state(of: item.id) {
                 switch revealState.style {
                 case .inkSweep:
-                    applyRevealEffect(to: rowView.primaryTextView)
+                    applyRevealLook(to: rowView.primaryTextView)
                     rowView.primaryTextView?.inkSweepFrontier = revealState.frontier
                     rowView.setCurtainRevealProgress(nil)
                 case .curtain:
                     rowView.primaryTextView?.inkSweepFrontier = nil
                     rowView.setCurtainRevealProgress(
-                        revealState.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
+                        revealState.curtainProgress, effect: reveals.look.blockEffect, params: reveals.look.params)
                 }
             } else {
                 rowView.primaryTextView?.inkSweepFrontier = nil
@@ -5305,7 +5258,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let item = items[idx]
             guard !layoutEngine.entries[idx].isMeasured else { continue }
             // Mounted and revealing rows are measured by mounting; they still count as pending.
-            if mountedViews[item.id] != nil || revealQueue.state(for: item.id) != nil
+            if mountedViews[item.id] != nil || reveals.state(of: item.id) != nil
                 || (skipAbove && idx < visible.lowerBound)
             {
                 windowExhausted = false
@@ -6232,31 +6185,26 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Wake a paused display link if any queued reveal has entered the current viewport
     /// (e.g. after an unpinned vertical resize, inset change, or height shrink).
     func wakeRevealIfVisible() {
-        guard !revealQueue.isEmpty, displayLink == nil, window != nil, isPaneActive else { return }
+        guard reveals.isActive, displayLink == nil, window != nil, isPaneActive else { return }
         if !followsLiveOutput {
             completeAllReveals()
             return
         }
-        let visMaxY = revealVisibleMaxY
-        let hasVisible = revealQueue.entries.contains { entry in
-            guard let idx = itemIndexByID[entry.itemID],
-                  layoutEngine.entries.indices.contains(idx)
-            else { return true }
-            return layoutEngine.entries[idx].yOffset < visMaxY - 2
-        }
-        if hasVisible {
+        if reveals.hasRow(in: revealWindow, span: { rowSpan($0) }) {
             ensureDisplayLinkRunning()
         }
     }
 
-    /// Bottom edge, in document coordinates, of the viewport the reader can actually see:
-    /// the clip bottom minus `contentInsets.bottom`, because rows scroll on under the composer
+    /// The part of the document the reader can actually see, down to the clip bottom minus
+    /// `contentInsets.bottom`, because rows scroll on under the composer
     /// dock (and any steering bubbles). Gating reveals on the raw clip bottom swept new rows
     /// while they sat hidden under the dock, so they then glided up already drawn.
-    private var revealVisibleMaxY: CGFloat {
-        guard let scrollView = enclosingScrollView else { return pcodeClipViewportRect.maxY }
+    private var revealWindow: PCodeTranscriptReveals.Window {
+        let viewport = pcodeClipViewportRect
+        guard let scrollView = enclosingScrollView else { return .init(top: viewport.minY, bottom: viewport.maxY) }
         let clipView = scrollView.contentView
-        return convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
+        let bottom = convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
+        return .init(top: viewport.minY, bottom: bottom)
     }
 
     /// How far `entry` may reveal while part of its row is still below `visibleMaxY`, in the
@@ -6283,10 +6231,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
 
-    func revealProgressForTesting(itemID: String) -> CGFloat? {
-        revealQueue.entries.first { $0.itemID == itemID }?.progress
-    }
-
     func stepDisplayLinkForTesting(dt: TimeInterval) {
         stepDisplayLink(dt: dt)
     }
@@ -6312,7 +6256,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
         if smoothGlide.isActive {
             if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
-                let remaining = smoothGlide.step(dt: dt, speedMultiplier: streamingSpeedMultiplier)
+                let remaining = smoothGlide.step(dt: dt, speedMultiplier: reveals.speedMultiplier)
                 let clipView = scrollView.contentView
                 let targetBottomY = PCodeStickyBottomState.bottomOriginY(
                     documentHeight: frame.size.height,
@@ -6360,111 +6304,54 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifyGlideActiveIfNeeded()
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).
-        var revealMadeProgress = false
-        let viewport = pcodeClipViewportRect
-        let visMinY = viewport.minY
-        let visMaxY = revealVisibleMaxY
-        if !revealQueue.isEmpty {
-            // Fast-forward items that are already completely above the viewport (e.g. after Jump to bottom).
-            let skippedAbove = revealQueue.completeEntries { [weak self] itemID in
-                guard let self,
-                      let idx = self.itemIndexByID[itemID],
-                      self.layoutEngine.entries.indices.contains(idx)
-                else { return true }
-                let entry = self.layoutEngine.entries[idx]
-                return entry.yOffset + entry.height <= visMinY
-            }
-            for update in skippedAbove {
-                guard let rowView = mountedViews[update.itemID] else { continue }
-                rowView.primaryTextView?.inkSweepFrontier = nil
-                rowView.setCurtainRevealProgress(nil)
-            }
-
-            let updates = revealQueue.step(
-                dt: dt,
-                speedMultiplier: streamingSpeedMultiplier,
-                isVisible: { [weak self] itemID in
-                    guard let self,
-                          let idx = self.itemIndexByID[itemID],
-                          self.layoutEngine.entries.indices.contains(idx)
-                    else { return true }
-                    return self.layoutEngine.entries[idx].yOffset < visMaxY - 2
-                },
-                maxProgress: { [weak self] entry in
-                    self?.revealProgressCap(for: entry, visibleMaxY: visMaxY)
-                })
-            revealMadeProgress = !updates.isEmpty
-            for update in updates {
-                guard let rowView = mountedViews[update.itemID] else { continue }
-                switch update.style {
-                case .inkSweep:
-                    applyRevealEffect(to: rowView.primaryTextView)
-                    rowView.primaryTextView?.inkSweepFrontier = update.frontier
-                case .curtain:
-                    rowView.setCurtainRevealProgress(
-                        update.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
-                }
+        let window = revealWindow
+        let frame = reveals.advance(
+            by: dt, in: window, span: { rowSpan($0) },
+            cap: { revealProgressCap(for: $0, visibleMaxY: window.bottom) })
+        clearReveals(frame.passed)
+        for update in frame.updates {
+            guard let rowView = mountedViews[update.itemID] else { continue }
+            switch update.style {
+            case .inkSweep:
+                applyRevealLook(to: rowView.primaryTextView)
+                rowView.primaryTextView?.inkSweepFrontier = update.frontier
+            case .curtain:
+                rowView.setCurtainRevealProgress(
+                    update.curtainProgress, effect: reveals.look.blockEffect, params: reveals.look.params)
             }
         }
 
         // Pause the display link when idle OR when scrolled up with only offscreen reveals queued
         // (avoids spinning at 120Hz while scrolled up; resumes on scroll/Jump to bottom).
-        if !smoothGlide.isActive && (revealQueue.isEmpty || !revealMadeProgress) {
-            if !revealQueue.isEmpty {
-                // Never leave an already-visible or partially-revealed row stranded with a mask
-                // when the display link pauses.
-                var visibleStallDetails: [String] = []
-                let completed = revealQueue.completeEntriesMatching { entry in
-                    // Nothing to reveal until more text arrives, which restarts the link.
-                    if entry.isWaitingForText { return false }
-                    let isPartial = entry.progress > 0
-                    let yOffset: CGFloat?
-                    let kindName: String
-                    if let idx = self.itemIndexByID[entry.itemID],
-                       self.layoutEngine.entries.indices.contains(idx)
-                    {
-                        yOffset = self.layoutEngine.entries[idx].yOffset
-                        kindName = "\(self.items[idx].kind)"
-                    } else {
-                        yOffset = nil
-                        kindName = "missing"
-                    }
-                    let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
-                    if isPartial || isVisible {
-                        // Held at the fold is not a stall: everything on screen is revealed. With
-                        // no glide coming, the rest completes out of sight below the fold.
-                        let heldAtFold = self.revealProgressCap(for: entry, visibleMaxY: visMaxY)
-                            .map { entry.progress >= $0 - 0.01 } ?? false
-                        if isVisible, !heldAtFold {
-                            let yDesc = yOffset.map { String(format: "%.1f", $0) } ?? "nil"
-                            visibleStallDetails.append(
-                                "\(entry.itemID)(\(kindName), \(entry.style), "
-                                + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(yDesc))")
-                        }
-                        return true
-                    }
-                    return false
-                }
-                for update in completed {
-                    guard let rowView = mountedViews[update.itemID] else { continue }
-                    rowView.primaryTextView?.inkSweepFrontier = nil
-                    rowView.setCurtainRevealProgress(nil)
-                }
-                if !visibleStallDetails.isEmpty {
-                    NSLog(
-                        "PCodeTranscript: reveal stalled on display-link pause "
-                        + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
-                        visMaxY,
-                        "\(stickyBottom.mode)",
-                        revealQueue.entries.count,
-                        visibleStallDetails.joined(separator: ", "))
-                }
+        if !smoothGlide.isActive && (!reveals.isActive || !frame.madeProgress) {
+            if reveals.isActive {
+                let rest = reveals.rest(
+                    in: window, span: { rowSpan($0) },
+                    cap: { revealProgressCap(for: $0, visibleMaxY: window.bottom) })
+                clearReveals(rest.finished)
+                if !rest.stalled.isEmpty { logStalledReveals(rest.stalled, visibleMaxY: window.bottom) }
                 // What is left is out of sight. Once the turn is over it must not wait there
                 // to sweep in when the reader scrolls to it.
                 if !followsLiveOutput { completeAllReveals() }
             }
             stopDisplayLink()
         }
+    }
+
+    private func logStalledReveals(_ stalled: [PCodeTranscriptReveals.Entry], visibleMaxY: CGFloat) {
+        let details = stalled.map { entry in
+            let kind = itemIndexByID[entry.itemID].map { "\(items[$0].kind)" } ?? "missing"
+            let top = rowSpan(entry.itemID).map { String(format: "%.1f", $0.top) } ?? "nil"
+            return "\(entry.itemID)(\(kind), \(entry.style), "
+                + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(top))"
+        }
+        NSLog(
+            "PCodeTranscript: reveal stalled on display-link pause "
+            + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
+            visibleMaxY,
+            "\(stickyBottom.mode)",
+            reveals.pendingCount,
+            details.joined(separator: ", "))
     }
 
     private func resetSmoothGlide() {

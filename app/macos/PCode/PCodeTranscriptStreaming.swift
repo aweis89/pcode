@@ -831,7 +831,7 @@ final class PCodeTranscriptStreamReplayer {
         stop()
         guard let documentView else { return }
         nextStepIndex = 0
-        documentView.streamingSpeedMultiplier = CGFloat(speedMultiplier)
+        documentView.reveals.speedMultiplier = CGFloat(speedMultiplier)
         documentView.setItems([], pinToBottom: true)
         // Fire the first step immediately so replay begins without a blank beat.
         if !stepOnce() {
@@ -843,7 +843,7 @@ final class PCodeTranscriptStreamReplayer {
             // Keep a comfortable reveal queue depth while pinned at bottom (at most 3 queued
             // items ahead). When the user scrolls up, keep advancing so replay still completes.
             if self.documentView?.stickyBottom.mode == .pinnedToBottom,
-               (self.documentView?.pendingRevealCount ?? 0) > 3
+               (self.documentView?.reveals.pendingCount ?? 0) > 3
             {
                 return
             }
@@ -864,7 +864,7 @@ final class PCodeTranscriptStreamReplayer {
     func stop() {
         timer?.invalidate()
         timer = nil
-        documentView?.streamingSpeedMultiplier = 1.0
+        documentView?.reveals.speedMultiplier = 1.0
     }
 
     @discardableResult

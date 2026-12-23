@@ -20,7 +20,7 @@ extension PCodeTranscriptTests {
         window.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .typed
+        doc.reveals.paceMode = .typed
         doc.setPaneActive(true)
         return (window, scrollView, doc)
     }
@@ -57,11 +57,11 @@ extension PCodeTranscriptTests {
         }
         #expect(doc.liveTurn.isStreaming)
         #expect(!doc.isDisplayLinkRunningForTesting)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         doc.finishStreamingTurn(status: .complete)
         #expect(!doc.liveTurn.isStreaming)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isStreamingAnimationActive)
 
         // Scrolling down to the rows that were queued does not play them.
@@ -72,7 +72,7 @@ extension PCodeTranscriptTests {
         scrollView.reflectScrolledClipView(clip)
         doc.handleBoundsDidChange()
         doc.wakeRevealIfVisible()
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isDisplayLinkRunningForTesting)
         let masked = doc.subviews.compactMap { $0 as? any PCodeTranscriptRowHosting }
             .filter { $0.primaryTextView?.inkSweepFrontier != nil || $0.layer?.mask != nil }
@@ -81,7 +81,7 @@ extension PCodeTranscriptTests {
         // Nor does Jump to bottom.
         doc.scrollToBottomAndPin(byReader: true)
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isStreamingAnimationActive)
         #expect(!doc.isDisplayLinkRunningForTesting)
     }
@@ -108,13 +108,13 @@ extension PCodeTranscriptTests {
         }
         Self.scrollToTop(scrollView)
         doc.upsertItem(note("note-unseen"), reveal: true)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isStreamingAnimationActive)
 
         // Following the bottom: the row lands in view at once (no glide) and reveals there.
         doc.scrollToBottomAndPin(byReader: true)
         doc.upsertItem(note("note-seen"), reveal: true)
-        #expect(doc.revealProgressForTesting(itemID: "note-seen") != nil)
+        #expect(doc.reveals.progress(of: "note-seen") != nil)
         #expect(!doc.isResumeGlideActive)
         #expect(Self.distanceFromBottom(scrollView) <= 1)
     }
@@ -225,7 +225,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func pinnedGrowthAfterTheTurnSettlesWithoutAGlide() {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        doc.paceMode = .off
+        doc.reveals.paceMode = .off
 
         func block(_ id: String) -> PCodeTranscriptItem {
             let text = (0..<12).map { "Line \($0) of a tall block." }.joined(separator: "\n\n")
@@ -302,17 +302,17 @@ extension PCodeTranscriptTests {
 
         let visibleID = try #require(doc.items.first { $0.id.hasPrefix("msg-1") }?.id)
         let lastID = try #require(doc.items.last?.id)
-        #expect(doc.revealProgressForTesting(itemID: visibleID) != nil)
-        #expect(doc.revealProgressForTesting(itemID: lastID) != nil)
+        #expect(doc.reveals.progress(of: visibleID) != nil)
+        #expect(doc.reveals.progress(of: lastID) != nil)
 
         doc.finishStreamingTurn(status: .complete)
-        #expect(doc.revealProgressForTesting(itemID: visibleID) != nil)
-        #expect(doc.revealProgressForTesting(itemID: lastID) == nil)
+        #expect(doc.reveals.progress(of: visibleID) != nil)
+        #expect(doc.reveals.progress(of: lastID) == nil)
 
         for _ in 0..<240 where doc.isDisplayLinkRunningForTesting {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         }
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isStreamingAnimationActive)
     }
 
@@ -321,7 +321,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func detachingFromWindowDropsAnInFlightGlide() {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
-        doc.paceMode = .off
+        doc.reveals.paceMode = .off
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")

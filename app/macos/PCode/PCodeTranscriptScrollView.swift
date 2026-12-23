@@ -566,10 +566,10 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             self.transcriptDocumentView.foldsFinishedWork = false
         }
         let revealPrefs = PCodeTranscriptPreferences.shared
-        self.transcriptDocumentView.revealEffect = revealPrefs.revealEffect
-        self.transcriptDocumentView.revealEffectOnBlocks = revealPrefs.revealEffectOnBlocks
-        self.transcriptDocumentView.revealEffectParams = PCodeRevealEffectParams.effective(
-            for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams)
+        self.transcriptDocumentView.reveals.look = .init(
+            effect: revealPrefs.revealEffect,
+            params: .effective(for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams),
+            appliesToBlocks: revealPrefs.revealEffectOnBlocks)
         super.init(frame: .zero)
 
         hasVerticalScroller = true
@@ -700,9 +700,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 guard let self, self.followsRevealEffectPreference else { return }
                 let effect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
                 let doc = self.transcriptDocumentView
-                doc.revealEffect = effect
-                doc.revealEffectOnBlocks = onBlocks
-                doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
+                doc.reveals.look = .init(
+                    effect: effect, params: .effective(for: effect, tuned: params), appliesToBlocks: onBlocks)
             }
     }
 

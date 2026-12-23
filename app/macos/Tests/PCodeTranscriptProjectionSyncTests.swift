@@ -263,13 +263,13 @@ extension PCodeTranscriptTests {
         let fixture = SyncFixture(inWindow: true)
         defer { fixture.window?.contentView = nil }
         let doc = fixture.doc
-        doc.paceMode = .typed
+        doc.reveals.paceMode = .typed
         doc.setPaneActive(true)
         doc.setItems([Self.syncPrompt("p"), Self.syncTool("a", running: true)], pinToBottom: true)
 
         _ = doc.upsertItem(Self.syncTool("b", running: true), reveal: true)
-        #expect(doc.revealProgressForTesting(itemID: "call-b") != nil)
-        #expect(doc.revealProgressForTesting(itemID: "call-a") == nil)
+        #expect(doc.reveals.progress(of: "call-b") != nil)
+        #expect(doc.reveals.progress(of: "call-a") == nil)
     }
 
     @Test @MainActor func aNewProjectedRowMarksAScrolledUpReaderUnread() throws {

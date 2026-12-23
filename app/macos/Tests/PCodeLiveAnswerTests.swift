@@ -24,7 +24,7 @@ struct PCodeLiveAnswerTests {
             doc.demoteNotes = false
             doc.foldsFinishedWork = true
             doc.foldsSections = true
-            doc.paceMode = pace
+            doc.reveals.paceMode = pace
             doc.liveTurn.minimumDraftInterval = 0
         }
 
@@ -185,8 +185,8 @@ struct PCodeLiveAnswerTests {
         fixture.step(2000)
         doc.appendStreamingDelta("    ```sh\n    make\n    ```\n\n# Next\n\n")
         let code = try #require(doc.items.firstIndex { $0.kind == .codeBlock })
-        #expect(doc.items[..<code].dropFirst(2).allSatisfy { doc.revealProgressForTesting(itemID: $0.id) == nil })
-        #expect(doc.revealProgressForTesting(itemID: doc.items[code].id) != nil)
+        #expect(doc.items[..<code].dropFirst(2).allSatisfy { doc.reveals.progress(of: $0.id) == nil })
+        #expect(doc.reveals.progress(of: doc.items[code].id) != nil)
     }
 
     /// A no-break space drafts as text but is no block of the finished answer: its row goes,
@@ -202,7 +202,7 @@ struct PCodeLiveAnswerTests {
         doc.finishStreamingMessage()
         #expect(doc.items.dropFirst().map(\.id) == ["m-b0", "note"])
         #expect(doc.rawItems.dropFirst().map(\.id) == ["m-b0", "note"])
-        #expect(doc.revealProgressForTesting(itemID: "m-b1") == nil)
+        #expect(doc.reveals.progress(of: "m-b1") == nil)
         fixture.expectConsistentRows()
         doc.finishStreamingTurn(status: .complete)
         #expect(doc.items.last?.spacingAfter == 28)
@@ -315,7 +315,7 @@ struct PCodeLiveAnswerTests {
         doc.appendStreamingDelta("an answer ")
         doc.reloadHistory { doc.beginStreamingTurn(prompt: "Read back", reveal: false) }
         #expect(!doc.liveTurn.isStreaming)
-        #expect(!doc.hasActiveReveal)
+        #expect(!doc.reveals.isActive)
         #expect(doc.items.map(\.id) == ["stream-turn-2-prompt"])
         // The old answer's waiting words come due and belong to nothing.
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -351,16 +351,16 @@ struct PCodeLiveAnswerTests {
             doc.beginStreamingMessage(id: "m")
             doc.appendStreamingDelta("Some words.\n\n```sh\nmake\n```\n\n")
             #expect(doc.items.map(\.kind) == [.prose, .codeBlock])
-            #expect(doc.pendingRevealCount == queued, "\(pace)")
+            #expect(doc.reveals.pendingCount == queued, "\(pace)")
             #expect(fixture.sweepingRows.count == swept, "\(pace)")
             // One row at a time, in order.
             fixture.step()
             if queued > 0 {
-                #expect(try #require(doc.revealProgressForTesting(itemID: "m-b0")) > 0)
-                #expect(doc.revealProgressForTesting(itemID: "m-b1") == 0)
+                #expect(try #require(doc.reveals.progress(of: "m-b0")) > 0)
+                #expect(doc.reveals.progress(of: "m-b1") == 0)
             }
             fixture.step(2000)
-            #expect(!doc.hasActiveReveal)
+            #expect(!doc.reveals.isActive)
             #expect(fixture.sweepingRows.isEmpty)
             #expect(!doc.isDisplayLinkRunningForTesting)
         }
@@ -369,12 +369,12 @@ struct PCodeLiveAnswerTests {
     @Test @MainActor func speedScalesHowFastWordsAreUncovered() throws {
         func progress(speed: CGFloat) throws -> CGFloat {
             let fixture = Fixture()
-            fixture.doc.streamingSpeedMultiplier = speed
+            fixture.doc.reveals.speedMultiplier = speed
             fixture.doc.setItems([], pinToBottom: true)
             fixture.doc.beginStreamingMessage(id: "m")
             fixture.doc.appendStreamingDelta(String(repeating: "Many words go here. ", count: 30) + "\n\n")
             fixture.step(4)
-            return try #require(fixture.doc.revealProgressForTesting(itemID: "m-b0"))
+            return try #require(fixture.doc.reveals.progress(of: "m-b0"))
         }
         let usual = try progress(speed: 1)
         #expect(abs(try progress(speed: 0.5) - usual / 2) < 0.5)
@@ -387,10 +387,10 @@ struct PCodeLiveAnswerTests {
         doc.appendStreamingDelta("Some words ")
         fixture.step(60)
         #expect(!fixture.sweepingRows.isEmpty)
-        doc.revealEffect = .blurRiseTint
+        doc.reveals.look.effect = .blurRiseTint
         var params = PCodeRevealEffectParams()
         params.featherWidth = 91
-        doc.revealEffectParams = params
+        doc.reveals.look.params = params
         #expect(fixture.sweepingRows.allSatisfy { $0.revealEffect == .blurRiseTint && $0.revealEffectParams == params })
     }
 
@@ -403,10 +403,10 @@ struct PCodeLiveAnswerTests {
         doc.appendStreamingDelta("Some settled words.\n\nMore ")
         fixture.step(60)
         doc.setPaneActive(false)
-        #expect(!doc.hasActiveReveal)
+        #expect(!doc.reveals.isActive)
         #expect(fixture.sweepingRows.isEmpty)
         doc.appendStreamingDelta("words.\n\nAnother paragraph.\n\nAnd a dra")
-        #expect(!doc.hasActiveReveal)
+        #expect(!doc.reveals.isActive)
         // Nothing is drafted for a pane nobody sees.
         #expect(doc.items.last.map(Self.words) == "Another paragraph.")
         fixture.expectConsistentRows()

@@ -410,7 +410,7 @@ extension PCodeTranscriptTests {
         #expect(row.textContentStorage.attributedString?.string.contains("line 30") == true)
         #expect(doc.layoutEngine.entries[idx].height > oldHeight)
         #expect(doc.stickyBottom.mode == .resumingDwell)
-        #expect(!doc.hasActiveReveal)
+        #expect(!doc.reveals.isActive)
 
         // When the turn moves on while hidden, settle the thought before the answer lands.
         onScreen = false

@@ -112,7 +112,7 @@ import Testing
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         let doc = view.transcriptDocumentView
-        doc.paceMode = .typed
+        doc.reveals.paceMode = .typed
         doc.liveTurn.minimumDraftInterval = 0
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "answer")
@@ -148,7 +148,7 @@ import Testing
         doc.appendStreamingDelta("A few words so far ")
         let id = try #require(doc.items.last?.id)
         for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
-        let held = try #require(doc.revealProgressForTesting(itemID: id))
+        let held = try #require(doc.reveals.progress(of: id))
         #expect(held > 0)
         // Idle while the model thinks, without giving up the soft edge.
         #expect(!doc.isDisplayLinkRunningForTesting)
@@ -156,11 +156,11 @@ import Testing
         doc.appendStreamingDelta("and then some more ")
         #expect(doc.isDisplayLinkRunningForTesting)
         for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
-        #expect(try #require(doc.revealProgressForTesting(itemID: id)) > held)
+        #expect(try #require(doc.reveals.progress(of: id)) > held)
 
         doc.appendStreamingDelta("text.\n\n")
         for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
-        #expect(doc.revealProgressForTesting(itemID: id) == nil)
+        #expect(doc.reveals.progress(of: id) == nil)
     }
 
     @Test @MainActor func draftThatBecomesATableIsReplacedInPlace() {
@@ -180,7 +180,7 @@ import Testing
         defer { window.contentView = nil }
         doc.appendStreamingDelta("Replayed text without an end ", reveal: false)
         #expect(Self.prose(doc).isEmpty)
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.appendStreamingDelta("and more ")
         #expect(Self.prose(doc).isEmpty)
     }
@@ -258,12 +258,12 @@ import Testing
         doc.appendStreamingDelta("Some words before leaving ")
         let id = try #require(doc.items.last?.id)
         doc.setPaneActive(false)
-        #expect(doc.revealProgressForTesting(itemID: id) == nil)
+        #expect(doc.reveals.progress(of: id) == nil)
         doc.setPaneActive(true)
         doc.resumingDwellDuration = 0
         doc.completeResumingDwellIfNeeded()
         doc.appendStreamingDelta("and quite a few more words after coming back to it ")
-        #expect(doc.revealProgressForTesting(itemID: id) != nil)
+        #expect(doc.reveals.progress(of: id) != nil)
     }
 
     // MARK: - Glide
