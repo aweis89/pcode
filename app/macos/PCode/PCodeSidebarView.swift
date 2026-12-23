@@ -286,6 +286,9 @@ struct PCodeSidebarView: View {
                             )
                             if visible.count < rows.count || workspace.olderSidebarCount > 0 {
                                 PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
+                                    .quickJump(
+                                        in: workspace, more: "Show older sessions",
+                                        reveal: workspace.showOlderSidebarSessions)
                             }
                         } else {
                             let layout = sidebarFolderLayoutSnapshot()
@@ -836,6 +839,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                             PCodeSidebarHistoryButton(
                                 title: "Show more (\(count - visible.count) remaining)",
                                 action: workspace.showOlderSidebarSessions)
+                                .quickJump(in: workspace, more: "Show more", reveal: workspace.showOlderSidebarSessions)
                         }
                         if workspace.sidebarHistoryLimit > PCodeSidebarPreview.limit {
                             PCodeSidebarHistoryButton(title: "Show fewer", action: workspace.resetSidebarHistory)
@@ -967,6 +971,10 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
                 Color.clear.id(PCodeSidebarScrollTarget.selectedRowID)
             }
         }
+        .quickJump(
+            in: workspace, title: workspace.rowFacts.displayTitle(for: row),
+            clearsAge: state.folderName == nil && state.flatSection == nil,
+            open: { workspace.choose(row) }, alongside: { workspace.openAlongside(row) })
     }
 
     private var reviewButton: PCodeSidebarReviewButton? {

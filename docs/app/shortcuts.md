@@ -15,6 +15,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | --- | --- |
 | `⌃` then `s` / `t` / `b` / `k` | Go to **S**essions, **T**erminal, **B**rowser or the Board (**k**anban) |
 | `⌃` then `w` then the same letter | Open it alongside instead |
+| `⌃` then `j` | [Jump to a session](#jump-to-a-session-or-tab) you can see, or a tab in Browser |
 | `⌃` then `n` | New session in the project you're looking at, which the panel names |
 | `⌃` then `p` | New session in another project |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
@@ -39,6 +40,19 @@ panel sooner or later, and hide the hints.
 
 **Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
 `/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.
+
+### Jump to a session or tab
+
+Tap `⌃` and press `j`, and every session in the sidebar gets a letter. Press the letter to
+open it. In Browser the letters go on your tabs instead.
+
+- **Alongside:** hold `⇧` with the letter to open the session next to the current one, or
+  the tab in a split.
+- **Further down:** the up and down arrows scroll the list, and the letters follow. "Show
+  more" has a letter too.
+- **Not in sight:** `/` searches your sessions or tabs.
+
+If the sidebar is hidden, it slides open while you choose. `Esc` cancels.
 
 ### Work through the Board
 

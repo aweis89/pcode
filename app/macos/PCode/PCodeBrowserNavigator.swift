@@ -408,6 +408,10 @@ struct PCodeBrowserNavigator: View {
                             pin: { registry.togglePin(entry.id) },
                             close: { workspace.closeBrowserTabs([entry.id]) },
                             rename: { registry.rename(entry.id, to: $0) })
+            .quickJump(
+                in: workspace, title: entry.title,
+                open: { workspace.jumpToBrowserTab { workspace.showBrowserTab(entry.id) } },
+                alongside: { workspace.jumpToBrowserTab { workspace.showBrowserTabAlongside(entry.id) } })
             .id(entry.id)
             .draggable(PCodeBrowserTabDrag.payload(selection.targets(for: entry.id, in: ctx.order)))
             .modifier(RowDrop(enabled: reorderable, registry: registry) { ids in drop(ids, before: entry) })
@@ -472,6 +476,10 @@ struct PCodeBrowserNavigator: View {
             tab: tab, profile: profile, foreignProfile: foreignProfile,
             open: { workspace.reopenPinnedBrowserTab(tab.id) },
             unpin: { registry.forgetDormant([tab.id]) })
+            .quickJump(
+                in: workspace, title: tab.title,
+                open: { workspace.jumpToBrowserTab { workspace.reopenPinnedBrowserTab(tab.id) } },
+                alongside: { workspace.jumpToBrowserTab { workspace.reopenPinnedBrowserTab(tab.id) } })
             .id(tab.id)
             .contextMenu {
                 Button("Open") { workspace.reopenPinnedBrowserTab(tab.id) }

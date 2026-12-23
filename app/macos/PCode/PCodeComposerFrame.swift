@@ -13,6 +13,8 @@ struct PCodeComposerPlacement: Equatable {
     let unified: Bool
     /// The attachment and send buttons sit in the row under the text, not beside it.
     let buttonsInToolbar: Bool
+    /// The controls go under the text; false with no text to go under.
+    let toolbarBelow: Bool
 
     /// - Parameters:
     ///   - buttonsFit: the row under the text has room for the buttons too.
@@ -24,17 +26,13 @@ struct PCodeComposerPlacement: Equatable {
         self.style = style
         self.scale = scale
         unified = hasEditor && style.isUnified(controlsAboveEditor: controlsJoinEditor)
-        buttonsInToolbar = style.toolbarBelow && buttonsFit
+        buttonsInToolbar = style.buttonsJoinToolbar && buttonsFit
+        toolbarBelow = hasEditor && style.toolbarBelow
     }
-
-    var toolbarBelow: Bool { unified && style.toolbarBelow }
 }
 
 /// A composer's controls row and editor, arranged and drawn in the chosen style.
 struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor: View>: View {
-    /// Between a detached controls row and the editor.
-    static var detachedSpacing: CGFloat { 6 }
-
     let placement: PCodeComposerPlacement
     let surface: PCodeComposerSurface
     var showsControls = true
@@ -52,15 +50,19 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
     @ViewBuilder let trailing: Trailing
     @ViewBuilder let editor: Editor
 
+    /// Loose controls under the text keep their row while empty: it comes and goes as the
+    /// user types a command, and would push the text up under the caret.
+    private var reservesRow: Bool { placement.toolbarBelow && !placement.unified }
+
     var body: some View {
         let style = placement.style
         let unified = placement.unified
         let toolbarBelow = placement.toolbarBelow
         let toolbarButtons = toolbarBelow && placement.buttonsInToolbar && showsButtons
         PCodeComposerStack(
-            toolbarBelow: toolbarBelow, spacing: unified ? 0 : Self.detachedSpacing, fillsHeight: fillsHeight
+            toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
         ) {
-            if showsControls || toolbarButtons {
+            if showsControls || toolbarButtons || reservesRow {
                 HStack(spacing: 4) {
                     // Dictation hides the buttons but keeps their places, so the row's
                     // other controls don't shift.
@@ -71,7 +73,7 @@ struct PCodeComposerFrame<Controls: View, Leading: View, Trailing: View, Editor:
                 // As tall as the buttons even when a snapshot leaves them out.
                 .frame(minHeight: toolbarButtons
                     ? PCodeComposerToolbarLayout.buttonSide * placement.scale : PCodeComposerStatus.stripHeight)
-                .padding(style.controlsPadding(unified: unified))
+                .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
                 .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
                 .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
                 .overlay(alignment: .bottom) {

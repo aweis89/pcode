@@ -82,6 +82,8 @@ struct PCodeQuickState: Equatable {
     var selection: Int?
     /// A repeatable command just ran: only another one continues, anything else types.
     var repeating = false
+    /// Letters are on the sidebar's rows and the next one opens a row.
+    var jumping = false
     /// Bumped on a key that does nothing here, which shakes the panel.
     var misses = 0
 }
@@ -95,6 +97,9 @@ final class PCodeQuickKeys: ObservableObject {
     @Published private(set) var state: PCodeQuickState?
     /// The window it is listening in.
     private(set) weak var workspace: PCodeWorkspace?
+
+    /// The letters on the sidebar's rows.
+    let jump = PCodeQuickJump()
 
     /// How long a repeatable command waits for its next press.
     static let repeatWindow: TimeInterval = 0.9
@@ -166,6 +171,7 @@ final class PCodeQuickKeys: ObservableObject {
         case .scrollWheel:
             // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
             if event.momentumPhase.isEmpty { tap.cancel() }
+            if state?.jumping == true { jump.scrolled(by: event) }
             return false
         default:
             tap.cancel()
@@ -197,7 +203,9 @@ final class PCodeQuickKeys: ObservableObject {
 
     private func keyDown(_ event: NSEvent, window: NSWindow?) -> Bool {
         if event.isARepeat {
-            if swallowed.contains(event.keyCode), state?.repeating != true { return true }
+            // Held arrows keep paging; a held letter must not pick a second row.
+            let paging = state?.jumping == true && [125, 126].contains(event.keyCode)
+            if swallowed.contains(event.keyCode), state?.repeating != true, !paging { return true }
         } else {
             swallowed.remove(event.keyCode)
         }
@@ -256,7 +264,7 @@ final class PCodeQuickKeys: ObservableObject {
     /// the last session; deeper in, or after a wrong key, it starts over.
     func trigger(in target: PCodeWorkspace?) {
         guard let target, target.canStartQuickKeys else { return end() }
-        if let state, workspace === target, state.path.isEmpty, state.misses == 0, !state.repeating {
+        if let state, workspace === target, state.path.isEmpty, state.misses == 0, !state.repeating, !state.jumping {
             end()
             perform(.quick(.lastSession), in: target)
         } else {
@@ -287,7 +295,54 @@ final class PCodeQuickKeys: ObservableObject {
         repeatTimer?.cancel()
         showTimer = nil
         repeatTimer = nil
+        let jumped = state?.jumping == true ? workspace : nil
+        jump.end()
         if state != nil { state = nil }
+        // Held open while there were letters on it.
+        jumped?.sidebar.scheduleHideIfPointerOutside()
+    }
+
+    /// Put a letter on every sidebar row in view; the next keys pick one.
+    func startJump(in target: PCodeWorkspace, settling: Bool = false) {
+        end()
+        workspace = target
+        state = PCodeQuickState(surface: target.quickSurface, jumping: true)
+        target.endSessionSearch()
+        target.sidebar.reveal(keepingFocus: true)
+        jump.start(in: target, settling: settling) { [weak self] early in
+            guard let self, self.state?.jumping == true else { return }
+            guard let early else {
+                self.end()
+                return NSSound.beep()
+            }
+            for character in early where self.state?.jumping == true { _ = self.press(.character(character)) }
+        }
+    }
+
+    func isJumping(in target: PCodeWorkspace) -> Bool { state?.jumping == true && workspace === target }
+
+    private func pressJump(_ key: Key, in workspace: PCodeWorkspace) {
+        switch key {
+        case .escape: return end()
+        case .delete:
+            if !jump.delete() { begin(in: workspace, immediately: true) }
+            return
+        case .up, .down:
+            if jump.page(down: key == .down) { return }
+        case .character("/"):
+            end()
+            return workspace.perform(workspace.browserOwnsSidebar ? .findBrowserTab : .findSession)
+        case .character(let character):
+            switch jump.press(character) {
+            case .waiting: return
+            case .open(let open):
+                end()
+                return open()
+            case .miss: break
+            }
+        case .left, .right, .enter, .other: break
+        }
+        state?.misses += 1
     }
 
     /// A plain key while listening. False hands it to the app after all.
@@ -302,6 +357,10 @@ final class PCodeQuickKeys: ObservableObject {
                 return key == .escape
             }
             run(command, in: workspace)
+            return true
+        }
+        if current.jumping {
+            pressJump(key, in: workspace)
             return true
         }
         let menu = workspace.quickMenu(after: current.path, surface: current.surface, map: store.map)

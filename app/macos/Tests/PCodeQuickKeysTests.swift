@@ -252,6 +252,160 @@ struct PCodeQuickKeysTests {
         }
     }
 
+    // MARK: Jump
+
+    @MainActor @Test func jumpLabelsAreShortAndNeverStartAnother() {
+        #expect(PCodeQuickJump.labels(0).isEmpty)
+        #expect(PCodeQuickJump.labels(3) == ["a", "s", "d"])
+        for count in [1, 26, 27, 51, 52, 200, 676] {
+            let labels = PCodeQuickJump.labels(count)
+            #expect(labels.count == count)
+            #expect(Set(labels).count == count)
+            let short = Set(labels.filter { $0.count == 1 })
+            #expect(!labels.contains { $0.count == 2 && short.contains(String($0.prefix(1))) }, "\(count)")
+        }
+        // One row too many costs one letter, not all of them.
+        #expect(PCodeQuickJump.labels(27).filter { $0.count == 1 }.count == 25)
+    }
+
+    /// A list of 40pt rows in a 200pt scroll view, five to a page.
+    @MainActor private func withRows(
+        _ count: Int, _ body: (PCodeQuickKeys, PCodeWorkspace, NSScrollView, @escaping () -> [String]) async throws -> Void
+    ) async throws {
+        final class Document: NSView { override var isFlipped: Bool { true } }
+        final class Log { var opened: [String] = [] }
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        let keys = PCodeQuickKeys(store: PCodeQuickKeysStore(defaults: freshDefaults()))
+        let frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = NSScrollView(frame: frame)
+        let document = Document(frame: NSRect(x: 0, y: 0, width: 300, height: CGFloat(count) * 40))
+        scroll.documentView = document
+        window.contentView?.addSubview(scroll)
+        let log = Log()
+        for row in 0..<count {
+            let marker = PCodeQuickJumpMarker(frame: NSRect(x: 0, y: CGFloat(row) * 40, width: 300, height: 40))
+            marker.open = { log.opened.append("\(row)") }
+            marker.alongside = { log.opened.append("beside \(row)") }
+            document.addSubview(marker)
+            keys.jump.targets.add(marker)
+        }
+        try await body(keys, workspace, scroll) { log.opened }
+        keys.end()
+    }
+
+    /// Start, with every row drawn again for it as SwiftUI would.
+    @MainActor private func jump(_ keys: PCodeQuickKeys, _ workspace: PCodeWorkspace) {
+        keys.startJump(in: workspace)
+        for marker in keys.jump.targets.allObjects { marker.round = keys.jump.round }
+    }
+
+    @MainActor private func waitForLabels(_ keys: PCodeQuickKeys) async throws {
+        for _ in 0..<100 where keys.jump.labels.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!keys.jump.labels.isEmpty)
+    }
+
+    @MainActor @Test func jumpLettersOnlyWhatIsOnScreen() async throws {
+        try await withRows(20) { keys, workspace, _, opened in
+            jump(keys, workspace)
+            try await waitForLabels(keys)
+            #expect(Set(keys.jump.labels.values) == ["a", "s", "d", "f", "g"])
+            #expect(keys.press(.character("z")))  // No such row, and not the composer's either.
+            #expect(keys.state?.misses == 1)
+            #expect(keys.press(.character("d")))
+            #expect(opened() == ["2"])
+            #expect(keys.state == nil)
+            #expect(keys.jump.labels.isEmpty)
+
+            // Shift opens it beside the current one.
+            jump(keys, workspace)
+            try await waitForLabels(keys)
+            _ = keys.press(.character("S"))
+            #expect(opened() == ["2", "beside 1"])
+        }
+    }
+
+    @MainActor @Test func jumpKeepsLettersTypedBeforeTheyShow() async throws {
+        try await withRows(20) { keys, workspace, _, opened in
+            jump(keys, workspace)
+            #expect(keys.press(.character("f")))
+            #expect(opened().isEmpty)
+            for _ in 0..<100 where keys.state != nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(opened() == ["3"])
+        }
+    }
+
+    @MainActor @Test func jumpWaitsForTheListToHoldStill() async throws {
+        try await withRows(20) { keys, workspace, scroll, opened in
+            let rows = scroll.documentView?.subviews.compactMap { $0 as? PCodeQuickJumpMarker } ?? []
+            jump(keys, workspace)
+            // Rows opening up above push the first five down and away.
+            for _ in 0..<10 {
+                for row in rows.prefix(5) { row.frame.origin.y += 40 }
+                #expect(keys.jump.labels.isEmpty)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            for row in rows.dropFirst(5) { row.frame.origin.y -= 200 }
+            try await waitForLabels(keys)
+            #expect(Set(keys.jump.labels.values) == ["a", "s", "d", "f", "g"])
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["5"])
+        }
+    }
+
+    /// Halfway through "ma", a scroll must not hand plain "a" to another row.
+    @MainActor @Test func jumpKeepsAHalfTypedLabelThroughAScroll() async throws {
+        try await withRows(40) { keys, workspace, scroll, opened in
+            scroll.setFrameSize(NSSize(width: 300, height: 1600))
+            jump(keys, workspace)
+            try await waitForLabels(keys)
+            #expect(keys.jump.labels.count == 40)
+            _ = keys.press(.character("m"))
+            keys.jump.reletter(after: 0)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(keys.jump.typed == "m")
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["25"])
+        }
+    }
+
+    @MainActor @Test func jumpSkipsRowsThatAreFadingOut() async throws {
+        try await withRows(20) { keys, workspace, scroll, opened in
+            jump(keys, workspace)
+            let rows = scroll.documentView?.subviews.compactMap { $0 as? PCodeQuickJumpMarker } ?? []
+            rows[0].round -= 1
+            try await waitForLabels(keys)
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["1"])
+        }
+    }
+
+    @MainActor @Test func jumpPagesToRowsBelow() async throws {
+        try await withRows(20) { keys, workspace, scroll, opened in
+            jump(keys, workspace)
+            try await waitForLabels(keys)
+            _ = keys.press(.up)  // Already at the top.
+            #expect(keys.state?.misses == 1)
+            _ = keys.press(.down)
+            #expect(scroll.contentView.bounds.minY == 160)
+            try await Task.sleep(for: .milliseconds(100))
+            _ = keys.press(.character("a"))
+            #expect(opened() == ["4"])
+        }
+    }
+
+    @MainActor @Test func jumpWithNothingToOpenGivesUp() async throws {
+        try await withRows(0) { keys, workspace, _, _ in
+            jump(keys, workspace)
+            #expect(keys.isJumping(in: workspace))
+            for _ in 0..<200 where keys.state != nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(keys.state == nil)
+        }
+    }
+
     // MARK: Board
 
     @MainActor @Test func boardArrowsSkipEmptyLanes() {

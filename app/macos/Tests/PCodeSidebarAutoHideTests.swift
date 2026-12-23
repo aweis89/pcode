@@ -70,6 +70,22 @@ final class PCodeSidebarAutoHideTests {
         #expect(PCodeFolderHeights(defaults: defaults).custom[a] == nil)
     }
 
+    @MainActor @Test func hidingReturnsTheKeyboardOnlyIfItWasTaken() async throws {
+        let (sidebar, host, _) = make(autoHide: true)
+        func hide() async throws {
+            sidebar.scheduleHide()
+            for _ in 0..<100 where sidebar.revealed { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(!sidebar.revealed)
+        }
+        sidebar.reveal(keepingFocus: true)
+        try await hide()
+        #expect(host.didHide == 0)
+        // Only that once: search takes the keyboard, so it goes back afterwards.
+        sidebar.reveal()
+        try await hide()
+        #expect(host.didHide == 1)
+    }
+
     @Test func loadsAndPersistsTheAutoHideSetting() {
         let (sidebar, _, defaults) = make(autoHide: true)
         #expect(sidebar.autoHide)

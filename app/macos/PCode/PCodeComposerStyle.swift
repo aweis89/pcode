@@ -8,6 +8,8 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     case classic
     /// A one-line pill, with the controls loose on the transcript's background above it.
     case slim
+    /// Slim's pill, with the controls loose under it instead.
+    case pill
     /// A raised card: the text on top, a toolbar along its bottom edge.
     case studio
     /// No card: the text on the page under a hairline, the controls below it.
@@ -21,6 +23,7 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         switch self {
         case .classic: "Classic"
         case .slim: "Slim"
+        case .pill: "Pill"
         case .studio: "Studio"
         case .line: "Line"
         }
@@ -30,41 +33,52 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         switch self {
         case .classic: "Controls and text share one card."
         case .slim: "A thin pill, with the controls floating above it."
+        case .pill: "A thin pill, with the controls tucked under it."
         case .studio: "A roomy raised card, with a toolbar under the text."
         case .line: "No card. Just your text under a fine rule."
         }
     }
 
-    /// The controls sit under the text, in one row with the attachment and send buttons.
-    var toolbarBelow: Bool { self == .studio || self == .line }
+    /// The controls sit under the text.
+    var toolbarBelow: Bool { self == .pill || buttonsJoinToolbar }
+
+    /// The attachment and send buttons share the controls' row, given the room.
+    var buttonsJoinToolbar: Bool { self == .studio || self == .line }
 
     /// Whether the attachment and send buttons join the controls under the text. In a narrow
     /// card they sit beside the text, leaving the controls the whole row: a busy turn's
     /// need 340pt (`PCodeComposerStripDensity.minimal`) and the buttons about 110 more.
-    func buttonsInToolbar(cardWidth: CGFloat) -> Bool { toolbarBelow && cardWidth >= 460 }
+    func buttonsInToolbar(cardWidth: CGFloat) -> Bool { buttonsJoinToolbar && cardWidth >= 460 }
 
     /// Whether the controls and the text are drawn on one surface.
     func isUnified(controlsAboveEditor: Bool) -> Bool {
-        toolbarBelow || (self == .classic && controlsAboveEditor)
+        switch self {
+        case .classic: controlsAboveEditor
+        case .slim, .pill: false
+        case .studio, .line: true
+        }
     }
+
+    /// Between the editor and controls that don't share its surface.
+    var detachedSpacing: CGFloat { self == .pill ? 4 : 6 }
 
     var cornerRadius: CGFloat {
         switch self {
         case .classic: PCodeNativeSessionPaneContent.cornerRadius
-        case .slim: 18
+        case .slim, .pill: 18
         case .studio: 20
         case .line: 0
         }
     }
 
     /// A continuous curve leaves flat nicks at the ends of a full pill.
-    var cornerStyle: RoundedCornerStyle { self == .slim ? .circular : .continuous }
+    var cornerStyle: RoundedCornerStyle { self == .slim || self == .pill ? .circular : .continuous }
 
     /// Space above and below the text.
     var verticalInset: CGFloat {
         switch self {
         case .classic: PCodeComposerEditorView.verticalInset
-        case .slim: 8
+        case .slim, .pill: 8
         case .studio: 14
         case .line: 11
         }
@@ -73,7 +87,7 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     var minEditorHeight: CGFloat {
         switch self {
         case .classic: 44
-        case .slim: 36
+        case .slim, .pill: 36
         case .studio: 48
         case .line: 42
         }
@@ -89,7 +103,8 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         switch self {
         case .classic, .slim: PCodeNativeSessionPaneContent.trayBottomPadding
         case .studio: 16
-        case .line: 8
+        // Bare controls can sit closer to the edge than an outline.
+        case .pill, .line: 8
         }
     }
 
@@ -98,19 +113,21 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
         switch self {
         case .classic: (9, 10)
         // The send button sits as far from the pill's end as from its top and bottom.
-        case .slim: (10, 6)
+        case .slim, .pill: (10, 6)
         case .studio: (10, 10)
         // Flush with the text, which lines up with the transcript's prose.
         case .line: (10, 14)
         }
     }
 
-    /// Padding of the controls row, by whether it shares the text's surface.
-    func controlsPadding(unified: Bool) -> EdgeInsets {
+    /// Padding of the controls row, by whether it shares the text's surface and sits under it.
+    func controlsPadding(unified: Bool, below: Bool) -> EdgeInsets {
         switch self {
         case .studio where unified: EdgeInsets(top: 0, leading: 0, bottom: 9, trailing: 0)
         case .line where unified: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         case .classic where unified: EdgeInsets(top: 5, leading: 8, bottom: 4, trailing: 8)
+        // The button insets already line the row up with the pill's own buttons.
+        case .pill where below: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         default: EdgeInsets(top: 2, leading: 4, bottom: 0, trailing: 4)
         }
     }
@@ -119,7 +136,7 @@ enum PCodeComposerStyle: String, CaseIterable, Identifiable {
     func borderOpacity(focused: Bool) -> Double {
         switch self {
         case .classic: focused ? 0.12 : 0.04
-        case .slim: focused ? 0.18 : 0.09
+        case .slim, .pill: focused ? 0.18 : 0.09
         case .studio: focused ? 0.15 : 0.08
         case .line: 0.16
         }
@@ -164,7 +181,7 @@ struct PCodeComposerSurface: View {
         case .classic:
             shape.fill(lifted(dark: 0.09, light: 0.05))
                 .overlay(shape.strokeBorder(border, lineWidth: 1))
-        case .slim:
+        case .slim, .pill:
             shape.fill(lifted(dark: 0.06, light: 0.03))
                 .overlay(shape.strokeBorder(border, lineWidth: 1))
         case .studio:
@@ -273,9 +290,9 @@ private struct PCodeComposerStyleThumbnail: View {
         let unified = style.isUnified(controlsAboveEditor: true)
         return PCodeComposerStack(toolbarBelow: style.toolbarBelow, spacing: unified ? 0 : 4) {
             HStack(spacing: 5) {
-                if style.toolbarBelow { plus }
+                if style.buttonsJoinToolbar { plus }
                 controls
-                if style.toolbarBelow { send }
+                if style.buttonsJoinToolbar { send }
             }
             .padding(.horizontal, 8)
             .padding(.top, style == .classic ? 5 : 0)
@@ -287,16 +304,16 @@ private struct PCodeComposerStyleThumbnail: View {
             }
             .layoutValue(key: PCodeComposerToolbarKey.self, value: true)
             HStack(spacing: 5) {
-                if !style.toolbarBelow { plus }
+                if !style.buttonsJoinToolbar { plus }
                 Text("Message pcode…")
                     .font(.system(size: 9))
                     .foregroundStyle(foreground.opacity(0.45))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if !style.toolbarBelow { send }
+                if !style.buttonsJoinToolbar { send }
             }
             .padding(.leading, 8)
-            .padding(.trailing, style == .slim ? 4 : 8)
+            .padding(.trailing, style == .slim || style == .pill ? 4 : 8)
             .frame(height: style.minEditorHeight * Self.scale)
             .background { if !unified { surface } }
         }
