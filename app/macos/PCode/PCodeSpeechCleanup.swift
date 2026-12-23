@@ -132,7 +132,8 @@ enum PCodeSpeechGuard {
         func keys(_ terms: [String]) -> Set<String> {
             Set(terms.map { tokens($0).map(\.key).joined() }.filter { !$0.isEmpty })
         }
-        let termKeys = keys(terms), listedKeys = keys(terms + listed)
+        // Too much sounds like a short name ("is" ~ "iOS") to let it replace a real word.
+        let termKeys = keys(terms).filter { $0.count >= 6 }, listedKeys = keys(terms + listed)
         // Pairs the user confirmed: the rewrite may make exactly these swaps.
         let pairs = Set(corrections.map { $0.heardKey + "\u{1}" + $0.meantKey })
         var out: [String] = []
@@ -197,12 +198,17 @@ enum PCodeSpeechGuard {
         }
         if del.isEmpty { return false }  // the model added words nobody said
         if negationCount(del) != negationCount(ins) { return false }
+        func ending(_ span: [Token]) -> Set<Character> { Set(span.map(\.text).joined().filter { "?!".contains($0) }) }
+        if ending(deleted) != ending(inserted) { return false }
+        // Something heard that isn't a word may be any listed name.
+        let nonWord = del.contains(where: unknown.contains)
+        let candidates = nonWord ? listedKeys : termKeys
         // Two raw words either side, which are the same in both texts, so a term the edit
         // completes counts ("clot opus" → "Claude Opus" changes only "clot").
         let keys = raw.map(\.key)
         let before = Array(keys[max(0, range.lowerBound - 2)..<range.lowerBound]).filter { !$0.isEmpty }
         let after = Array(keys[range.upperBound..<min(keys.count, range.upperBound + 2)]).filter { !$0.isEmpty }
-        let newTerms = terms(in: before + ins + after, termKeys).subtracting(terms(in: before + del + after, termKeys))
+        let newTerms = terms(in: before + ins + after, candidates).subtracting(terms(in: before + del + after, candidates))
         // A term's own digits (`iTerm2` for "I term too") are not a changed number.
         let termDigits = String(newTerms.joined().filter(\.isNumber))
         let insDigits = digits(ins)
@@ -226,14 +232,17 @@ enum PCodeSpeechGuard {
         let heard = spokenWords.joined()
         if !newTerms.isEmpty || saidSymbols {
             // A real word that only starts a longer name was meant ("Swift", not "SwiftUI").
-            let nonWord = del.contains(where: unknown.contains)
-            let cutShort = !saidSymbols && !nonWord && del.count == 1 && joinedIns.hasPrefix(joinedDel)
-            if !cutShort, soundsAlike(heard, joinedIns) || (nonWord && looksAlike(heard, joinedIns)) { return true }
+            let said = del.filter { !fillers.contains($0) }
+            let cutShort = !saidSymbols && !nonWord && said.count == 1 && joinedIns.hasPrefix(said[0])
+            // No real word may go with it ("in Chesmoe" is not "chezmoi"); a digit may ("Itom 2").
+            let onlyNonWords = nonWord && del.allSatisfy { unknown.contains($0) || $0.allSatisfy(\.isNumber) }
+            if !cutShort, soundsAlike(heard, joinedIns) || (onlyNonWords && looksAlike(heard, joinedIns)) { return true }
         }
         // Something that isn't a word was misheard, so a similar spelling is worth having
         // ("Cle" → "CLI", "gidelines" → "guidelines"). Word for word: real words beside it stay.
+        // A lost or added start is a different word ("unstaged" is not "staged").
         return del.count == ins.count && zip(del, ins).allSatisfy {
-            unknown.contains($0) && (soundsAlike($0, $1) || looksAlike($0, $1))
+            unknown.contains($0) && looksAlike($0, $1) && !$0.hasSuffix($1) && !$1.hasSuffix($0)
         }
     }
 

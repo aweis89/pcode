@@ -107,6 +107,22 @@ struct PCodeSpeechTests {
         ("What did we do with canvan?", "What did we do with GitHub?", false),
         ("Is the repo public?", "Is the repository public?", false),
         ("Check that Gosti is open.", "Check that Ghostty was open.", false),
+        ("Update the state in Chesmoe now.", "Update the state chezmoi now.", false),
+        // People, days and acronyms are words too.
+        ("Merge it on Monday.", "Merge it on Sunday.", false),
+        ("Ask Paul about it.", "Ask Paula about it.", false),
+        ("Check the CI run.", "Check the CD run.", false),
+        ("Use AWS for this.", "Use as for this.", false),
+        // Short names sound like too much.
+        ("Look at the code first.", "Look at the Xcode first.", false),
+        ("Use the other branch.", "Use the OAuth branch.", false),
+        ("Is it done?", "iOS it done?", false),
+        // Questions, prefixes and slashes carry meaning.
+        ("Where is Gosti?", "Where is Ghostty.", false),
+        ("List the unstaged files.", "List the staged files.", false),
+        ("Use staging and/or prod.", "Use staging and prod.", false),
+        ("It isn’t done.", "It wasn't done.", false),
+        ("Fix it in Swift, uh, today.", "Fix it in SwiftUI today.", false),
     ])
     @MainActor func fixesNonWordsButNotRealOnes(raw: String, clean: String, accepted: Bool) {
         let english = Locale(identifier: "en_US")
@@ -121,6 +137,10 @@ struct PCodeSpeechTests {
         let english = Locale(identifier: "en_US")
         #expect(PCodeSpeechPreferences.unknownWords(in: "I'm sure Gosti isn't on the table, it's a 2nd gidelines.", locale: english)
             == ["gosti", "gidelines"])
+        // A learned fix for one of these must wait for context ("Jason" → "JSON").
+        for name in ["Jason", "April", "CI", "AWS"] {
+            #expect(PCodeSpeechPreferences.isOrdinary(name, locale: english))
+        }
     }
 
     @Test func joinsVolatileTextWithASpaceWhenNeeded() {
