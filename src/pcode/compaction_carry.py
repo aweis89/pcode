@@ -40,13 +40,17 @@ HEADER = (
     "They are history, not new requests: most are already dealt with, and later ones win "
     "over earlier ones. Limits and preferences in them still apply."
 )
-# How the text pcode adds to a conversation starts; none of it is the user's.
+# How the text pcode adds to a conversation starts; none of it is the user's. As
+# much of each fixed wording as it takes not to match something a user would write.
 _PCODE_TEXT = re.compile(
-    r"\[pcode\]|\[Request (?:interrupted by user|ended without a response)\]|\[j\d+\] "
-    r"|The background delegation |The (?:background )?delegation "
+    r"\[pcode\] |\[Request (?:interrupted by user|ended without a response)\]$"
+    r"|\[j\d+\] [^\n]* → [^\n]* after "
+    r"|The (?:background )?delegation [^\n]* was stopped before it reported, because the run "
     r"|<(?:sub-agents|model-team|implementation-routing|manager-mode|plan-mode|session-work"
-    r"|work-guidance|mcp-servers|conductor-context)>"
+    r"|work-guidance|mcp-servers|conductor-context)>\n"
 )
+# Put ahead of a resumed worker's task, in the same text (`worker_channel.interrupted_note`).
+_RESUMED = re.compile(r"\[pcode\] Your last run was cut off [^\n]*\n\n")
 _USER = re.compile(r"<user-message>\n(.*)\n</user-message>", re.DOTALL)
 
 
@@ -106,7 +110,7 @@ def _user_text(part) -> str:
             texts.append("[attachment, not kept]")
         elif item.metadata is None:
             texts.append(item.content)
-    text = "\n".join(texts).strip()
+    text = _RESUMED.sub("", "\n".join(texts).strip(), count=1)
     return "" if _PCODE_TEXT.match(text) else text
 
 
@@ -124,20 +128,22 @@ def user_messages(messages) -> list[str]:
     return found
 
 
-def _clip(text: str) -> str:
-    if len(text) <= MESSAGE_CHARS:
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
         return text
-    head, tail = MESSAGE_CHARS * 2 // 3, MESSAGE_CHARS // 3
+    head, tail = limit * 2 // 3, limit // 3
     return f"{text[:head]}\n[… {len(text) - head - tail:,} characters left out …]\n{text[-tail:]}"
 
 
 def _within(texts: list[str], budget: int) -> list[str]:
     """`texts` clipped to `budget` characters: the first, which set the task, then the newest."""
-    clipped = [_clip(text) for text in texts]
+    # No one message may crowd out the rest.
+    limit = min(MESSAGE_CHARS, budget // 3)
+    clipped = [_clip(text, limit) for text in texts]
     keep, spent = set(), 0
     for index in [0, *range(len(clipped) - 1, 0, -1)] if clipped else ():
         if spent + len(clipped[index]) > budget:
-            break
+            continue
         keep.add(index)
         spent += len(clipped[index])
     return [text for index, text in enumerate(clipped) if index in keep]

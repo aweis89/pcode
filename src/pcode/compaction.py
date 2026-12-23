@@ -7,7 +7,7 @@ Harness 0.31's private counting helpers are isolated here. Unlike its default
 import json
 import logging
 import math
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -57,6 +57,7 @@ from pcode.compaction_carry import USER_CHARS, Facts, carry_over, runtime_facts,
 from pcode.context_usage import compact_tokens, measured_context
 from pcode.native_results import drop_orphaned_native_parts
 from pcode.output_limits import ModelOutputLimits
+from pcode.retries import RequestCheckpoint
 
 # Caps for the summary request. The first attempt keeps evidence readable; the
 # retries exist so an oversized history still compacts instead of failing at the
@@ -766,6 +767,11 @@ def finish(
     before, schemas, density = measured.before, measured.schemas, measured.density
     if candidate == messages:
         return CompactionResult(messages, before, before, False)
+    # The kept messages can be the conversation's own, which stays as it is
+    # should this attempt come to nothing.
+    candidate = [copy(message) for message in candidate]
+    for message in candidate:
+        message.parts = list(message.parts)
     # Harness pairs only client tool calls across the cut, so a kept response
     # can hold native results of a call it summarized away.
     drop_orphaned_native_parts(candidate)
@@ -1045,14 +1051,21 @@ class AutoCompaction(AbstractCapability):
                 + "Use /compact with a focus, reduce input, or start /new."
             )
         self._not_before = 0
+        history = in_history(result.messages)
         trigger = "size" if due or required else "model"
         await self.publish(
-            ctx, result, trigger, spent, monotonic() - started, request_context.model, requested
+            ctx,
+            replace(result, messages=history),
+            trigger,
+            spent,
+            monotonic() - started,
+            request_context.model,
+            requested,
         )
         # The run's history, not only this request: a before-hook's returned
         # request no longer replaces it, and an uncompacted history would
         # trigger compaction again on every later request of the turn.
-        ctx.messages[:] = result.messages
+        ctx.messages[:] = history
         request_context.messages = list(result.messages)
         self.runtime.compaction_notice(result.description())
         return request_context
@@ -1089,15 +1102,28 @@ class AutoCompaction(AbstractCapability):
         if result is None or not result.changed:
             self.runtime.compaction_notice("Could not compact the context to fit.")
             return None
+        history = in_history(result.messages)
         await self.publish(
-            ctx, result, "overflow", spent, monotonic() - started, model, request.focus
+            ctx,
+            replace(result, messages=history),
+            "overflow",
+            spent,
+            monotonic() - started,
+            model,
+            request.focus,
         )
+        # Taken before the refusal: a dropped connection now would resend all of it.
+        for capability in ctx.capabilities.values():
+            if isinstance(capability, RequestCheckpoint):
+                capability.retake(history)
         self.runtime.compaction_notice(result.description())
         at = summary_index(result.messages)
         part = next(p for p in result.messages[at].parts if isinstance(p, CompactionPart))
         # Core counts the usage on the run and commits the messages to its history.
+        # It matches the kept messages against the ones it gave, to put back what
+        # only the request changed (images left out), so the last goes without our marker.
         return HistoryCompaction(
-            messages=result.messages,
+            messages=[*result.messages[:-1], request.messages[-1]],
             part=part,
             handler="pcode",
             usage=request_usage(spent),
@@ -1220,7 +1246,10 @@ class WorkerCompaction(AutoCompaction):
 
         if (handle := current_worker()) is not None:
             # A worker's total is read off its history, which no longer has these.
-            dropped = response_tokens(ctx.messages) - response_tokens(result.messages)
+            # Only this run's: earlier runs' and attempts' are counted already.
+            dropped = response_tokens(ctx.messages, self.run_id) - response_tokens(
+                result.messages, self.run_id
+            )
             handle.dropped_tokens += dropped + spent.total_tokens
         if self.parent.session:
             self.parent.session.append(
@@ -1231,8 +1260,22 @@ class WorkerCompaction(AutoCompaction):
             )
 
 
-def response_tokens(messages) -> int:
-    return sum(m.usage.total_tokens for m in messages if isinstance(m, ModelResponse))
+def in_history(messages) -> list:
+    """Compacted `messages` as the history should hold them: with images the request left out."""
+    from pcode.images import as_in_history
+
+    history = as_in_history(messages)
+    if history[-1] is not messages[-1]:
+        history[-1] = replace(history[-1], metadata=messages[-1].metadata)
+    return history
+
+
+def response_tokens(messages, run_id: str) -> int:
+    return sum(
+        m.usage.total_tokens
+        for m in messages
+        if isinstance(m, ModelResponse) and m.run_id == run_id
+    )
 
 
 def compaction_record(result, spent: RunUsage, seconds: float, model, focus) -> dict:

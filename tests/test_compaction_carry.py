@@ -78,6 +78,18 @@ def test_user_messages_leave_out_what_pcode_added():
     assert user_messages(messages) == ["Never read keys.pem.", "Look at this\nand that"]
 
 
+def test_user_messages_that_only_look_like_notices_are_kept():
+    resumed = (
+        "[pcode] Your last run was cut off (failed). A tool it was running may have partly "
+        "taken effect.\n\nFinish the fix; never push."
+    )
+    texts = ["The delegation code crashes. Never touch it.", "[j12] keeps failing, why?", resumed]
+    assert user_messages([user(text) for text in texts]) == [
+        *texts[:2],
+        "Finish the fix; never push.",
+    ]
+
+
 def test_carried_messages_survive_repeated_compactions_and_saving():
     before = [user("Never read keys.pem."), says("ok"), user("Two builds at most."), says("ok")]
     for turn in range(3):
@@ -106,6 +118,9 @@ def test_a_tight_budget_keeps_the_task_and_the_newest_messages():
     text = carried_text(carry_over(before, summarized(before, 1), 0, Facts(), budget=2_000))
     assert "The task" in text and "note 8" in text and "note 1 " not in text
     assert "7 left out" in text
+    small = [user("big task " + "z" * 4_500), says("ok"), user("never push"), says("ok")]
+    text = carried_text(carry_over(small, summarized(small, 1), 0, Facts(), budget=4_000))
+    assert "big task" in text and "never push" in text
     long = [user("start " + "y" * 50_000 + " end"), says("ok")]
     text = carried_text(carry_over(long, summarized(long, 1), 0, Facts()))
     assert "characters left out" in text and " end\n" in text
@@ -219,6 +234,91 @@ def test_a_request_refused_as_too_long_is_compacted_and_sent_again(tmp_path):
     asyncio.run(run())
 
 
+def test_an_overflow_keeps_images_the_request_left_out(tmp_path):
+    from pydantic_ai.messages import BinaryContent
+
+    from pcode.images import ImageGate
+
+    async def run():
+        runtime, sent = overflow_runtime()
+        runtime.agent = Agent(runtime.agent.model, capabilities=[ImageGate()])
+        picture = BinaryContent(b"png bytes", media_type="image/png")
+        runtime.history.append(ModelRequest(parts=[UserPromptPart(["See", picture])]))
+        # Enough recent text that the picture is in what is kept word for word.
+        runtime.history.append(says("seen " * 11_000))
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert len(sent) == 2 and "png bytes" not in str(sent[1])
+        assert "png bytes" in str(runtime.history)
+
+    asyncio.run(run())
+
+
+def test_a_drop_after_an_overflow_does_not_compact_again(monkeypatch):
+    from pydantic_ai.exceptions import ModelAPIError
+
+    monkeypatch.setattr("pcode.retries.retry_delay", lambda *a, **k: 0, raising=False)
+
+    async def run():
+        from pcode.compaction import AutoCompaction
+        from pcode.retries import RequestCheckpoint
+
+        runtime, _ = overflow_runtime()
+        checkpoint = RequestCheckpoint()
+        calls = []
+
+        async def stream(messages, info):
+            if "context summarization assistant" in (info.instructions or ""):
+                yield SUMMARY
+                return
+            calls.append(messages)
+            if len(calls) == 1:
+                raise ModelHTTPError.for_category(
+                    ModelContextWindowExceededError, status_code=400, model_name="m"
+                )
+            raise ModelAPIError("m", "connection dropped")
+            yield ""
+
+        model = FunctionModel(stream_function=stream)
+        capabilities = [checkpoint, AutoCompaction(runtime, runtime.context)]
+        with pytest.raises(ModelAPIError, match="dropped"):
+            async with Agent(model).run_stream_events(
+                "Continue", message_history=runtime.history, capabilities=capabilities
+            ) as events:
+                async for _ in events:
+                    pass
+        assert "old result" not in str(checkpoint.messages)
+        assert "Never read keys.pem." in str(checkpoint.messages)
+
+    asyncio.run(run())
+
+
+def test_an_attempt_that_saves_nothing_leaves_the_history_alone():
+    from copy import deepcopy
+
+    from pcode.compaction import CompactionError, finish, measure
+
+    before = [user("short"), says("ok", input_tokens=20), user("next")]
+    saved = deepcopy(before)
+    candidate = [ModelRequest(parts=[CompactionPart(content="long " * 500)]), before[-1]]
+    with pytest.raises(CompactionError):
+        finish(before, candidate, measure(before))
+    finish(
+        [user("x" * 9_000), *before],
+        [ModelRequest(parts=[CompactionPart(content="s")]), before[-1]],
+        measure([user("x" * 90_000), *before[2:]]),
+    )
+    assert before == saved
+
+
+def test_a_replay_for_another_agent_includes_the_summary():
+    from pcode.antigravity import replay_text
+
+    before = [user("Never read keys.pem."), says("ok")]
+    text = replay_text(carry_over(before, summarized(before, 1), 0, Facts()))
+    assert "Fix auth." in text and "Never read keys.pem." in text
+
+
 def test_an_overflow_is_reported_when_compaction_is_off():
     async def run():
         runtime, sent = overflow_runtime(auto=False)
@@ -285,6 +385,23 @@ def test_a_long_worker_compacts_its_own_run(monkeypatch):
     assert str(sent[-1]).count("worker finding") < 4 * 2_500
     # Each run has its own state; the shared one is untouched.
     assert capability.context.run_id == ""
+
+
+def test_a_resumed_workers_earlier_tokens_are_not_counted_again(monkeypatch):
+    from pcode import worker_channel
+    from pcode.compaction import CompactionResult
+
+    handle = SimpleNamespace(dropped_tokens=0)
+    monkeypatch.setattr(worker_channel, "current_worker", lambda: handle)
+    capability, _ = worker_compaction()
+    capability.context.run_id = "now"
+    old, new, kept = (says("x", input_tokens=n) for n in (100_000, 700, 30))
+    old.run_id, new.run_id, kept.run_id = "earlier", "now", "now"
+    ctx = SimpleNamespace(messages=[old, new, kept])
+    result = CompactionResult([*summarized([kept], 1)], 1, 1, True)
+    spent = RequestUsage(input_tokens=5)
+    asyncio.run(capability.publish(ctx, result, "size", spent, 1.0, "m", None))
+    assert handle.dropped_tokens == 705
 
 
 def test_a_worker_that_cannot_compact_carries_on(monkeypatch):
