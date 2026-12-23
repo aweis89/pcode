@@ -93,11 +93,12 @@ Use the options button above the session list to switch views. Pcode remembers y
 
 Use the filter button (three shrinking lines) beside the options button to show only the projects you tick. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Click the project name above the list to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. Pinned sessions come first, then **To Do**, **Running** and a folded **Done** section at the bottom.
+**To Do** treats sessions as a list to work through. Pinned sessions come first, then **To Do** and **Running**, with finished ones in **Done** at the bottom of the sidebar.
 
 - **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
-- Point at a row and click the checkmark to **Mark Done**. This also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
-- Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click the arrow (**Move to To Do**).
+- The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
+- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. This also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days with **Move to Done After** in the options menu.
 
 **Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
@@ -235,6 +236,6 @@ Opening a matching passage uncovers the answer without closing side-by-side tool
 
 ## Archiving and scheduled prompts
 
-Archiving hides finished work without deleting anything and happens immediately (only a running session prompts first, since archiving stops it). Restore sessions or permanently delete their transcripts from the **Archived** list at the bottom of the sidebar. Task Board items tied to an archived session hide and restore with it (see [archiving sessions](../sessions.md#archiving-sessions)).
+Archiving hides finished work without deleting anything and happens immediately (only a running session prompts first, since archiving stops it). Restore sessions or permanently delete their transcripts from the **Archived** list at the bottom of the sidebar (in the **To Do** view, open **Done** first). Task Board items tied to an archived session hide and restore with it (see [archiving sessions](../sessions.md#archiving-sessions)).
 
 Projects with [scheduled prompts](../schedules.md) display a **Scheduled** group showing each schedule's next run and last outcome. Add project-wide schedules from the project menu, or schedule a prompt inside an existing session from its row menu. Scheduled runs appear as ordinary unread sessions; schedules fire while Pcode.app is open.

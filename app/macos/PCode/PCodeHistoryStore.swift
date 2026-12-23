@@ -152,9 +152,13 @@ final class PCodeHistoryStore: ObservableObject {
             stoppedEntries: stoppedEntries, attention: attention, gone: gone)
     }
 
+    /// The saved sessions have been read at least once.
+    private var hasLoaded = false
+
     /// Take a load's index, assigning only what changed. `publish` re-slices it, once
     /// the caller has reconciled what else the load affects.
     func accept(_ load: Load) {
+        hasLoaded = true
         if load.listed != allHistory { allHistory = load.listed }
         if load.archived != archivedHistory { archivedHistory = load.archived }
         hostedAtLastLoad = load.hosted
@@ -502,6 +506,18 @@ final class PCodeHistoryStore: ObservableObject {
 
     private static let doneMarksKey = "PCodeWorkspaceDoneMarks"
     private static let doneAfterDaysKey = "PCodeWorkspaceDoneAfterDays"
+    private static let todoStartedKey = "PCodeWorkspaceToDoStarted"
+
+    /// Whether the To Do view has had its starting marks (`PCodeSessionDone.starting`).
+    private var todoStarted = UserDefaults.standard.bool(forKey: todoStartedKey)
+    /// They need the saved sessions, and are given only once.
+    var needsToDoStart: Bool { hasLoaded && !todoStarted }
+
+    func startToDo(read: some Sequence<PCodeSessionInfo>, now: Date = Date()) {
+        todoStarted = true
+        UserDefaults.standard.set(true, forKey: Self.todoStartedKey)
+        doneMarks = PCodeSessionDone.starting(doneMarks, read: read, now: now)
+    }
 
     /// Sessions marked done or reopened, for the To Do view (`PCodeSessionDone`).
     @Published private(set) var doneMarks: [String: PCodeDoneMark] =

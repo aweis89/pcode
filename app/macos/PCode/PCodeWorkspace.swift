@@ -326,6 +326,7 @@ final class PCodeWorkspace: ObservableObject {
             if sidebarGroupMode != oldValue {
                 UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
                 statusGroupSticky = selectedPane.flatMap { statusPosition(for: $0) }
+                startToDoIfNeeded()
                 todoHeldKey = selectedPane.flatMap { todoHold(for: $0) }
                 resources.sessionHistory.publish()
             }
@@ -1461,6 +1462,7 @@ final class PCodeWorkspace: ObservableObject {
                 readState.markUnread(id)
             }
         }
+        presentations.first { $0.sidebarGroupMode == .todo }?.startToDoIfNeeded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
         resources.taskBoard.archiveSettledScheduleRuns()
@@ -1645,6 +1647,24 @@ final class PCodeWorkspace: ObservableObject {
         }
         resources.sessionHistory.setDone(
             done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
+    }
+
+    /// The first time To Do is shown, whatever has been read starts out done. Pins, unread
+    /// replies and sessions that are running, failed or waiting on the user stay.
+    private func startToDoIfNeeded() {
+        let history = resources.sessionHistory
+        guard sidebarGroupMode == .todo, history.needsToDoStart else { return }
+        let facts = rowFacts
+        let open = Dictionary(
+            panes.compactMap { pane in pane.sessionID.map { ($0, pane) } }, uniquingKeysWith: { first, _ in first })
+        history.startToDo(read: history.allHistory.filter { info in
+            let row = open[info.id].map(PCodeSidebarRow.pane) ?? .recent(info)
+            return !history.isStarred(info.id) && !facts.isUnread(row)
+                && facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
+        })
+        for workspace in presentations {
+            workspace.todoHeldKey = workspace.selectedPane.flatMap { workspace.todoHold(for: $0) }
+        }
     }
 
     /// What `row` offers in the To Do view: nothing while its turn runs or waits on the user.

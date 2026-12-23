@@ -448,8 +448,7 @@ struct PCodeSessionRow<Actions: View>: View {
             compact: compact,
             showsMarkRead: PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
             showsPin: onTogglePin != nil,
-            showsArchive: onArchive != nil,
-            showsDone: doneAction != nil && onDone != nil
+            showsArchive: onArchive != nil
         )
     }
 
@@ -705,6 +704,9 @@ struct PCodeSessionRow<Actions: View>: View {
             if let reviewButton {
                 reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
             }
+            if let doneAction, let onDone {
+                doneButton(doneAction, action: onDone)
+            }
         }
         .padding(.leading, isFlat ? 8 : (isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding))
         .padding(.trailing, isFlat ? 8 : PCodeSidebarLayout.rowPadding)
@@ -803,6 +805,31 @@ struct PCodeSessionRow<Actions: View>: View {
                 endPoint: .trailing
             )
         }
+    }
+
+    /// The To Do view's main control: always shown, and tall enough to hit without aiming.
+    private func doneButton(_ doneAction: PCodeDoneAction, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: doneAction.symbol(hovered: doneHovered))
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(
+                    doneHovered
+                        ? (doneAction == .markDone ? Color.green : Color.primary.opacity(0.9))
+                        : Color.secondary.opacity(hovering ? 1 : 0.7))
+                .frame(width: 30, height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(doneHovered ? 0.1 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        // Uses the row's trailing padding, so the title gives up less room.
+        .padding(.trailing, -5)
+        .onHover { doneHovered = $0 }
+        .help(doneAction.title)
+        .accessibilityLabel(doneAction.title)
     }
 
     /// The row's one status mark (see the type comment), in the fixed leading slot.
@@ -961,27 +988,6 @@ struct PCodeSessionRow<Actions: View>: View {
                 .onHover { pinHovered = $0 }
                 .help(isPinned ? "Unpin session" : "Pin session")
                 .accessibilityLabel(isPinned ? "Unpin session" : "Pin session")
-            }
-            if let doneAction, let onDone {
-                Button(action: onDone) {
-                    Image(systemName: doneAction.symbol)
-                        .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
-                        .foregroundStyle(
-                            doneHovered
-                                ? Color.primary.opacity(0.95)
-                                : Color.secondary
-                        )
-                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(doneHovered ? 0.12 : 0))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { doneHovered = $0 }
-                .help(doneAction.title)
-                .accessibilityLabel(doneAction.title)
             }
             if let onArchive {
                 Button(action: onArchive) {
