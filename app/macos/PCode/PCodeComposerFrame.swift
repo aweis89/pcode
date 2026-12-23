@@ -180,13 +180,26 @@ struct PCodeComposerStaticText: View {
     @ObservedObject private var typography = PCodeTypography.shared
 
     var body: some View {
-        Text(text.isEmpty ? placeholder : text)
-            .lineLimit(text.isEmpty ? 1 : nil)
+        content
             .font(Font(typography.snapshot.proseNSFont()))
             .foregroundStyle(surfaceColors.foreground.opacity(text.isEmpty ? 0.38 : 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
             .padding(.vertical, style.verticalInset)
+    }
+
+    /// The placeholder drops its hints as the text view's does, so opening the session
+    /// doesn't change it.
+    @ViewBuilder private var content: some View {
+        if text.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                ForEach(PCodeComposerTextView.placeholderForms(placeholder), id: \.self) {
+                    Text($0).lineLimit(1)
+                }
+            }
+        } else {
+            Text(text)
+        }
     }
 }
 

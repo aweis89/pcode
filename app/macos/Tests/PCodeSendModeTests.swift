@@ -24,6 +24,17 @@ struct PCodeSendModeTests {
         #expect(PCodeComposerTextView.fittedPlaceholder("Reply", width: 5, font: font) == "Reply")
     }
 
+    @Test func theComposerHintGoesOnePartAtATime() {
+        let font = NSFont.systemFont(ofSize: 15)
+        let text = PCodeComposerEditorView.placeholder
+        let forms = [text, "Message pcode… / for commands and skills", "Message pcode…"]
+        #expect(PCodeComposerTextView.placeholderForms(text) == forms)
+        for form in forms {
+            let width = (form as NSString).size(withAttributes: [.font: font]).width
+            #expect(PCodeComposerTextView.fittedPlaceholder(text, width: width + 1, font: font) == form)
+        }
+    }
+
     private final class Log {
         var clicks = 0
         var menus: [NSMenu] = []

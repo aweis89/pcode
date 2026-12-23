@@ -450,12 +450,20 @@ final class PCodeComposerTextView: NSTextView {
         }
     }
 
-    /// A placeholder is a phrase ending in "…", then a hint. Where both don't fit, the hint
-    /// goes rather than being cut mid-word.
+    /// A placeholder is a phrase ending in "…", then comma-separated hints. These are its
+    /// forms from longest to shortest: hints go from the last, whole, never cut mid-word.
+    static func placeholderForms(_ text: String) -> [String] {
+        guard let end = text.firstIndex(of: "…") else { return [text] }
+        let phrase = String(text[...end])
+        let hints = text[text.index(after: end)...].components(separatedBy: ", ")
+        return hints.indices.reversed().map { phrase + hints[...$0].joined(separator: ", ") } + [phrase]
+    }
+
+    /// The longest form of `text` that fits `width`, else its shortest.
     static func fittedPlaceholder(_ text: String, width: CGFloat, font: NSFont) -> String {
-        guard let end = text.firstIndex(of: "…"),
-              (text as NSString).size(withAttributes: [.font: font]).width > width else { return text }
-        return String(text[...end])
+        let forms = placeholderForms(text)
+        return forms.first { ($0 as NSString).size(withAttributes: [.font: font]).width <= width }
+            ?? forms.last ?? text
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -526,7 +534,7 @@ extension PCodeComposerTextView: PCodeViBuffer {
 /// The composer's scroll view and text view, made once per session and kept by it, so the
 /// draft survives switching panes (the pane's SwiftUI views are rebuilt each time).
 final class PCodeComposerEditorView: NSScrollView {
-    static let placeholder = "Message pcode… @ for files"
+    static let placeholder = "Message pcode… / for commands and skills, @ for files"
     static let newlineHint = "Shift-Return (⇧↩) for a new line"
     let textView: PCodeComposerTextView
     /// The text's own height changed (typing, wrapping, a font change).
