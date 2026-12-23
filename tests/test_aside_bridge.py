@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import FunctionModel
 from rich.console import Console
+from turns import begin_turn
 
 from pcode.agent import create_coder
 from pcode.app import PreviewApp
@@ -579,10 +580,11 @@ def test_a_summary_that_is_stopped_or_has_lost_its_conversation_sends_nothing(tm
 
         # Ctrl+C on a running turn stops it too: it would start a turn after the stop.
         tasks = await summarize()
-        controller.live_task = asyncio.create_task(asyncio.sleep(10))
+        running = begin_turn(controller)
         controller.cancel()
-        await asyncio.gather(*tasks, controller.live_task, return_exceptions=True)
-        controller.live_task = None
+        await asyncio.gather(*tasks, running, return_exceptions=True)
+        assert running.cancelled()
+        controller.turns.settle()
         assert not controller.side_questions.summarizing
 
         # /new or /resume while it was written leaves it nowhere to go.
