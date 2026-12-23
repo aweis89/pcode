@@ -1083,7 +1083,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             .id(pane.id)
         case .browser:
             if let workspace {
-                PCodeBrowserBeside(workspace: workspace, registry: workspace.browserRegistry, pane: pane)
+                PCodeBrowserBeside(
+                    workspace: workspace, browser: workspace.browser, registry: workspace.browserRegistry, pane: pane)
             } else {
                 PCodeInspectorBrowserView(store: browserStore)
             }
@@ -1095,30 +1096,32 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
 /// A preview is a reference, not an agent connection. Never mount a live web view twice.
 private struct PCodeBrowserBeside: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    /// Not observed: `browser` relays the window's Space, layout and tab changes drawn here.
+    let workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     @ObservedObject var pane: PCodeSessionPane
 
     var body: some View {
         let preview = registry.entries.first {
             $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id
-                && $0.belongs(to: workspace.activeSpace) && workspace.browser.otherOwner(of: $0.store) == nil
+                && $0.belongs(to: browser.activeSpace) && browser.otherOwner(of: $0.store) == nil
         }
         let store = preview?.store ?? pane.browserStore
-        let scope = PCodeBrowserScopeMode(browser: workspace.browser, pane: pane)
-        if workspace.spaceLayout.visible.contains(.browser),
-           workspace.browser.displayedStore === store || workspace.browser.presentation.splitStoreIDs.contains(store.storeID) {
+        let scope = PCodeBrowserScopeMode(browser: browser, pane: pane)
+        if browser.layout.visible.contains(.browser),
+           browser.displayedStore === store || browser.presentation.splitStoreIDs.contains(store.storeID) {
             // A WKWebView can only have one superview. Unmount the Browser
             // space before letting the session inspector claim its tab.
             Button("Show Here") { workspace.spaceLayout.remove(.browser) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if workspace.browser.isPoppedOutDisplaying(store: store) {
+        } else if browser.isPoppedOutDisplaying(store: store) {
             Button("Show Here") {
                 if store.activeTab.isPlaceholder || !registry.entries.contains(where: { $0.id == store.activeTabID }) {
-                    workspace.browser.dock()
+                    browser.dock()
                     workspace.openBrowser(for: pane)
                 } else {
-                    workspace.browser.showTab(store.activeTabID, beside: pane)
+                    browser.showTab(store.activeTabID, beside: pane)
                 }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
