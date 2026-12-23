@@ -82,7 +82,9 @@ STATUS = {
     "read_file": "Reading",
     "read_tool_result": "Reading results",
     "grep_tool_result": "Searching results",
-    "compact_context": "Compacting context",
+    # Not "Compacting context": that is the status of a compaction itself, and the
+    # status row drops a status that reads as a finished tool call's phrase.
+    "compact_context": "Requesting compaction",
     "write_file": "Writing",
     "edit_file": "Editing",
     "grep": "Searching",
