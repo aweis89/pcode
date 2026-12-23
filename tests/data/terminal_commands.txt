@@ -1,0 +1,116 @@
+App: /help /commands
+    List commands and keyboard shortcuts
+App: /config [... | <provider> | <descriptions>]
+    Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY
+App: /bind [... | <completer>]
+    List, set, or reset prompt keybindings; bind KEY /command [args]
+App: /unbind [...]
+    Disable a prompt binding; /bind reset KEY restores its default
+App: /quit /exit
+    Exit pcode
+Inspect: /status
+    Show model, workspace, session, and context usage
+Inspect: /tools [failed | edits]
+    Browse tool calls and results; 'failed' or 'edits' narrows them
+Inspect: /diffs
+    Git diff of this worktree's branch, or of files edited this session
+Inspect: /links
+    Pick a URL from this conversation and open it in the browser
+Inspect: /copy
+    Choose a response to copy, or a quote or code block from it
+Inspect: /paste-image
+    Save the clipboard's image and add its path to the prompt
+Inspect: /tree
+    Browse the conversation tree and fork from any point
+Inspect: /btw /side [... | <completer>]
+    Open or start a side thread beside the conversation (alias /side; $MODEL ... picks models, +EFFORT the effort); bare opens your side threads, where /merge or /summarize brings one into main
+Inspect: /agents [off | auto | prefer | inherit | model | status | ... | <completer> | <descriptions>]
+    Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / model [same|auto|inherit|MODEL] / status
+Model: /model [... | <completer>]
+    Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, chain:NAME, or team:NAME); keeps the conversation
+Model: /chain [list | add | show | remove | backup | ... | <completer> | <descriptions>]
+    Manage model fallback chains and rate-limit backups: list / add NAME MODEL1 ... / show NAME / remove NAME / backup [set MODEL1 ... | clear]
+Model: /effort [low | medium | high | xhigh | default | persistent | <provider>]
+    Set reasoning effort or use persistent mode on GPT-6.3 Astra
+Model: /persistent [on | off]
+    Toggle persistent reasoning for this session (GPT-6.3 Astra)
+Model: /advisor [... | <completer>]
+    Model the session's model consults on hard decisions: MODEL / off, --save keeps it; bare picks one
+Model: /mcp [list | enable | enable-all | disable | ... | <provider>]
+    Manage MCP servers: list / enable NAME [--save] / enable-all / disable NAME [--save] / logout NAME
+Model: /env [list | set | unset | shell | ... | <provider>]
+    Profile variables and secrets: list / set NAME [--shell] / unset NAME / shell NAME on|off
+Model: /login [claude | openai-codex | antigravity | grok | google-cloud | ... | <completer> | <descriptions>]
+    Sign in to Claude Code, OpenAI Codex, Antigravity, Grok Build, or Google Cloud, or add a named profile (PROVIDER@PROFILE)
+Model: /logout [openai-codex | ...]
+    Remove a stored login (openai-codex, or PROVIDER@PROFILE)
+Model: /accounts [list | order | rename | remove | ... | <completer> | <descriptions>]
+    Manage multi-account profiles: list / order PROVIDER P1 P2 ... / rename PROVIDER OLD NEW / remove PROVIDER@PROFILE
+Model: /extensions [list | on | off | ... | <provider>]
+    Extensions: list / on NAME / off NAME
+Model: /subagents [... | <completer>]
+    Models delegate_task lists for sub-agents: MODEL ... sets them, off clears, bare lists
+Model: /reload
+    Reload extensions; keeps the conversation
+Session: /new [...]
+    Start a new conversation; with PROMPT, start one on it in another session and stay on this one
+Session: /delete
+    Delete this saved session and start a new conversation
+Session: /resume
+    Browse and search saved sessions to resume
+Session: /todo [...]
+    Add a backlog task, or browse the task board: start, open, edit, finish
+Session: /rename [...]
+    Name this conversation for /resume: NAME | ask model
+Session: /attach /switch [...]
+    Show a running session here, leaving this one running if it is in a host: HOST | - (the previous one); bare lists them
+Session: /fork [...]
+    Copy this conversation into a background session in its own worktree; with PROMPT it works on that and this terminal stays here
+Session: /restart [all]
+    Restart this background session's host on the pcode installed now, continuing a running turn; all: every host on older code
+Session: /stop
+    End this background session's host and quit, as any exit does
+Session: /detach
+    Quit, leaving this session's background host running; a session running here moves into a host instead
+Session: /compact [...]
+    Summarize older context now; optional FOCUS steers the summary
+Session: /autocompact [on | off | auto | ...]
+    Compact automatically near the context limit: on / off / TOKENS (e.g. 200k) / auto
+Session: /jobs [... | <provider>]
+    Browse shell jobs and their output; stop ID / stop all / watch ID / unwatch
+Session: /continue /retry
+    Pick the last turn up from its checkpoint, keeping finished tool calls
+Session: /worktree [status | merge | resolve | finish | remove | list | clean | <descriptions>]
+    This session's git worktree: status / merge / resolve / finish / remove / list / clean
+Display: /show-activity [on | off]
+    Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles
+Display: /show-tasks [on | off]
+    Task list in the activity panel: on / off; bare toggles
+Display: /autohide-tasks [on | off]
+    Hide the task list when a turn ends: on / off; bare toggles
+Display: /show-thinking [off | activity-panel | scrollback | ...]
+    Where thinking shows: off / activity-panel / scrollback; bare cycles
+Display: /show-edits [on | off]
+    Edit diffs and previews in scrollback: on / off; bare toggles
+Display: /show-commands [off | activity-panel | scrollback | ...]
+    Where shell command output shows: off / activity-panel / scrollback; bare cycles
+Display: /group-tools [on | off]
+    Fold runs of tool calls into one scrollback line: on / off; bare toggles
+Display: /expand-command [on | off]
+    Show the running command whole in the activity panel: on / off; bare toggles
+Display: /theme [dark | light | auto]
+    Set the palette: dark / light / auto; bare toggles dark/light
+Display: /syntax
+    Set the code, menu and prompt style for the active palette
+Display: /theme-preview
+    Sample output plus every syntax style and how to select one
+Display: /redraw
+    Rebuild scrollback at the current width and display settings
+Model: /team [list | add | show | remove | use | off | ... | <completer> | <descriptions>]
+    Manage model teams (a lead model plus a worker model): list / add NAME LEAD WORKER / show NAME / remove NAME / use NAME / off
+Session: /sandbox [on | off | default on | default off | ...]
+    Filesystem & credential sandbox: on / off / default on|off (bare shows status)
+Session: /trust [yes | no | ...]
+    Folder trust: yes / no (bare shows trust status, scope, and discovered assets)
+Inspect: /usage [claude | openai-codex | antigravity | all]
+    Plan limits and spend (current provider, or claude / openai-codex / antigravity / all)
