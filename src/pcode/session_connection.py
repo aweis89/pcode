@@ -38,8 +38,8 @@ from pcode.error_report import error_message
 from pcode.message_queue import (
     COMMAND_MODE,
     HANDOFF_TAG,
-    dropped_commands,
     starts_work,
+    tell_dropped,
 )
 from pcode.runtime import in_host
 
@@ -283,8 +283,7 @@ class SessionConnection:
         commands = [text for kind, text, _ in self._waiting if kind == "command"]
         prompts = len(self._waiting) - len(commands)
         self._waiting.clear()
-        for line in dropped_commands(commands):
-            self.transcript.warning(line)
+        tell_dropped(commands, warning=self.transcript.warning, note=self.transcript.note)
         if prompts:
             self.transcript.flash(f"Cleared {prompts} queued message(s).")
         self._show_waiting()

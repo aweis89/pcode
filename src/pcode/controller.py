@@ -51,7 +51,7 @@ from pcode.message_queue import (
     MessageQueue,
     QueuedCommand,
     Steer,
-    dropped_commands,
+    tell_dropped,
 )
 from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
@@ -1884,8 +1884,7 @@ class SessionController:
         commands = self.queue.drop_commands()
         # Not the move a terminal queued by itself: nobody typed that one.
         typed = [command.text for command in commands if command.tag is not HANDOFF_TAG]
-        for line in dropped_commands(typed):
-            self.view.warning(line)
+        tell_dropped(typed, warning=self.view.warning, note=self.view.note)
         self._drop_messages()
         if self._pane_hold is not None:
             self._pane_hold.release()  # As for a running command: it may be stuck.

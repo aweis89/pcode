@@ -86,16 +86,14 @@ def starts_work(text: str) -> bool:
     return model_command(text) or mcp_enable(text)
 
 
-def dropped_commands(texts: list[str]) -> list[str]:
-    """What to say of slash commands dropped before they ran: each one once."""
-    said = []
+def tell_dropped(texts: list[str], *, warning, note) -> None:
+    """Say which slash commands were dropped before they ran, each one once."""
     if any(mcp_enable(text) for text in texts):
-        said.append("Pending MCP enable command cancelled.")
+        warning("Pending MCP enable command cancelled.")
     if any(model_command(text) for text in texts):
-        said.append("Pending model command cancelled.")
+        warning("Pending model command cancelled.")
     if others := [text.split(maxsplit=1)[0] for text in texts if not starts_work(text)]:
-        said.append("Not run: " + ", ".join(others))
-    return said
+        note("Not run: " + ", ".join(others))
 
 
 class MessageOwner(Protocol):
