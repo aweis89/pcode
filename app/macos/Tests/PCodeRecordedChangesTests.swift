@@ -171,6 +171,7 @@ struct PCodeRecordedChangesTests {
         let edited = Task { await watch.followMergeState(check(edit: 2)) }
         try await Task.sleep(for: .milliseconds(100))
         #expect(watch.mergeState == nil)
+        #expect(watch.hasNewEdits)
         edited.cancel()
         await edited.value
 
@@ -178,6 +179,36 @@ struct PCodeRecordedChangesTests {
         try repo.git("checkout", "-q", "mine.txt")
         await watch.followMergeState(check(hasCommits: false, edit: 3))
         #expect(watch.mergeState == nil)
+    }
+
+    @MainActor @Test func aMergedPullRequestSaysNothingOfALaterCommit() async throws {
+        let repo = try Repo(branch: "master")
+        let tree = repo.url.path + "-tree"
+        defer {
+            try? FileManager.default.removeItem(at: repo.url)
+            try? FileManager.default.removeItem(atPath: tree)
+        }
+        try repo.commit("a.txt", "a\n")
+        try repo.git("worktree", "add", "-q", "-b", "topic", tree)
+        try "mine\n".write(toFile: tree + "/mine.txt", atomically: true, encoding: .utf8)
+        try repo.git("-C", tree, "add", "-A")
+        try repo.git("-C", tree, "commit", "-q", "-m", "mine")
+        func state(mergedAt head: String) async throws -> PCodeMergeState? {
+            let watch = PCodeWorkWatch()
+            let following = Task {
+                await watch.followMergeState(PCodeWorkWatch.MergeCheck(
+                    directory: tree, paths: [tree + "/mine.txt"], base: "master", pullRequestMerged: true,
+                    isRunning: false, pullRequestHead: head))
+            }
+            let deadline = Date().addingTimeInterval(20)
+            while watch.mergeState == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            following.cancel()
+            await following.value
+            return watch.mergeState
+        }
+        let head = try repo.git("-C", tree, "rev-parse", "HEAD")
+        #expect(try await state(mergedAt: head) == .merged(base: "master", pushed: nil))
+        #expect(try await state(mergedAt: "an earlier one") == .unmerged(base: "master"))
     }
 
     @MainActor @Test func onlyFinishedWorkIsSaidDuringATurn() {

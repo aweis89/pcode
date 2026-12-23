@@ -199,8 +199,11 @@ final class PCodeWorkWatch: ObservableObject {
     @Published private(set) var leader: UUID?
 
     private var checkout: String?
+    private var followed: PRCheck?
     /// The last edit when `mergeState` was asked for.
     private var checkedEdit: Date?
+    /// Whether the running turn has work a finished pull request can't have.
+    @Published private(set) var hasNewEdits = false
 
     nonisolated init() {}
 
@@ -234,6 +237,10 @@ final class PCodeWorkWatch: ObservableObject {
         /// Whether the session is known to have made a commit. Without one, files edited and
         /// put back would look merged.
         var hasCommits = false
+        /// An edit is being written, or waits for approval: its file may not have it yet.
+        var isEditing = false
+        /// The commit `pullRequestMerged` is about.
+        var pullRequestHead: String?
     }
 
     struct RecordCheck: Hashable {
@@ -267,8 +274,12 @@ final class PCodeWorkWatch: ObservableObject {
     }
 
     func followMergeState(_ check: MergeCheck) async {
-        let canCheck = (!check.paths.isEmpty || check.recorded != nil) && (!check.isRunning || check.hasCommits)
+        let canCheck = (!check.paths.isEmpty || check.recorded != nil)
+            && (!check.isRunning || (check.hasCommits && !check.isEditing))
         let isOutdated = check.isRunning && check.lastEdit != checkedEdit
+        // The first look at a pane has no earlier edit to compare with.
+        let isEdited = check.isRunning && (hasNewEdits || check.isEditing || (isOutdated && checkedEdit != nil))
+        if isEdited != hasNewEdits { hasNewEdits = isEdited }
         let kept = canCheck && !isOutdated ? Self.shown(mergeState, isRunning: check.isRunning) : nil
         if kept != mergeState { mergeState = kept }
         checkedEdit = check.lastEdit
@@ -282,9 +293,15 @@ final class PCodeWorkWatch: ObservableObject {
         while !Task.isCancelled {
             // Read first, so a branch that moves during the checks counts as moved after them.
             let tips = await PCodeRepoBranches.shared.tips(in: repository)
+            var pullRequestMerged = check.pullRequestMerged
+            if pullRequestMerged {
+                // GitHub's answer says nothing about a commit made since.
+                let checkout = await provider.worktreeCheckout(in: check.directory)
+                pullRequestMerged = Self.commit(checkout) == check.pullRequestHead
+            }
             var states = [await provider.mergeState(
                 in: check.directory, absolutePaths: check.paths, base: check.base,
-                pullRequestMerged: check.pullRequestMerged)]
+                pullRequestMerged: pullRequestMerged)]
             if let recorded = check.recorded {
                 states.append(await provider.mergeState(of: recorded))
                 let moved = await provider.mergeState(in: recorded.main, absolutePaths: check.movedPaths)
@@ -294,16 +311,19 @@ final class PCodeWorkWatch: ObservableObject {
             guard !Task.isCancelled else { return }
             let shown = Self.shown(state, isRunning: check.isRunning)
             if shown != mergeState { mergeState = shown }
-            await waitForMove(from: tips, of: state, in: repository, isRunning: check.isRunning)
+            var isUncommitted = false
+            if case .uncommitted = state { isUncommitted = check.isRunning }
+            if isUncommitted != hasNewEdits { hasNewEdits = isUncommitted }
+            await waitForMove(from: tips, of: state, in: repository)
         }
     }
 
     /// Returns when a branch `state` was read from has moved, or after a minute for what
     /// branches don't show, such as files edited elsewhere.
     private func waitForMove(
-        from tips: PCodeRepoBranches.Tips?, of state: PCodeMergeState?, in repository: String, isRunning: Bool
+        from tips: PCodeRepoBranches.Tips?, of state: PCodeMergeState?, in repository: String
     ) async {
-        guard let tips, let state, isRunning || state.distanceFromMerged > 0 else {
+        guard let tips, let state else {
             try? await Task.sleep(for: .seconds(60))
             return
         }
@@ -341,6 +361,7 @@ final class PCodeWorkWatch: ObservableObject {
     /// must never outlive the commit it was about; GitHub only when due, and not while the
     /// app is in the background.
     func followPullRequest(_ check: PRCheck) async {
+        followed = check
         guard !check.project.isEmpty else { return }
         let provider = PCodeGitDiffProvider()
         while !Task.isCancelled {
@@ -350,8 +371,8 @@ final class PCodeWorkWatch: ObservableObject {
             if let checkout, NSApp.isActive {
                 await PCodeBranchPRs.shared.refreshIfDue(
                     project: check.project, directory: check.directory, checkout: checkout)
+                await showCurrent(check)
                 guard !Task.isCancelled else { return }
-                show(check, checkout)
             }
             try? await Task.sleep(for: .seconds(10))
         }
@@ -363,14 +384,31 @@ final class PCodeWorkWatch: ObservableObject {
               let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: check.directory) else { return }
         await PCodeBranchPRs.shared.refreshIfDue(
             project: check.project, directory: check.directory, checkout: checkout, prompted: true)
+        await showCurrent(check)
+    }
+
+    /// GitHub takes a while to answer, and the commit or the pane's directory can change
+    /// meanwhile: show only what is known of the present ones.
+    private func showCurrent(_ check: PRCheck) async {
+        let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: check.directory)
+        guard !Task.isCancelled, followed == nil || followed == check else { return }
         show(check, checkout)
+    }
+
+    private static func commit(_ checkout: String?) -> String? {
+        checkout?.split(separator: " ").last.map(String.init)
     }
 
     func refreshPullRequest(_ check: PRCheck) async throws {
         guard let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: check.directory) else { return }
-        defer { show(check, checkout) }
-        try await PCodeBranchPRs.shared.refresh(
-            project: check.project, directory: check.directory, checkout: checkout)
+        do {
+            try await PCodeBranchPRs.shared.refresh(
+                project: check.project, directory: check.directory, checkout: checkout)
+        } catch {
+            await showCurrent(check)
+            throw error
+        }
+        await showCurrent(check)
     }
 
     private func show(_ check: PRCheck, _ checkout: String?) {
@@ -381,7 +419,7 @@ final class PCodeWorkWatch: ObservableObject {
         }
         self.checkout = checkout
         if entry != branchPR { branchPR = entry }
-        let commit = checkout?.split(separator: " ").last.map(String.init)
+        let commit = Self.commit(checkout)
         if commit != head { head = commit }
     }
 
@@ -411,6 +449,16 @@ final class PCodeWorkWatch: ObservableObject {
     }
 }
 
+extension PCodeSessionResults.Work {
+    /// For edits made after the merge: "merged" would be said of them too.
+    var withoutMergedPullRequest: Self {
+        guard pullRequest?.state == .merged else { return self }
+        var work = self
+        work.pullRequest = nil
+        return work
+    }
+}
+
 extension PCodeSessionPane {
     /// Where the session runs, which can be a worktree of the folder the pane was opened in.
     @MainActor var workDirectory: String { changesStore.sessionDirectory ?? directory }
@@ -427,6 +475,7 @@ struct PCodeWorkWatcher: View {
     /// An open pull request's answer ages while nothing else here changes.
     @State private var now = Date()
     @State private var id = UUID()
+    @State private var isOnScreen = false
 
     init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
         self.pane = pane
@@ -441,10 +490,10 @@ struct PCodeWorkWatcher: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
             .background { if watch.leader == id { checks } }
-            .onAppear { watch.lead(id) }
-            .onDisappear { watch.stopLeading(id) }
+            .onAppear { isOnScreen = true; watch.lead(id) }
+            .onDisappear { isOnScreen = false; watch.stopLeading(id) }
             .onChange(of: watch.leader) { _, leader in
-                if leader == nil { watch.lead(id) }
+                if leader == nil, isOnScreen { watch.lead(id) }
             }
     }
 
@@ -456,11 +505,13 @@ struct PCodeWorkWatcher: View {
         let mergeCheck = mergeCheck(review: review, changes: changes)
         let recordCheck = PCodeWorkWatch.RecordCheck(sessionID: pane.sessionID, isRunning: pane.isTurnInFlight)
         let prCheck = PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
+        let work = PCodeSessionResults.work(
+            review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
+            branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
+            changes: changes, mergeState: watch.mergeState)
+        let hasLanded = watch.mergeState?.distanceFromMerged == 0 && watch.branchPR?.pr?.state == .open
         let glance = PCodeWorkGlance(
-            work: PCodeSessionResults.work(
-                review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
-                branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
-                changes: changes, mergeState: watch.mergeState),
+            work: watch.hasNewEdits ? work?.withoutMergedPullRequest : work,
             trackedWork: pane.sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [],
             now: now)
         Color.clear
@@ -477,9 +528,14 @@ struct PCodeWorkWatcher: View {
                 Task { await watch.promptPullRequest(prCheck) }
             }
             // An open pull request's status covers the merge until GitHub answers.
-            .onChange(of: watch.mergeState) { _, state in
-                guard state?.distanceFromMerged == 0, watch.branchPR?.pr?.state == .open else { return }
-                Task { await watch.promptPullRequest(prCheck) }
+            // GitHub can take some seconds to notice a push.
+            .task(id: hasLanded) {
+                guard hasLanded else { return }
+                for _ in 0..<5 {
+                    await watch.promptPullRequest(prCheck)
+                    try? await Task.sleep(for: .seconds(6))
+                    guard !Task.isCancelled else { return }
+                }
             }
             .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
             .onChange(of: watch.recorded, initial: true) { _, recorded in
@@ -501,7 +557,9 @@ struct PCodeWorkWatcher: View {
             movedPaths: watch.recorded?.movedPaths(changesStore.sessionFiles, in: directory) ?? [],
             lastEdit: changesStore.sessionFiles.map(\.lastModifiedAt).max(),
             lineCount: changes.reduce(0) { $0 + $1.added + $1.removed },
-            hasCommits: watch.recorded?.commits?.isEmpty == false)
+            hasCommits: watch.recorded?.commits?.isEmpty == false,
+            isEditing: changesStore.sessionFiles.contains(where: \.isStreaming),
+            pullRequestHead: watch.head)
     }
 }
 

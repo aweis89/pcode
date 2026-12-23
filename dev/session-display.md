@@ -53,7 +53,7 @@ The line counts, then the pull request's or merge's status, are one item in the 
 
 - **Nothing shows until there is something**: a session that only answered a question has no item.
 - **Only the status has colour of its own.** Green is merged or passing, orange needs a commit or a push, red is failing. Uncommitted edits come before the pull request, however well that is doing.
-- **During a turn** the only merge state shown is "Merged", for a session that has made commits, and the next edit takes it away. The others are left out, since the files are still changing. The pull request stays and is followed, so one opened midway appears.
+- **During a turn** the only merge state shown is "Merged", for a session that has made commits, and the next edit takes it away (a merged pull request's status too). The others are left out, since the files are still changing. The pull request stays and is followed, so one opened midway appears.
 - **Clicking it** opens the details: the pull request, changed files, tracked work, Review, Refresh and Open PR.
 - **In a session split** each column's name carries its own.
 - **In Peek** it leads the header, so the card doesn't list changes again. A closed session shows its pull request, its tracked work and the changes pcode recorded, but not its edit events, which aren't loaded.
