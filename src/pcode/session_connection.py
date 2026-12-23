@@ -377,8 +377,16 @@ class SessionConnection:
     # Exiting
 
     def stop_host_on_exit(self) -> None:
-        """Quitting (Ctrl+D, `/quit`) ends the host as `/stop` does, unless `/detach` asked."""
-        if self.hosted and self.exit in (None, Exit.APP_RESTART) and not self.runtime.lost:
+        """Quitting (Ctrl+D, `/quit`) ends the host as `/stop` does, unless `/detach` asked.
+
+        One starting its own successor is past stopping: that runs on.
+        """
+        if self._waiting:
+            self.not_sent([text for _, text, _ in self._waiting], "this terminal is exiting")
+            self._waiting.clear()
+        if self.state is State.REPLACING:
+            self.exit = Exit.DETACH
+        elif self.hosted and self.exit in (None, Exit.APP_RESTART) and not self.runtime.lost:
             self.stop_host("")
 
     def session_ended(self) -> None:
@@ -414,17 +422,22 @@ class SessionConnection:
         self.terminal.redraw()
 
     @contextmanager
-    def replacing_host(self) -> Iterator[None]:
+    def replacing_host(self, *, by_itself: bool) -> Iterator[None]:
         """The host shown is being replaced, until its successor is shown or the body ends.
 
         No "has exited" warning when it goes, and what is typed then waits for
-        the successor.
+        the successor. One the host starts `by_itself` comes up even if this
+        terminal exits meanwhile, so the state says so to the end.
         """
         self._transit = State.REPLACING
+        exiting = False
         try:
             yield
+        except asyncio.CancelledError:
+            exiting = by_itself
+            raise
         finally:
-            if self._transit is State.REPLACING:  # Not replaced.
+            if self._transit is State.REPLACING and not exiting:  # Not replaced.
                 self._transit = None
                 self._cancel_successor = False
                 self._release_typed()

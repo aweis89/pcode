@@ -1191,10 +1191,13 @@ def test_quitting_between_a_host_and_its_successor_leaves_the_turn_to_the_succes
         await stage.type("/restart")
         await stage.moving(boot)
         await stage.until(lambda: app.runtime.lost)
+        await stage.type("typed in the gap")
         quit_now(app)
         await stage.left()
         # The worktree is the successor's: this terminal must not ask to remove it.
         assert not tidies_worktree(app)
+        assert f"Reattach: pcode --attach {host.successor}" in stage.shown()
+        assert "Not sent, as this terminal is exiting: typed in the gap" in stage.shown()
         boot.go()
         await stage.until(lambda: host.successor in stage.hosts)
         await stage.finish_in(host.successor)
@@ -1205,7 +1208,6 @@ def test_quitting_between_a_host_and_its_successor_leaves_the_turn_to_the_succes
     play(scenario)
 
 
-@bug("quitting before a restarting host lets go says it stopped, and its successor runs on")
 def test_quitting_as_a_host_begins_its_restart_does_not_call_the_session_stopped(play):
     async def scenario(stage):
         host = await stage.host(A)
@@ -1219,12 +1221,11 @@ def test_quitting_as_a_host_begins_its_restart_does_not_call_the_session_stopped
         hold.go()
         await asyncio.wait_for(stage.gone[A].wait(), TIMEOUT)
         await stage.settled()
-        # Either the quit won and nothing runs on, or the terminal says something
-        # does and leaves it its worktree.
-        successor = stage.hosts.get(host.successor)
-        if successor is not None and not successor.stopped.is_set():
-            assert not tidies_worktree(app)
-            assert "Stopped the session host" not in stage.shown()
+        # The successor runs on: the terminal says so, and leaves it its worktree.
+        assert not stage.hosts[host.successor].stopped.is_set()
+        assert not tidies_worktree(app)
+        assert "Stopped the session host" not in stage.shown()
+        assert f"Reattach: pcode --continue {stage.saved.info.id}" in stage.shown()
 
     play(scenario)
 

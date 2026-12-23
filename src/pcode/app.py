@@ -2525,6 +2525,15 @@ class PreviewApp:
                 if not runtime.session_id:
                     return
                 line = f"Continue with: pcode --continue {runtime.session_id}"
+            elif self.connection.state is State.REPLACING:
+                # Its ID, once the old host has said which; the session's finds it too.
+                how = f"--attach {self.controller.successor or runtime.id}"
+                if not self.controller.successor and runtime.session_id:
+                    how = f"--continue {runtime.session_id}"
+                line = (
+                    f"Session host {runtime.id} is restarting, and its session keeps running in "
+                    f"the background. Reattach: pcode {how}"
+                )
             elif runtime.lost:
                 line = f"The session host {runtime.id} had exited."
             else:

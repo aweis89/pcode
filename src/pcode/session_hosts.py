@@ -482,7 +482,7 @@ class SessionHosts:
             return
         # Kept: the new host resumes in the same worktree. Its going is
         # expected: an app pane must not take it for a stop and exit.
-        with connection.replacing_host():
+        with connection.replacing_host(by_itself=False):
             runtime.stop(keep_worktree=True)
             with self.activity.waiting("Stopping the session host"):
                 await wait_for_exit(runtime.pid)
@@ -506,7 +506,7 @@ class SessionHosts:
         connection = self.connection
         replaced, runtime = connection.controller, connection.runtime
         successor = skipped = ""
-        with connection.replacing_host():
+        with connection.replacing_host(by_itself=True):
             try:
                 with self.activity.waiting("Restarting the session host"):
                     # Idle, an interrupting restart is a plain one.
