@@ -304,6 +304,7 @@ struct PCodeQuickKeyMap: Equatable {
         }
         if let used = keys.first(where: Self.reserved.contains) { return "\(used) is used by the panel" }
         if keys.last?.isNumber == true, ["g", "wn"].contains(keys.dropLast()) { return "Digits there choose a Space" }
+        if keys.count == 1, keys.first?.isNumber == true { return "Digits choose an editor" }
         // Another scope matters only if both can be live at once.
         let overlapping = PCodeQuickScope.all.filter {
             $0 == binding.scope || $0 == .workspace || binding.scope == .workspace

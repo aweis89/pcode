@@ -28,6 +28,11 @@ struct PCodeWorkGlance: Equatable {
 
     var lines: Lines?
     var status: Status?
+    /// Pull requests `status` isn't about: created by the session, or its branch's own while
+    /// uncommitted changes come first.
+    var otherPullRequests = 0
+    /// `status` is a pull request's, and says its number.
+    private var namesPullRequest = false
 
     /// Nil when there is nothing to show: a session that only answered a question.
     init?(work: PCodeSessionResults.Work?, trackedWork: [PCodeTrackedWorkItem] = [], now: Date = Date()) {
@@ -39,6 +44,7 @@ struct PCodeWorkGlance: Equatable {
             status = uncommitted
         } else if let pr = work?.pullRequest {
             status = Self.status(of: pr, now: now)
+            namesPullRequest = true
         } else if let merge = work?.changes?.mergeState {
             status = Self.status(of: merge)
         } else if lines == nil, work?.canReview == true {
@@ -48,7 +54,22 @@ struct PCodeWorkGlance: Equatable {
                 text: item.statusLine, symbol: "checklist", tone: item.needsInput ? .attention : .neutral,
                 help: item.title)
         }
-        if lines == nil, status == nil { return nil }
+        otherPullRequests = work?.otherCreatedPRs.count ?? 0
+        if work?.pullRequest != nil, !namesPullRequest { otherPullRequests += 1 }
+        if lines == nil, status == nil, otherPullRequests == 0 { return nil }
+    }
+
+    /// Beside the pull request mark: nothing for one, unless another is already named.
+    var otherPullRequestsText: String? {
+        guard otherPullRequests > 0 else { return nil }
+        if namesPullRequest { return "+\(otherPullRequests)" }
+        return otherPullRequests > 1 ? "\(otherPullRequests)" : nil
+    }
+
+    private var otherPullRequestsLabel: String? {
+        guard otherPullRequests > 0 else { return nil }
+        let other = namesPullRequest ? "other " : ""
+        return "\(otherPullRequests) \(other)pull request\(otherPullRequests == 1 ? "" : "s")"
     }
 
     /// How old an answer about an open pull request is, once that matters: it can move on
@@ -131,11 +152,11 @@ struct PCodeWorkGlance: Equatable {
 
     var accessibilityLabel: String {
         let changed = lines.map { "\($0.filesLabel) changed, \($0.added) added, \($0.removed) removed" }
-        return [changed, status?.text].compactMap { $0 }.joined(separator: ", ")
+        return [changed, status?.text, otherPullRequestsLabel].compactMap { $0 }.joined(separator: ", ")
     }
 
     var help: String {
-        [status?.help ?? "", "Click for details"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [status?.help ?? "", otherPullRequestsLabel ?? "", "Click for details"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -194,12 +215,16 @@ final class PCodeWorkWatch: ObservableObject {
     @Published private(set) var glance: PCodeWorkGlance?
     /// What pcode recorded of the session's worktree.
     @Published private(set) var recorded: PCodeRecordedChanges?
+    /// The pull requests pcode saw the session create, and those with GitHub's word on them.
+    @Published private(set) var created = CreatedPRs()
+    @Published private(set) var createdPRs: [PCodeSessionResults.CreatedPR] = []
 
     /// The one watcher doing the checks: the title bar and Peek can show the same pane.
     @Published private(set) var leader: UUID?
 
     private var checkout: String?
     private var followed: PRCheck?
+    private var followedCreated: CreatedCheck?
     /// The last edit when `mergeState` was asked for.
     private var checkedEdit: Date?
     /// Whether the running turn has work a finished pull request can't have.
@@ -252,11 +277,14 @@ final class PCodeWorkWatch: ObservableObject {
     /// `isRunning` changes has the turn's last word. Later ones see a worktree removed.
     func followRecord(_ check: RecordCheck) async {
         while !Task.isCancelled {
-            let latest = await Task.detached(priority: .utility) {
-                check.sessionID.flatMap { PCodeRecordedChanges.load(sessionID: $0) }
+            let (latest, pulls) = await Task.detached(priority: .utility) {
+                (check.sessionID.flatMap { PCodeRecordedChanges.load(sessionID: $0) },
+                 check.sessionID.map { PCodeCreatedPR.load(sessionID: $0) } ?? [])
             }.value
             guard !Task.isCancelled else { return }
             if latest != recorded { recorded = latest }
+            let latestPulls = CreatedPRs(sessionID: check.sessionID, prs: pulls)
+            if latestPulls != created { created = latestPulls }
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -343,6 +371,36 @@ final class PCodeWorkWatch: ObservableObject {
         from old: PCodeRepoBranches.Tips, to new: PCodeRepoBranches.Tips, base: String, branch: String?
     ) -> Bool {
         ["refs/heads/\(base)", "refs/remotes/origin/\(base)", branch].compactMap { $0 }.contains { old[$0] != new[$0] }
+    }
+
+    struct CreatedPRs: Hashable {
+        var sessionID: String?
+        var prs: [PCodeCreatedPR] = []
+    }
+
+    /// Whose they are matters: the pane's next session can be in a project with another account.
+    struct CreatedCheck: Hashable {
+        let project: String
+        let created: [PCodeCreatedPR]
+
+        init(project: String, sessionID: String?, created: CreatedPRs) {
+            self.project = project
+            self.created = created.sessionID == sessionID ? created.prs : []
+        }
+    }
+
+    func followCreated(_ check: CreatedCheck) async {
+        followedCreated = check
+        await PCodeCreatedPRs.shared.follow(check.created, project: check.project) { [weak self] shown in
+            if let self, self.createdPRs != shown { self.createdPRs = shown }
+        }
+    }
+
+    func promptCreated() async {
+        guard let check = followedCreated else { return }
+        await PCodeCreatedPRs.shared.refreshIfDue(check.created, project: check.project, prompted: true)
+        let shown = PCodeCreatedPRs.shared.shown(check.created, project: check.project)
+        if followedCreated == check, createdPRs != shown { createdPRs = shown }
     }
 
     struct PRCheck: Hashable {
@@ -508,7 +566,9 @@ struct PCodeWorkWatcher: View {
         let work = PCodeSessionResults.work(
             review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
             branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
-            changes: changes, mergeState: watch.mergeState)
+            changes: changes, mergeState: watch.mergeState, createdPRs: watch.createdPRs)
+        let createdCheck = PCodeWorkWatch.CreatedCheck(
+            project: prCheck.project, sessionID: pane.sessionID, created: watch.created)
         let hasLanded = watch.mergeState?.distanceFromMerged == 0 && watch.branchPR?.pr?.state == .open
         let glance = PCodeWorkGlance(
             work: watch.hasNewEdits ? work?.withoutMergedPullRequest : work,
@@ -526,7 +586,9 @@ struct PCodeWorkWatcher: View {
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await watch.promptPullRequest(prCheck) }
+                Task { await watch.promptCreated() }
             }
+            .task(id: createdCheck) { await watch.followCreated(createdCheck) }
             // An open pull request's status covers the merge until GitHub answers.
             // GitHub can take some seconds to notice a push.
             .task(id: hasLanded) {
@@ -623,6 +685,14 @@ struct PCodeWorkStatusButton<Details: View>: View {
                 .foregroundStyle(status.tone.tint)
                 .padding(.leading, glance.lines == nil ? 0 : 2)
             }
+            if glance.otherPullRequests > 0 {
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.triangle.pull").font(.system(size: 9.5, weight: .semibold))
+                    if let count = glance.otherPullRequestsText { Text(verbatim: count) }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, glance.lines == nil && glance.status == nil ? 0 : 2)
+            }
         }
         .font(.system(size: 11, weight: .medium).monospacedDigit())
         .lineLimit(1)
@@ -701,6 +771,8 @@ struct PCodeWorkTitleStatus: View {
 struct PCodeClosedWorkStatus: View {
     let sessionID: String
     let directory: String
+    /// Whose GitHub account is asked about the pull requests it created.
+    let project: String
     let workspace: PCodeWorkspace
     /// The review item and tracked work.
     @ObservedObject private var resources: PCodeWorkspace.Resources
@@ -711,14 +783,16 @@ struct PCodeClosedWorkStatus: View {
     @State private var head: String?
     @State private var recorded: PCodeRecordedChanges?
     @State private var mergeState: PCodeMergeState?
+    @State private var createdPRs: [PCodeSessionResults.CreatedPR] = []
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(
-        sessionID: String, directory: String, workspace: PCodeWorkspace, showsWords: Bool = true,
+        sessionID: String, directory: String, project: String, workspace: PCodeWorkspace, showsWords: Bool = true,
         onShow: (() -> Void)? = nil
     ) {
         self.sessionID = sessionID
         self.directory = directory
+        self.project = project
         self.workspace = workspace
         resources = workspace.resources
         self.showsWords = showsWords
@@ -729,7 +803,7 @@ struct PCodeClosedWorkStatus: View {
         let item = resources.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
             tree: PCodeConversationTree(), review: item?.snapshot, reviewCheckedAt: item?.checkedAt, head: head,
-            changes: recorded?.diffs ?? [], mergeState: mergeState,
+            changes: recorded?.diffs ?? [], mergeState: mergeState, createdPRs: createdPRs,
             trackedWork: resources.taskBoard.trackedWork(for: sessionID))
         PCodeWorkStatusButton(
             glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork),
@@ -751,6 +825,14 @@ struct PCodeClosedWorkStatus: View {
             recorded = latest
             mergeState = state
             head = checkout?.split(separator: " ").last.map(String.init)
+        }
+        .task(id: [sessionID, project]) {
+            let id = sessionID
+            let created = await Task.detached { PCodeCreatedPR.load(sessionID: id) }.value
+            guard !Task.isCancelled else { return }
+            await PCodeCreatedPRs.shared.follow(created, project: project) { shown in
+                if createdPRs != shown { createdPRs = shown }
+            }
         }
     }
 

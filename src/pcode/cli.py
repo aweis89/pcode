@@ -88,6 +88,10 @@ def main() -> None:
         from pcode.review_github import history_status
 
         sys.exit(history_status(sys.argv[2:]))
+    if sys.argv[1:2] == ["--session-pr-status"]:
+        from pcode.review_github import session_pr_status
+
+        sys.exit(session_pr_status(sys.argv[2:]))
     if sys.argv[1:2] == ["--branch-pr"]:
         from pcode.review_github import branch_status
 

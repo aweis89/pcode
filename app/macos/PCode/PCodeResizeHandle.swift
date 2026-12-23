@@ -9,12 +9,12 @@ import UniformTypeIdentifiers
 /// named pane, including right-hand panes whose divider moves left as they grow.
 struct PCodeDividerControls: ViewModifier {
     enum Growth {
-        case left, right, down
+        case left, right, up, down
 
         func step(for key: KeyEquivalent) -> CGFloat? {
             switch (self, key) {
-            case (.left, .leftArrow), (.right, .rightArrow), (.down, .downArrow): 20
-            case (.left, .rightArrow), (.right, .leftArrow), (.down, .upArrow): -20
+            case (.left, .leftArrow), (.right, .rightArrow), (.up, .upArrow), (.down, .downArrow): 20
+            case (.left, .rightArrow), (.right, .leftArrow), (.up, .downArrow), (.down, .upArrow): -20
             default: nil
             }
         }
