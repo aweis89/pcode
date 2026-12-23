@@ -119,7 +119,7 @@ struct PCodeAgentStreamLog: Equatable {
                 continue
             }
             switch (events.last, event) {
-            case (.textDelta(let before)?, .textDelta(let delta)):
+            case (.textDelta(let before, _)?, .textDelta(let delta, _)):
                 events[events.count - 1] = .textDelta(before + delta)
             case (.thinkingDelta(let before)?, .thinkingDelta(let delta)):
                 events[events.count - 1] = .thinkingDelta(before + delta)

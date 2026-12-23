@@ -506,6 +506,7 @@ final class PCodeTranscriptFolding {
         while scan >= 0, !PCodeToolGrouper.Projection.startsSegment(items[scan]),
               PCodeNarration.messageID(for: items[scan]) == nil { scan -= 1 }
         guard scan >= 0, let key = PCodeNarration.messageID(for: items[scan]), key != messageID,
+              !PCodeNarration.isToUser(messageID: key),
               items[(scan + 1)...].contains(where: PCodeNarration.isToolLike)
         else { return nil }
         let firstRowID = items[PCodeNarration.messageStart(key, endingAt: scan, in: items)].id

@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 class Message:
     markdown: str
     # The provider's own label for this text, where it gives one: OpenAI marks
-    # each message "commentary" or "final_answer". "" everywhere else.
+    # each message "commentary" or "final_answer". "to_user" for text sent with
+    # `message_user` (`pcode.user_messages`). "" everywhere else.
     phase: str = ""
 
 
@@ -156,6 +157,8 @@ class CommandOutput:
 @dataclass(frozen=True)
 class TextDelta:
     text: str
+    # `Message.phase`, where it is known before the text ends: only "to_user".
+    phase: str = ""
 
 
 @dataclass(frozen=True)

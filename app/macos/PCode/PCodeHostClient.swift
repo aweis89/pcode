@@ -110,8 +110,9 @@ enum PCodeHostEvent: Equatable {
         runID: String,
         continuation: PCodeContinuationKind? = nil,
         source: String = "")
-    case textDelta(String)
-    case message(markdown: String)
+    /// `toUser`: sent with `message_user`, so it is for the user and never a progress note.
+    case textDelta(String, toUser: Bool = false)
+    case message(markdown: String, toUser: Bool = false)
     case thinkingDelta(String)
     case thinking(text: String, elapsedSeconds: Double?)
     case toolStarted(
@@ -362,13 +363,13 @@ enum PCodeHostEvent: Equatable {
                 && Self.fastStringEqual(lRunID, rRunID)
                 && Self.fastStringEqual(lSource, rSource)
 
-        case .textDelta(let l):
-            guard case .textDelta(let r) = other else { return false }
-            return Self.fastStringEqual(l, r)
+        case .textDelta(let l, let lToUser):
+            guard case .textDelta(let r, let rToUser) = other else { return false }
+            return lToUser == rToUser && Self.fastStringEqual(l, r)
 
-        case .message(let lMarkdown):
-            guard case .message(let rMarkdown) = other else { return false }
-            return Self.fastStringEqual(lMarkdown, rMarkdown)
+        case .message(let lMarkdown, let lToUser):
+            guard case .message(let rMarkdown, let rToUser) = other else { return false }
+            return lToUser == rToUser && Self.fastStringEqual(lMarkdown, rMarkdown)
 
         case .thinkingDelta(let l):
             guard case .thinkingDelta(let r) = other else { return false }
@@ -981,10 +982,10 @@ enum PCodeHostEventDecoder {
         switch kind {
         case "TextDelta":
             guard let text = fields["text"] as? String else { return nil }
-            return .textDelta(text)
+            return .textDelta(text, toUser: PCodeNarration.isToUser(record: fields))
         case "Message":
             guard let markdown = fields["markdown"] as? String else { return nil }
-            return .message(markdown: markdown)
+            return .message(markdown: markdown, toUser: PCodeNarration.isToUser(record: fields))
         case "RunWarning":
             // Journaled, unlike the host's `warning` view call, so a replay keeps it.
             guard let text = fields["text"] as? String, !text.isEmpty else { return nil }
@@ -1519,6 +1520,7 @@ final class PCodeTranscriptEventReducer {
         let thinkingCounter: Int
         let noteCounter: Int
         let streamedTextInCurrentMessage: Bool
+        let streamedTextIsToUser: Bool
         let turnAlreadyTerminated: Bool
         let emittedErrorNoteInCurrentTurn: Bool
         let failureNoteIDs: [String]
@@ -1548,10 +1550,14 @@ final class PCodeTranscriptEventReducer {
     private weak var targetOverride: (any PCodeTranscriptTarget)?
     private var currentTarget: (any PCodeTranscriptTarget)? { targetOverride ?? documentView }
     private var messageCounter = 0
+    private static func messageID(_ number: Int, toUser: Bool) -> String {
+        "host\(toUser ? PCodeNarration.toUserMarker : "-msg-")\(number)"
+    }
     private var toolCounter = 0
     private var thinkingCounter = 0
     private var noteCounter = 0
     private var streamedTextInCurrentMessage = false
+    private var streamedTextIsToUser = false
     private var turnAlreadyTerminated = false
     private var emittedErrorNoteInCurrentTurn = false
     /// Error notes since the last turn began, and those of a failure a running retry
@@ -1637,6 +1643,7 @@ final class PCodeTranscriptEventReducer {
             thinkingCounter: thinkingCounter,
             noteCounter: noteCounter,
             streamedTextInCurrentMessage: streamedTextInCurrentMessage,
+            streamedTextIsToUser: streamedTextIsToUser,
             turnAlreadyTerminated: turnAlreadyTerminated,
             emittedErrorNoteInCurrentTurn: emittedErrorNoteInCurrentTurn,
             failureNoteIDs: failureNoteIDs,
@@ -1668,6 +1675,7 @@ final class PCodeTranscriptEventReducer {
         thinkingCounter = state.thinkingCounter
         noteCounter = state.noteCounter
         streamedTextInCurrentMessage = state.streamedTextInCurrentMessage
+        streamedTextIsToUser = state.streamedTextIsToUser
         turnAlreadyTerminated = state.turnAlreadyTerminated
         emittedErrorNoteInCurrentTurn = state.emittedErrorNoteInCurrentTurn
         failureNoteIDs = state.failureNoteIDs
@@ -1913,16 +1921,18 @@ final class PCodeTranscriptEventReducer {
                     promptSource: promptSource)
             }
 
-        case .textDelta(let delta):
+        case .textDelta(let delta, let toUser):
             settleActiveThinking(in: doc, reveal: reveal)
-            if !streamedTextInCurrentMessage {
+            // Text left open by a blank part or an abandoned request has no `Message` to end it.
+            if !streamedTextInCurrentMessage || streamedTextIsToUser != toUser {
                 messageCounter += 1
-                doc.beginStreamingMessage(id: "host-msg-\(messageCounter)")
+                doc.beginStreamingMessage(id: Self.messageID(messageCounter, toUser: toUser))
                 streamedTextInCurrentMessage = true
+                streamedTextIsToUser = toUser
             }
             doc.appendStreamingDelta(delta, reveal: reveal)
 
-        case .message(let markdown):
+        case .message(let markdown, let toUser):
             settleActiveThinking(in: doc, reveal: reveal)
             if streamedTextInCurrentMessage {
                 // Deltas already carried this assistant message; settle the tail without duplicating.
@@ -1930,7 +1940,8 @@ final class PCodeTranscriptEventReducer {
                 doc.finishStreamingMessage(reveal: reveal)
             } else {
                 messageCounter += 1
-                doc.appendCompleteMessage(id: "host-msg-\(messageCounter)", markdown: markdown, reveal: reveal)
+                doc.appendCompleteMessage(
+                    id: Self.messageID(messageCounter, toUser: toUser), markdown: markdown, reveal: reveal)
             }
 
         case .thinkingDelta(let delta):

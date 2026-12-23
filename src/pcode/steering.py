@@ -3,10 +3,16 @@
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 
-# A question sent mid-turn was once answered only in thinking, with the reply
-# deferred to a final message that then left it out; the user saw a promise and
-# nothing else.
+# Names a tool because asking for visible text did not work: newer Claude models
+# return a longer note on the way into a tool call as thinking, so two thirds of
+# mid-turn messages got no visible reply (`dev/mid-turn-text-visibility.md`).
 STEERING_REMINDER = (
+    "[pcode] The user sent the message(s) above while you were working. If they asked "
+    "a question, answer it with message_user as soon as you have the answer, then "
+    "continue the task. You can follow instructions directly."
+)
+# A side question has no `message_user`: its own answer is the message.
+SIDE_STEERING_REMINDER = (
     "[pcode] The user sent the message(s) above while you were working. If one asks "
     "something, answer it in visible text now, before resuming the task: thinking "
     "is not shown to the user, and an answer deferred to the end tends to get lost."

@@ -71,8 +71,9 @@ def test_worker_inherits_tools_instructions_guards_and_reports_edits(tmp_path):
                 assert "Worker complete" in str(returns(messages)[-1].content)
                 yield "Done"
             return
-        # A worker compacts by size only.
-        assert names == parent_names - {"task_worktree", "compact_context"} | {"ask_parent"}
+        # A worker compacts by size only, and reports to its parent, not the user.
+        parents_own = {"task_worktree", "compact_context", "message_user"}
+        assert names == parent_names - parents_own | {"ask_parent"}
         assert {"write_file", "edit_file", "shell", "write_plan", "extension_tool"} <= names
         assert "EXTENSION_GUIDANCE" in info.instructions
         assert "REPOSITORY_GUIDANCE" in info.instructions

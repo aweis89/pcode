@@ -117,7 +117,7 @@ from pcode.runtime import (
 from pcode.sessions import SavedSession, SessionError, SessionInfo
 from pcode.shell_mode import ShellRun, reduce_result, shell_exchange
 from pcode.shell_tools import JobShell
-from pcode.steering import STEERING_REMINDER, Steering
+from pcode.steering import SIDE_STEERING_REMINDER, STEERING_REMINDER, Steering
 from pcode.stream_events import EventTranslator, refusal_text
 from pcode.token_accounting import TokenAccounting, TokenTotals
 from pcode.tool_display import label, target
@@ -809,7 +809,7 @@ class AgentRuntime:
             # After the question's own, so a steer sent before the first
             # request still follows it.
             capabilities.append(
-                Steering(take_steers, lambda: bool(steers), reminder=STEERING_REMINDER)
+                Steering(take_steers, lambda: bool(steers), reminder=SIDE_STEERING_REMINDER)
             )
         conversation_id = self._model_conversation(model, "btw")
         other: dict = {}

@@ -133,6 +133,7 @@ What enforces this:
 - Sub-agents stay a single fixed-height row from launch through every nested call through completion, and never fold into adjacent pills.
 - Background shell jobs stay a single fixed-height row from launch through `JobFinished` in place, and nothing ever appends beneath the final answer.
 - Settled nested tool groups (under workflows) keep `rowHeight` (28pt) when switching from card to quiet styling.
+- **Messages sent with `message_user` are never notes.** Their message ID contains `PCodeNarration.toUserMarker`, so they stay in full and out of every fold wherever the turn goes next.
 - Mid-turn steering inserts a `.prompt` boundary, so later tools cannot collapse messages from before the steering prompt.
 
 Known minor remaining cases to keep in mind:
