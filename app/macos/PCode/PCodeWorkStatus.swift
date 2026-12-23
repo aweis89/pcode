@@ -287,6 +287,8 @@ struct PCodeWorkWatcher: View {
     @ObservedObject private var resources: PCodeWorkspace.Resources
     @ObservedObject private var changesStore: PCodeSessionChangesStore
     @ObservedObject private var watch: PCodeWorkWatch
+    /// An open pull request's answer ages while nothing else here changes.
+    @State private var now = Date()
 
     init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
         self.pane = pane
@@ -306,10 +308,17 @@ struct PCodeWorkWatcher: View {
                 review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
                 branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
                 changes: changesStore.sessionFiles, mergeState: watch.mergeState),
-            trackedWork: pane.sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [])
+            trackedWork: pane.sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [],
+            now: now)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
+            .task {
+                while !Task.isCancelled {
+                    now = Date()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
