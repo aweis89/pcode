@@ -211,4 +211,23 @@ struct PCodePastedImageTests {
         #expect(pasted == [PCodePastedImage.Pasted(reference: PCodePastedImage.reference(movie), savedPath: nil, unsendable: nil)])
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
+
+    /// Said when the image is pasted, while there is still time to switch models.
+    @Test @MainActor func pastingWarnsWhenTheModelTakesNoImages() throws {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        _ = session.editor
+        func toast(_ reference: String, imageInput: Any) -> String? {
+            session.receive("session_state", [["model": "zai:glm-5.3", "image_input": imageInput]], [:])
+            session.showToast("before")
+            session.insertPasted([.init(reference: reference, savedPath: nil, unsendable: nil)])
+            return session.toast
+        }
+        #expect(toast("~/a.png", imageInput: true) == "before")
+        #expect(toast("~/a.png", imageInput: NSNull()) == "before")
+        #expect(toast("~/notes.txt", imageInput: false) == "before")
+        #expect(toast("\"~/my shot.PNG\"", imageInput: false)?.contains("zai:glm-5.3 does not accept images") == true)
+    }
 }

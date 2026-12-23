@@ -47,9 +47,11 @@ Two things sit beside the summary, so they never depend on how well it was writt
 
 ## Images
 
-Images enter the conversation via [`read_file`](tools.md#images) or [prompts naming an image file](commands.md#images-in-a-prompt). Vision support comes from provider metadata or the model catalog (`claude:` models always count as vision-capable). For unlisted endpoints, set `PCODE_IMAGE_INPUT=on` (or `off` to block images even on vision models).
+Images enter the conversation via [`read_file`](tools.md#images) or [prompts naming an image file](commands.md#images-in-a-prompt). Vision support comes from provider metadata or the model catalog (`claude:` and `grok:` models always count as vision-capable). Set `PCODE_IMAGE_INPUT=on` to send images to a model listed as text only, or `off` to never send them.
 
-- Models without vision receive a placeholder note instead of failing; switching to a vision model with `/model` sends the image on the next request.
+- Models without vision receive a placeholder note instead of failing, and pasting an image warns you before you send; switching to a vision model with `/model` sends the image on the next request.
+- When nothing says whether a model takes images, pcode sends them and says support is unknown.
+- If the provider rejects an image, pcode sends the request again without it, tells you, and leaves it out of later requests to that model.
 - Each request carries at most **20 images and 12 MB total**. Past that, the oldest images drop out in batches of 10 (leaving notes telling the model to re-read if needed) so the prompt cache only shifts every 10 new images rather than every turn.
 
 ## Tool output limits

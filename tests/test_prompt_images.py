@@ -203,13 +203,60 @@ def test_a_turn_sends_the_images_its_prompt_names(work, monkeypatch):
     assert runtime.resend_prompt() == "what is off in ./shot.png and ./fake.png?"
 
 
-def test_a_model_of_unknown_sight_is_warned_about_and_sent_a_note(work):
+def test_a_model_of_unknown_sight_is_sent_the_image_with_a_hint(work):
+    requests, notes, warnings, _ = run_turn(work, "look at ./shot.png")
+    [content] = prompts(requests[0])
+    assert any(isinstance(item, BinaryContent) for item in content)
+    [note] = notes
+    assert note.startswith("Attached 1 image: ./shot.png (image support unknown for function:")
+    assert warnings == []
+
+
+def test_a_model_that_takes_no_images_is_warned_about_and_sent_a_note(work, monkeypatch):
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     requests, notes, warnings, _ = run_turn(work, "look at ./shot.png")
     [content] = prompts(requests[0])
     assert not any(isinstance(item, BinaryContent) for item in content)
     assert any("Image omitted" in item for item in content if isinstance(item, str))
     assert notes == ["Attached 1 image: ./shot.png"]
-    assert len(warnings) == 1 and "may not see images" in warnings[0]
+    assert len(warnings) == 1 and "does not accept images" in warnings[0]
+
+
+def test_a_rejected_image_does_not_end_the_turn_and_the_user_is_told(work, monkeypatch):
+    import asyncio
+
+    from pydantic_ai import Agent
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.agent import create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import RunWarning
+
+    monkeypatch.setattr(images, "_refused", {})
+    sent = []
+
+    async def script(messages, info):
+        sent.append(len(images._all_images(messages)))
+        if sent[-1]:
+            raise ModelHTTPError(400, "m", {"message": "not a multimodal model"})
+        yield "ok"
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=script), capabilities=[create_coder(work)])
+    )
+
+    async def run():
+        first = [event async for event in runtime.stream("look at ./shot.png")]
+        return first, [event async for event in runtime.stream("and now?")]
+
+    first, second = asyncio.run(run())
+    [warning] = [event.text for event in first if isinstance(event, RunWarning)]
+    assert "refused an image" in warning and "not a multimodal model" in warning
+    assert not any(isinstance(event, RunWarning) for event in second)
+    assert sent == [1, 0, 0]
+    # Another model can still be shown it.
+    assert len(images._all_images(runtime.history)) == 1
 
 
 def test_a_steering_message_brings_the_images_it_names(work, monkeypatch):
@@ -306,6 +353,35 @@ def test_paste_image_names_the_saved_picture_in_the_draft(tmp_path, monkeypatch)
     # What it inserted is a path the turn will attach.
     [(_, picture)] = pictures(attach(text, tmp_path))
     assert picture.data == PNG and named in notes[0]
+
+
+def test_pasting_for_a_model_that_takes_no_images_warns_before_sending(tmp_path, monkeypatch):
+    from pcode.controller import SessionController
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(SessionController, "image_input", lambda self: False)
+    text, _, warnings = run_paste(monkeypatch, (PNG, ""))
+    # Still pasted: the user may switch models before sending.
+    assert text.endswith(".png ")
+    assert len(warnings) == 1 and "test:local does not accept images" in warnings[0]
+
+
+def test_the_session_state_says_whether_the_model_takes_images(monkeypatch):
+    from types import SimpleNamespace
+
+    from pcode.app import PreviewApp
+    from pcode.remote import RemoteController
+
+    app = PreviewApp(model="test:local")
+    assert app.controller.session_state()["image_input"] is None
+    app.controller.startup_pending = False
+    app.controller.runtime = SimpleNamespace(agent=SimpleNamespace(model="openai:gpt-6"))
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
+    assert app.controller.image_input() is False
+    # An attached terminal reads its host's answer; an older host sends none.
+    attached = SimpleNamespace(state={"image_input": False})
+    assert RemoteController.image_input(attached) is False
+    assert RemoteController.image_input(SimpleNamespace(state={})) is None
 
 
 def test_ctrl_v_pastes_an_image_and_runs_even_before_the_agent_is_ready():

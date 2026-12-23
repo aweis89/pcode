@@ -234,10 +234,12 @@ def test_a_request_refused_as_too_long_is_compacted_and_sent_again(tmp_path):
     asyncio.run(run())
 
 
-def test_an_overflow_keeps_images_the_request_left_out(tmp_path):
+def test_an_overflow_keeps_images_the_request_left_out(monkeypatch):
     from pydantic_ai.messages import BinaryContent
 
     from pcode.images import ImageGate
+
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
 
     async def run():
         runtime, sent = overflow_runtime()
@@ -260,6 +262,7 @@ def test_compacting_by_size_keeps_images_the_request_left_out(monkeypatch):
 
     from pcode.images import ImageGate
 
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "32000")
     sent = []
 

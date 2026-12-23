@@ -234,6 +234,15 @@ import Testing
                 id: 9, name: "JobFinished", detail: "", failed: false, elapsedSeconds: 1, command: "make",
                 isJobFinished: true), isExpanded: false)), at: 3)
         #expect(PCodeNarration.leadingAnswerStart(in: noticed)?.messageID == "long")
+        // A reply to a clean job signs off; one to a non-zero exit may be the news, rolled up or not.
+        for (source, text, lead) in [("job", "[j1] make → exit 0 after 3s.", "long"),
+                                     ("job", "[j1] make → exit 1 after 3s.", "short"),
+                                     ("event_group", "2 jobs finished", "long"),
+                                     ("event_group", "2 jobs finished · 1 non-zero exit", "short")] {
+            var woken = rows
+            woken[3] = Self.prompt("wake", text, source: source, main: false)
+            #expect(PCodeNarration.leadingAnswerStart(in: woken)?.messageID == lead)
+        }
         // An answer of its own weight leads.
         let even = [Self.prose("long", Self.writeUp), Self.prose("second", Self.writeUp, answer: true)]
         #expect(PCodeNarration.leadingAnswerStart(in: even)?.messageID == "second")

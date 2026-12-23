@@ -1335,6 +1335,11 @@ class PreviewApp:
             buffer.insert_text(f"{space}{reference(path)} ")
             self.prompt_session.app.invalidate()
         self.transcript.flash(f"Pasted an image: {reference(path)}")
+        if self.controller.image_input() is False:
+            self.transcript.warning(
+                f"{self.controller.model} does not accept images. "
+                "Switch with /model before sending, or it gets a note in the image's place."
+            )
 
     def help(self, argument: str) -> None:
         self.transcript.help(self.registry, self.shortcut)

@@ -25,7 +25,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic_ai.messages import BinaryImage
 
-from pcode.images import IMAGE_SUFFIXES, MAX_IMAGE_BYTES, image_type, unsendable
+from pcode.images import IMAGE_SUFFIXES, MAX_IMAGE_BYTES, image_support, image_type, unsendable
 
 # A prompt naming more than this is more likely a list of files to work on
 # than pictures to look at; the request budget would drop the rest anyway.
@@ -67,6 +67,26 @@ class Attached:
     content: str | list
     names: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+
+    def report(self, model) -> tuple[str, list[str]]:
+        """What to tell the user: a note of what came along, and warnings."""
+        from pcode.fallback_chains import unwrap_failover
+
+        note, warnings = "", []
+        if self.names:
+            model = unwrap_failover(model)
+            name = model if isinstance(model, str) else model.model_id
+            support = image_support(model)
+            count = len(self.names)
+            note = f"Attached {count} image{'s' * (count != 1)}: {', '.join(self.names)}"
+            if support is None:
+                note += f" (image support unknown for {name})"
+            elif not support:
+                warnings.append(
+                    f"{name} does not accept images, so it gets a note in their place. "
+                    "The conversation keeps them for a model that can."
+                )
+        return note, warnings + [f"Image not attached: {problem}." for problem in self.problems]
 
 
 def _candidates(text: str):
