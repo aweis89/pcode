@@ -11,7 +11,7 @@ Right-click a session and choose **Work Types…** to [start tracking an outcome
 
 ## Spaces and windows
 
-Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal); drag a surface's icon sideways to reorder them, and swiping follows your order. Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
+Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal); drag a surface's icon sideways to reorder them (surface swiping follows your order). Use the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
 
 If you already used Browser Spaces, they're now available across all four surfaces. They keep their order, names, icons, colours, tabs, favourites, and new-tab profiles. Each starts with **All Projects**, so no projects disappear on upgrade.
 

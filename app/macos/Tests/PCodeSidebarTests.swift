@@ -144,7 +144,7 @@ struct PCodeSidebarTests {
     }
 
     /// The space-dot bar's `visibleRect` spans the whole unclipped sidebar; it must
-    /// only claim swipes over itself, or sidebar swipes switch Spaces instead of tabs.
+    /// only claim swipes over its own bounds rather than stealing events from sibling views.
     @MainActor @Test func spaceBarSwipeRegionOnlyClaimsItsOwnBounds() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 800),
                               styleMask: [], backing: .buffered, defer: false)

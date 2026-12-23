@@ -504,9 +504,13 @@ struct PCodeUsagePopoverView: View {
 
     var body: some View {
         let plans = visiblePlans
+        let showsProfile = profile.id != PCodeProfile.defaultID || pinnedProfile != nil
+        let bodyMaxHeight = max(
+            PCodeUsagePanelLayout.minBodyHeight,
+            placement.maxBodyHeight - (showsProfile ? 18 : 0))
         VStack(alignment: .leading, spacing: 0) {
             header
-            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
+            if showsProfile {
                 profileRow
             }
             PCodeCardDivider()
@@ -544,7 +548,7 @@ struct PCodeUsagePopoverView: View {
                 .frame(width: placement.width, alignment: .leading)
             }
             .scrollIndicators(.never)
-            .frame(maxHeight: placement.maxBodyHeight)
+            .frame(maxHeight: bodyMaxHeight)
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: placement.width, alignment: .leading)
@@ -586,28 +590,40 @@ struct PCodeUsagePopoverView: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Plan Usage")
+                .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: 4)
 
-            if !loading.isEmpty {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.55)
-                    .frame(width: 17, height: 17)
-                    .help("Updating usage…")
-                    .accessibilityLabel("Updating usage")
-            } else {
-                headerIconButton(
-                    symbol: "arrow.clockwise",
-                    hovered: $refreshHovered,
-                    help: refreshHelp,
-                    accessibilityLabel: "Refresh Plan Usage"
-                ) {
-                    refreshHovered = false
-                    refresh(force: true)
+            let isLoading = !loading.isEmpty
+            Button {
+                refreshHovered = false
+                refresh(force: true)
+            } label: {
+                ZStack {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(refreshHovered ? .primary : .secondary)
+                        .opacity(isLoading ? 0 : 1)
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.55)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .opacity(isHovered ? 1 : 0.35)
+                .frame(width: 17, height: 17)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(!isLoading && refreshHovered ? (isDark ? 0.14 : 0.10) : 0)))
+                .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+            .onHover { refreshHovered = $0 }
+            .opacity(isLoading || isHovered ? 1 : 0.35)
+            .help(isLoading ? "Updating usage…" : refreshHelp)
+            .accessibilityLabel(isLoading ? "Updating usage" : "Refresh Plan Usage")
 
             headerIconButton(
                 symbol: "xmark",
@@ -786,14 +802,13 @@ struct PCodeUsagePopoverView: View {
             .font(.system(size: 10 * scale, weight: .semibold).monospacedDigit())
             .foregroundStyle(warning ?? Color.primary.opacity(plan.isActive ? 0.94 : 0.86))
         let timeLeft = window.meterTimeLeft(now: clock)
-        let haloColor: Color = if let palette = cardStyle?.palette {
+        let haloColor: Color = {
+            guard let palette = cardStyle?.palette else { return surfaceColor }
             let base = plan.isActive
                 ? palette.fill(.docked).mixed(with: palette.accent, isDark ? 0.095 : 0.065)
                 : palette.fill(.docked)
-            (rowHovered ? base.mixed(with: palette.foreground, isDark ? 0.055 : 0.045) : base).color
-        } else {
-            surfaceColor
-        }
+            return (rowHovered ? base.mixed(with: palette.foreground, isDark ? 0.055 : 0.045) : base).color
+        }()
 
         return VStack(alignment: .leading, spacing: 2.5) {
             ViewThatFits(in: .horizontal) {

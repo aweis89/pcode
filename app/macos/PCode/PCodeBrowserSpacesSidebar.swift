@@ -484,7 +484,7 @@ struct PCodeSpaceBar: View {
                 .fill(shown.tint.opacity(previewing ? 0.14 : 0))
                 .padding(.horizontal, -4))
         .background(PCodeSwipeMarker.browserSpace(workspace))
-        .onReceive(workspace.activeSpaceSwipe.$amount.map(PCodeSwipeMarker.spaceStep).removeDuplicates()) {
+        .onReceive(workspace.spaceSwipePreview.$step.removeDuplicates()) {
             swipeStep = $0
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown.id)

@@ -91,8 +91,8 @@ first use of the gesture.
 | --- | --- |
 | `⌘`-click a sidebar session | Open it [alongside the current session](sessions.md#put-sessions-side-by-side) |
 | Drag a session's name in a split | Move it to another column |
-| Swipe left or right over the sidebar above the footer or over the top tabs | Step to the next or previous surface (Sessions, Browser, Board and Terminal) in the order the tabs are shown. Reverse before lifting to cancel. |
-| Swipe sideways over the sidebar footer | Switch [Spaces](sessions.md#spaces-and-windows) |
+| Swipe left or right over the sidebar | Switch [Spaces](sessions.md#spaces-and-windows) when you have multiple Spaces, or step to the next or previous surface (Sessions, Browser, Board and Terminal) in tab order when you have only one Space. Reverse before lifting to cancel. |
+| Swipe sideways over the compact title-bar surface tabs | Step to the next or previous surface when the sidebar is hidden |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
 | Double-tap with two fingers on code or a diff | Expand it for reading |

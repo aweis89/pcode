@@ -524,34 +524,41 @@ struct PCodeSpacePresentationTests {
         // Sub-threshold and cancelled swipes reset progress without switching Spaces.
         marker.scrub(0.3, false)
         #expect(workspace.activeSpaceSwipe.amount == 0.3)
+        #expect(workspace.spaceSwipePreview.step == nil)
         #expect(workspace.spaceSwipe.amount == 0)
         marker.scrub(0.3, true)
         #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
         #expect(workspace.activeSpaceID == personal)
 
         marker.scrub(0.6, false)
         #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
         marker.scrub(0, true)
         #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
         #expect(workspace.activeSpaceID == personal)
 
         // Committed swipe switches Spaces.
         marker.scrub(0.6, false)
         #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
         #expect(workspace.spaceSwipe.amount == 0)
         marker.scrub(0.8, true)
         #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
         #expect(workspace.activeSpaceID == work)
         #expect(workspace.spaceLayout.focused == .sessions)
 
-        // Inline browser sidebar tracks its own nudge without nudging the main sidebar.
-        var inlineAmount: CGFloat = -1
-        let inlineMarker = marker.trackingSpaceSwipe { inlineAmount = $0 }
+        // Inline browser sidebar tracks its own nudge while still driving shared preview step.
+        let inlineMarker = PCodeSwipeMarker.workspace(workspace, inlineBrowser: true)
         inlineMarker.scrub(-0.7, false)
-        #expect(inlineAmount == -0.7)
+        #expect(workspace.inlineSpaceSwipe.amount == -0.7)
         #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == -1)
         inlineMarker.scrub(-0.8, true)
-        #expect(inlineAmount == 0)
+        #expect(workspace.inlineSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
         #expect(workspace.activeSpaceID == personal)
 
         // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
