@@ -23,8 +23,8 @@ enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
 /// line re-wraps. Settled blocks are laid out once at final geometry and then uncovered by
 /// `PCodeRevealQueue`.
 ///
-/// The stream wrapper is copied out of the transcript on every delta. Keep one owner of
-/// the growing string so appending a token doesn't copy all preceding bytes.
+/// Keep one owner of the growing string, so appending a token doesn't copy all preceding
+/// bytes.
 final class PCodeMarkdownSettler {
     private(set) var fullMarkdown = ""
     private(set) var lastParsedBlocks: [PCodeMarkdownBlock] = []
