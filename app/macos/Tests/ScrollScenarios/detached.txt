@@ -1,0 +1,16 @@
+history: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | c1472 h1472 y1052 turn:t4
+ask: y=1052 h=1525 c=1525 slack=0 pinned gliding link turn=t3/t3 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 stream-turn-1-prompt@404+41 | c1525 glide+ h1525 turn:t3
+runs: y=1052 h=2273 c=2273 slack=0 pinned gliding link turn=t3/t3 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 stream-turn-1-prompt@404+41 | c1712 h1712 c1899 h1899 c2086 h2086 c2273 h2273
+frames 5: y=1069.5 h=2273 c=2273 slack=0 pinned gliding link turn=t4/t3 | m3-b2@-27.5+46 p4@26.5+41 h4@79.5+48 n4-b0@135.5+25 a4@168.5+24 b4@192.5+24 m4-b0@224.5+46 m4-b1@278.5+46 m4-b2@332.5+46 stream-turn-1-prompt@386.5+41 | y1053.5 y1056 y1059.5 y1064 y1069.5
+detached mid-glide: y=1853 h=2273 c=2273 slack=0 pinned turn=t5/t3 | c1@-157+179 c2@30+179 c3@217+179 | glide- y1853
+runs off screen: y=2094 h=2514 c=2514 slack=0 pinned turn=t5/t5 | c3@-24+179 d@163+233 | c2514 h2514 y2094 turn:t5
+parked: y=2094 h=2514 c=2514 slack=0 pinned turn=t5/t5 | c3@-24+179? d@163+233? | 
+runs parked: y=2094 h=2514 c=2546 slack=0 pinned turn=t5/t5 | c3@-24+179? d@163+233? e@404+24? | 
+back: y=2094 h=2755 c=2755 slack=0 pinned gliding link turn=t5/t5 | c3@-24+179 d@163+233 e@404+233 | c2755 glide+ h2755 turn:t5
+leaves: y=2094 h=3194 c=3194 slack=0 paused unread turn=t5/t5 | c3@-24+179 d@163+233 e@404+233 | glide- pill+ c3194 h3194
+dwelling: y=2094 h=3194 c=3194 slack=0 dwell unread turn=t5/t5 | c3@-24+179 d@163+233 e@404+233 | 
+detached dwelling: y=2094 h=3194 c=3194 slack=0 paused unread turn=t5/t5 | c3@-24+179 d@163+233 e@404+233 | 
+back: y=2094 h=3194 c=3194 slack=0 paused unread turn=t5/t5 | c3@-24+179 d@163+233 e@404+233 | 
+scroll up: y=1844 h=3194 c=3194 slack=0 up unread turn=t5/t5 | c1@-148+179 c2@39+179 c3@226+179 d@413+233 | y1844
+parked while up: y=1844 h=3194 c=3194 slack=0 up unread turn=t5/t5 | c1@-148+179? c2@39+179? c3@226+179? d@413+233? | 
+narrower, back: y=1844 h=3194 c=3194 slack=0 up unread turn=t5/t5 | c1@-148+179 c2@39+179 c3@226+179 d@413+233 | h3194 turn:t5

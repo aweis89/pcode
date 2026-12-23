@@ -1,0 +1,18 @@
+history: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | c1472 h1472 y1052 turn:t4
+ask: y=1052 h=1525 c=1525 slack=0 pinned gliding link turn=t3/t3 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 stream-turn-1-prompt@404+41 | c1525 glide+ h1525 turn:t3
+runs: y=1052 h=1581 c=1581 slack=0 pinned gliding link turn=t3/t3 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 stream-turn-1-prompt@404+41 | c1557 h1557 c1581 h1581
+frames 200: y=1161 h=1581 c=1581 slack=0 pinned turn=t5/t3 | h4@-12+48 n4-b0@44+25 a4@77+24 b4@101+24 m4-b0@133+46 m4-b1@187+46 m4-b2@241+46 stream-turn-1-prompt@295+41 c@348+24 d@372+24 | y1052.5...y1161(46 #cf82b0) glide-
+opens a running one: y=1161 h=1744 c=1744 slack=0 pinned gliding link turn=t4/t3 | h4@-12+48 n4-b0@44+25 a4@77+24 b4@101+24 m4-b0@133+46 m4-b1@187+46 m4-b2@241+46 stream-turn-1-prompt@295+41 c@348+24 d@380+179 | c1744 glide+ h1744
+frames 30: y=1230.5 h=1744 c=1744 slack=0 pinned gliding link turn=t4/t3 | a4@7.5+24 b4@31.5+24 m4-b0@63.5+46 m4-b1@117.5+46 m4-b2@171.5+46 stream-turn-1-prompt@225.5+41 c@278.5+24 d@310.5+179 | y1161.5...y1230.5(30 #b4dca9)
+opens a settled one: y=1230.5 h=2331 c=2331 slack=0 up link turn=t4/t3 | a4@7.5+24 b4@31.5+24 m4-b0@63.5+46 m4-b1@117.5+46 m4-b2@171.5+46 stream-turn-1-prompt@225.5+41 c@278.5+611 | glide- c2331 h2331 pill+
+reads on: y=1530.5 h=2331 c=2331 slack=0 up link turn=t5/t5 | c@-21.5+611 | turn:t5 y1530.5
+closes it from below: y=1324 h=1744 c=1744 slack=0 up link turn=t5/t5 | m4-b0@-30+46 m4-b1@24+46 m4-b2@78+46 stream-turn-1-prompt@132+41 c@185+24 d@217+179 | c1744 y1324 h1744 pill-
+jump: y=1324 h=1744 c=1744 slack=0 pinned link turn=t5/t5 | m4-b0@-30+46 m4-b1@24+46 m4-b2@78+46 stream-turn-1-prompt@132+41 c@185+24 d@217+179 | 
+closes the running one: y=1324 h=1744 c=1581 slack=163 pinned link turn=t5/t5 | m4-b0@-30+46 m4-b1@24+46 m4-b2@78+46 stream-turn-1-prompt@132+41 c@185+24 d@209+24 | c1581
+edit: y=1324 h=1744 c=1605 slack=139 pinned link turn=t5/t5 | m4-b0@-30+46 m4-b1@24+46 m4-b2@78+46 stream-turn-1-prompt@132+41 c@185+24 d@209+24 e@233+24 | c1605
+opens the edit: y=1324 h=2392 c=2253 slack=139 up link turn=t4/t5 | m4-b0@-30+46 m4-b1@24+46 m4-b2@78+46 stream-turn-1-prompt@132+41 c@185+24 d@209+24 e@241+664 | c2253 h2392 pill+
+reads on: y=1824 h=2253 c=2253 slack=0 up link turn=t5/t5 | e@-259+664 | h2253 pill- y1824
+closes the edit: y=1185 h=1605 c=1605 slack=0 up link turn=t5/t5 | h4@-36+48 n4-b0@20+25 a4@53+24 b4@77+24 m4-b0@109+46 m4-b1@163+46 m4-b2@217+46 stream-turn-1-prompt@271+41 c@324+24 d@348+24 e@372+24 | c1605 y1185 h1605
+groups: y=1065 h=1485 c=1485 slack=0 up link turn=t5/t5 | h4@12+48 n4-b0@68+25 tool-group-a4@101+24 m4-b0@133+46 m4-b1@187+46 m4-b2@241+46 stream-turn-1-prompt@295+41 tool-group-c@348+24 d@372+24 | c1485 y1065 h1485
+opens a group: y=1065 h=1537 c=1537 slack=0 up link turn=t4/t5 | h4@12+48 n4-b0@68+25 tool-group-a4@101+24 m4-b0@133+46 m4-b1@187+46 m4-b2@241+46 stream-turn-1-prompt@295+41 tool-group-c@348+24 c@376+24 e@400+24 | c1537 h1537
+closes a group: y=1065 h=1485 c=1485 slack=0 up link turn=t5/t5 | h4@12+48 n4-b0@68+25 tool-group-a4@101+24 m4-b0@133+46 m4-b1@187+46 m4-b2@241+46 stream-turn-1-prompt@295+41 tool-group-c@348+24 d@372+24 | c1485 h1485

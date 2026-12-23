@@ -1,0 +1,17 @@
+history: y=1772 h=2192 c=2192 slack=0 pinned turn=t6/t6 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 | c2192 h2192 y1772 turn:t6
+divider, no scroll: y=1772 h=2192 c=2192 slack=0 pinned turn=t6/t6 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 | return-
+divider, scroll: y=1078 h=2192 c=2192 slack=0 up turn=t4/t4 | m3-b2@-36+46 p4@18+41 h4@71+48 n4-b0@127+25 a4@160+24 b4@184+24 m4-b0@216+46 m4-b1@270+46 m4-b2@324+46 p5@378+41 | return- y1078 pill+ turn:t4
+history again: y=1772 h=2192 c=2192 slack=0 pinned turn=t6/t6 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 | pill- y1772 turn:t6
+rescroll: y=1078 h=2192 c=2192 slack=0 up turn=t4/t4 | m3-b2@-36+46 p4@18+41 h4@71+48 n4-b0@127+25 a4@160+24 b4@184+24 m4-b0@216+46 m4-b1@270+46 m4-b2@324+46 p5@378+41 | y1078 pill+ turn:t4
+mid-turn: y=409 h=2192 c=2192 slack=0 up turn=t2/t2 | p2@-33+41 h2@20+48 n2-b0@76+25 a2@109+24 b2@133+24 m2-b0@165+46 m2-b1@219+46 m2-b2@273+46 p3@327+41 h3@380+48 | return- y409 turn:t2
+the answer: y=1772 h=2192 c=2192 slack=0 pinned turn=t6/t6 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 | return- y1772 pill- turn:t6 return+
+return: y=416 h=2192 c=2192 slack=0 up turn=t2/t2 | p2@-40+41 h2@13+48 n2-b0@69+25 a2@102+24 b2@126+24 m2-b0@158+46 m2-b1@212+46 m2-b2@266+46 p3@320+41 h3@373+48 | return- y416 pill+ turn:t2
+no more scrolling: y=416 h=2192 c=2192 slack=0 up turn=t2/t2 | p2@-40+41 h2@13+48 n2-b0@69+25 a2@102+24 b2@126+24 m2-b0@158+46 m2-b1@212+46 m2-b2@266+46 p3@320+41 h3@373+48 | 
+tall answer: y=2002 h=2786 c=2786 slack=0 up unread turn=t6/t6 | b6@-20+24 m6-b0@12+46 m6-b1@66+46 m6-b2@120+46 m6-b3@174+46 m6-b4@228+46 m6-b5@282+46 m6-b6@336+46 m6-b7@390+46 | pill- c2786 h2786 y2366 turn:t6 return- y2002 pill+ return+
+return with none saved: y=1798 h=2786 c=2786 slack=0 up unread turn=t6/t6 | m5-b2@-36+46 p6@18+41 h6@71+48 n6-b0@127+25 a6@160+24 b6@184+24 m6-b0@216+46 m6-b1@270+46 m6-b2@324+46 m6-b3@378+46 | return- y1798
+reader scrolls first: y=3212 h=3632 c=3632 slack=0 pinned turn=t10/t10 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 | pill- y2366 return- y2316 c32 y0 h420 c3632 h3632 y3212 turn:t10
+removed: y=3212 h=3632 c=3632 slack=0 pinned turn=t10/t10 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 | return-
+in a group: y=1057 h=3392 c=3392 slack=0 up turn=t4/t4 | p4@-33+41 h4@20+48 n4-b0@76+25 tool-group-a4@109+24 m4-b0@141+46 m4-b1@195+46 m4-b2@249+46 p5@303+41 h5@356+48 n5-b0@412+25 | c3392 y2972 h3392 return- y1057 pill+ turn:t4
+turned by a jump: y=2692 h=3392 c=3392 slack=0 up turn=t9/t9 | m8-b2@-42+46 p9@12+41 h9@65+48 n9-b0@121+25 tool-group-a9@154+24 m9-b0@186+46 m9-b1@240+46 m9-b2@294+46 p10@348+41 h10@401+48 | return- y1342 turn:t5 y2692 turn:t9
+no size: y=2692 h=3392 c=3392 slack=0 up turn=t9/t9 | m8-b2@-42+46 | return-
+sized: y=1006 h=3392 c=3392 slack=0 up turn=t4/t4 | m3-b2@-36+46 p4@18+41 h4@71+48 n4-b0@127+25 tool-group-a4@160+24 m4-b0@192+46 m4-b1@246+46 m4-b2@300+46 p5@354+41 h5@407+48 | y1006 turn:t4

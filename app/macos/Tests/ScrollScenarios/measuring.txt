@@ -1,0 +1,21 @@
+history: y=3212 h=3632 c=3632 slack=0 pinned turn=t10/t10 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 | c3632 h3632 y3212 turn:t10
+measured: y=3212 h=3632 c=3632 slack=0 pinned turn=t10/t10 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 | 
+pinned off by some: y=3611 h=4031 c=3996 slack=35 pinned turn=t10/t10 | p10@-12+41 h10@41+55* n10-b0@104+25 a10@137+31* b10@168+31* m10-b0@207+46 m10-b1@261+46 m10-b2@315+46 | c4066 h4066 y3646 c3996 y3611 h4031
+pinned measured: y=3268 h=3688 c=3632 slack=56 pinned turn=t10/t10 | p10@-12+41 h10@41+48 n10-b0@97+25 a10@130+24 b10@154+24 m10-b0@186+46 m10-b1@240+46 m10-b2@294+46 | c3653 y3268 h3688 c3632
+pinned above only: y=3376 h=3796 c=3632 slack=164 pinned turn=t10/t10 | n10-b0@-11+25 a10@22+24 b10@46+24 m10-b0@78+46 m10-b1@132+46 m10-b2@186+46 | c3524 c3632 h3796 y3376
+scroll up: y=2476 h=3632 c=3632 slack=0 up turn=t7/t7 | m7-b2@6+46 p8@60+41 h8@113+48 n8-b0@169+25 a8@202+24 b8@226+24 m8-b0@258+46 m8-b1@312+46 m8-b2@366+46 | h3632 pill+ turn:t7 y2476
+up off by some: y=2378 h=3947 c=3947 slack=0 up turn=t7/t7 | m6-b2@-25+46 p7@29+41 h7@82+55* n7-b0@145+25 a7@178+31* b7@209+31* m7-b0@248+46 m7-b1@302+46 m7-b2@356+46 p8@410+41 | c3982 h3982 y2392 c3947 y2378 h3947
+up measured: y=2147 h=3632 c=3632 slack=0 up turn=t7/t7 | m6-b2@-25+46 p7@29+41 h7@82+48 n7-b0@138+25 a7@171+24 b7@195+24 m7-b0@227+46 m7-b1@281+46 m7-b2@335+46 p8@389+41 | c3653 y2147 h3653 c3632 h3632
+up above only: y=2255 h=3632 c=3632 slack=0 up turn=t7/t7 | h7@-26+48 n7-b0@30+25 a7@63+24 b7@87+24 m7-b0@119+46 m7-b1@173+46 m7-b2@227+46 p8@281+41 h8@334+48 n8-b0@390+25 | c3524 h3524 c3632 h3632 y2255
+jump: y=3212 h=3632 c=3632 slack=0 pinned turn=t10/t10 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 | pill- y3212 turn:t10
+command: y=3212 h=3980 c=3980 slack=0 pinned gliding link turn=t9/t9 | m9-b2@-10+46 p10@44+41 h10@97+48 n10-b0@153+25 a10@186+24 b10@210+24 m10-b0@242+46 m10-b1@296+46 m10-b2@350+46 stream-turn-1-prompt@404+41 | c3685 glide+ h3685 turn:t9 c3980 h3980
+frames 300: y=3560 h=3980 c=3980 slack=0 pinned turn=t11/t9 | m10-b2@2+46 stream-turn-1-prompt@56+41 a@109+287 | y3212.5...y3560(114 #96614e) glide-
+shrinks: y=3560 h=3980 c=3782 slack=198 pinned turn=t11/t11 | m10-b2@2+46 stream-turn-1-prompt@56+41 a@109+89 | c3782 turn:t11
+slack off by some: y=3462 h=4181 c=4181 slack=0 pinned gliding link turn=t9/t11 | b9@-22+24 m9-b0@10+46 m9-b1@64+46 m9-b2@118+46 p10@172+41 h10@225+55* n10-b0@288+25 a10@321+31* b10@352+31* m10-b0@391+46 | c4230 glide+ h4230 y3476 c4181 y3462 h4181
+slack measured: y=3376 h=3796 c=3782 slack=14 pinned link turn=t11/t11 | n10-b0@-11+25 a10@22+24 b10@46+24 m10-b0@78+46 m10-b1@132+46 m10-b2@186+46 stream-turn-1-prompt@240+41 a@293+89 | c3803 glide- y3383 h3803 c3782 y3376 h3796
+slack above only: y=3484 h=3904 c=3782 slack=122 pinned link turn=t11/t11 | m10-b0@-30+46 m10-b1@24+46 m10-b2@78+46 stream-turn-1-prompt@132+41 a@185+89 | c3674 c3782 h3904 y3484
+leaves: y=3484 h=3904 c=3782 slack=122 paused turn=t11/t11 | m10-b0@-30+46 m10-b1@24+46 m10-b2@78+46 stream-turn-1-prompt@132+41 a@185+89 | 
+paused with slack off by some: y=3393 h=4174 c=4174 slack=0 paused turn=t9/t11 | n9-b0@-17+25 a9@16+31* b9@47+31* m9-b0@86+46 m9-b1@140+46 m9-b2@194+46 p10@248+41 h10@301+55* n10-b0@364+25 a10@397+24 | c4230 h4230 y3400 c4174 y3393 h4174
+paused with slack measured: y=3022 h=3782 c=3782 slack=0 paused turn=t9/t9 | n9-b0@-17+25 a9@16+24 b9@40+24 m9-b0@72+46 m9-b1@126+46 m9-b2@180+46 p10@234+41 h10@287+48 n10-b0@343+25 a10@376+24 b10@400+24 | c3803 y3022 h3803 c3782 h3782 turn:t9
+paused with slack above only: y=3130 h=3782 c=3782 slack=0 paused turn=t9/t9 | m9-b0@-36+46 m9-b1@18+46 m9-b2@72+46 p10@126+41 h10@179+48 n10-b0@235+25 a10@268+24 b10@292+24 m10-b0@324+46 m10-b1@378+46 | c3674 h3674 c3782 h3782 y3130
+drifted from the bottom: y=3362 h=3782 c=3782 slack=0 pinned link turn=t11/t11 | n10-b0@3+25 a10@36+24 b10@60+24 m10-b0@92+46 m10-b1@146+46 m10-b2@200+46 stream-turn-1-prompt@254+41 a@307+89 | y3362 turn:t11 y3262 c3817 glide+ h3817 y3362 c3782 glide- h3782

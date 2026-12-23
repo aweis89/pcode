@@ -562,7 +562,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// measuring shorter than its estimate), moving the origin up to the new bottom would drag
     /// the whole scrollback downward on screen, against the direction it streams. Instead the
     /// document keeps its height and later growth fills the gap before scrolling resumes.
-    private var bottomSlack: CGFloat = 0
+    private(set) var bottomSlack: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
     private var isReloadingHistory = false
     /// Inside `coalescingProjection(deferringMounts: true)`: rows mount when it ends.
@@ -604,6 +604,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// The rows still typing out, and how fast and in what look they do.
     let reveals = PCodeTranscriptReveals()
     private var smoothGlide = PCodeSmoothScrollGlide()
+    /// The clock the glide times arriving text by.
+    var glideClock: () -> TimeInterval = CACurrentMediaTime
     /// A running command's output is live too, and background jobs outlast their turn.
     private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
     var followsStreamingGrowth: Bool {
@@ -6074,7 +6076,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let glides = smoothGlide.isActive || (followsLiveOutput && growthDelta > 0.5)
             if allowSmoothGlide && window != nil && glides {
                 if deltaBelow > 0.5 {
-                    smoothGlide.addOffset(deltaBelow)
+                    smoothGlide.addOffset(deltaBelow, at: glideClock())
                     ensureDisplayLinkRunning()
                 } else if deltaBelow < -0.5 {
                     smoothGlide.absorbShrink(-deltaBelow)
