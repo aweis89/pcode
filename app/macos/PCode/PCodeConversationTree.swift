@@ -85,10 +85,6 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
 
     mutating func noteMessage(_ markdown: String, at: Date?, toUser: Bool = false) {
         if toUser {
-            // The answer itself replaces "let me check" as the reply to the question.
-            if let askedText, let last = replies.last, last.question == askedText, !last.toUser {
-                replies.removeLast()
-            }
             replies.append(PCodeTurnReply(
                 markdown: markdown, at: at, question: askedText, questionSource: askedSource, toUser: true))
             (askedText, askedSource) = (nil, "")

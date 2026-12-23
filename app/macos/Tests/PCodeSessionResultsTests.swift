@@ -233,8 +233,8 @@ struct PCodeSessionResultsTests {
         let latest = try #require(PCodeSessionResults.build(tree: tree).latest)
         #expect(latest.markdown == "All done.")
         #expect(latest.fuller == nil)
-        #expect(latest.earlierReplies.map(\.markdown) == [long, "To share it."])
-        #expect(latest.earlierReplies.map(\.question) == [nil, "Why a hash?"])
+        #expect(latest.earlierReplies.map(\.markdown) == [long, "Let me check.", "To share it."])
+        #expect(latest.earlierReplies.map(\.question) == [nil, "Why a hash?", "Why a hash?"])
     }
 
     @Test func aMessageFollowedByToolCallsIsNotAnAnswer() {

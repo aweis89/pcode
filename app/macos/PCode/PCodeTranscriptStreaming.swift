@@ -807,8 +807,9 @@ final class PCodeTranscriptStreamReplayer {
             out.append(.beginTurn(prompt: turn.prompt, isSide: turn.side))
             for block in turn.blocks {
                 switch block {
-                case .markdown(let blockID, let text, _):
-                    out.append(.settledMessage(id: "replay-turn-\(turn.id)-md-\(blockID)", markdown: text))
+                case .markdown(let blockID, let text, let toUser):
+                    let mark = toUser ? PCodeNarration.toUserMarker : "-md-"
+                    out.append(.settledMessage(id: "replay-turn-\(turn.id)\(mark)\(blockID)", markdown: text))
                 case .steering(_, let text, _):
                     out.append(.beginTurn(prompt: text, isSide: false))
                 case .tool(let call):

@@ -5,7 +5,15 @@ import json
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    FunctionToolCallEvent,
+    ModelRequest,
+    ModelResponse,
+    PartEndEvent,
+    PartStartEvent,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from pcode.agent import create_coder
@@ -14,7 +22,7 @@ from pcode.aside_guard import REFUSED_TOOLS
 from pcode.live import AgentRuntime
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
 from pcode.sessions import SavedSession
-from pcode.user_messages import MESSAGE_USER, PHASE, message_text
+from pcode.user_messages import MESSAGE_USER, PHASE, UserMessageStream, message_text
 
 TEXT = 'It retries "3" times:\n\n```py\nsleep(2**n)  # é 🙂\n```'
 
@@ -86,7 +94,51 @@ def test_the_journal_keeps_it_for_a_resumed_transcript(tmp_path):
     ],
 )
 def test_message_text_reads_whatever_has_arrived(args, text):
-    assert message_text(args) == text
+    assert message_text(args, partial=True) == text
+
+
+def part(args, name=MESSAGE_USER, call="m"):
+    return ToolCallPart(name, args, call)
+
+
+def shown(*events):
+    stream = UserMessageStream()
+    return [out for event in events for out in stream.update(event)]
+
+
+def test_a_cut_off_call_is_not_recorded_as_a_message():
+    cut = part('{"message": "The fix is')
+    assert shown(
+        PartStartEvent(index=0, part=cut),
+        PartEndEvent(index=0, part=cut),
+        FunctionToolCallEvent(cut),
+        PartStartEvent(index=0, part=part({"message": "The fix is in."}, call="m2")),
+        PartEndEvent(index=0, part=part({"message": "The fix is in."}, call="m2")),
+    ) == [
+        TextDelta("The fix is", PHASE),
+        Message("The fix is"),
+        TextDelta("The fix is in.", PHASE),
+        Message("The fix is in.", PHASE),
+    ]
+
+
+def test_a_call_the_stream_did_not_show_whole_is_shown_when_it_runs():
+    whole = part('{"message": "Hello there"}')
+    # Its name came in two pieces.
+    assert shown(
+        PartStartEvent(index=0, part=part("", name="message_")),
+        PartEndEvent(index=0, part=whole),
+        FunctionToolCallEvent(whole),
+    ) == [Message("Hello there", PHASE)]
+    # Its part ended before its arguments did.
+    late = shown(
+        PartStartEvent(index=0, part=part('{"message": "Hel')),
+        PartEndEvent(index=0, part=part('{"message": "Hel')),
+        FunctionToolCallEvent(whole),
+        FunctionToolCallEvent(whole),
+    )
+    assert late[-1] == Message("Hello there", PHASE)
+    assert [out for out in late if isinstance(out, Message)] == [Message("Hel"), late[-1]]
 
 
 def test_antigravity_is_told_it_was_said():

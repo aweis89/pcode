@@ -620,7 +620,7 @@ class EventTranslator:
 
     def on_tool_call(self, event: FunctionToolCallEvent) -> Iterator[Event]:
         if event.part.tool_name == MESSAGE_USER:
-            return  # Shown as text while it streamed in.
+            return  # `user_messages` shows it as text.
         try:
             args = event.part.args_as_dict()
         except ValueError, TypeError:
