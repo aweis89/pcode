@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct PCodeSidebarView: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var list: PCodeSidebarStore
     @ObservedObject var folderHeights: PCodeFolderHeights
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
@@ -44,7 +45,7 @@ struct PCodeSidebarView: View {
                     if showsConductor {
                         conductorButton
                     } else {
-                        PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal) {
+                        PCodeNothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
                             Text("Sessions")
                                 .font(PCodeSidebarActionRow.labelFont)
                                 .foregroundStyle(.secondary)
@@ -71,7 +72,7 @@ struct PCodeSidebarView: View {
         Button { workspace.toggleConductor() } label: {
             HStack(spacing: 8) {
                 PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
-                PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal) {
+                PCodeNothingUnreadNotice(trigger: workspace.sidebarList.nothingUnreadSignal) {
                     ViewThatFits(in: .horizontal) {
                         Text("Conductor")
                             .font(PCodeSidebarActionRow.labelFont)
@@ -105,26 +106,26 @@ struct PCodeSidebarView: View {
             if searching { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
         }
         PCodeSidebarFilterControl(
-            projects: workspace.projectGroups,
-            filter: workspace.activeProjectFilter,
-            unreadOnly: $workspace.unreadFilterOn,
-            unreadCount: workspace.sidebarUnreadCount,
-            onChange: workspace.setProjectFilter
+            projects: workspace.sidebarList.projectGroups,
+            filter: workspace.sidebarList.activeProjectFilter,
+            unreadOnly: $list.unreadFilterOn,
+            unreadCount: workspace.sidebarList.filteredUnreadCount,
+            onChange: workspace.sidebarList.setProjectFilter
         )
-        .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
+        .modifier(PCodeNudge(trigger: workspace.sidebarList.nothingUnreadSignal))
         .disabled(searching)
         PCodeSidebarOptionsControl(
-            groupMode: workspace.sidebarGroupMode,
-            sortMode: workspace.sidebarSortMode,
-            unreadOnly: workspace.unreadFilterOn,
-            hideInactive: $workspace.hideInactiveProjects,
+            groupMode: workspace.sidebarList.groupMode,
+            sortMode: workspace.sidebarList.sortMode,
+            unreadOnly: workspace.sidebarList.unreadFilterOn,
+            hideInactive: $list.hideInactiveProjects,
             onSelectGroup: {
-                workspace.unreadFilterOn = false
-                workspace.setSidebarGroupMode($0)
+                workspace.sidebarList.unreadFilterOn = false
+                workspace.sidebarList.setGroupMode($0)
             },
             onSelectSort: {
-                workspace.unreadFilterOn = false
-                workspace.setSidebarSortMode($0)
+                workspace.sidebarList.unreadFilterOn = false
+                workspace.sidebarList.setSortMode($0)
             },
             onAddProject: { workspace.openDirectoryPicker() }
         )
@@ -190,7 +191,7 @@ struct PCodeSidebarView: View {
                                 .padding(.trailing, 10)
                         }
                     VStack(spacing: 0) {
-                        if workspace.sidebarGroupMode == .todo, !workspace.unreadFilterOn {
+                        if workspace.sidebarList.groupMode == .todo, !workspace.sidebarList.unreadFilterOn {
                             doneFooter
                         } else if !workspace.resources.sessionHistory.archivedHistory.isEmpty {
                             PCodeArchivedSessionsFooter(count: workspace.resources.sessionHistory.archivedHistory.count) {
@@ -244,8 +245,8 @@ struct PCodeSidebarView: View {
     }
 
     private func sidebarFolderLayoutSnapshot() -> SidebarFolderLayoutSnapshot {
-        let groups = workspace.sidebarProjectGroups
-        let collapsed = workspace.collapsedFolders
+        let groups = workspace.sidebarList.folderGroups
+        let collapsed = workspace.sidebarList.collapsedFolders
         let customHeights = folderHeights.custom
         var itemsByPath: [String: [PCodeSidebarFolderItem]] = [:]
         var orderKeysByPath: [String: [String]] = [:]
@@ -253,7 +254,7 @@ struct PCodeSidebarView: View {
         itemsByPath.reserveCapacity(groups.count)
         orderKeysByPath.reserveCapacity(groups.count)
         for group in groups where !collapsed.contains(group.path) {
-            let items = workspace.folderDisplayItems(for: group)
+            let items = workspace.sidebarList.folderDisplayItems(for: group)
             let keys = items.map(\.orderKey)
             itemsByPath[group.path] = items
             orderKeysByPath[group.path] = keys
@@ -276,21 +277,21 @@ struct PCodeSidebarView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 2) {
-                        if workspace.unreadFilterOn {
+                        if workspace.sidebarList.unreadFilterOn {
                             unreadList(now: now)
-                        } else if workspace.sidebarGroupMode != .project, !workspace.activeProjectFilter.isEmpty,
-                                  workspace.filteredProjectGroups.allSatisfy({ $0.visualRows.isEmpty }) {
+                        } else if workspace.sidebarList.groupMode != .project, !workspace.sidebarList.activeProjectFilter.isEmpty,
+                                  workspace.sidebarList.filteredProjectGroups.allSatisfy({ $0.visualRows.isEmpty }) {
                             // Only Projects has a folder header to show for a project with no sessions.
-                            Button("No sessions. Show all projects") { workspace.setProjectFilter([]) }
+                            Button("No sessions. Show all projects") { workspace.sidebarList.setProjectFilter([]) }
                                 .buttonStyle(.plain)
                                 .padding(8)
-                        } else if workspace.sidebarGroupMode == .status || workspace.sidebarGroupMode == .todo {
+                        } else if workspace.sidebarList.groupMode == .status || workspace.sidebarList.groupMode == .todo {
                             flatList(now: now)
-                        } else if workspace.sidebarGroupMode == .none {
-                            let rows = workspace.ungroupedSidebarRows
-                            let selectedKey = workspace.selectedRowKey
+                        } else if workspace.sidebarList.groupMode == .none {
+                            let rows = workspace.sidebarList.ungroupedRows
+                            let selectedKey = workspace.sidebarList.selectedRowKey
                             let visible = PCodeSidebarPreview.rows(
-                                rows, budget: workspace.sidebarHistoryLimit,
+                                rows, budget: workspace.sidebarList.historyLimit,
                                 priority: { _ in false }, selected: { $0.row.key == selectedKey })
                             PCodeCrossFolderRowsView(
                                 workspace: workspace,
@@ -301,17 +302,17 @@ struct PCodeSidebarView: View {
                                 now: now,
                                 rowMenu: { rowMenu($0) }
                             )
-                            if visible.count < rows.count || workspace.olderSidebarCount > 0 {
-                                PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
+                            if visible.count < rows.count || workspace.sidebarList.olderCount > 0 {
+                                PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.sidebarList.showOlder)
                                     .quickJump(
                                         in: workspace, more: "Show older sessions",
-                                        reveal: workspace.showOlderSidebarSessions)
+                                        reveal: workspace.sidebarList.showOlder)
                             }
                         } else {
                             let layout = sidebarFolderLayoutSnapshot()
                             let paths = layout.groups.map(\.path)
-                            if paths.isEmpty && workspace.hideInactiveProjects {
-                                Button("Show inactive projects") { workspace.hideInactiveProjects = false }
+                            if paths.isEmpty && workspace.sidebarList.hideInactiveProjects {
+                                Button("Show inactive projects") { workspace.sidebarList.hideInactiveProjects = false }
                                     .buttonStyle(.plain)
                                     .padding(8)
                             }
@@ -343,9 +344,9 @@ struct PCodeSidebarView: View {
                 }
                 // The rebuilt list keeps the old pixel offset, which can leave the selected
                 // row off screen: bring it back into view in the new grouping.
-                .onChange(of: workspace.sidebarGroupMode) { _, _ in
+                .onChange(of: workspace.sidebarList.groupMode) { _, _ in
                     guard PCodeSidebarScrollTarget.shouldReveal(
-                        unreadFilterOn: workspace.unreadFilterOn,
+                        unreadFilterOn: workspace.sidebarList.unreadFilterOn,
                         hasSelection: workspace.selectedPane != nil) else { return }
                     // Two hops: the new list mounts, then a folded Status section holding the
                     // selection unfolds (its `onAppear`). Scrolling from the marker's own
@@ -386,15 +387,15 @@ struct PCodeSidebarView: View {
     @ViewBuilder
     private func flatList(now: Date) -> some View {
         // Done has its own place, below the list (`doneFooter`).
-        flatSections(workspace.flatSidebarSections().filter { $0.kind != .done }, now: now)
+        flatSections(workspace.sidebarList.flatSections().filter { $0.kind != .done }, now: now)
     }
 
     /// To Do's finished sessions, where the other views have Archived.
     private var doneFooter: some View {
-        let done = workspace.flatSidebarSections().filter { $0.kind == .done }
+        let done = workspace.sidebarList.flatSections().filter { $0.kind == .done }
         let archived = workspace.resources.sessionHistory.archivedHistory.count
         return PCodeDoneFooter(
-            count: (done.first?.liveCount ?? 0) + workspace.olderSidebarCount
+            count: (done.first?.liveCount ?? 0) + workspace.sidebarList.olderCount
         ) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
@@ -432,12 +433,12 @@ struct PCodeSidebarView: View {
     /// The unread filter: one flat list, each row naming its folder.
     @ViewBuilder
     private func unreadList(now: Date) -> some View {
-        let rows = workspace.unreadFilterRows
+        let rows = workspace.sidebarList.unreadFilterRows
         if rows.isEmpty {
             PCodeUnreadEmptyState(filter: PCodeSidebarFilterControl.title(
-                projects: workspace.projectGroups, filter: workspace.activeProjectFilter)) {
-                workspace.unreadFilterOn = false
-                workspace.setProjectFilter([])
+                projects: workspace.sidebarList.projectGroups, filter: workspace.sidebarList.activeProjectFilter)) {
+                workspace.sidebarList.unreadFilterOn = false
+                workspace.sidebarList.setProjectFilter([])
             }
         } else {
             PCodeCrossFolderRowsView(
@@ -494,11 +495,11 @@ struct PCodeSidebarView: View {
             Button("Move to Top") {
                 workspace.resources.sessionHistory.moveFolder(
                     group.path, relativeTo: first, edge: .before,
-                    visiblePaths: workspace.sidebarProjectGroups.map(\.path))
+                    visiblePaths: workspace.sidebarList.folderGroups.map(\.path))
             }
         }
         if folderHeights.custom[group.path] != nil {
-            Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
+            Button("Reset Section Height") { workspace.sidebarList.resetFolderHeight(for: group.path) }
         }
         Divider()
         Button("Reveal in Finder") { PCodeSystemActions.reveal(group.path) }
@@ -535,7 +536,7 @@ struct PCodeSidebarView: View {
     }
 
     @ViewBuilder private func doneItem(_ row: PCodeSidebarRow) -> some View {
-        if let action = workspace.doneAction(for: row) {
+        if let action = workspace.sidebarList.doneAction(for: row) {
             Button { workspace.setDone(action == .markDone, row: row) } label: {
                 Label(action.title, systemImage: action.symbol)
             }
@@ -927,7 +928,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
 
     var body: some View {
         let selected = workspace.selected
-        let selectedKey = workspace.selectedRowKey
+        let selectedKey = workspace.sidebarList.selectedRowKey
         let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
         let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
@@ -938,9 +939,9 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
-                let olderCount = section.kind.pagesHistory ? workspace.olderSidebarCount : 0
+                let olderCount = section.kind.pagesHistory ? workspace.sidebarList.olderCount : 0
                 let count = section.entries.count + olderCount
-                let budget = section.kind.pagesHistory ? workspace.sidebarHistoryLimit
+                let budget = section.kind.pagesHistory ? workspace.sidebarList.historyLimit
                     : section.kind == .todo ? todoLimit : nil
                 let visible = folded
                     ? []
@@ -973,6 +974,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                                 folderName: entry.folder,
                                 folderPath: entry.folderPath,
                                 flatSection: section.kind,
+                                doneAction: workspace.sidebarList.doneAction(for: entry.row),
                                 titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                             ),
                             menu: rowMenu
@@ -990,11 +992,11 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         if visible.count < count {
                             PCodeSidebarHistoryButton(
                                 title: "Show more (\(count - visible.count) remaining)",
-                                action: workspace.showOlderSidebarSessions)
-                                .quickJump(in: workspace, more: "Show more", reveal: workspace.showOlderSidebarSessions)
+                                action: workspace.sidebarList.showOlder)
+                                .quickJump(in: workspace, more: "Show more", reveal: workspace.sidebarList.showOlder)
                         }
-                        if workspace.sidebarHistoryLimit > PCodeSidebarPreview.limit {
-                            PCodeSidebarHistoryButton(title: "Show fewer", action: workspace.resetSidebarHistory)
+                        if workspace.sidebarList.historyLimit > PCodeSidebarPreview.limit {
+                            PCodeSidebarHistoryButton(title: "Show fewer", action: workspace.sidebarList.resetHistory)
                         }
                     }
                 }
@@ -1006,7 +1008,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             let added = current.subtracting(previous)
             // This onChange captures the old sections, before the row moved.
             guard pinnedCollapsed, !added.isEmpty,
-                  let pins = workspace.flatSidebarSections().first(where: { $0.kind == .pinned }) else { return }
+                  let pins = workspace.sidebarList.flatSections().first(where: { $0.kind == .pinned }) else { return }
             if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
                 pinnedCollapsed = false
             }
@@ -1057,6 +1059,7 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
                         now: now,
                         folderName: entry.folder,
                         folderPath: entry.folderPath,
+                        doneAction: workspace.sidebarList.doneAction(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                     ),
                     menu: rowMenu

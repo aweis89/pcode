@@ -70,7 +70,7 @@ final class PCodeWorkspace: ObservableObject {
                 pendingSplit = nil
                 hideDrawerForTerminalSpace()
                 sessionSplit.select(selected)
-                todoHeldKey = selectedPane.flatMap { todoHold(for: $0) }
+                sidebarList.holdSelectionInToDo()
             }
         }
     }
@@ -221,8 +221,6 @@ final class PCodeWorkspace: ObservableObject {
             resources.groupInputsChanged.send()
         }
     }
-    /// `projectGroups`' last build (see `PCodeProjectGroupsCache` for what clears it).
-    let projectGroupsCache = PCodeProjectGroupsCache()
     private var projectPaneSubscription: AnyCancellable?
 
     private var hostWatcherSubscription: AnyCancellable?
@@ -251,7 +249,7 @@ final class PCodeWorkspace: ObservableObject {
             } else {
                 for workspace in presentations {
                     if let id = workspace.selectedPane?.sessionID, actionable.contains(id) {
-                        workspace.captureSelectedPosition()
+                        workspace.sidebarList.captureSelectedPosition()
                     }
                 }
             }
@@ -309,59 +307,6 @@ final class PCodeWorkspace: ObservableObject {
     private static let openBackupKey = "PCodeWorkspaceOpenSessions.backupPreExpiry"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
 
-    /// The sidebar lists only unread sessions, flat. Not kept across launches.
-    @Published var unreadFilterOn = false {
-        didSet { if unreadFilterOn != oldValue { unreadFilterSticky = nil } }
-    }
-    /// The row opened from the filtered list, kept there until another is selected.
-    @Published private(set) var unreadFilterSticky: String?
-    /// How the sidebar groups sessions: status sections (default), project folders, or none.
-    @Published var sidebarGroupMode: PCodeSidebarGroupMode = {
-        if let raw = UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarGroupModeKey),
-           let parsed = PCodeSidebarGroupMode(rawValue: raw) {
-            return parsed
-        }
-        return .status
-    }() {
-        didSet {
-            if sidebarGroupMode != oldValue {
-                UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
-                statusGroupSticky = selectedPane.flatMap { statusPosition(for: $0) }
-                startToDoIfNeeded()
-                todoHeldKey = selectedPane.flatMap { todoHold(for: $0) }
-                resources.sessionHistory.publish()
-            }
-        }
-    }
-    /// Whether rows sit in status sections (Inbox, Running, ...), where the selected row is
-    /// pinned in place so reading it does not move it.
-    var showsStatusSections: Bool {
-        sidebarGroupMode == .status || sidebarGroupMode == .todo || (sidebarGroupMode == .project && sidebarSortMode == .byStatus)
-    }
-    /// Whether folders list their sessions in Stable order.
-    var showsStableOrder: Bool {
-        sidebarGroupMode == .project && sidebarSortMode == .stable
-    }
-    @Published var sidebarSortMode = PCodeSidebarSortMode.preference(
-        UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarSortModeKey)
-    ) {
-        didSet {
-            if sidebarSortMode != oldValue {
-                UserDefaults.standard.set(sidebarSortMode.rawValue, forKey: Self.sidebarSortModeKey)
-                if sidebarGroupMode == .project {
-                    statusGroupSticky = selectedPane.flatMap { statusPosition(for: $0) }
-                    resources.sessionHistory.publish()
-                }
-            }
-        }
-    }
-    /// Preserve the selected queue position without changing live status or read state.
-    @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
-    /// The selected row while it wasn't done when selected: a delivery that lands as the
-    /// user reads doesn't move it out of To Do until they switch away.
-    @Published private(set) var todoHeldKey: String?
-    /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
-    @Published private(set) var nothingUnreadSignal = 0
     /// Since when the selected pane has been continuously viewed, for the read dwell.
     private var viewedSince: Date?
     private var dwellWork: DispatchWorkItem?
@@ -374,6 +319,7 @@ final class PCodeWorkspace: ObservableObject {
         resources = owner?.resources ?? Resources()
         self.ghostty = ghostty
         terminals = PCodeTerminalStore(ghostty: ghostty)
+        sidebarList = PCodeSidebarStore(history: resources.sessionHistory, readState: resources.readState)
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         resourceSubscription = resources.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -398,13 +344,12 @@ final class PCodeWorkspace: ObservableObject {
         globalBrowser.visibilityInputsChanged = { [weak self] in
             self?.notifyGlobalBrowserVisibilityChanged()
         }
-        projectGroupsCache.observe(resources.objectWillChange)
-        projectGroupsCache.observe(resources.groupInputsChanged)
-        projectGroupsCache.observe(resources.sessionHistory.allHistoryChanged)
-        projectGroupsCache.observe($sidebarGroupMode.dropFirst())
-        projectGroupsCache.observe($sidebarSortMode.dropFirst())
+        connectSidebarList()
+        sidebarList.projectGroupsCache.observe(resources.objectWillChange)
+        sidebarList.projectGroupsCache.observe(resources.groupInputsChanged)
+        sidebarList.projectGroupsCache.observe(resources.sessionHistory.allHistoryChanged)
         projectPaneSubscription = resources.$panes.sink { [weak self] panes in
-            self?.projectGroupsCache.observe(panes: panes)
+            self?.sidebarList.projectGroupsCache.observe(panes: panes)
         }
         MainActor.assumeIsolated {
             // Only opening and closing: its query and results redraw the panel alone.
@@ -412,16 +357,16 @@ final class PCodeWorkspace: ObservableObject {
                 self?.objectWillChange.send()
             }
             spacesSubscription = browserRegistry.$state.dropFirst().sink { [weak self] _ in
-                self?.objectWillChange.send()
+                self?.sidebarList.objectWillChange.send()
             }
-            projectGroupsCache.observe(PCodeProfileStore.shared.$config)
+            sidebarList.projectGroupsCache.observe(PCodeProfileStore.shared.$config)
             profileConfigSubscription = PCodeProfileStore.shared.$config
                 .dropFirst()
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    self?.projectGroupsCache.invalidate()
+                    self?.sidebarList.projectGroupsCache.invalidate()
                     if let self, !self.activeSpace.projectScope.profileIDs.isEmpty { self.reconcileSpaceMembership() }
-                    self?.objectWillChange.send()
+                    self?.sidebarList.objectWillChange.send()
                 }
         }
         if sharedOwner == nil { connectHistory() }
@@ -534,6 +479,28 @@ final class PCodeWorkspace: ObservableObject {
         })
     }
 
+    private func connectSidebarList() {
+        sidebarList.rowFacts = { [weak self] in self?.rowFacts ?? .init() }
+        sidebarList.dormant = { [weak self] in self?.dormant ?? [] }
+        sidebarList.detachedHosts = { [weak self] in self?.detachedHostStatuses ?? [:] }
+        sidebarList.hostsKnown = { [weak self] in self?.resources.hostsKnown ?? false }
+        sidebarList.selectedPane = { [weak self] in self?.selectedPane }
+        sidebarList.currentSpace = { [weak self] in self?.activeSpace }
+        sidebarList.unreadCount = { [weak self] in self?.unreadCount ?? 0 }
+        sidebarList.rowsWillMove = { [weak self] in self?.peek.clearHoverAndUnpinned() }
+        sidebarList.toDoStarted = { [weak self] in
+            for workspace in self?.presentations ?? [] { workspace.sidebarList.holdSelectionInToDo() }
+        }
+        // Other views still observe the whole workspace.
+        sidebarList.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &sidebarListSubscriptions)
+        // The list's views don't, and its rows depend on these.
+        Publishers.Merge($selected.dropFirst().map { _ in }, $presentedSpaceID.dropFirst().map { _ in })
+            .sink { [weak self] in self?.sidebarList.objectWillChange.send() }
+            .store(in: &sidebarListSubscriptions)
+    }
+
     /// The application host starts these once, never when constructing a presentation.
     func startApplicationServices() {
         guard sharedOwner == nil, reconcileTimer == nil else { return }
@@ -608,7 +575,7 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.resources.hostsKnown = true
-                self.presentations.first { $0.sidebarGroupMode == .todo }?.startToDoIfNeeded()
+                self.presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
             }
         resources.taskBoard.start(
             isSettledRun: { [weak self] in self?.isSettledScheduleRun($0) ?? false },
@@ -1416,11 +1383,11 @@ final class PCodeWorkspace: ObservableObject {
             unseenIDs: resources.readState.unseenIDs,
             acknowledgedFailures: resources.readState.acknowledgedFailures,
             actionableReviewIDs: resources.actionableReviewIDs,
-            pages: presentations.filter { $0.sidebarHistoryLimit > 0 && $0.sidebarGroupMode != .todo }.map {
-                (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
+            pages: presentations.filter { $0.sidebarList.historyLimit > 0 && $0.sidebarList.groupMode != .todo }.map {
+                (limit: $0.sidebarList.historyLimit, scope: $0.sidebarList.historyScope)
             },
-            todoPages: presentations.filter { $0.sidebarGroupMode == .todo }.map {
-                (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
+            todoPages: presentations.filter { $0.sidebarList.groupMode == .todo }.map {
+                (limit: $0.sidebarList.historyLimit, scope: $0.sidebarList.historyScope)
             })
     }
 
@@ -1472,7 +1439,7 @@ final class PCodeWorkspace: ObservableObject {
                 readState.markUnread(id)
             }
         }
-        presentations.first { $0.sidebarGroupMode == .todo }?.startToDoIfNeeded()
+        presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
         resources.taskBoard.archiveSettledScheduleRuns()
@@ -1508,8 +1475,8 @@ final class PCodeWorkspace: ObservableObject {
         }
         resources.sessionHistory.activityTracker.sync(activities: entries)
         for workspace in presentations {
-            workspace.captureSelectedPosition()
-            workspace.pruneExpandedActiveForkParents()
+            workspace.sidebarList.captureSelectedPosition()
+            workspace.sidebarList.pruneExpandedActiveForkParents()
         }
         syncKeepAwake()
     }
@@ -1538,60 +1505,6 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    @Published private var idleHistoryLimit = PCodeSidebarPreview.limit
-    @Published private var recentHistoryLimit = PCodeHistoryStore.recentPageSize
-
-    var sidebarHistoryLimit: Int {
-        switch sidebarGroupMode {
-        case .project: return 0
-        case .status, .todo: return idleHistoryLimit
-        case .none: return recentHistoryLimit
-        }
-    }
-
-    /// Which projects fill this window's page of older sessions.
-    var sidebarHistoryScope: PCodeProjectScope {
-        let filter = activeProjectFilter
-        return filter.isEmpty ? activeSpace.projectScope : .explicit(filter)
-    }
-
-    var olderSidebarCount: Int {
-        let filter = activeProjectFilter
-        let store = resources.sessionHistory
-        let remaining = sidebarGroupMode == .todo ? store.todoRemaining : store.remainingRecentCounts
-        return remaining.reduce(0) { total, entry in
-            let shown = !resources.sessionHistory.hiddenFolders.contains(entry.key) && includesProject(entry.key)
-                && (filter.isEmpty || filter.contains(entry.key))
-            return total + (shown ? entry.value : 0)
-        }
-    }
-
-    func showOlderSidebarSessions() {
-        switch sidebarGroupMode {
-        case .project: return
-        case .status, .todo: idleHistoryLimit += PCodeHistoryStore.recentPageSize
-        case .none: recentHistoryLimit += PCodeHistoryStore.recentPageSize
-        }
-        resources.sessionHistory.publish()
-    }
-
-    func resetSidebarHistory() {
-        idleHistoryLimit = PCodeSidebarPreview.limit
-        resources.sessionHistory.publish()
-    }
-
-    /// Collapsed project folders in the sidebar.
-    @Published var collapsedFolders: Set<String> = Set(
-        (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.collapsedKey) ?? []).map(PCodePaths.normalize)
-    ) {
-        didSet { UserDefaults.standard.set(Array(collapsedFolders), forKey: Self.collapsedKey) }
-    }
-    /// Parent session IDs whose nested forks are currently collapsed in Idle / Classic mode.
-    @Published var collapsedForkParents: Set<String> = []
-    /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
-    /// family is in an active status section (`Inbox` / `Running`).
-    @Published var expandedActiveForkParents: Set<String> = []
-    let folderHeights = PCodeFolderHeights()
     /// Whether the ⌘⇧N floating Command Center overlay is open (used when a session pane is active).
     @Published var showingDirectoryPicker = false
     /// Incremented to focus the inline project launcher when no session pane is open.
@@ -1605,26 +1518,9 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The auto-hiding sidebar's state and hover timers, observed on its own (`PCodeSidebarAutoHide`).
     let sidebar = PCodeSidebarAutoHide()
-
-    private static let collapsedKey = "PCodeWorkspaceCollapsedFolders"
-    private static let sidebarSortModeKey = "PCodeWorkspaceSidebarSortMode"
-    /// Named for the old Flat List / Project Folders setting; `PCodeSidebarGroupMode` keeps its values.
-    private static let sidebarGroupModeKey = "PCodeWorkspaceSidebarLayoutMode"
-
-    func setSidebarGroupMode(_ mode: PCodeSidebarGroupMode) {
-        guard sidebarGroupMode != mode else { return }
-        peek.clearHoverAndUnpinned()
-        sidebarGroupMode = mode
-    }
-
-    func setSidebarSortMode(_ mode: PCodeSidebarSortMode) {
-        guard sidebarSortMode != mode else { return }
-        peek.clearHoverAndUnpinned()
-        if mode != .byStatus {
-            expandedActiveForkParents.removeAll()
-        }
-        sidebarSortMode = mode
-    }
+    /// This window's session list: its grouping, filters, folds and rows.
+    let sidebarList: PCodeSidebarStore
+    private var sidebarListSubscriptions: Set<AnyCancellable> = []
 
     func toggleStar(_ sessionID: String) {
         setStarred(!resources.sessionHistory.isStarred(sessionID), sessionID: sessionID)
@@ -1634,7 +1530,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !sessionID.isEmpty else { return }
         // The row moves between ForEach blocks, so SwiftUI may never send it hover(false).
         peek.clearHover(sessionID: sessionID)
-        if selectedPane?.sessionID == sessionID { statusGroupSticky = nil }
+        if selectedPane?.sessionID == sessionID { sidebarList.releasePosition() }
         resources.sessionHistory.setStarred(starred, sessionID: sessionID)
     }
 
@@ -1650,67 +1546,16 @@ final class PCodeWorkspace: ObservableObject {
                 setErrorAcknowledged(true, row: row)
             }
         }
-        if selectedRowKey == row.key { statusGroupSticky = nil }
+        if sidebarList.selectedRowKey == row.key { sidebarList.releasePosition() }
         for workspace in presentations {
-            if done, workspace.todoHeldKey == row.key { workspace.todoHeldKey = nil }
-            if !done { workspace.holdInToDo(row.key) }
+            if done {
+                workspace.sidebarList.releaseFromToDo(row.key)
+            } else {
+                workspace.sidebarList.holdInToDo(row.key)
+            }
         }
         resources.sessionHistory.setDone(
             done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
-    }
-
-    /// The first time To Do is shown, whatever has been read starts out done. Pins, unread
-    /// replies and sessions that are running, failed or waiting on the user stay.
-    private func startToDoIfNeeded() {
-        let history = resources.sessionHistory
-        guard sidebarGroupMode == .todo, resources.hostsKnown, history.needsToDoStart else { return }
-        let facts = rowFacts
-        let open = Dictionary(
-            panes.compactMap { pane in pane.sessionID.map { ($0, pane) } }, uniquingKeysWith: { first, _ in first })
-        history.startToDo(read: history.allHistory.filter { info in
-            let row = open[info.id].map(PCodeSidebarRow.pane) ?? .recent(info)
-            return !history.isStarred(info.id) && !facts.isUnread(row)
-                && facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
-        }, needsAction: reviewItems.mapValues(\.snapshot.status.needsAction), open: Set(open.keys))
-        for workspace in presentations {
-            workspace.todoHeldKey = workspace.selectedPane.flatMap { workspace.todoHold(for: $0) }
-        }
-    }
-
-    /// What `row` offers in the To Do view: nothing while its turn runs or waits on the user.
-    func doneAction(for row: PCodeSidebarRow) -> PCodeDoneAction? {
-        guard sidebarGroupMode == .todo, let id = row.sessionID, !id.isEmpty else { return nil }
-        if case .pane(let pane) = row, pane.isBlank { return nil }
-        let facts = rowFacts
-        let activity = facts.activity(for: row)
-        guard activity == .idle || activity == .failed else { return nil }
-        let done = row.key != todoHeldKey
-            && facts.isDone(row, activity: activity, isPinned: resources.sessionHistory.isStarred(id))
-        return done ? .reopen : .markDone
-    }
-
-    /// Keep the selected row in To Do until another is selected.
-    private func holdInToDo(_ key: String) {
-        if sidebarGroupMode == .todo, selectedRowKey == key { todoHeldKey = key }
-    }
-
-    private func todoHold(for pane: PCodeSessionPane) -> String? {
-        guard sidebarGroupMode == .todo else { return nil }
-        let row = PCodeSidebarRow.pane(pane)
-        let facts = rowFacts
-        let done = facts.isDone(
-            row, activity: facts.activity(for: row), isPinned: resources.sessionHistory.isStarred(pane.sessionID))
-        return done ? nil : row.key
-    }
-
-    func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
-        let normalized = PCodePaths.normalize(path)
-        let clamped = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
-        folderHeights.set(clamped, for: normalized)
-    }
-
-    func resetFolderHeight(for path: String) {
-        folderHeights.set(nil, for: PCodePaths.normalize(path))
     }
 
     func effectiveSidebarWidth(in totalWidth: CGFloat) -> CGFloat {
@@ -1726,61 +1571,12 @@ final class PCodeWorkspace: ObservableObject {
         resources.sessionHistory.projectPath(for: pane)
     }
 
-    /// Sidebar groups in the user's saved order.
-    /// Built once and reused until an input changes (`PCodeProjectGroupsCache`).
-    var projectGroups: [PCodeProjectGroup] {
-        guard Thread.isMainThread else { return buildProjectGroupsNow() }
-        let space = activeSpace
-        guard space.projectScope != .all else { return allProjectGroups }
-        return MainActor.assumeIsolated { allProjectGroups.filter { space.includesProject($0.path) } }
-    }
-
-    /// Discovery, Inbox and process-wide watchers must not inherit a window's filter.
-    var allProjectGroups: [PCodeProjectGroup] {
-        guard Thread.isMainThread else { return buildProjectGroupsNow() }
-        return projectGroupsCache.groups(paneInputs: {
-            MainActor.assumeIsolated {
-                panes.map { .init(pane: ObjectIdentifier($0), started: $0.sessionStartedAt,
-                                  browserWaiting: $0.browserStore.hasAnyTabPaused) }
-            }
-        }) {
-            buildProjectGroupsNow(stable: showsStableOrder, todo: sidebarGroupMode == .todo)
-        }
-    }
-
-    private static func currentProfileNames() -> [UUID: String] {
-        guard Thread.isMainThread else { return [:] }
-        return MainActor.assumeIsolated {
-            Dictionary(uniqueKeysWithValues: PCodeProfileStore.shared.profiles.map { ($0.id, $0.name) })
-        }
-    }
-
-    private func buildProjectGroupsNow(stable: Bool = false, todo: Bool = false) -> [PCodeProjectGroup] {
-        let profileNames = Self.currentProfileNames()
-        let store = resources.sessionHistory
-        let facts = rowFacts
-        return PCodeProjectGroupBuilder.groups(
-            panes: panes,
-            projectPathForPane: { projectPath(for: $0) },
-            history: todo ? store.todoHistory : stable ? store.stableHistory : store.history,
-            detachedHostStatuses: detachedHostStatuses,
-            pinnedFolders: store.pinnedFolders,
-            hiddenFolders: store.hiddenFolders,
-            starredSessionIDs: store.starredSessionIDs,
-            remainingRecentCounts: todo ? store.todoRemaining : stable ? store.stableRemaining : store.remainingRecentCounts,
-            sortDateForPane: { pane in pane.sortDate(saved: facts.info(for: pane)) },
-            dormant: dormant.map { store.historyByID[$0.id] ?? $0 },
-            activityForRow: facts.activity(for:),
-            folderOrder: store.folderOrder,
-            profileName: { profileNames[$0] })
-    }
-
     /// The current project first, then known projects in this Space. The
     /// launcher still accepts any typed, dropped or browsed directory.
     var pickerCandidates: [PCodeDirectoryCandidate] {
         let currentProject = selectedPane.map { projectPath(for: $0) }
         let pinnedSet = Set(resources.sessionHistory.pinnedFolders).subtracting(resources.sessionHistory.hiddenFolders)
-        let groups = projectGroups
+        let groups = sidebarList.projectGroups
         var seen: Set<String> = []
         var result: [PCodeDirectoryCandidate] = []
         // Saved sessions per project from the full index (the sidebar shows a slice).
@@ -1813,7 +1609,7 @@ final class PCodeWorkspace: ObservableObject {
             append(group, isCurrent: group.path == currentProject)
         }
         // Hidden from the sidebar isn't the same as excluded from this Space.
-        let profileNames = Self.currentProfileNames()
+        let profileNames = PCodeProjectGroup.currentProfileNames()
         for path in recentOrder where seen.insert(path).inserted && includesProject(path) {
             result.append(PCodeDirectoryCandidate(
                 path: path,
@@ -1880,10 +1676,10 @@ final class PCodeWorkspace: ObservableObject {
             return nil
         }
         if fromPicker, !includesProject(dir) { addProject(dir, toSpace: activeSpaceID) }
-        includeInProjectFilter(dir)
+        sidebarList.includeInProjectFilter(dir)
         return resources.sessionHistory.withDeferredFolderOrderSync {
             resources.sessionHistory.hiddenFolders.remove(dir)
-            collapsedFolders.remove(dir)
+            sidebarList.collapsedFolders.remove(dir)
             let source = fromPicker ? pickerDraft : nil
             if source != nil, let current = selectedPane, projectPath(for: current) == dir {
                 showingDirectoryPicker = false
@@ -1967,7 +1763,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func projectName(for pane: PCodeSessionPane) -> String {
         let path = projectPath(for: pane)
-        let profileNames = Self.currentProfileNames()
+        let profileNames = PCodeProjectGroup.currentProfileNames()
         return PCodeProjectGroup.displayName(forPath: path, profileName: { profileNames[$0] })
     }
 
@@ -2091,17 +1887,6 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    func toggleCollapsed(_ path: String) {
-        peek.clearHoverAndUnpinned()
-        let normalized = PCodePaths.normalize(path)
-        if collapsedFolders.contains(normalized) {
-            collapsedFolders.remove(normalized)
-        } else {
-            collapsedFolders.insert(normalized)
-            resources.sessionHistory.resetRecentLimit(normalized)
-        }
-    }
-
     @discardableResult
     func addFolder(_ path: String) -> Bool {
         // A newly added folder may sit behind a symlink created since we last looked.
@@ -2109,11 +1894,11 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = PCodePaths.normalize(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
-        includeInProjectFilter(normalized)
+        sidebarList.includeInProjectFilter(normalized)
         resources.sessionHistory.withDeferredFolderOrderSync {
             if !includesProject(normalized) { addProject(normalized, toSpace: activeSpaceID) }
             resources.sessionHistory.hiddenFolders.remove(normalized)
-            collapsedFolders.remove(normalized)
+            sidebarList.collapsedFolders.remove(normalized)
             if !resources.sessionHistory.pinnedFolders.contains(normalized) {
                 resources.sessionHistory.pinnedFolders.append(normalized)
             }
@@ -2128,7 +1913,7 @@ final class PCodeWorkspace: ObservableObject {
         peek.clearHoverAndUnpinned()
         let normalized = PCodePaths.normalize(path)
         // Or the filter would come back on its own with the folder's next session.
-        setProjectFilter(projectFilter.subtracting([normalized]))
+        sidebarList.setProjectFilter(sidebarList.projectFilter.subtracting([normalized]))
         // Matched as `PCodeProjectGroupBuilder` lists them.
         closeDormant(ids: Set(dormant.filter { $0.normalizedProjectPath == normalized }.map(\.id)))
         resources.sessionHistory.withDeferredFolderOrderSync {
@@ -2201,7 +1986,7 @@ final class PCodeWorkspace: ObservableObject {
             // owner. Only an interactive open should expand its sidebar.
             if shouldSelect {
                 resources.sessionHistory.hiddenFolders.remove(project)
-                collapsedFolders.remove(project)
+                sidebarList.collapsedFolders.remove(project)
             }
             guard let pane = makePane(
                 directory: info.workspace,
@@ -2275,7 +2060,7 @@ final class PCodeWorkspace: ObservableObject {
         var createdPane: PCodeSessionPane?
         resources.sessionHistory.withDeferredFolderOrderSync {
             resources.sessionHistory.hiddenFolders.remove(normalizedProject)
-            collapsedFolders.remove(normalizedProject)
+            sidebarList.collapsedFolders.remove(normalizedProject)
             showingDirectoryPicker = false
             guard let pane = makePane(
                 directory: normalizedDir,
@@ -2659,9 +2444,9 @@ final class PCodeWorkspace: ObservableObject {
         var createdPane: PCodeSessionPane?
         resources.sessionHistory.withDeferredFolderOrderSync {
             resources.sessionHistory.hiddenFolders.remove(project)
-            collapsedFolders.remove(project)
-            collapsedForkParents.remove(target.sourceSessionID)
-            revealFork(sessionID: target.sourceSessionID)
+            sidebarList.collapsedFolders.remove(project)
+            sidebarList.collapsedForkParents.remove(target.sourceSessionID)
+            sidebarList.revealFork(sessionID: target.sourceSessionID)
 
             let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let spawnOptions = PCodeForkSpawnOptions(
@@ -2670,8 +2455,8 @@ final class PCodeWorkspace: ObservableObject {
                 worktree: true,
                 keepsRunningTurn: !prompt.isEmpty
             )
-            if !request.switchToFork && prompt.isEmpty && sidebarSortMode == .byStatus {
-                revealActiveFork(sessionID: target.sourceSessionID)
+            if !request.switchToFork && prompt.isEmpty && sidebarList.sortMode == .byStatus {
+                sidebarList.revealActiveFork(sessionID: target.sourceSessionID)
             }
             guard let pane = makePane(
                 directory: target.directory,
@@ -2706,14 +2491,14 @@ final class PCodeWorkspace: ObservableObject {
         if let pane = selectedPane {
             return projectPath(for: pane)
         }
-        if let first = projectGroups.first {
+        if let first = sidebarList.projectGroups.first {
             return first.path
         }
         return ""
     }
 
     func syncWatchedTaskProjects() {
-        let projects = allProjectGroups.map(\.path)
+        let projects = sidebarList.allProjectGroups.map(\.path)
         let explicit = presentations.compactMap(\.boardProjectPath).filter { !$0.isEmpty }
         resources.taskBoard.watch(projects: projects, boards: explicit)
     }
@@ -2988,7 +2773,7 @@ final class PCodeWorkspace: ObservableObject {
             latest = saved
         }
         resources.sessionHistory.hiddenFolders.remove(normalized)
-        collapsedFolders.remove(normalized)
+        sidebarList.collapsedFolders.remove(normalized)
         showingDirectoryPicker = false
 
         guard let pane = makePane(
@@ -3211,7 +2996,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        if let group = projectGroups.first(where: { $0.path == normalized }) {
+        if let group = sidebarList.projectGroups.first(where: { $0.path == normalized }) {
             for hosted in group.hostedSessions where seenSessionIDs.insert(hosted.info.id).inserted {
                 let resolution = statusResolution(for: .hosted(hosted))
                 snapshots.append(PCodeBoardSessionSnapshot(
@@ -3233,7 +3018,7 @@ final class PCodeWorkspace: ObservableObject {
                 ))
             }
             // To Do lists more sessions than the other views; the Board keeps to theirs.
-            let shared = sidebarGroupMode == .todo ? Set(resources.sessionHistory.history.map(\.id)) : nil
+            let shared = sidebarList.groupMode == .todo ? Set(resources.sessionHistory.history.map(\.id)) : nil
             for saved in group.recentSessions where shared?.contains(saved.id) != false
                 && seenSessionIDs.insert(saved.id).inserted {
                 let resolution = statusResolution(for: .recent(saved))
@@ -3650,7 +3435,7 @@ final class PCodeWorkspace: ObservableObject {
                 if resolved == .running, old != .running, let id = pane.sessionID {
                     self.reopenBoardTasks(sessionID: id)
                 }
-                if pane.id == self.selected { self.captureSelectedPosition() }
+                if pane.id == self.selected { self.sidebarList.captureSelectedPosition() }
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
             self.syncKeepAwake()
@@ -3660,13 +3445,11 @@ final class PCodeWorkspace: ObservableObject {
         pane.composer.onUserSubmit = { [weak self, weak pane] isPrompt in
             guard let pane, let self = self?.presentation(for: pane) else { return }
             let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
-            if self.statusGroupSticky?.key == key {
-                self.statusGroupSticky = nil
-            }
+            self.sidebarList.releasePosition(of: key)
             // Work resumes here, even if this turn is stopped before it counts. Commands such
             // as `/rename` aren't work. Peek may be what sent it, so leave Peek open.
             if isPrompt {
-                self.holdInToDo(key)
+                self.sidebarList.holdInToDo(key)
                 if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
                     self.resources.sessionHistory.setDone(false, sessionID: id)
                 }
@@ -3694,10 +3477,10 @@ final class PCodeWorkspace: ObservableObject {
     private func markUnseen(_ pane: PCodeSessionPane) {
         if !pane.unseen {
             pane.unseen = true
-            objectWillChange.send()  // collapsed folder headers
+            sidebarList.objectWillChange.send()  // collapsed folder headers
         }
         if let id = pane.sessionID { resources.readState.responseUnseen(id) }
-        if pane.id == selected { captureSelectedPosition() }
+        if pane.id == selected { sidebarList.captureSelectedPosition() }
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
@@ -3707,7 +3490,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         if pane.unseen {
             pane.unseen = false
-            objectWillChange.send()
+            sidebarList.objectWillChange.send()
         }
         if let id = pane.sessionID {
             resources.readState.markRead(
@@ -3730,20 +3513,14 @@ final class PCodeWorkspace: ObservableObject {
                 resources.sessionHistory.stableSessionOrder.bindDraft(pane.sessionStartedAt, to: id)
             }
             resources.sessionHistory.activityTracker.remap(from: oldKey, to: newKey)
-            if let sticky = unreadFilterSticky, sticky == oldKey {
-                unreadFilterSticky = newKey
-            }
-            if statusGroupSticky?.key == oldKey { statusGroupSticky?.key = newKey }
-            if todoHeldKey == oldKey { todoHeldKey = newKey }
+            sidebarList.rowKeyChanged(from: oldKey, to: newKey)
         } else {
             // Switching sessions in-place (`/resume`, `/new`): do not carry over old session pins.
-            if unreadFilterSticky == oldKey { unreadFilterSticky = nil }
-            if statusGroupSticky?.key == oldKey { statusGroupSticky = nil }
-            if todoHeldKey == oldKey { todoHeldKey = nil }
+            sidebarList.rowKeyChanged(from: oldKey, to: nil)
         }
         resources.sessionHistory.publish()  // The open set changed without `panes` changing.
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
-        objectWillChange.send()
+        sidebarList.objectWillChange.send()
         // A response that ended before the new ID arrived belongs to it, not the old one.
         let carried = pane.unseen && (old.map { readState.unseenIDs.contains($0) } ?? true)
         if let old, carried { readState.forgetUnread(old) }
@@ -3752,30 +3529,8 @@ final class PCodeWorkspace: ObservableObject {
             if pane.id == selected { restartDwell() }
         } else if pane.unseen {
             pane.unseen = false
-            objectWillChange.send()
+            sidebarList.objectWillChange.send()
         }
-    }
-
-    private func statusPosition(for pane: PCodeSessionPane) -> PCodeSidebarStickyRow? {
-        guard showsStatusSections else { return nil }
-        let row = PCodeSidebarRow.pane(pane)
-        let facts = rowFacts
-        return PCodeSidebarGrouping.sticky(
-            forSelectedKey: row.key, isDraft: pane.isBlank, activity: facts.activity(for: row),
-            runningCommands: facts.runningCommands(for: row),
-            waitingSince: facts.activityTracker.waitingSince[row.key], finishedAt: facts.responseDate(for: row),
-            runningSince: facts.activityTracker.runningSince[row.key], recencyDate: facts.recencyDate(for: row),
-            workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
-            isUnread: facts.isUnread(row), inProject: sidebarGroupMode == .project
-        )
-    }
-
-    /// A turn or new request can arrive while already selected. Remember promotions
-    /// so resolving that request doesn't send the selection back to its prior queue.
-    private func captureSelectedPosition() {
-        guard let pane = selectedPane, let position = statusPosition(for: pane) else { return }
-        let next = statusGroupSticky?.promoting(to: position) ?? position
-        if next != statusGroupSticky { statusGroupSticky = next }
     }
 
     /// The window became key or came on screen: the session it shows starts being read.
@@ -3788,7 +3543,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.shownTranscript?.transcriptDocumentView.showNewDivider(
                 after: position, scroll: completed, preferAnswer: completed, previous: pane.previousReadingPosition)
         }
-        captureSelectedPosition()
+        sidebarList.captureSelectedPosition()
         restartDwell()
     }
 
@@ -3865,14 +3620,12 @@ final class PCodeWorkspace: ObservableObject {
             MainActor.assumeIsolated { resources.attention.notificationWatcher.acknowledge(sessionID: id) }
         }
         // Explicit actions may move a row; the automatic read dwell never releases it.
-        if statusGroupSticky?.key == row.key {
-            statusGroupSticky = nil
-        }
+        sidebarList.releasePosition(of: row.key)
         if case .pane(let pane) = row {
             peek.clearHover(paneID: pane.id)
             if unread { markUnseen(pane) } else { markSeen(pane) }
             if pane.id == selected { cancelDwell() }
-            if !unread { pruneExpandedActiveForkParents() }
+            if !unread { sidebarList.pruneExpandedActiveForkParents() }
             return
         }
         guard let id = row.sessionID else { return }
@@ -3887,7 +3640,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             resources.readState.markRead(
                 id, savedTurns: resources.sessionHistory.historyByID[id]?.turns, liveHost: liveHost, rowTurns: row.sessionTurns ?? 0)
-            pruneExpandedActiveForkParents()
+            sidebarList.pruneExpandedActiveForkParents()
         }
     }
 
@@ -3950,8 +3703,8 @@ final class PCodeWorkspace: ObservableObject {
                     resources.readState.clearAcknowledgedFailure(id)
                 }
             }
-            if acknowledged { pruneExpandedActiveForkParents() }
-            objectWillChange.send()
+            if acknowledged { sidebarList.pruneExpandedActiveForkParents() }
+            sidebarList.objectWillChange.send()
             return
         }
         guard let id = row.sessionID else { return }
@@ -3960,11 +3713,11 @@ final class PCodeWorkspace: ObservableObject {
             if let token = PCodeSidebarStatus.currentFailureToken(host: host, info: resources.sessionHistory.historyByID[id]) {
                 resources.readState.acknowledgeFailure(id, token: token)
             }
-            pruneExpandedActiveForkParents()
+            sidebarList.pruneExpandedActiveForkParents()
         } else {
             resources.readState.clearAcknowledgedFailure(id)
         }
-        objectWillChange.send()
+        sidebarList.objectWillChange.send()
     }
 
     /// Forget any persisted error acknowledgment for `pane`'s session when a new turn starts or the user submits.
@@ -3973,175 +3726,6 @@ final class PCodeWorkspace: ObservableObject {
         if let id = pane.sessionID, resources.readState.acknowledgedFailures[id] != nil {
             resources.readState.clearAcknowledgedFailure(id)
         }
-    }
-
-    /// A temporary view filter, never applied to discovery, counts or other sidebar modes.
-    @Published var hideInactiveProjects = false
-
-    /// The projects the sidebar is limited to, in every view; empty shows them all.
-    /// Not kept across launches. Change it with `setProjectFilter`.
-    @Published var projectFilter: Set<String> = []
-
-    /// `projectFilter` without projects no longer listed (hidden, or moved to another
-    /// Space), so a filter can't leave the sidebar empty with nothing to untick.
-    var activeProjectFilter: Set<String> {
-        projectFilter.isEmpty ? [] : projectFilter.intersection(projectGroups.map(\.path))
-    }
-
-    func setProjectFilter(_ paths: Set<String>) {
-        guard projectFilter != paths else { return }
-        peek.clearHoverAndUnpinned()
-        projectFilter = paths
-        // Older sessions page across the projects shown.
-        if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
-    }
-
-    /// Widen an active filter to a project the user just added or started a session in,
-    /// so what they asked for shows up.
-    private func includeInProjectFilter(_ path: String) {
-        if !activeProjectFilter.isEmpty { setProjectFilter(projectFilter.union([path])) }
-    }
-
-    /// The projects every sidebar view draws its rows from.
-    var filteredProjectGroups: [PCodeProjectGroup] {
-        let filter = activeProjectFilter
-        return filter.isEmpty ? projectGroups : projectGroups.filter { filter.contains($0.path) }
-    }
-
-    /// How many sessions Unread Only would list.
-    var sidebarUnreadCount: Int {
-        guard !activeProjectFilter.isEmpty else { return unreadCount }
-        return filteredProjectGroups.reduce(0) { $0 + $1.unreadCount(resources.readState.unseenIDs) }
-    }
-
-    var sidebarProjectGroups: [PCodeProjectGroup] {
-        let groups = filteredProjectGroups
-        guard hideInactiveProjects else { return groups }
-        let pinned = Set(resources.sessionHistory.pinnedFolders)
-        return groups.filter { group in
-            pinned.contains(group.path) || group.hasWorkspaceContent(unseen: resources.readState.unseenIDs) { id in
-                reviewItems[id]?.snapshot.status.needsAction == true
-            }
-        }
-    }
-
-    /// Every session row, in sidebar order (as the current Group By lays them out).
-    var sidebarRows: [PCodeSidebarRow] {
-        switch sidebarGroupMode {
-        case .status, .todo:
-            return flatSidebarSections().flatMap { $0.entries.map(\.row) }
-        case .none:
-            return ungroupedSidebarRows.map(\.row)
-        case .project:
-            return sidebarProjectGroups.flatMap { group in
-                folderDisplayItems(for: group, collapsedParents: []).compactMap { $0.rowEntry?.row }
-            }
-        }
-    }
-
-    /// Group By None: every session across all folders, drafts first, then most recent first.
-    var ungroupedSidebarRows: [PCodeSidebarRowList.FolderRow] {
-        PCodeSidebarRowList.ungrouped(filteredProjectGroups, facts: rowFacts)
-    }
-
-    /// The Status or To Do sections across all projects, before disclosure and history limits.
-    func flatSidebarSections() -> [PCodeSidebarRowList.FlatSection] {
-        if sidebarGroupMode == .todo {
-            return PCodeSidebarRowList.todoSections(
-                filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky, heldKey: todoHeldKey)
-        }
-        return PCodeSidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts, sticky: statusGroupSticky)
-    }
-
-    /// Toggle whether `sessionID`'s nested forks are collapsed in Idle / Classic mode.
-    func toggleForkCollapsed(_ sessionID: String) {
-        peek.clearHoverAndUnpinned()
-        if collapsedForkParents.contains(sessionID) {
-            collapsedForkParents.remove(sessionID)
-        } else {
-            collapsedForkParents.insert(sessionID)
-            expandedActiveForkParents.remove(sessionID)
-        }
-    }
-
-    /// Toggle whether `sessionID`'s quiet/idle forks are expanded while its family is in an
-    /// active status section (`Inbox` / `Running`).
-    func toggleActiveForksExpanded(_ sessionID: String) {
-        peek.clearHoverAndUnpinned()
-        if expandedActiveForkParents.contains(sessionID) {
-            expandedActiveForkParents.remove(sessionID)
-        } else {
-            expandedActiveForkParents.insert(sessionID)
-        }
-    }
-
-    /// Expand `sessionID` and its fork ancestors inside active status sections (used when
-    /// creating an idle background fork under a parent in `Inbox` / `Running`).
-    private func revealActiveFork(sessionID: String) {
-        let facts = rowFacts
-        var current: String? = sessionID
-        var seen: Set<String> = []
-        while let sid = current, !sid.isEmpty, seen.insert(sid).inserted {
-            expandedActiveForkParents.insert(sid)
-            current = facts.forkedFrom(sessionID: sid)
-        }
-    }
-
-    /// Drop stale `expandedActiveForkParents` entries once their family leaves `Inbox`/`Running`,
-    /// so quiet forks start neatly folded again the next time the family becomes active.
-    private func pruneExpandedActiveForkParents() {
-        guard !expandedActiveForkParents.isEmpty else { return }
-        guard sidebarSortMode == .byStatus else {
-            expandedActiveForkParents.removeAll()
-            return
-        }
-        let facts = rowFacts
-        var activeSectionSessionIDs: Set<String> = []
-        for group in projectGroups {
-            let rows = group.visualRows
-            let sections = PCodeSidebarRowList.familySections(
-                for: group, rows: rows, facts: facts, sticky: statusGroupSticky)
-            for section in sections where section.kind == .needsYou || section.kind == .running {
-                for idx in section.ids {
-                    if let sid = rows[idx].sessionID, !sid.isEmpty {
-                        activeSectionSessionIDs.insert(sid)
-                    }
-                }
-            }
-        }
-        let pruned = expandedActiveForkParents.intersection(activeSectionSessionIDs)
-        if pruned != expandedActiveForkParents {
-            expandedActiveForkParents = pruned
-        }
-    }
-
-    /// Expand any collapsed ancestor fork parents so `sessionID` is visible in the sidebar.
-    func revealFork(sessionID: String?) {
-        guard !collapsedForkParents.isEmpty, var current = sessionID, !current.isEmpty else { return }
-        let facts = rowFacts
-        var seen: Set<String> = []
-        while seen.insert(current).inserted {
-            guard let parent = facts.forkedFrom(sessionID: current), !parent.isEmpty else { break }
-            collapsedForkParents.remove(parent)
-            current = parent
-        }
-    }
-
-    /// Visual display items for `group` as this window lays it out. `collapsedParents`
-    /// overrides the forks collapsed here, and then lists quiet forks in full.
-    func folderDisplayItems(
-        for group: PCodeProjectGroup,
-        collapsedParents: Set<String>? = nil
-    ) -> [PCodeSidebarFolderItem] {
-        PCodeSidebarRowList.folderItems(
-            for: group, facts: rowFacts, order: resources.sessionHistory.stableSessionOrder,
-            layout: .init(
-                sortMode: sidebarSortMode,
-                collapsedParents: collapsedParents ?? collapsedForkParents,
-                expandedActiveParents: expandedActiveForkParents,
-                foldsQuietForks: collapsedParents == nil,
-                selectedKey: selectedRowKey,
-                sticky: statusGroupSticky))
     }
 
     /// How many sessions have an unread response.
@@ -4158,17 +3742,6 @@ final class PCodeWorkspace: ObservableObject {
             starredSessionIDs: store.starredSessionIDs,
             unseenIDs: resources.readState.unseenIDs
         )
-    }
-
-    /// The unread filter's flat list: unread rows from every folder, newest finished
-    /// response first, with the folder each belongs to.
-    var unreadFilterRows: [PCodeSidebarRowList.FolderRow] {
-        PCodeSidebarRowList.unread(filteredProjectGroups, facts: rowFacts, sticky: unreadFilterSticky)
-    }
-
-    /// The selected session's row key.
-    var selectedRowKey: String? {
-        selectedPane.map { PCodeUnread.key(sessionID: $0.sessionID, paneID: $0.id) }
     }
 
     /// Show `row`'s session, starting it if it has no pane, as a click on it does.
@@ -4209,13 +3782,13 @@ final class PCodeWorkspace: ObservableObject {
     /// Next/Previous Unread: the next unread session after the selected one, in sidebar
     /// order (the filter's order while it is on), wrapping around.
     func selectUnread(forward: Bool) {
-        let rows = unreadFilterOn ? unreadFilterRows.map(\.row) : sidebarRows
+        let rows = sidebarList.unreadFilterOn ? sidebarList.unreadFilterRows.map(\.row) : sidebarList.rows
         let unread = Set(rows.filter(isUnread).map(\.key))
         guard let key = PCodeUnread.neighbour(
-            in: rows.map(\.key), unread: unread, current: selectedRowKey, forward: forward),
+            in: rows.map(\.key), unread: unread, current: sidebarList.selectedRowKey, forward: forward),
             let row = rows.first(where: { $0.key == key })
         else {
-            nothingUnreadSignal += 1
+            sidebarList.signalNothingUnread()
             MainActor.assumeIsolated {
                 PCodeUnread.announceNothingUnread()
                 // The sidebar's notice can't be seen while it is hidden.
@@ -4240,7 +3813,7 @@ final class PCodeWorkspace: ObservableObject {
         let origin = PCodeSessionSearchModel.Origin(
             responder: window?.firstResponder as? NSView, surface: spaceLayout.focused)
         let roots: Set<String>? = activeSpace.projectScope == .all ? nil
-            : Set(resources.sessionHistory.allHistory.map(\.normalizedProjectPath)).filter(includesProject).union(projectGroups.map(\.path))
+            : Set(resources.sessionHistory.allHistory.map(\.normalizedProjectPath)).filter(includesProject).union(sidebarList.projectGroups.map(\.path))
         sessionSearch.begin(projectPath: (projectPath ?? selectedPane.map { self.projectPath(for: $0) }).map(PCodePaths.normalize),
                             spaceID: activeSpaceID, projects: roots, explicitProject: projectPath != nil,
                             origin: origin)
@@ -4425,13 +3998,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap(resources.readState.lastSeenPosition)
                 : nil
-            let selectedKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
-            if unreadFilterOn {
-                unreadFilterSticky = PCodeUnread.sticky(
-                    afterSelecting: selectedKey, shown: unreadFilterRows.map(\.row.key))
-            }
-            statusGroupSticky = statusPosition(for: pane)
-            pruneExpandedActiveForkParents()
+            sidebarList.willSelect(pane)
         }
         // Hibernation counts from when a pane was last on screen, the one left included.
         let now = Date()
@@ -4440,10 +4007,10 @@ final class PCodeWorkspace: ObservableObject {
         noteShown(previous)
         noteShown(pane)
         if let sessionID = pane.sessionID {
-            revealFork(sessionID: sessionID)
+            sidebarList.revealFork(sessionID: sessionID)
         } else if let parent = pane.forkedFrom {
-            collapsedForkParents.remove(parent)
-            revealFork(sessionID: parent)
+            sidebarList.collapsedForkParents.remove(parent)
+            sidebarList.revealFork(sessionID: parent)
         }
         selected = pane.id
         pendingSelection.settle()
@@ -4528,9 +4095,7 @@ final class PCodeWorkspace: ObservableObject {
         let neighbourID = sessionSplit.remove(pane.id)
         peek.clearHover(paneID: pane.id)
         resources.taskBoard.forgetTakenTasks(paneID: pane.id)
-        if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
-            statusGroupSticky = nil
-        }
+        sidebarList.releasePosition(of: PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id))
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
         if selected == pane.id {
             recordLastSeen(pane)
@@ -4573,7 +4138,7 @@ final class PCodeWorkspace: ObservableObject {
                     // Keep split/maximized layout, space focus, and unread dwell untouched
                     // while updating the background session selection to the fallback pane.
                     selected = fallback.id
-                    statusGroupSticky = statusPosition(for: fallback)
+                    sidebarList.holdPosition(of: fallback)
                     pendingSelection.settle()
                     conductor.previousResponder = nil
                     saveSelected()

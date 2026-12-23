@@ -238,7 +238,7 @@ struct PCodeBoardView: View {
             let pending = workspace.resources.taskBoard.tasks(for: norm).filter { !$0.done && $0.sessionID.isEmpty }.count
             result.append((name, norm, pending))
         }
-        for group in workspace.projectGroups {
+        for group in workspace.sidebarList.projectGroups {
             add(group.path)
         }
         if !activeProjectPath.isEmpty {

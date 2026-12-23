@@ -87,7 +87,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     private static var scrollSpace: String { "PCodeFolderScroll" }
 
     var body: some View {
-        let collapsed = workspace.collapsedFolders.contains(group.path)
+        let collapsed = workspace.sidebarList.collapsedFolders.contains(group.path)
         let customHeight = height.value
         let effectiveHeight = customHeight.map {
             PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
@@ -104,7 +104,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 group: group,
                 isCollapsed: collapsed,
                 unreadCount: group.unreadCount(workspace.resources.readState.unseenIDs),
-                onToggle: { workspace.toggleCollapsed(group.path) },
+                onToggle: { workspace.sidebarList.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) },
                 onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
@@ -244,7 +244,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {
                         workspace.resources.sessionHistory.moveFolder(
                             moving, relativeTo: target, edge: edge,
-                            visiblePaths: workspace.sidebarProjectGroups.map(\.path))
+                            visiblePaths: workspace.sidebarList.folderGroups.map(\.path))
                     }
                 }
             )
@@ -318,7 +318,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     orientation: .vertical,
                     verticalConstraint: cursorDirection,
                     onHover: { handleHovered = $0 },
-                    onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
+                    onDoubleClick: { workspace.sidebarList.resetFolderHeight(for: group.path) },
                     onDragStart: {
                         dragStartHeight = visibleHeight
                         dragLastProposedHeight = nil
@@ -336,13 +336,13 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         ) {
                         case .custom(let clamped):
                             dragDidResize = true
-                            workspace.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
+                            workspace.sidebarList.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
                         case .autoFit:
                             // Keep the ScrollView mounted at full content height until release so dragging
                             // back up never remounts mid-drag, while still showing zero empty space.
                             // Ignore downward nudges when already at full height so a remembered cap isn't lost.
-                            if dragDidResize, workspace.folderHeights.custom[group.path] != nil {
-                                workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
+                            if dragDidResize, workspace.sidebarList.folderHeights.custom[group.path] != nil {
+                                workspace.sidebarList.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
                             }
                         }
                     },
@@ -353,18 +353,18 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                                proposedHeight: proposed,
                                contentHeight: measuredHeight
                            ) == .autoFit {
-                            workspace.resetFolderHeight(for: group.path)
+                            workspace.sidebarList.resetFolderHeight(for: group.path)
                         }
                         endFolderDragState()
                     }
                 )
                 .modifier(PCodeDividerControls(
                     label: "\(group.name) folder height", size: visibleHeight, growth: .down,
-                    actionTitle: "Fit folder", action: { workspace.resetFolderHeight(for: group.path) },
+                    actionTitle: "Fit folder", action: { workspace.sidebarList.resetFolderHeight(for: group.path) },
                     resize: { height in
                         switch PCodeSidebarLayout.resolvedFolderResize(proposedHeight: height, contentHeight: contentHeight) {
-                        case .custom(let clamped): workspace.setFolderHeight(clamped, maxHeight: contentHeight, for: group.path)
-                        case .autoFit: workspace.resetFolderHeight(for: group.path)
+                        case .custom(let clamped): workspace.sidebarList.setFolderHeight(clamped, maxHeight: contentHeight, for: group.path)
+                        case .autoFit: workspace.sidebarList.resetFolderHeight(for: group.path)
                         }
                     }
                 ))
@@ -458,9 +458,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         case .none:
                             return nil
                         case .manual:
-                            return { workspace.toggleForkCollapsed(sid) }
+                            return { workspace.sidebarList.toggleForkCollapsed(sid) }
                         case .activeQuiet:
-                            return { workspace.toggleActiveForksExpanded(sid) }
+                            return { workspace.sidebarList.toggleActiveForksExpanded(sid) }
                         }
                     }()
                     PCodeSidebarRowView(
@@ -473,6 +473,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             now: now,
                             folderPath: group.abbreviatedPath,
                             forkEntry: entry,
+                            doneAction: workspace.sidebarList.doneAction(for: entry.row),
                             titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                         ),
                         onToggleForkCollapse: toggleAction,
@@ -493,7 +494,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 case .quietForksToggle(let toggle, let section):
                     PCodeSidebarQuietForksRow(
                         toggle: toggle,
-                        onExpand: { workspace.toggleActiveForksExpanded(toggle.parentSessionID) }
+                        onExpand: { workspace.sidebarList.toggleActiveForksExpanded(toggle.parentSessionID) }
                     )
                     .transition(
                         PCodeSidebarMotion.rowTransition(
@@ -509,7 +510,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 let remaining = group.remainingRecentCount
                 let next = min(remaining, PCodeHistoryStore.recentPageSize)
                 Button {
-                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
+                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.sidebarList.showsStableOrder)
                 } label: {
                     Text(next == remaining ? "Show \(remaining) more…" : "Show \(next) more of \(remaining)…")
                         .font(.caption)
@@ -520,7 +521,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 .buttonStyle(.plain)
                 .padding(.top, renderItems.isEmpty ? 0 : 2)
                 .quickJump(in: workspace, more: "Show more", clearsAge: true) {
-                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.showsStableOrder)
+                    workspace.resources.sessionHistory.showMoreRecent(group.path, stable: workspace.sidebarList.showsStableOrder)
                 }
             }
 

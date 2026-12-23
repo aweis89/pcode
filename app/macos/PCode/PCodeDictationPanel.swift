@@ -359,7 +359,7 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
             rows = Model.rows(projects: [], lastSession: nil, expanded: nil)
             return
         }
-        projects = workspace.allProjectGroups.filter { !$0.isHidden }.map { group in
+        projects = workspace.sidebarList.allProjectGroups.filter { !$0.isHidden }.map { group in
             let paneDates = group.openPanes.map { $0.lastResponseDate ?? $0.createdAt }
             let sessionDates = group.recentSessions.compactMap(\.updatedDate)
                 + group.hostedSessions.compactMap(\.updatedDate)

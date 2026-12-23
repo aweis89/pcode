@@ -753,7 +753,8 @@ private struct PCodeSidebarHostRoot: View {
             visibility: workspace.windowVisibility,
             content: PCodeSidebarView(
                 workspace: workspace,
-                folderHeights: workspace.folderHeights,
+                list: workspace.sidebarList,
+                folderHeights: workspace.sidebarList.folderHeights,
                 folderDrag: folderDrag,
                 spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings

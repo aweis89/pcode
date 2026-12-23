@@ -115,7 +115,7 @@ extension PCodeWorkspace {
         MainActor.assumeIsolated {
             guard let space = browserRegistry.spaces.first(where: { $0.id == id }) else { return 0 }
             if space.projectScope == .all { return unreadCount }
-            return allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
+            return sidebarList.allProjectGroups.reduce(0) { $0 + (space.includesProject($1.path) ? $1.unreadCount(resources.readState.unseenIDs) : 0) }
         }
     }
 
@@ -149,8 +149,8 @@ extension PCodeWorkspace {
     }
 
     func reconcileSpaceMembership() {
-        setProjectFilter(projectFilter.filter(includesProject))
-        if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+        sidebarList.setProjectFilter(sidebarList.projectFilter.filter(includesProject))
+        sidebarList.publishPages()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
         if let id = terminals.pinnedID, !panes.contains(where: { $0.id == id && includesProject(projectPath(for: $0)) }) {
             terminals.pinnedID = nil
@@ -273,17 +273,17 @@ extension PCodeWorkspace {
         state.fraction = spaceFraction
         state.boardProject = boardProjectPath
         state.boardSearch = boardSearch
-        state.collapsed = collapsedFolders
-        state.hideInactiveProjects = hideInactiveProjects
-        state.projectFilter = projectFilter
+        state.collapsed = sidebarList.collapsedFolders
+        state.hideInactiveProjects = sidebarList.hideInactiveProjects
+        state.projectFilter = sidebarList.projectFilter
         state.expandedBacklogs = expandedBacklogFolders
         state.collapsedSchedules = collapsedScheduleFolders
-        state.collapsedForks = collapsedForkParents
-        state.expandedForks = expandedActiveForkParents
-        state.unreadOnly = unreadFilterOn
+        state.collapsedForks = sidebarList.collapsedForkParents
+        state.expandedForks = sidebarList.expandedActiveForkParents
+        state.unreadOnly = sidebarList.unreadFilterOn
         state.sidebarWidth = sidebarWidth
-        state.groupMode = sidebarGroupMode.rawValue
-        state.sortMode = sidebarSortMode.rawValue
+        state.groupMode = sidebarList.groupMode.rawValue
+        state.sortMode = sidebarList.sortMode.rawValue
         state.navigation = navigator.history
         MainActor.assumeIsolated {
             state.browserTab = globalBrowser.focusStore?.activeTabID
@@ -341,21 +341,21 @@ extension PCodeWorkspace {
             let state = saved ?? PCodeSpacePresentation()
             navigator.history = state.navigation
             if saved != nil || previousSpaceID != nil {
-                collapsedFolders = state.collapsed
+                sidebarList.collapsedFolders = state.collapsed
             }
-            hideInactiveProjects = state.hideInactiveProjects
-            projectFilter = state.projectFilter // Its page is published below.
-            collapsedForkParents = state.collapsedForks
-            expandedActiveForkParents = state.expandedForks
+            sidebarList.hideInactiveProjects = state.hideInactiveProjects
+            sidebarList.projectFilter = state.projectFilter // Its page is published below.
+            sidebarList.collapsedForkParents = state.collapsedForks
+            sidebarList.expandedActiveForkParents = state.expandedForks
             expandedBacklogFolders = state.expandedBacklogs
             collapsedScheduleFolders = state.collapsedSchedules
-            unreadFilterOn = state.unreadOnly
-            if let mode = state.groupMode.flatMap(PCodeSidebarGroupMode.init(rawValue:)), mode != sidebarGroupMode {
-                sidebarGroupMode = mode // didSet republishes history.
+            sidebarList.unreadFilterOn = state.unreadOnly
+            if let mode = state.groupMode.flatMap(PCodeSidebarGroupMode.init(rawValue:)), mode != sidebarList.groupMode {
+                sidebarList.groupMode = mode // didSet republishes history.
             } else {
-                if sidebarHistoryLimit > 0 { resources.sessionHistory.publishPages() }
+                sidebarList.publishPages()
             }
-            if let mode = state.sortMode.flatMap(PCodeSidebarSortMode.init(rawValue:)) { sidebarSortMode = mode }
+            if let mode = state.sortMode.flatMap(PCodeSidebarSortMode.init(rawValue:)) { sidebarList.sortMode = mode }
             if let width = state.sidebarWidth { sidebarWidth = width }
             boardProjectPath = state.boardProject.flatMap { includesProject($0) ? $0 : nil }
             boardSearch = state.boardSearch

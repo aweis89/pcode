@@ -39,7 +39,7 @@ struct PCodeQuickAddTaskOverlay: View {
     private var projectChoices: [(name: String, path: String)] {
         Self.projectChoices(
             initial: initialProjectPath,
-            scopedPaths: workspace.projectGroups.map(\.path),
+            scopedPaths: workspace.sidebarList.projectGroups.map(\.path),
             includesProject: { workspace.includesProject($0) }
         )
     }

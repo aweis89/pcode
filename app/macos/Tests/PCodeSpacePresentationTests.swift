@@ -159,8 +159,8 @@ struct PCodeSpacePresentationTests {
         first.removeProjectFromSpace(root)
         #expect(first.selected == nil && first.panes.count == 3)
         #expect(!first.includesProject(root))
-        #expect(first.projectGroups.allSatisfy { $0.path != root })
-        #expect(first.allProjectGroups.contains { $0.path == root })
+        #expect(first.sidebarList.projectGroups.allSatisfy { $0.path != root })
+        #expect(first.sidebarList.allProjectGroups.contains { $0.path == root })
     }
 
     @Test @MainActor func reconnectingDraftHostsRestoresSpacesInReverseWindowOrder() throws {
@@ -369,10 +369,10 @@ struct PCodeSpacePresentationTests {
             defaults.set(sort, forKey: sortKey)
             recent.browserRegistry.stop()
         }
-        recent.sidebarGroupMode = .project
-        recent.sidebarSortMode = .classic
-        stable.sidebarGroupMode = .project
-        stable.sidebarSortMode = .stable
+        recent.sidebarList.groupMode = .project
+        recent.sidebarList.sortMode = .classic
+        stable.sidebarList.groupMode = .project
+        stable.sidebarList.sortMode = .stable
         let path = PCodePaths.normalize("/tmp/page-\(UUID())")
         let outside = path + "-other"
         let registry = recent.browserRegistry
@@ -385,20 +385,20 @@ struct PCodeSpacePresentationTests {
         }
         resources.sessionHistory.allHistory = rows + [try PCodeSessionSearchTests.info("other", name: "Other", workspace: outside)]
         func page(_ workspace: PCodeWorkspace) -> Set<String> {
-            Set(workspace.sidebarProjectGroups.first { $0.path == path }?.recentSessions.map(\.id) ?? [])
+            Set(workspace.sidebarList.folderGroups.first { $0.path == path }?.recentSessions.map(\.id) ?? [])
         }
         for window in [recent, stable] {
-            window.resetSidebarHistory()
+            window.sidebarList.resetHistory()
             #expect(page(recent) == Set(rows.dropLast().map(\.id)))
             #expect(page(stable) == Set(rows.dropFirst().map(\.id)))
-            #expect(!recent.projectGroups.contains { $0.path == outside })
-            #expect(recent.allProjectGroups.contains { $0.path == outside })
-            #expect(stable.projectGroups.contains { $0.path == outside })
+            #expect(!recent.sidebarList.projectGroups.contains { $0.path == outside })
+            #expect(recent.sidebarList.allProjectGroups.contains { $0.path == outside })
+            #expect(stable.sidebarList.projectGroups.contains { $0.path == outside })
         }
-        stable.hideInactiveProjects = true
+        stable.sidebarList.hideInactiveProjects = true
         #expect(page(stable).isEmpty)
         #expect(!page(recent).isEmpty)
-        #expect(stable.allProjectGroups.contains { $0.path == path })
+        #expect(stable.sidebarList.allProjectGroups.contains { $0.path == path })
     }
 
     @Test(arguments: PCodeSidebarGroupMode.allCases)
@@ -412,7 +412,7 @@ struct PCodeSpacePresentationTests {
             UserDefaults.standard.set(group, forKey: groupKey)
             workspace.browserRegistry.stop()
         }
-        workspace.sidebarGroupMode = mode
+        workspace.sidebarList.groupMode = mode
         let root = PCodePaths.normalize("/tmp/filter-\(UUID())")
         let one = root + "/one", two = root + "/two", three = root + "/three"
         workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
@@ -422,38 +422,38 @@ struct PCodeSpacePresentationTests {
         let quiet = try (0..<11).map { try PCodeSessionSearchTests.info("one-\($0)", name: "One", workspace: one) }
         let last = try PCodeSessionSearchTests.info("three-0", name: "Three", workspace: three)
         history.allHistory = busy + quiet + [last]
-        workspace.resetSidebarHistory()
-        func projects() -> Set<String> { Set(workspace.sidebarRows.compactMap(\.sessionID).map { String($0.prefix(3)) }) }
+        workspace.sidebarList.resetHistory()
+        func projects() -> Set<String> { Set(workspace.sidebarList.rows.compactMap(\.sessionID).map { String($0.prefix(3)) }) }
         #expect(projects() == ["one", "two", "thr"])
 
-        workspace.setProjectFilter([one])
+        workspace.sidebarList.setProjectFilter([one])
         #expect(projects() == ["one"])
         if mode != .project {
-            #expect(workspace.sidebarRows.count == quiet.count)
-            #expect(workspace.olderSidebarCount == 0)
+            #expect(workspace.sidebarList.rows.count == quiet.count)
+            #expect(workspace.sidebarList.olderCount == 0)
         }
-        workspace.setProjectFilter([one, three])
+        workspace.sidebarList.setProjectFilter([one, three])
         #expect(projects() == ["one", "thr"])
 
         let readState = workspace.resources.readState
         let unread = ["one-0", "two-0"]
         unread.forEach(readState.markUnread)
         defer { unread.forEach(readState.forgetUnread) }
-        workspace.setProjectFilter([one])
-        #expect(workspace.unreadFilterRows.compactMap(\.row.sessionID) == ["one-0"])
-        #expect(workspace.sidebarUnreadCount == 1)
+        workspace.sidebarList.setProjectFilter([one])
+        #expect(workspace.sidebarList.unreadFilterRows.compactMap(\.row.sessionID) == ["one-0"])
+        #expect(workspace.sidebarList.filteredUnreadCount == 1)
 
         // A filtered project that leaves the Space doesn't leave an empty list behind.
         workspace.updateProjectScope(.explicit([two, three]), in: workspace.activeSpaceID)
-        #expect(workspace.activeProjectFilter.isEmpty)
+        #expect(workspace.sidebarList.activeProjectFilter.isEmpty)
         #expect(projects() == ["two", "thr"])
 
         // Hiding a filtered project drops it for good; adding one shows it.
         let hidden = UserDefaults.standard.object(forKey: PCodeHistoryStore.hiddenKey)
         defer { UserDefaults.standard.set(hidden, forKey: PCodeHistoryStore.hiddenKey) }
-        workspace.setProjectFilter([two, three])
+        workspace.sidebarList.setProjectFilter([two, three])
         workspace.removeFolder(three)
-        #expect(workspace.projectFilter == [two])
+        #expect(workspace.sidebarList.projectFilter == [two])
         let added = FileManager.default.temporaryDirectory.appendingPathComponent("filter-\(UUID())")
         try FileManager.default.createDirectory(at: added, withIntermediateDirectories: true)
         defer {
@@ -461,7 +461,7 @@ struct PCodeSpacePresentationTests {
             try? FileManager.default.removeItem(at: added)
         }
         #expect(workspace.addFolder(added.path))
-        #expect(workspace.projectFilter == [two, PCodePaths.normalize(added.path)])
+        #expect(workspace.sidebarList.projectFilter == [two, PCodePaths.normalize(added.path)])
     }
 
     @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {

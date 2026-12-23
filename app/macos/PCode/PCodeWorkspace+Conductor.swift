@@ -52,7 +52,7 @@ extension PCodeWorkspace {
     @MainActor
     func conductorProjectGroups(profileStore: PCodeProfileStore = .shared) -> [PCodeProjectGroup] {
         PCodeConductor.filterProjects(
-            projectGroups,
+            sidebarList.projectGroups,
             forProfile: conductorProfileID,
             profileStore: profileStore
         )

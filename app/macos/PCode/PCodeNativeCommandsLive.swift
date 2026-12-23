@@ -168,7 +168,7 @@ extension PCodeNativeCommands {
                 return
             }
             if let wanted {
-                let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
+                let hosted = workspace.sidebarList.projectGroups.flatMap(\.hostedSessions)
                 let running = Set(hosted.map(\.info.id))
                 // Running sessions match by host id too; saved ones by session id.
                 let saved = workspace.resources.sessionHistory.allHistory.filter { !running.contains($0.id) }

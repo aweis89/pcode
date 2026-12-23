@@ -306,7 +306,7 @@ extension PCodeWorkspace {
 /// Choosing a presentation never transfers control. Only Connect changes the RPC store.
 @MainActor
 extension PCodeWorkspace {
-    var browserProjectPaths: [String] { projectGroups.map(\.path) }
+    var browserProjectPaths: [String] { sidebarList.projectGroups.map(\.path) }
 
     var browserProfileID: UUID? {
         get { UserDefaults.standard.string(forKey: "browser.lastProfile").flatMap(UUID.init(uuidString:)) }

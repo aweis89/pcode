@@ -101,7 +101,7 @@ struct PCodeSpaceEditor: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if !draft.space.projectScope.includesAll { rules; Divider() }
-                    ForEach(workspace.allProjectGroups) { group in
+                    ForEach(workspace.sidebarList.allProjectGroups) { group in
                         Toggle(isOn: Binding(
                             get: { draft.space.includesProject(group.path) },
                             set: { draft.setIncluded($0, path: group.path) }

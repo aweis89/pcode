@@ -684,7 +684,7 @@ final class PCodeOpenURLServer {
         }
 
         // A profile selects an identity, never a destination Space.
-        let project = request.destinationProject(history: workspace.resources.sessionHistory.allHistory, projects: workspace.allProjectGroups.map(\.path))
+        let project = request.destinationProject(history: workspace.resources.sessionHistory.allHistory, projects: workspace.sidebarList.allProjectGroups.map(\.path))
         let destination = project.map { workspace.revealProject($0) } ?? workspace
         let profile = explicitProfile ?? settings.profileForLink(
             projectPath: project ?? request.cwd, spaceProfileID: destination.activeSpace.profileID)

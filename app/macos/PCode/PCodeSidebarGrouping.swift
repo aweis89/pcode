@@ -1645,8 +1645,8 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
 
     @objc func selectSort(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let mode = PCodeSidebarSortMode(rawValue: raw),
-              let workspace, workspace.sidebarGroupMode == .project else { return }
-        workspace.setSidebarSortMode(mode)
+              let workspace, workspace.sidebarList.groupMode == .project else { return }
+        workspace.sidebarList.setSortMode(mode)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1654,9 +1654,9 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
             menuItem.state = .off
             return false
         }
-        menuItem.state = (menuItem.representedObject as? String) == workspace.sidebarSortMode.rawValue ? .on : .off
+        menuItem.state = (menuItem.representedObject as? String) == workspace.sidebarList.sortMode.rawValue ? .on : .off
         // Sort Within Projects applies only to project folders; Status and Recent set their own order.
-        menuItem.toolTip = Self.toolTip(for: workspace.sidebarGroupMode)
-        return workspace.sidebarGroupMode == .project
+        menuItem.toolTip = Self.toolTip(for: workspace.sidebarList.groupMode)
+        return workspace.sidebarList.groupMode == .project
     }
 }
