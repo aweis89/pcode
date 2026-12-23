@@ -177,6 +177,13 @@ def test_codex_usage_explains_a_bot_wall(monkeypatch):
         usage.codex_usage()
 
 
+def test_codex_usage_says_when_signed_out(monkeypatch, tmp_path):
+    monkeypatch.setattr("pcode.codex_login.credentials_path", lambda: tmp_path / "missing.json")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    with pytest.raises(usage.UsageUnavailable, match="No Codex login; run /login openai-codex"):
+        usage.codex_usage()
+
+
 def test_codex_usage_explains_an_unreachable_proxy(monkeypatch):
     def handler(request):
         raise httpx2.ConnectTimeout("timed out")

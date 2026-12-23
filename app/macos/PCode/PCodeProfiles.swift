@@ -455,9 +455,11 @@ struct PCodeCLIOutput: Equatable, Sendable {
     let stderr: String
     let status: Int32
 
-    /// Last non-empty stderr line, the CLI's error message on failure.
+    /// Last non-empty stderr line, the CLI's error message on failure. Earlier lines can be
+    /// direnv's, which colors its output even when stderr is a pipe.
     var errorMessage: String? {
-        stderr.components(separatedBy: .newlines)
+        stderr.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+            .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .last { !$0.isEmpty }
     }
