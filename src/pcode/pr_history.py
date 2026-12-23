@@ -331,7 +331,10 @@ def created(command: str, output: str, exit_code: int | None) -> Created | None:
 
 
 def _tries_to_create(command: str) -> bool:
-    """Whether `gh pr create` runs, before anything that looks pull requests up."""
+    """Whether `gh pr create` runs, and not only for want of an existing one.
+
+    An earlier lookup could have printed the link instead, which its date will tell.
+    """
     lexer = _lexer(command)
     if lexer is None:
         return False
@@ -343,16 +346,20 @@ def _tries_to_create(command: str) -> bool:
                 words.append(token)
                 continue
             while words and (words[0] in _KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[0])):
+                # url="$(gh pr create ...)", which quotes make one word.
+                if inner := re.fullmatch(r"\w+=\$\((.*gh pr .*)\)", words[0], re.S):
+                    if _tries_to_create(inner[1]):
+                        return before != "||"
                 del words[0]
             if words[:2] == ["direnv", "exec"]:
                 words = words[3:]
             if len(words) > 2 and words[0] in ("sh", "bash") and re.fullmatch(r"-l?c", words[1]):
                 if "gh pr" in words[2]:
                     return before != "||" and _tries_to_create(words[2])
-            if words[:2] == ["gh", "pr"] and words[2:3] != ["create"]:
-                return False
-            if words[:2] == ["gh", "api"]:
-                return False
+            if words[:1] == ["gh"] and words[1:2] in (["-R"], ["--repo"]):
+                del words[1:3]
+            if words[:3] == ["gh", "pr", "new"]:
+                words[2] = "create"
             if words[:3] == ["gh", "pr", "create"]:
                 return before != "||" and _publishes(words, set(), False)
             if words:

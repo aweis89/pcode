@@ -874,19 +874,23 @@ struct PCodeSessionResultsTests {
                 ].joined(separator: "\n"))
             },
             trusted: { $0 == "/p" })
+        #expect(PCodeWorkWatch.CreatedCheck(
+            project: "/p", sessionID: "b", created: .init(sessionID: "a", prs: [Self.created(1)])).created.isEmpty)
         let prs = [
-            Self.created(1), Self.created(1, "o/two", confirmed: false), Self.created(2, "o/two", confirmed: false),
+            Self.created(2), Self.created(1, "o/two", confirmed: false), Self.created(2, "o/two", confirmed: false),
             Self.created(3, "o/two"),
         ]
 
         await store.refreshIfDue(prs, project: "/untrusted")
         #expect(fake.calls.isEmpty)
         #expect(store.shown(prs, project: "/untrusted").allSatisfy { $0.isUnavailable })
-        #expect(store.shown(prs, project: "/p").allSatisfy { !$0.isUnavailable })
+        // One that may be older waits for GitHub's answer.
+        #expect(store.shown(prs, project: "/p").map(\.id) == [prs[0], prs[3]].map(\.id))
+        #expect(store.shown(prs, project: "/untrusted").count == 4)
 
         await store.refreshIfDue(prs, project: "/p")
         #expect(Set(fake.calls) == [
-            ["--session-pr-status", "/p", "o/other", "1"], ["--session-pr-status", "/p", "o/two", "1", "2", "3"],
+            ["--session-pr-status", "/p", "o/other", "2"], ["--session-pr-status", "/p", "o/two", "1", "2", "3"],
         ])
         // The unconfirmed one made long before the command was only found by it.
         let shown = store.shown(prs, project: "/p")

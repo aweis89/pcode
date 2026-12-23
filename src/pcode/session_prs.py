@@ -28,7 +28,7 @@ FILE = "pull-requests.jsonl"
 MAX_OUTPUT = 1024 * 1024
 
 # Cheap, and only to leave most commands alone: `pr_history` decides.
-_COULD_CREATE = re.compile(r"\bgh\b.*\b(?:pr\s+create|api)\b|\bpublish\b", re.S)
+_COULD_CREATE = re.compile(r"\bgh\b.*\b(?:pr\s+(?:create|new)|api)\b|\bpublish\b", re.S)
 _log = logging.getLogger(__name__)
 _writing = threading.Lock()
 _directory: ContextVar[Path | None] = ContextVar("session_prs", default=None)

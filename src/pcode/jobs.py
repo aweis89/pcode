@@ -243,6 +243,8 @@ class JobRegistry:
         self._released = 0
         self._counter = 0
         self._waited: set[str] = set()
+        # Still reading a finished job's log for a pull request.
+        self._recording: list[threading.Thread] = []
         # Jobs sent SIGTERM, by (deadline, children_killed) for SIGKILL escalation.
         self._terminating: dict[str, tuple[float, bool]] = {}
         # Ctrl+C means "stop what you are doing"; a typed follow-up means "stop
@@ -457,6 +459,8 @@ class JobRegistry:
                 if job is not None:
                     adopted.append(job)
                     kept.add(job.directory.resolve())
+                else:
+                    self._record_missed(entry)
             for child in home.iterdir():
                 if child.is_dir() and child.resolve() not in kept:
                     shutil.rmtree(child, ignore_errors=True)
@@ -466,6 +470,31 @@ class JobRegistry:
         if adopted:
             self._save()
         return adopted
+
+    def _record_missed(self, entry: object) -> None:
+        """Save the pull request of a job that finished with no pcode there to see it."""
+        with contextlib.suppress(OSError, KeyError, TypeError, ValueError):
+            if not isinstance(entry, dict) or not entry.get("pulls"):
+                return
+            job = Job(
+                id="",
+                command=str(entry["command"]),
+                directory=Path(entry["directory"]),
+                supervisor_pid=0,
+                started_at=float(entry["started_at"]),
+                background=True,
+                pulls=Path(entry["pulls"]),
+            )
+            if status := self._read_status(job):
+                job.exit_code = status.get("exit_code")
+                job.ended_at = status.get("ended_at")
+                session_prs.record(job)
+
+    def finish_recording(self) -> None:
+        """Let what is being read from finished jobs' logs land before those go."""
+        for thread in self._recording:
+            thread.join(5)
+        self._recording.clear()
 
     def _adopt(self, entry: object, identity: str = "") -> Job | None:
         """A running job from another pcode's record, under its old id if that is free.
@@ -554,7 +583,8 @@ class JobRegistry:
             if job.receipt is not None:
                 job.receipt.finish(job.exit_code)
             if job.pulls is not None:
-                session_prs.record_in_background(job)
+                self._recording = [t for t in self._recording if t.is_alive()]
+                self._recording.append(session_prs.record_in_background(job))
             finished.append(job)
         if new_ticket:
             self._save()
@@ -698,6 +728,7 @@ class JobRegistry:
         must not kill anything. Its directory and the registry record stay so
         the next pcode can adopt it; both go once nothing is left running.
         """
+        self.finish_recording()
         for job in list(self.jobs.values()):
             if not job.running:
                 shutil.rmtree(job.directory, ignore_errors=True)
@@ -855,6 +886,8 @@ def isolated_registry():
         try:
             yield jobs
         finally:
+            jobs.refresh()  # One can have finished since anything last looked.
+            jobs.finish_recording()
             jobs.reset()
 
 

@@ -828,6 +828,7 @@ struct PCodePaneResultView: View {
         let check = watch.branchPR?.pr == nil ? nil : PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
         if item != nil || check != nil {
             actions.refreshReview = { [weak workspace] in
+                await watch.promptCreated()
                 if let check { try await watch.refreshPullRequest(check) }
                 if let item { try await workspace?.refreshReview(item) }
             }

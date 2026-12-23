@@ -84,13 +84,15 @@ struct PCodeCreatedPR: Hashable, Identifiable, Sendable {
         self.trusted = trusted
     }
 
-    /// `created` with what is known of each. An unconfirmed one that GitHub says is older
-    /// than the command was only found by it, and is left out.
+    /// `created` with what is known of each. One that GitHub says is older than the command
+    /// was only found by it, and is left out. An unconfirmed one waits for that answer, unless
+    /// there won't be one.
     func shown(_ created: [PCodeCreatedPR], project: String) -> [PCodeSessionResults.CreatedPR] {
         let isTrusted = trusted(project)
         return created.compactMap { pr in
             let entry = entries[Key(project: project, id: pr.id)]
-            if !pr.isConfirmed, let made = entry?.status.flatMap({ PCodeTime.parseISO8601($0.createdAt) }),
+            if !pr.isConfirmed, isTrusted, entry == nil { return nil }
+            if let made = entry?.status.flatMap({ PCodeTime.parseISO8601($0.createdAt) }),
                made < pr.startedAt.addingTimeInterval(-60) { // The two clocks can differ.
                 return nil
             }

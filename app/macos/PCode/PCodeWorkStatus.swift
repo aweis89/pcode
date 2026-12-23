@@ -216,7 +216,7 @@ final class PCodeWorkWatch: ObservableObject {
     /// What pcode recorded of the session's worktree.
     @Published private(set) var recorded: PCodeRecordedChanges?
     /// The pull requests pcode saw the session create, and those with GitHub's word on them.
-    @Published private(set) var created: [PCodeCreatedPR] = []
+    @Published private(set) var created = CreatedPRs()
     @Published private(set) var createdPRs: [PCodeSessionResults.CreatedPR] = []
 
     /// The one watcher doing the checks: the title bar and Peek can show the same pane.
@@ -224,6 +224,7 @@ final class PCodeWorkWatch: ObservableObject {
 
     private var checkout: String?
     private var followed: PRCheck?
+    private var followedCreated: CreatedCheck?
     /// The last edit when `mergeState` was asked for.
     private var checkedEdit: Date?
     /// Whether the running turn has work a finished pull request can't have.
@@ -282,7 +283,8 @@ final class PCodeWorkWatch: ObservableObject {
             }.value
             guard !Task.isCancelled else { return }
             if latest != recorded { recorded = latest }
-            if pulls != created { created = pulls }
+            let latestPulls = CreatedPRs(sessionID: check.sessionID, prs: pulls)
+            if latestPulls != created { created = latestPulls }
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -371,21 +373,34 @@ final class PCodeWorkWatch: ObservableObject {
         ["refs/heads/\(base)", "refs/remotes/origin/\(base)", branch].compactMap { $0 }.contains { old[$0] != new[$0] }
     }
 
+    struct CreatedPRs: Hashable {
+        var sessionID: String?
+        var prs: [PCodeCreatedPR] = []
+    }
+
+    /// Whose they are matters: the pane's next session can be in a project with another account.
     struct CreatedCheck: Hashable {
         let project: String
         let created: [PCodeCreatedPR]
+
+        init(project: String, sessionID: String?, created: CreatedPRs) {
+            self.project = project
+            self.created = created.sessionID == sessionID ? created.prs : []
+        }
     }
 
     func followCreated(_ check: CreatedCheck) async {
+        followedCreated = check
         await PCodeCreatedPRs.shared.follow(check.created, project: check.project) { [weak self] shown in
             if let self, self.createdPRs != shown { self.createdPRs = shown }
         }
     }
 
-    func promptCreated(_ check: CreatedCheck) async {
+    func promptCreated() async {
+        guard let check = followedCreated else { return }
         await PCodeCreatedPRs.shared.refreshIfDue(check.created, project: check.project, prompted: true)
         let shown = PCodeCreatedPRs.shared.shown(check.created, project: check.project)
-        if created == check.created, createdPRs != shown { createdPRs = shown }
+        if followedCreated == check, createdPRs != shown { createdPRs = shown }
     }
 
     struct PRCheck: Hashable {
@@ -552,7 +567,8 @@ struct PCodeWorkWatcher: View {
             review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
             branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
             changes: changes, mergeState: watch.mergeState, createdPRs: watch.createdPRs)
-        let createdCheck = PCodeWorkWatch.CreatedCheck(project: prCheck.project, created: watch.created)
+        let createdCheck = PCodeWorkWatch.CreatedCheck(
+            project: prCheck.project, sessionID: pane.sessionID, created: watch.created)
         let hasLanded = watch.mergeState?.distanceFromMerged == 0 && watch.branchPR?.pr?.state == .open
         let glance = PCodeWorkGlance(
             work: watch.hasNewEdits ? work?.withoutMergedPullRequest : work,
@@ -570,7 +586,7 @@ struct PCodeWorkWatcher: View {
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await watch.promptPullRequest(prCheck) }
-                Task { await watch.promptCreated(createdCheck) }
+                Task { await watch.promptCreated() }
             }
             .task(id: createdCheck) { await watch.followCreated(createdCheck) }
             // An open pull request's status covers the merge until GitHub answers.

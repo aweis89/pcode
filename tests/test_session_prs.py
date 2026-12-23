@@ -24,6 +24,9 @@ LAST = "gh pr create --fill 2>&1 | tail -1"
         ("cd ../other && git push -u origin x && direnv exec . " + LAST, False),
         ("GH_HOST=github.com gh pr create --fill", False),
         (f"direnv exec ~/c sh -c 'git push -q 2>&1 | tail -2; {LAST}'", False),
+        ("gh pr list --head x; gh pr create --fill", False),
+        ('url="$(gh pr create --fill)"; echo "$url"', False),
+        ("gh -R other/repo pr new --fill", False),
         ("if git push; then gh pr create --fill; fi", False),
         ("gh pr create --fill 2>&1 | tail -1; gh pr view --json url", False),
     ],
@@ -39,6 +42,8 @@ def test_creating_commands(command, confirmed):
         "gh pr list | tail -1",
         "gh pr view --json url || gh pr create --fill 2>&1 | tail -1",
         "./lookup || gh pr create --fill",
+        './lookup || url="$(gh pr create --fill)"',
+        'url="$(gh pr view --json url --jq .url)"; echo "$url"',
         "gh pr create --help",
         "gh pr create --fill --dry-run 2>&1 | tail -1",
         "echo 'gh pr create'",
@@ -136,6 +141,31 @@ def test_a_job_handed_over_keeps_its_session(gh, session, tmp_path):
     assert [row["number"] for row in rows(session)] == [8]
     ordinary = before.launch("true", cwd=tmp_path)
     assert ordinary.record()["pulls"] == ""
+
+
+def test_a_job_that_finished_with_no_pcode_running(gh, session, tmp_path):
+    state = tmp_path / "jobs"
+    before = JobRegistry(state=lambda: state)
+    job = before.launch("gh pr create --fill", cwd=tmp_path, pulls=session)
+    while not job.status_path.exists() or '"exit_code": 0' not in job.status_path.read_text():
+        time.sleep(0.02)
+    # Its host died: the record names a process that is gone.
+    (record,) = [p for p in state.rglob("*.json") if "owner_pid" in p.read_text()]
+    data = json.loads(record.read_text()) | {"owner_pid": None}
+    home = record.parent.rename(state / "999999-gone")
+    entry = data["jobs"][job.id]
+    entry["directory"] = str(home / job.id)
+    (home / record.name).write_text(json.dumps(data))
+    assert JobRegistry(state=lambda: state).adopt_orphans() == []
+    assert [row["number"] for row in rows(session)] == [8]
+
+
+def test_an_isolated_workers_last_job_is_not_lost(gh, session, tmp_path):
+    with session_prs.capture(session), isolated_registry() as registry:
+        job = registry.launch("gh pr create --fill", cwd=tmp_path, pulls=session)
+        while not job.status_path.exists() or '"exit_code": 0' not in job.status_path.read_text():
+            time.sleep(0.02)
+    assert [row["number"] for row in rows(session)] == [8]
 
 
 def test_a_long_log_is_read_from_its_end(tmp_path, monkeypatch):
