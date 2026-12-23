@@ -644,6 +644,7 @@ class _Client:
         )
 
     def cancel(self) -> None:
+        self.host.drop_carried()
         self.host.controller.cancel()
 
     def set_thinking(self, mode: str) -> None:
@@ -2464,6 +2465,15 @@ class SessionHost:
         else:
             self.take_over({"continue": True})
 
+    def drop_carried(self) -> None:
+        """Ctrl+C while still starting: the turn and queue handed over are not carried on."""
+        if self.carried is None:
+            return
+        if count := len(self.carried.get("messages") or ()):
+            self.view.note(f"Cleared {count} queued message(s).")
+        # Never run either way, and still to be named.
+        self.carried = {"commands": self.carried.get("commands")}
+
     def take_over(self, carry: dict) -> None:
         """Carry on from the host this one replaced mid-turn: its turn first, then its queue."""
         controller = self.controller
@@ -2480,10 +2490,12 @@ class SessionHost:
                     + " · ".join(text for text, _mode in messages)
                 )
             return
+        # Typed before anything a terminal sent while this host started.
+        for text, mode in reversed(messages):
+            controller.prompts.put(text, mode, first=True)
+            controller.activity.busy = True
         if carry.get("continue"):
             controller.continue_interrupted()
-        for text, mode in messages:
-            controller.submit(text, mode)
 
     async def stop_when_idle(
         self, minutes: float, *, every: float = 2.0, grace: float = IDLE_GRACE_SECONDS
@@ -2865,6 +2877,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
 
     try:
         if args.resume:
+            if args.fork:
+                # Its terminal may quit, or turn elsewhere, while the copy is made.
+                signal.signal(signal.SIGTERM, defer_stop)
             saved = SavedSession.open(
                 args.resume,
                 args.session_dir,
@@ -2999,6 +3014,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             # Lets go of the session, which a successor is about to open.
             if runtime is not None and hasattr(runtime, "close"):
                 runtime.close()
+            elif saved is not None and stop_during_setup:
+                saved.abandon()  # A copy nobody will use.
             elif saved is not None:
                 saved.close()  # Startup failed before a runtime took it.
         # A stop that came after `restart` must not tidy away the successor's worktree.

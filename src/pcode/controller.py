@@ -484,7 +484,9 @@ class PromptQueue:
         """Queue `text`; `first` puts it ahead of everything already waiting."""
         if first:
             waiting = self._drain()
-            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
+            # No later than those it goes ahead of: a move keeps the order sent in.
+            sent_at = waiting[0][4] if waiting else _now()
+            self._items.put_nowait((self.generation, text, mode, owner, sent_at, source))
             for item in waiting:
                 self._items.put_nowait(item)
             self.activity.queued_prompts.insert(0, text)
@@ -944,6 +946,8 @@ class SessionController:
         # Cleared while the session moves to another process (`settle_for_handoff`):
         # queued prompts wait there instead of starting a turn here.
         self.handoff_idle = asyncio.Event()
+        # A turn stopped for that move is to continue there, unless `cancel` comes.
+        self.handoff_interrupted = False
         # Set while `consume` is between messages: the last turn has settled,
         # its `after_turn` included.
         self.turn_idle = asyncio.Event()
@@ -2233,7 +2237,9 @@ class SessionController:
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
-        self.interrupt_pending = False
+        # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
+        self.interrupt_pending = self.turn_running()
+        self.handoff_interrupted = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
         if callable(clear_wake):
@@ -2398,21 +2404,23 @@ class SessionController:
         work and a sign-in don't move, so they stop. Queued messages and
         commands stay queued, and `handoff_idle` holds them back from starting
         here, for the caller to take (`take_typed`) or, should the move fail,
-        to release with `resume_here`.
+        to release with `resume_here`, also after an error here.
         """
         self.handoff_idle.clear()
+        self.handoff_interrupted = False
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
         if self.turn_running() and not self.turn_compaction_idle.is_set():
             self.view.note("Waiting for the turn's compaction to finish before moving.")
             await self.turn_compaction_idle.wait()
-        interrupted = False
         live = None
         if self.turn_running():
             live = self.live_message
             # A `!command`, or Antigravity's own wake-up, has no request to continue.
-            interrupted = self.live_mode not in ("shell", "provider_wake")
+            # Nor is one Ctrl+C is stopping already to be continued.
+            resumable = self.live_mode not in ("shell", "provider_wake")
+            self.handoff_interrupted = resumable and not self.live_task.cancelling()
             # The queue stays: a failed turn would otherwise clear it (`turn_ended`).
             self.interrupt_pending = True
             # As Ctrl+C: a command the turn waits on stops with it, so the
@@ -2427,8 +2435,8 @@ class SessionController:
         await self.turn_idle.wait()
         if live is not None and isinstance(live[2], GuardedMessageOwner):
             # Neither replay nor automatic /continue carries the guard to another host.
-            interrupted = False
-        elif live is not None and self._never_recorded(live):
+            self.handoff_interrupted = False
+        elif live is not None and self.handoff_interrupted and self._active_node() == live[3]:
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
             text, mode, _owner, _active, source = live
@@ -2439,7 +2447,7 @@ class SessionController:
                 # and where the message runs next nobody answers it.
                 self.prompts.put(text, mode, first=True, source=source)
                 self.activity.busy = True
-                interrupted = False
+                self.handoff_interrupted = False
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
@@ -2447,19 +2455,15 @@ class SessionController:
         for task in work:
             task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
-        return interrupted
+        return self.handoff_interrupted
 
     def _active_node(self) -> str | None:
         return getattr(getattr(self.runtime, "tree", None), "active", None)
 
-    def _never_recorded(self, live: tuple) -> bool:
-        """Whether the message `live` describes stopped before its turn reached the journal."""
-        return self._active_node() == live[3]
-
-    def resume_here(self, interrupted: bool) -> None:
+    def resume_here(self) -> None:
         """A move `settle_for_handoff` prepared did not happen: carry on in this process."""
         self.handoff_idle.set()
-        if interrupted:
+        if self.handoff_interrupted:
             self.continue_interrupted()
 
     def continue_interrupted(self) -> bool:

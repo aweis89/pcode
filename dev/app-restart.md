@@ -15,10 +15,13 @@ handles it through the end of its exit cleanup, then puts the noting handler
 back for the rest of the exit. Non-interactive modes (`--print`, `config`)
 just note and ignore it.
 
-What it does (`PreviewApp.request_app_restart` / `_app_restart`):
+What it does (`AppRestart` in `src/pcode/app_restart.py`):
 
 1. Waits for startup to finish (the agent runtime, or the connection to a host).
-2. Then, under the same lock `/detach` and `/restart` take:
+2. Calls off a switch to another session (`/attach`) that has not gone through yet; the
+   session shown is the one to move. A `/new PROMPT` whose host is starting is waited
+   for, so that host gets its prompt.
+3. Then, under the lock every change of process takes (`SessionConnection.lock`):
    - **Session running in this terminal, saved:** moves it into a new host on
      the pcode installed now, as `/detach` does. Mid-turn is fine: the turn
      stops at its checkpoint (compaction finishes first, side questions are
@@ -28,7 +31,7 @@ What it does (`PreviewApp.request_app_restart` / `_app_restart`):
    - **Hosted, host on older code:** restarts the host (`/restart`, interrupting
      a busy one) and attaches to the successor.
    - **Hosted, host current:** nothing to do.
-3. Exits. Popups and nested prompts are cancelled first, so they cannot hold the
+4. Exits. Popups and nested prompts are cancelled first, so they cannot hold the
    exit. Any host is left running (detached, never stopped).
 
 When it exits: only after the successor host has written its entry and this

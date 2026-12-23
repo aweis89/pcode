@@ -26,6 +26,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from pcode import glyphs, terminal_color
+from pcode.app_restart import AppRestart
 from pcode.app_spawn import SPAWN_MODES
 from pcode.appearance import AppearanceWatch
 from pcode.cli import ask, restore_stdin
@@ -40,15 +41,11 @@ from pcode.config import (
 )
 from pcode.config import USAGE as CONFIG_USAGE
 from pcode.controller import (
-    COMMAND_MODE,
     HANDOFF_TAG,
-    MODEL_COMMANDS,
     SessionController,
     background_prompt,
     bare_agents,
     delivered_job,
-    mcp_enable,
-    runs_in_terminal,
 )
 from pcode.conversation_pickers import ConversationPickers
 from pcode.drafts import Drafts, default_dir
@@ -85,8 +82,14 @@ from pcode.runtime import (
     PreviewRuntime,
     RunWarning,
     ToolSummary,
-    in_host,
 )
+from pcode.session_connection import (
+    Previous,
+    SessionConnection,
+    State,
+    TerminalActions,
+)
+from pcode.session_hosts import SessionHosts, stopped_session
 from pcode.session_pickers import SessionActions, SessionPickers
 from pcode.shell_mode import shell_command
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
@@ -145,19 +148,6 @@ BRANCH_POLL_SECONDS = 30
 
 HOST_POLL_SECONDS = 2
 """How often an attached terminal looks at the other hosts, for the footer and notices."""
-
-HOST_CANCEL_GRACE = 5.0
-"""Seconds a host may stay busy after a cancel before Ctrl+D detaches rather than cancels again."""
-
-
-# How long the app-restart signal waits for a first prompt's turn to save the
-# session (`_first_prompt_saved`); something else holding the queue, it gives up.
-FIRST_SAVE_TIMEOUT = 10.0
-
-NOTHING_TO_MOVE = (
-    "Nothing to move to a background host yet: a session is saved with its "
-    "first prompt. `pcode --host` starts one in a host."
-)
 
 
 def restore_signal_handler(loop, signum: int, previous) -> None:
@@ -239,8 +229,42 @@ class PreviewApp:
             thinking_mode=thinking_mode_preference(),
         )
         self.preview = PreviewRuntime()
-        # The conversation itself, with this terminal as its view.
-        self.controller = SessionController(self, self.activity, runtime or self.preview)
+        # Where turns stream, and the editor; set once the prompt exists.
+        self.output: TerminalOutput | None = None
+        self.prompt_session = None
+        glyph_setting = load_preferences().get("glyphs", SETTINGS["glyphs"].default)
+        self.transcript = Transcript(
+            console or Console(color_system=terminal_color.rich_color_system()),
+            theme or load_preferences().get("theme", SETTINGS["theme"].default),
+            activity=self.activity,
+            probe_width=console is None and glyph_setting == "auto",
+            probe_cursor=console is None and not os.environ.get("PROMPT_TOOLKIT_NO_CPR"),
+            probe_capabilities=console is None,
+        )
+        self.popups = Popups(
+            self.transcript,
+            output=lambda: self.output,
+            prompt=lambda: self.prompt_session,
+            appearance=lambda: self._appearance,
+            follow_appearance=self.follow_appearance,
+        )
+        # Which process runs the session, and the controller this terminal shows.
+        self.connection = SessionConnection(
+            self.transcript,
+            self.activity,
+            self.popups,
+            prompt=lambda: self.prompt_session,
+            terminal=TerminalActions(
+                view=self,
+                show=self.show_session,
+                redraw=self.redraw,
+                run_next=self.run_next,
+                sandbox_enabled=self._sandbox_enabled,
+                watch_hosts=self.watch_hosts,
+                offer_draft=self.offer_fork_draft,
+            ),
+            runtime=runtime or self.preview,
+        )
         self.controller.task_id = task_id
         self.controller.session_effort = session_effort or None
         self.send_mode = load_preferences().get("send_mode", "steering")
@@ -274,9 +298,6 @@ class PreviewApp:
         self.workspace = (workspace or Path.cwd()).resolve()
         self.branch = ""
         self.session_dir = saved_session.directory.parent if saved_session else session_dir
-        # Where turns stream, and the editor; set once the prompt exists.
-        self.output: TerminalOutput | None = None
-        self.prompt_session = None
         self._saved_session = saved_session
         # A `pcode.remote.HostLaunch`: the conversation runs in a session host
         # and this terminal attaches to it once its event loop is up.
@@ -289,39 +310,8 @@ class PreviewApp:
         self._host_watch_task = None
         # What the running command's handler asked `run_command` to await (`run_next`).
         self.next_step: partial | None = None
-        # `/restart` is moving this terminal to the host's successor.
-        self.restarting = False
-        self.host_stopped = False
-        # A command this terminal sent ended the host's session (`/worktree finish`).
-        self.session_over = False
-        # `/detach`: leave the host running on exit, which otherwise stops it.
-        self.detach_requested = False
-        # A session running here started another in the background: it moves
-        # into a host once idle, so showing that one leaves this one running.
-        self.host_when_idle = False
-        # That move is queued as a `/detach` (HANDOFF_TAG), which then stays
-        # quiet if the session got busy meanwhile. The queue generation it was
-        # sent in: a Ctrl+C that drops it lets the next try queue another.
-        self.handoff_queued: int | None = None
-        # Set once a host owns this terminal's in-process session.
-        self.moved_to_host = False
-        # One move into a host at a time: a `/detach` and the app-restart signal.
-        self._move_lock = asyncio.Lock()
-        # SIGUSR2 (`request_app_restart`): carry the session on in a host, then exit.
-        self.app_restart_requested = False
-        self._app_restart_task: asyncio.Task | None = None
-        # Set once the session this terminal starts with is up (or failed to start).
-        self._startup_done = asyncio.Event()
         # The editor's Enter, for commands that send as if typed.
         self._submit_typed: Callable[[str], None] | None = None
-        # Queues a command (and its tag) the terminal runs itself, while the editor runs.
-        self._run_in_terminal: Callable[[str, object], None] | None = None
-        # The host this terminal showed before the current one, for `/attach -`;
-        # None after leaving a session that ran in this terminal.
-        self.previous_host: str | None = None
-        # Its conversation, to resume should that host have stopped meanwhile
-        # (or, after leaving one that ran here, always).
-        self.previous_session: str | None = None
         # How this terminal came to show its host ("Switched to session …").
         self._attach_note: str | None = None
         # Writes an escape to the terminal emulator (desktop notifications).
@@ -331,22 +321,11 @@ class PreviewApp:
         self._reconciler: Reconciler | None = None
         self._appearance: AppearanceWatch | None = None
         self._kitty_spinners: KittySpinners | None = None
-        # The in-process controller's loops, while this terminal runs them.
-        self._loops: list = []
         agent = getattr(self.runtime, "agent", None)
         if agent is not None and model:
             apply_effort(agent, model, self.controller.effort_for(model))
         if agent is not None and model:
             apply_thinking(agent, model, self.activity.thinking_mode)
-        glyph_setting = load_preferences().get("glyphs", SETTINGS["glyphs"].default)
-        self.transcript = Transcript(
-            console or Console(color_system=terminal_color.rich_color_system()),
-            theme or load_preferences().get("theme", SETTINGS["theme"].default),
-            activity=self.activity,
-            probe_width=console is None and glyph_setting == "auto",
-            probe_cursor=console is None and not os.environ.get("PROMPT_TOOLKIT_NO_CPR"),
-            probe_capabilities=console is None,
-        )
         if console is None:
             # The editor's own terminal, which the startup probe has measured.
             ascii_wanted = glyphs.wanted(glyph_setting, wide=ambiguous_wide())
@@ -355,12 +334,15 @@ class PreviewApp:
                 glyphs.wanted_nerd(glyph_setting, ascii_on=ascii_wanted or glyphs.active())
             )
         self.running = True
-        self.popups = Popups(
+        self.session_hosts = SessionHosts(
             self.transcript,
-            output=lambda: self.output,
+            self.activity,
+            self.popups,
+            self.connection,
             prompt=lambda: self.prompt_session,
-            appearance=lambda: self._appearance,
-            follow_appearance=self.follow_appearance,
+        )
+        self.app_restart = AppRestart(
+            self.connection, self.session_hosts, prompt=lambda: self.prompt_session
         )
         self.conversation_pickers = ConversationPickers(
             self.transcript,
@@ -376,11 +358,11 @@ class PreviewApp:
             prompt=lambda: self.prompt_session,
             controller=lambda: self.controller,
             actions=SessionActions(
-                active_session_id=self.active_session_id,
-                check_leaving=self.check_leaving,
-                open_saved_session=self.open_saved_session,
-                start_host_session=self.start_host_session,
-                submit=lambda text: self.controller.submit(text, self.send_mode),
+                active_session_id=self.connection.active_session_id,
+                check_leaving=self.connection.check_leaving,
+                open_saved_session=self.session_hosts.open_saved_session,
+                start_host_session=self.session_hosts.start_host_session,
+                submit=lambda text: self.connection.submit(text, self.send_mode),
                 apply_config=self.apply_config,
             ),
         )
@@ -539,14 +521,14 @@ class PreviewApp:
             Command(
                 "/stop",
                 "End this background session's host and quit, as any exit does",
-                self.stop_host,
+                self.connection.stop_host,
                 group="Session",
             ),
             Command(
                 "/detach",
                 "Quit, leaving this session's background host running; "
                 "a session running here moves into a host instead",
-                self.detach,
+                self.connection.detach,
                 group="Session",
             ),
             self.controller.registry.find("/compact"),
@@ -645,6 +627,11 @@ class PreviewApp:
         # Skills (and, once the runtime exists, extension commands) come after.
         self.controller.register_skills()
         self.commands_changed()
+
+    @property
+    def controller(self) -> SessionController:
+        """The session shown: `/attach` and a move into a host swap it."""
+        return self.connection.controller
 
     # The session's state, read and set through the controller that owns it.
     runtime = _controller_attribute("runtime")
@@ -767,7 +754,7 @@ class PreviewApp:
         # answer as it streams, so both only need to know that something moved.
         self.redraw()
         # A question that stopped may have been all that kept this session here.
-        self.hand_off_when_idle()
+        self.connection.queue_idle_move()
 
     def aside_answered(self, aside) -> None:
         """Open a settled side answer when that is the preference."""
@@ -783,7 +770,7 @@ class PreviewApp:
             self.controller.command("/btw", stamp)
         self.redraw()
         # Queued behind the viewer: it moves once that closes.
-        self.hand_off_when_idle()
+        self.connection.queue_idle_move()
 
     def redraw(self) -> None:
         if self.output is not None:
@@ -869,7 +856,7 @@ class PreviewApp:
         if not self.running:
             self.output.app.exit()
             return
-        self.hand_off_when_idle()
+        self.connection.queue_idle_move()
         # A turn (or a shell command) is the usual reason the branch moved, so
         # read it here rather than polling fast enough to catch one.
         if await asyncio.to_thread(self.refresh_branch):
@@ -1441,7 +1428,7 @@ class PreviewApp:
 
     @property
     def hosted(self) -> bool:
-        return in_host(self.runtime)
+        return self.connection.hosted
 
     def switch(self, argument: str) -> None:
         """`/attach` (once `/attach`): show another running session in this terminal."""
@@ -1454,21 +1441,21 @@ class PreviewApp:
                 f"Starting a session is /new PROMPT now (or {self.shortcut('n')} in the "
                 "/attach list)."
             )
-        if argument == "-" and self.previous_host is None and self.previous_session is None:
+        if argument == "-" and self.connection.previous == Previous():
             raise ValueError("No previous session in this terminal yet; /attach lists them all.")
-        self.check_leaving("/attach")
-        self.run_next(self.switch_session, argument)
+        self.connection.check_leaving("/attach")
+        self.run_next(self.session_hosts.switch_session, argument)
 
     def new_in_background(self, prompt: str) -> None:
         """`/new PROMPT`: a new session works on it in a host; this terminal stays here."""
         if not self.model:
             raise ValueError("/new PROMPT needs a model; this is a local UI preview.")
-        self.run_next(self.start_host_session, prompt)
+        self.run_next(self.session_hosts.start_host_session, prompt)
 
     def fork(self, argument: str) -> None:
         if not self.model:
             raise ValueError("/fork needs a model; this is a local UI preview.")
-        if self.active_session_id() is None:
+        if self.connection.active_session_id() is None:
             raise ValueError(
                 "Nothing to fork yet: a session is saved with its first prompt. "
                 "/new PROMPT starts another beside it."
@@ -1476,8 +1463,8 @@ class PreviewApp:
         prompt = argument.strip()
         # With a prompt the copy works in the background; this terminal stays.
         if not prompt:
-            self.check_leaving("/fork")
-        self.run_next(self.fork_session, prompt)
+            self.connection.check_leaving("/fork")
+        self.run_next(self.session_hosts.fork_session, prompt)
 
     def offer_fork_draft(self, draft: str) -> bool:
         """Put the prompt a fork left unanswered in the editor, if nothing is typed there."""
@@ -1487,95 +1474,6 @@ class PreviewApp:
         session.default_buffer.text = draft
         session.default_buffer.cursor_position = len(draft)
         return True
-
-    def check_leaving(self, command: str) -> None:
-        """Refuse to show another session while leaving would stop this one's turn."""
-        if self.hosted:
-            return
-        if self.host_when_idle and self.handoff_blocker():
-            # Not just a turn: a side question would end here too.
-            raise ValueError(
-                "This session runs in this terminal until it is idle, then moves into a "
-                f"background host so {command} leaves it running. Wait or cancel, then retry."
-            )
-        if not (self.activity.busy or self.activity.queued_prompts):
-            return
-        raise ValueError(
-            "This session runs in this terminal, so leaving it stops its turn. "
-            f"Wait or cancel, then {command}."
-        )
-
-    def stop_host(self, argument: str) -> None:
-        if argument:
-            raise ValueError("Usage: /stop")
-        if not self.hosted:
-            raise ValueError("/stop ends a session host; this session runs in this terminal.")
-        # The worktree is left for this terminal to tidy once it exits, asking
-        # the way a local session does; a host has nobody to ask.
-        self.runtime.stop(keep_worktree=True)
-        self.host_stopped = True
-        self.running = False
-
-    def detach(self, argument: str) -> None:
-        if argument:
-            raise ValueError("Usage: /detach")
-        if self.hosted:
-            self.detach_requested = True
-            self.running = False
-            return
-        # Running here: move it into a host first, and stay on it.
-        if not self.model:
-            raise ValueError("/detach needs a model; this is a local UI preview.")
-        if getattr(self.runtime, "session", None) is None:
-            raise ValueError(NOTHING_TO_MOVE)
-        # Mid-turn too: the turn stops at its checkpoint and the host continues it.
-        self.run_next(self.move_to_host)
-
-    def handoff_blocker(self) -> str | None:
-        """Why this session, running here, cannot move into a host without stopping anything."""
-        if (
-            self.activity.busy
-            or self.activity.queued_prompts
-            or self.controller.working()
-            or self.asides.running
-            or self.controller.side_questions.summarizing
-        ):
-            return (
-                "This session runs in this terminal, so what it is doing can't move to a "
-                "background host. Wait or cancel, then /detach."
-            )
-        if getattr(self.runtime, "session", None) is None:
-            return NOTHING_TO_MOVE
-        return None
-
-    def hand_off_when_idle(self) -> None:
-        """Queue the move into a host `host_when_idle` asked for, if nothing holds it back."""
-        if (
-            self.host_when_idle
-            and self.running
-            and not self.hosted
-            # One at a time; one Ctrl+C dropped with the queue no longer counts.
-            and self.handoff_queued != self.controller.prompts.generation
-            and self.handoff_blocker() is None
-        ):
-            self.handoff_queued = self.controller.prompts.generation
-            # Through the command queue, so it waits for any command running now.
-            # The tag tells it from a `/detach` typed meanwhile (see run_command).
-            self.controller.command("/detach", HANDOFF_TAG)
-
-    def hand_off_now(self) -> None:
-        """The queued move into a host: quietly not yet, if busy again since."""
-        self.handoff_queued = None
-        if self.host_when_idle and not self.hosted and self.handoff_blocker() is None:
-            self.run_next(self.move_to_host)
-        # Otherwise the next turn's end (or side answer) tries again.
-
-    def stop_host_on_exit(self) -> None:
-        """Quitting (Ctrl+D, `/quit`) ends the host as `/stop` does, unless `/detach` asked."""
-        if self.hosted and not (
-            self.host_stopped or self.detach_requested or self.session_over or self.runtime.lost
-        ):
-            self.stop_host("")
 
     def background_finished(self, entry) -> None:
         """A turn ended in another session: say so on the desktop.
@@ -1596,7 +1494,7 @@ class PreviewApp:
 
     def restart(self, argument: str) -> None:
         if argument == "all":
-            self.run_next(self.restart_stale_hosts)
+            self.run_next(self.session_hosts.restart_stale_hosts)
             return
         if argument:
             raise ValueError("Usage: /restart [all]")
@@ -1604,724 +1502,16 @@ class PreviewApp:
             raise ValueError("/restart restarts a session host; quit and relaunch for new code.")
         # Mid-turn too: the host stops the turn at its checkpoint, and its
         # successor continues it ahead of anything queued.
-        self.run_next(self.restart_host)
+        self.run_next(self.session_hosts.restart_host)
 
-    async def restart_host(self) -> None:
-        async with self._move_lock:
-            await self._restart_host()
-
-    async def _restart_host(self) -> None:
-        """Restart this host on the code now installed and show the new one here.
-
-        The host starts its successor itself, which keeps its environment and
-        remote profile: this terminal may have attached from another project.
-        So is one older than that, or with nothing saved to resume (a fresh
-        host on the new code replaces it).
-        """
-        from pcode.host_protocol import NOTHING_TO_RESUME, list_hosts
-        from pcode.remote import (
-            TOO_OLD_TO_RESTART,
-            HostError,
-            restart_entry,
-            wait_for_exit,
-            wait_for_host,
-        )
-        from pcode.rpc import RemoteError
-
-        runtime = self.runtime
-        if not self.hosted:
-            return  # Restarted meanwhile into a session this terminal does not show.
-        busy = bool(self.activity.busy or self.activity.queued_prompts)
-        entry = next((e for e in await asyncio.to_thread(list_hosts) if e.id == runtime.id), None)
-        if entry is None and busy:
-            # Stopping it from here would lose the turn it is running.
-            self.transcript.warning(
-                "The session host did not restart: its entry is gone, so it cannot be "
-                "asked to continue its turn in a successor. Wait or cancel, then /restart."
-            )
-            return
-        if entry is not None:
-            successor = skipped = ""
-            # Its going is expected: no "has exited" warning for it.
-            self.restarting = True
-            try:
-                with self.activity.waiting("Restarting the session host"):
-                    # Idle, an interrupting restart is a plain one.
-                    successor, skipped = await restart_entry(entry, interrupt=True)
-                    if successor:
-                        controller, welcome = await wait_for_host(successor, self, self.activity)
-            except (OSError, HostError, RemoteError) as error:
-                message = f"The session host did not restart: {error}"
-                if successor:
-                    message += f" /attach {successor} shows its successor once it is up."
-                elif getattr(self.controller, "host_stopped", False) and runtime.session_id:
-                    message += f" pcode --continue {runtime.session_id} resumes it."
-                if getattr(self.controller, "host_stopped", False):
-                    self.activity.busy = False
-                self.transcript.error(message)
-                return
-            finally:
-                self.restarting = False
-            if successor:
-                await self.adopt_controller(
-                    controller, welcome, f"Restarted on the current pcode ({successor})"
-                )
-                return
-            if busy or skipped not in (TOO_OLD_TO_RESTART, NOTHING_TO_RESUME):
-                # Busy (a host too old to interrupt): stopping it would lose the turn.
-                self.transcript.warning(f"The session host did not restart: {skipped}.")
-                return
-        # Kept: the new host resumes in the same worktree. Its going is
-        # expected: an app pane must not take it for a stop and exit.
-        self.restarting = True
-        try:
-            runtime.stop(keep_worktree=True)
-            with self.activity.waiting("Stopping the session host"):
-                await wait_for_exit(runtime.pid)
-        finally:
-            self.restarting = False
-        if runtime.session_id:
-            await self.start_host_session(
-                resume=runtime.session_id, note="Restarted on the current pcode"
-            )
-        else:
-            await self.start_host_session("")
-
-    async def restart_stale_hosts(self) -> None:
-        """`/restart all`: every host on older pcode restarts, this terminal's own last.
-
-        Each other host starts its own successor, so it keeps its environment
-        rather than taking this terminal's. A busy one's turn stops at a
-        checkpoint and its successor continues it, as `/restart` does.
-        """
-        from pcode.host_protocol import code_fingerprint, list_hosts
-        from pcode.remote import restart_and_report
-
-        own = self.runtime.id if self.hosted else None
-        code = await asyncio.to_thread(code_fingerprint)
-        stale = [entry for entry in await asyncio.to_thread(list_hosts) if entry.stale(code)]
-        others = [entry for entry in stale if entry.id != own]
-        for entry in others:
-            with self.activity.waiting(f"Restarting session {entry.id}"):
-                line, failed = await restart_and_report(entry, interrupt=True)
-            (self.transcript.warning if failed else self.transcript.note)(line)
-        if own is not None and any(entry.id == own for entry in stale):
-            await self.restart_host()
-        elif not others:
-            self.transcript.note("Every session host already runs the pcode installed now.")
-
-    def request_app_restart(self) -> None:
-        """SIGUSR2: leave the session running in a host on the pcode installed now, then exit.
-
-        For restarting the terminal app around pcode (dev/app-restart.md):
-        once this process has gone, `pcode -c <id>` attaches to that host.
-        """
-        if self.app_restart_requested:
-            return
-        self.app_restart_requested = True
-        session = self.prompt_session
-        future = session.app.future if session is not None else None
-        if future is not None and not future.done():
-            self._app_restart_task = session.app.create_background_task(self._app_restart())
-        # Else `start` schedules it once the editor runs, or the editor has
-        # exited already and its cleanup is under way: nothing to start then.
-
-    async def _app_restart(self) -> None:
-        """`request_app_restart`'s work: always ends by exiting, whatever the move did."""
-        from pcode.host_protocol import code_fingerprint, list_hosts
-
-        try:
-            # A host still starting has nothing to move or restart yet.
-            await self._startup_done.wait()
-            async with self._move_lock:
-                if not self.hosted:
-                    await self._first_prompt_saved()
-                    if self.model and getattr(self.runtime, "session", None) is not None:
-                        # A session not saved yet has nothing to carry on.
-                        await self._move_to_host(resume_on_failure=False)
-                    elif self.activity.queued_prompts:
-                        self.transcript.warning(
-                            "Not sent, as the session had not started saving yet: "
-                            + " · ".join(self.activity.queued_prompts)
-                        )
-                elif not self.runtime.lost:
-                    code = await asyncio.to_thread(code_fingerprint)
-                    entries = await asyncio.to_thread(list_hosts)
-                    entry = next((e for e in entries if e.id == self.runtime.id), None)
-                    if entry is not None and entry.stale(code):
-                        await self._restart_host()
-        except Exception as error:
-            self.transcript.error(error_message(error, unexpected="Moving for the restart failed"))
-        finally:
-            self._exit_for_app_restart()
-
-    async def _first_prompt_saved(self, timeout: float = FIRST_SAVE_TIMEOUT) -> None:
-        """Give a first prompt sent just before the app-restart signal the moment
-        it takes to start its turn, which saves the session, so it moves too."""
-        runtime = self.runtime
-        if not self.model or getattr(runtime, "session_factory", None) is None:
-            return  # Never saved: nothing would move however long this waited.
-        deadline = time.monotonic() + timeout
-        while (
-            getattr(runtime, "session", None) is None
-            and (self.activity.queued_prompts or self.controller.turn_running())
-            and time.monotonic() < deadline
-        ):
-            await asyncio.sleep(0.05)
-
-    def _exit_for_app_restart(self) -> None:
-        """Exit, leaving any host running, past any popup or nested prompt that is open."""
-        if self.hosted:
-            self.detach_requested = True  # Not `stop_host_on_exit`'s stop.
-        elif isinstance(self.controller, SessionController):
-            # A move that failed holds the queue: it must not start a turn on the way out.
-            self.controller.handoff_idle.clear()
-        self.running = False
-        session = self.prompt_session
-        future = session.app.future if session is not None else None
-        if future is None or future.done():
-            return
-        # The exit cancels the editor's background tasks (popups and nested
-        # prompts run in them) only after waiting for any terminal handoff to
-        # end, and an open full-screen popup holds one until it closes: stop
-        # them first. Exiting would cancel every one of them anyway.
-        current = asyncio.current_task()
-        for task in list(getattr(session.app, "_background_tasks", ())):
-            if task is not current and not task.done():
-                task.cancel()
-        session.app.exit()
-
-    async def move_to_host(self) -> None:
-        """`/detach` in a session running here: carry it on in a new host, still shown here.
-
-        The conversation, its worktree and its running jobs go to the host;
-        only this terminal's own process stays behind. Mid-turn, the turn
-        stops at its checkpoint and the host continues it ahead of anything
-        queued (`settle_for_handoff`). Should the host fail to start, the
-        session carries on here as if nothing happened.
-        """
-        async with self._move_lock:
-            await self._move_to_host()
-
-    async def _move_to_host(self, *, resume_on_failure: bool = True) -> None:
-        """`move_to_host` under its lock. Without `resume_on_failure` a failed move
-        leaves the session stopped (the app-restart signal is about to exit):
-        nothing queued starts here, nor does the interrupted turn continue."""
-        # One try: should it fail, the session carries on here as before.
-        self.host_when_idle = False
-        if self.hosted or self.moved_to_host or not isinstance(self.controller, SessionController):
-            return  # Moved already (a `/detach` and the app-restart signal both asked).
-        if getattr(self.runtime, "session", None) is None:
-            raise ValueError(NOTHING_TO_MOVE)
-        interrupted = await self.controller.settle_for_handoff()
-        try:
-            await self._hand_to_host(interrupted)
-        except BaseException:
-            if resume_on_failure and not self.moved_to_host:
-                self.controller.resume_here(interrupted)
-            raise
-
-    async def _hand_to_host(self, interrupted: bool) -> None:
-        from filelock import Timeout
-
-        from pcode.remote import HostError, spawn_host, wait_for_host
-        from pcode.sessions import SessionError, is_open
-
-        runtime = self.runtime
-        saved = runtime.session
-        jobs = getattr(runtime, "jobs", None)
-        # Both before the host starts: it takes the session's lock, and adopts
-        # jobs while it boots.
-        # A title still being asked for would be written beside the host's own.
-        await self.controller.names.stop_naming()
-        released = jobs.release(saved.info.id) if jobs is not None else None
-        saved.close()
-        wait = self.activity.begin_wait("Moving this session to a background host")
-        process = None
-        let_go = False
-        try:
-            if is_open(saved.directory):
-                # A lock is per thread: one taken on another thread is still held.
-                raise SessionError("This session's lock could not be handed to a host.")
-            let_go = True
-            identity, process, log = await asyncio.to_thread(
-                spawn_host,
-                model=self.model,
-                workspace=self.workspace,
-                resume=saved.info.id,
-                session_dir=self.session_dir,
-                sandbox=self._sandbox_enabled(),
-                # No `carry`: the host continues the turn only once this terminal
-                # has it (`adopt_controller`), so a host that fails to come up and
-                # is killed never runs it alongside `resume_here`.
-            )
-            controller, welcome = await wait_for_host(identity, self, self.activity, process, log)
-            # From here the host owns the session: an exit before this terminal
-            # shows it must leave its worktree to it.
-            self.moved_to_host = True
-        except BaseException as error:
-            if process is not None and process.poll() is None:
-                # Killed, never stopped: a stopped host tidies the worktree
-                # this session is still working in.
-                process.kill()
-                await asyncio.to_thread(process.wait)
-            try:
-                saved.lock.acquire(timeout=0)
-            except Timeout:
-                if let_go:
-                    self.transcript.warning(
-                        "Another process opened this session meanwhile; turns here no "
-                        "longer save safely. Quit, then `pcode --continue` it."
-                    )
-            if released is not None and not jobs.reclaim(released):
-                # The killed host took them over first: its record is an orphan now.
-                self.controller.adopt_jobs()
-            if not isinstance(error, Exception):
-                raise
-            # Host errors carry the log tail and path; nothing secret.
-            detail = str(error) if isinstance(error, (HostError, OSError)) else error_message(error)
-            raise SessionError(
-                f"Could not move this session to a background host, so it carries on here: {detail}"
-            ) from error
-        finally:
-            self.activity.end_wait(wait)
-        # At once, before anything below can fail or be cancelled (a quit
-        # mid-move): the host owns the session now, and nothing else would
-        # continue its turn or send what was typed for it. What the host shows
-        # meanwhile waits for `controller.start`.
-        if interrupted:
-            controller.continue_interrupted()
-        unrun: list[str] = []
-        self._carry_typed(self.controller, controller, unrun)
-        where = (
-            f"Moved mid-turn; continuing in the background host {identity}"
-            if interrupted
-            else f"Moved to background session {identity}"
-        )
-        try:
-            await self.adopt_controller(
-                controller,
-                welcome,
-                f"{where}: /detach or closing the terminal now leaves it running",
-                handed_off=True,
-                unrun=unrun,
-            )
-        finally:
-            # After the replay, which would redraw it away.
-            if unrun:
-                self.transcript.warning(
-                    "Not run, as this terminal is exiting; run again in the new one if "
-                    "still wanted: " + ", ".join(unrun)
-                )
-
-    def _carry_typed(self, previous: SessionController, controller, unrun: list[str]) -> None:
-        """Send what was typed for `previous` on to the host it moved into, in order.
-
-        A command the terminal runs itself queues here, as a hosted terminal's
-        always does, unless this process is exiting for an app restart, which
-        would cancel it unrun: it goes in `unrun`, for the caller to name.
-        """
-        for text, mode in previous.take_typed():
-            if mode != COMMAND_MODE:
-                controller.submit(text, mode)
-            elif not runs_in_terminal(text):
-                controller.command(text, self.popups.stamp())
-            elif self.app_restart_requested or self._run_in_terminal is None:
-                unrun.append(text)
-            else:
-                self._run_in_terminal(text, self.popups.stamp())
-
-    @staticmethod
-    def _retire(previous: SessionController) -> None:
-        """The session left `previous` for a host: it runs nothing more here,
-        and nothing waits on it to."""
-        previous.running = False
-        previous.superseded = True
-        previous.handoff_idle.set()
-
-    async def switch_session(self, argument: str = "") -> None:
-        """`/attach`: pick a running host (or start one) and show it in this terminal."""
-        from pcode.host_protocol import find_host, forget_stopped, list_hosts, list_stopped
-
-        session = self.prompt_session
-        previous = argument == "-"
-        if previous:
-            if self.previous_host is None:
-                # The session left ran in this terminal: carry it on in a host.
-                if self.previous_session:
-                    await self.open_saved_session(self.previous_session, self.active_session_id())
-                return
-            argument = self.previous_host
-        current = getattr(self.runtime, "id", None) if self.hosted else None
-        if argument:
-            try:
-                entry = await asyncio.to_thread(find_host, argument)
-            except LookupError as error:
-                # Its host stopped once idle: carry the conversation on instead.
-                stopped = (
-                    self.previous_session
-                    if previous
-                    else await asyncio.to_thread(_stopped_session, argument, self.session_dir)
-                )
-                if stopped:
-                    forget_stopped(stopped)
-                    await self.open_saved_session(stopped, self.active_session_id())
-                    return
-                self.transcript.warning(
-                    f"The previous session ({argument}) is no longer running; /attach lists "
-                    "the ones that are."
-                    if previous
-                    else str(error)
-                )
-                return
-            if entry.id == current:
-                self.transcript.note("This terminal is already showing that session.")
-                return
-            await self.attach_host(entry)
-            return
-        # Opened even with none listed: its new-session key starts an empty one.
-        entries = await asyncio.to_thread(
-            lambda: list_hosts() + list_stopped(session_dir=self.session_dir)
-        )
-        from pcode import host_ui
-        from pcode.host_protocol import code_fingerprint
-
-        code = code_fingerprint()
-        async with self.popups.open(layout="sheet", title=host_ui.TITLE, pick=True) as surface:
-            picked = await surface.pick(
-                host_ui.host_items(entries, current, code=code),
-                title=host_ui.TITLE,
-                header=host_ui.header(entries),
-                empty=host_ui.empty(entries),
-                match="substring",
-                actions=(host_ui.NEW_SESSION, host_ui.STOP),
-                style=session.app.style,
-            )
-        choice = host_ui.choice(picked)
-        if choice is None:
-            return
-        action, identity = choice
-        if action == "new":
-            await self.start_host_session("")
-            return
-        entry = next(entry for entry in entries if entry.id == identity)
-        if entry.state == "stopped":
-            # Seen once chosen either way; a resumed host forgets it too.
-            forget_stopped(entry.session_id)
-            if action == "stop":
-                self.transcript.flash(f"Removed {entry.label()[:60]} from /attach.")
-                return
-            await self.open_saved_session(entry.session_id, self.active_session_id())
-        elif action == "stop":
-            await self.stop_other_host(entry)
-        elif entry.id == current:
-            self.transcript.note("This terminal is already showing that session.")
-        else:
-            await self.attach_host(entry)
-
-    def session_ended(self) -> None:
-        """The host: a command from this terminal ended the session, so the host is stopping."""
-        self.session_over = True
-        self.running = False
-        app = self.prompt_session.app if self.prompt_session is not None else None
-        # Not twice: `/stop` may already have asked it to exit.
-        if app is not None and app.is_running and not (app.future is None or app.future.done()):
-            app.exit()
-
-    def host_closed(self) -> None:
-        """The host this terminal was showing went away (stopped elsewhere, or crashed)."""
-        if self.session_over or self.restarting:
-            return  # Expected: this terminal is on its way out, or to the successor.
-        runtime = self.runtime
-        successor = getattr(self.controller, "successor", None)
-        if successor:
-            self.transcript.warning(
-                f"The session host {runtime.id} is restarting on the current pcode as "
-                f"{successor}: /attach {successor} shows it once it is up."
-            )
-        else:
-            session = runtime.session_id and f" pcode --continue {runtime.session_id} resumes it."
-            self.transcript.warning(
-                f"The session host {runtime.id} has exited. /attach picks another;{session}"
-            )
-        self.activity.busy = False
-        if self.activity.startup_label:
-            self.activity.finish_startup(ok=False)
-        self.redraw()
-
-    async def stop_other_host(self, entry) -> None:
-        from pcode.remote import stop_entry
-
-        if self.hosted and entry.id == self.runtime.id:
-            self.stop_host("")
-            return
-        with self.activity.waiting(f"Stopping session {entry.id}"):
-            await stop_entry(entry)
-        self.transcript.flash(f"Stopped session {entry.id} ({entry.label()[:60]}).")
-
-    async def _connect_or_respawn_host(self, launch):
-        """Connect to `launch`, spawning a fresh host if a resumed host just vanished."""
-        from pcode.host_protocol import list_hosts
-        from pcode.remote import HostError, HostLaunch, app_host_id, spawn_host, wait_for_exit
-
-        try:
-            return await launch.connect(self, self.activity)
-        except HostError:
-            # `--continue` routed to an existing host that stopped before we could
-            # attach (idle-stopped, or killed when an older app quit): start a new one.
-            if launch.process is not None or not launch.resume:
-                raise
-            # Wait for the dying host process to exit and release `.lock` so we
-            # don't fork the session while it is still finishing shutdown.
-            if launch.pid is not None:
-                await wait_for_exit(launch.pid, timeout=15.0)
-            hosts = list_hosts(launch.directory)
-            # Another live host (e.g. a `/restart` successor) may already own it.
-            existing = next((other for other in hosts if other.session_id == launch.resume), None)
-            if existing is not None:
-                if existing.id == launch.id:
-                    raise
-                return await HostLaunch.running(existing).connect(self, self.activity)
-            workspace = self.workspace
-            if not workspace.is_dir():
-                from pcode.sessions import read_info, resolve_session
-
-                path = resolve_session(launch.resume, self.session_dir, Path.cwd())
-                workspace = _resumed_workspace(read_info(path), None).resolve()
-            identity, process, log = await asyncio.to_thread(
-                spawn_host,
-                identity=app_host_id(launch.directory),
-                model=self.model,
-                workspace=workspace,
-                resume=launch.resume,
-                session_dir=self.session_dir,
-                directory=launch.directory,
-            )
-            fresh = HostLaunch(identity, process, log, directory=launch.directory)
-            return await fresh.connect(self, self.activity)
-
-    async def attach_host(self, entry) -> None:
-        from pcode.host_protocol import list_hosts
-        from pcode.remote import HostError, HostLaunch
-
-        try:
-            with self.activity.waiting(f"Connecting to session {entry.id}"):
-                controller, welcome = await HostLaunch.running(entry).connect(self, self.activity)
-        except HostError:
-            # Picked from a list read a moment ago, and stopped since for being idle.
-            gone = all(other.id != entry.id for other in list_hosts())
-            if not (gone and entry.session_id):
-                raise
-            await self.open_saved_session(entry.session_id, self.active_session_id())
-            return
-        await self.adopt_controller(controller, welcome, f"Switched to session {entry.id}")
-
-    async def fork_session(self, prompt: str) -> None:
-        """`/fork`: continue a copy of this conversation in a host of its own.
-
-        The copy has this conversation's active branch, up to its last settled
-        step when a turn is running, and in git a worktree of its own started
-        from the commit this workspace is on.
-        """
-        from pcode import worktree
-
-        identity = self.active_session_id()
-        if identity is None:  # `switch` checked; the session cannot go unsaved since.
-            return
-        workspace = self.workspace
-        if await asyncio.to_thread(worktree.head_commit, workspace) is None:
-            outside = await asyncio.to_thread(worktree.main_checkout, workspace) is None
-            why = "is not a git checkout" if outside else "has no commit to branch from"
-            self.transcript.note(f"{workspace} {why}, so the fork shares it with this session.")
-        elif await asyncio.to_thread(worktree.is_dirty, workspace):
-            self.transcript.note(
-                "Uncommitted changes here stay behind: the fork's worktree starts from HEAD."
-            )
-        await self.start_host_session(prompt, resume=identity, fork=True)
-
-    async def start_host_session(
-        self,
-        prompt: str = "",
-        *,
-        resume: str | None = None,
-        note: str | None = None,
-        fork: bool = False,
-        task_id: str | None = None,
-        worktree_flag: bool | None = None,
+    async def show_session(
+        self, controller, welcome: dict, note: str, *, preserve_welcome: bool = False
     ) -> None:
-        """Start a host for a new (or resumed) conversation beside this one.
+        """Draw the hosted session this terminal has just turned to, then what it does next.
 
-        A new one starts from the main checkout, so with the worktree setting on
-        it gets its own worktree rather than sharing this one. A `fork` of
-        `resume` continues a copy of it in a worktree cut from this one's HEAD.
-        With a prompt it is left working in the background; without, this
-        terminal switches to it.
+        `note` says how it got here; `preserve_welcome` keeps the welcome banner
+        over a conversation with nothing in it.
         """
-        from pcode import worktree
-        from pcode.remote import spawn_host, wait_for_host
-
-        base = (
-            self.workspace if resume else worktree.main_checkout(self.workspace) or self.workspace
-        )
-        if fork:
-            waiting = f"Forking {resume[:8]} into a new session host"
-        elif resume:
-            waiting = f"Resuming {resume[:8]} in a new session host"
-        elif task_id:
-            waiting = f"Starting task {task_id} in a new session host"
-        else:
-            waiting = "Starting a session host"
-        use_worktree = fork if worktree_flag is None else worktree_flag
-        wait = self.activity.begin_wait(waiting)
-        process = None
-        try:
-            spawn_kwargs = {
-                "model": self.model,
-                "workspace": base,
-                "resume": resume,
-                "session_dir": self.session_dir,
-                "sandbox": self._sandbox_enabled() if fork else None,
-                "fork": fork,
-                # The prompt goes on top of a turn still running here; without
-                # one, that turn's prompt comes back to edit (`SavedSession.fork`).
-                "fork_keep_turn": fork and bool(prompt),
-                "worktree": use_worktree,
-            }
-            if task_id is not None:
-                spawn_kwargs["task_id"] = task_id
-            identity, process, log = await asyncio.to_thread(spawn_host, **spawn_kwargs)
-            if task_id:
-                from pcode.tasks import TaskError, TaskStore
-
-                try:
-                    TaskStore(base).update_claim(task_id, owner_pid=process.pid, host_id=identity)
-                except OSError, TaskError:
-                    pass
-            self.transcript.note(f"Starting session {identity}… (log: {log})")
-            if prompt:
-                # Its state goes nowhere: this terminal stays on its own session.
-                controller, _ = await wait_for_host(identity, None, Activity(), process, log)
-            else:
-                controller, welcome = await wait_for_host(
-                    identity, self, self.activity, process, log
-                )
-        except BaseException:
-            # Release only if spawn never started or the child host already exited; a
-            # still-running host owns the claim and will bind or release it itself.
-            if task_id and (process is None or process.poll() is not None):
-                from pcode.tasks import TaskError, TaskStore
-
-                try:
-                    TaskStore(base).release_claim(task_id)
-                except OSError, TaskError:
-                    pass
-            raise
-        finally:
-            self.activity.end_wait(wait)
-        if prompt:
-            controller.submit(prompt, "queue")
-            # Just started, so the one to look in on: `/attach -` goes there.
-            self.previous_host = identity
-            self.previous_session = controller.runtime.session_id or None
-            controller.close()
-            what = f"Forked into session {identity}, which is" if fork else f"Session {identity} is"
-            self.transcript.note(
-                f"{what} working on it in the background. "
-                "Ctrl+^ (or /attach -) shows it, /attach lists every session; "
-                "this terminal stays here."
-            )
-            if self._host_watch is not None:
-                self._host_watch()
-            # An unsaved session here has nothing to keep running.
-            saved = getattr(self.runtime, "session", None)
-            if not self.hosted and saved is not None and not self.host_when_idle:
-                self.host_when_idle = True
-                self.transcript.note(
-                    "This session moves into a background host once it is idle, so "
-                    "switching to the other one leaves it running."
-                )
-            self.hand_off_when_idle()
-            return
-        if fork:
-            what = f"Forked into session {identity}"
-        elif resume:
-            what = f"Resumed {resume} in session host {identity}"
-        else:
-            what = f"New session {identity}"
-        await self.adopt_controller(controller, welcome, f"{note} ({identity})" if note else what)
-
-    async def adopt_controller(
-        self,
-        controller,
-        welcome: dict,
-        note: str,
-        *,
-        handed_off: bool = False,
-        preserve_welcome: bool = False,
-        unrun: list[str] | None = None,
-    ) -> None:
-        """Show the host behind `controller` in this terminal, leaving the current session.
-
-        A session running in this process ends here (its journal keeps it for
-        /resume or `pcode -c`); another host keeps running. `handed_off`: the
-        session moved into that host, which has its turn and what was typed
-        for it already (`_hand_to_host`); typed since goes there too, with
-        terminal commands that will not run collected in `unrun`.
-        """
-        unrun = [] if unrun is None else unrun
-        previous = self.controller
-        if isinstance(previous, SessionController):
-            # Handed off: the host now runs that same conversation.
-            if not handed_off and (saved := getattr(previous.runtime, "session", None)):
-                note += f" · left {saved.info.id} (/attach - resumes it)"
-                # No host to come back to: `/attach -` resumes it in one.
-                self.previous_host = None
-                self.previous_session = saved.info.id
-            elif not handed_off:
-                # Nothing saved to come back to, and the session last started
-                # in the background may be the one shown next.
-                self.previous_host = self.previous_session = None
-            try:
-                await self.leave_controller(previous)
-            except BaseException:
-                if handed_off:
-                    # Cancelled (a quit) or failed: the host has the session all the same.
-                    self._carry_typed(previous, controller, unrun)
-                    self._retire(previous)
-                    self.transcript.warning(
-                        f"This session carries on in the background host {controller.id}; "
-                        f"reattach with: pcode --attach {controller.id}"
-                    )
-                    # Leaving it running, once what was sent to it has gone out.
-                    with suppress(Exception, asyncio.CancelledError):
-                        await asyncio.wait_for(controller.detach(), 2.0)
-                raise
-            close = getattr(previous.runtime, "close", None)
-            if close is not None:
-                close()
-            # No await from here to the swap, so nothing typed falls between.
-            if handed_off:
-                # Typed while it was let go: meant for the session, which runs there.
-                self._carry_typed(previous, controller, unrun)
-            else:
-                previous.clear_queue()  # Says what was dropped, as leaving it always has.
-        else:
-            if not previous.runtime.lost:
-                self.previous_host = previous.id
-                self.previous_session = previous.runtime.session_id or None
-            previous.close()
-        self.controller = controller
-        if controller.workspace is not None:
-            from pcode.preferences import set_project_root
-            from pcode.profiles import apply_profile_env
-
-            set_project_root(controller.workspace)
-            apply_profile_env(controller.workspace)
-        if isinstance(previous, SessionController):
-            # Only now, while this terminal reads `running` from the new one:
-            # the loop running this command ends once it has finished.
-            self._retire(previous)
-        controller.on_closed = self.host_closed
         if forked := welcome.get("forked_from"):
             note += f" · continuing a copy of {forked}"
             if not welcome.get("fork_requested"):
@@ -2337,7 +1527,20 @@ class PreviewApp:
         for name, value in welcome["activity"].items():
             controller.apply_field(name, value)
         self.commands_changed()
-        journal = controller.runtime.session
+        try:
+            self._draw_settled(controller.runtime.session, welcome, note, preserve_welcome)
+        finally:
+            # Whatever could not be drawn, what the host does next is.
+            await controller.start(welcome)
+            if controller.startup_pending:
+                self.activity.begin_startup("Starting agent")
+            elif self.activity.startup_label:
+                self.activity.finish_startup(ok=controller.startup_error is None)
+            self.watch_hosts()
+            self.redraw()
+
+    def _draw_settled(self, journal, welcome: dict, note: str, preserve_welcome: bool) -> None:
+        """The conversation up to the running turn, under `note`."""
         end = welcome["settled_end"] if welcome["settled_end"] is not None else 0
         if preserve_welcome and (journal is None or not journal.transcript_records(end)):
             # Brand-new hosted session: keep the welcome banner in scrollback
@@ -2351,14 +1554,14 @@ class PreviewApp:
         else:
             with self.transcript.restore():
                 self.transcript.retained_note(note)
-        await controller.start(welcome)
-        if controller.startup_pending:
-            self.activity.begin_startup("Starting agent")
-        elif self.activity.startup_label:
-            self.activity.finish_startup(ok=controller.startup_error is None)
+
+    def session_ended(self) -> None:
+        self.connection.session_ended()
+
+    def watch_hosts(self) -> None:
+        """Look at the other hosts from now on, for the footer and notices."""
         if self._host_watch is not None:
             self._host_watch()
-        self.redraw()
 
     def select_tree(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.choose_tree)
@@ -2629,30 +1832,6 @@ class PreviewApp:
             return
         self.run_next(self.conversation_pickers.read_workers)
 
-    def active_session_id(self) -> str | None:
-        if self.hosted:
-            return self.runtime.session_id or None
-        current = getattr(self.runtime, "session", None)
-        return current.info.id if current else None
-
-    def active_host_id(self) -> str | None:
-        return (self.runtime.id or None) if self.hosted else None
-
-    async def open_saved_session(self, identity: str, active_id: str | None) -> None:
-        """Show a saved session here: where it runs, else resumed in a host or this process."""
-        from pcode.host_protocol import list_hosts
-
-        running = [entry for entry in list_hosts() if entry.session_id == identity]
-        if identity == active_id:
-            self.transcript.note("This session is already active.")
-        elif running:
-            # Shown where it runs: resuming the saved session would continue a copy.
-            await self.attach_host(running[0])
-        elif self.hosted:
-            await self.start_host_session(resume=identity)
-        else:
-            await self.controller.resume_session(identity)
-
     def replay(self, saved=None, *, note: str | None = None, end: int | None = None) -> None:
         """Redraw a saved conversation. `saved` names one the runtime does not hold yet.
 
@@ -2901,7 +2080,7 @@ class PreviewApp:
         self.next_step = None
         try:
             if tag is HANDOFF_TAG:
-                self.hand_off_now()
+                self.connection.idle_move_due()
             elif (prompt := background_prompt(text)) is not None:
                 # The session's own registry has /new too: that is the bare one.
                 try:
@@ -2929,8 +2108,8 @@ class PreviewApp:
         loop = asyncio.get_running_loop()
         previous = signal.getsignal(signal.SIGUSR2)
         try:
-            # `request_app_restart`, through everything below, cleanup included.
-            loop.add_signal_handler(signal.SIGUSR2, self.request_app_restart)
+            # `AppRestart.request`, through everything below, cleanup included.
+            loop.add_signal_handler(signal.SIGUSR2, self.app_restart.request)
         except NotImplementedError, RuntimeError, ValueError:
             await self._run_editor()  # No signals here (not the main thread).
             return
@@ -2938,7 +2117,7 @@ class PreviewApp:
 
         if cli.app_restart_signalled:  # Before this process got this far.
             cli.app_restart_signalled = False
-            self.request_app_restart()
+            self.app_restart.request()
         try:
             await self._run_editor()
         finally:
@@ -2957,8 +2136,8 @@ class PreviewApp:
             self.transcript.welcome(self.model, str(self.workspace)) if fresh_launch else 0
         )
         initial_row = take_initial_cursor_row()
-        # Typed before a session host is attached; sent to it once it is.
-        early: list[tuple[str, str, object]] | None = [] if self._host_launch else None
+        if self._host_launch:
+            self.connection.expect_host()
 
         async def refresh_metadata():
             refresh = getattr(self.runtime, "refresh_context", None)
@@ -2975,29 +2154,28 @@ class PreviewApp:
             try:
                 await connect_host()
             finally:
-                self._startup_done.set()
+                self.connection.started.set()
 
         async def connect_host():
-            nonlocal early
+            async with self.connection.lock:
+                await connect_first_host()
+
+        async def connect_first_host():
             launch, self._host_launch = self._host_launch, None
             try:
-                controller, welcome = await self._connect_or_respawn_host(launch)
+                controller, welcome = await self.session_hosts.connect_or_respawn(launch)
             except Exception as error:
                 self._startup_error = error
                 self._startup_pending = False
                 self.activity.finish_startup(ok=False)
                 self.transcript.error(error_message(error), title="Session host failed")
-                early = None
+                self.connection.not_attached()
                 session.app.invalidate()
                 return
             note = f"Attached to session host {controller.id}"
-            await self.adopt_controller(controller, welcome, note, preserve_welcome=fresh_launch)
-            waiting, early = early or [], None
-            for kind, text, detail in waiting:
-                if kind == "command":
-                    command(text, detail)
-                else:
-                    self.controller.submit(text, detail)
+            await self.connection.adopt_controller(
+                controller, welcome, note, preserve_welcome=fresh_launch
+            )
 
         async def initialize():
             # Replaying is a journal read of a few milliseconds, while the
@@ -3040,7 +2218,7 @@ class PreviewApp:
                 for command in controller.startup_commands:
                     controller.commands.put_nowait(command)
                 controller.startup_commands.clear()
-                self._startup_done.set()
+                self.connection.started.set()
                 session.app.invalidate()
 
         async def watch_hosts() -> None:
@@ -3096,16 +2274,7 @@ class PreviewApp:
         def run_in_terminal(text, tag):
             local.put_nowait((text, tag))
 
-        self._run_in_terminal = run_in_terminal
-
-        def command(text, tag):
-            # A host's terminal runs its own commands itself, even before the
-            # host answers; in-process they keep their place in the session's queue.
-            hosted = self.hosted or early is not None
-            if hosted and runs_in_terminal(text):
-                run_in_terminal(text, tag)
-            else:
-                self.controller.command(text, tag)
+        self.connection.run_in_terminal = run_in_terminal
 
         # The unanswered cancel the "has not stopped" warning was shown for.
         warned_cancel: float | None = None
@@ -3113,33 +2282,22 @@ class PreviewApp:
         def cancel():
             """Ctrl+C. Before the host answers, it drops what was typed ahead for it."""
             nonlocal warned_cancel
-            if not early:
-                sent = self.controller.cancel_sent if self.host_unresponsive() else None
+            if not self.connection.typed_ahead:
+                sent = self.controller.cancel_sent if self.connection.host_unresponsive() else None
                 if sent is not None and sent != warned_cancel:
                     warned_cancel = sent
                     self.transcript.warning(
                         f"The session host {self.runtime.id} has not stopped. "
                         "Ctrl+D detaches this terminal and leaves it running."
                     )
-                self.cancel()
-                return
-            commands = [text for kind, text, _ in early if kind == "command"]
-            prompts = len(early) - len(commands)
-            early.clear()
-            if any(mcp_enable(text) for text in commands):
-                self.transcript.warning("Pending MCP enable command cancelled.")
-            if any(text.split()[0] in MODEL_COMMANDS for text in commands):
-                self.transcript.warning("Pending model command cancelled.")
-            if prompts:
-                self.transcript.flash(f"Cleared {prompts} queued message(s).")
-            self.activity.busy = False
+            self.cancel()
 
         def busy_exit():
             """Ctrl+D while busy: cancels, or leaves a host that ignored the last cancel."""
-            if early or not self.host_unresponsive():
+            if self.connection.typed_ahead or not self.connection.host_unresponsive():
                 cancel()
                 return
-            self.detach("")
+            self.connection.detach("")
             session.app.exit()
 
         def submit(text, *, mode_override: str | None = None):
@@ -3149,21 +2307,15 @@ class PreviewApp:
                 return kept
             if text and mode_override is not None:
                 self.close_btw()
-            ready = early is None and getattr(self.controller, "ready", None)
-            if (early is not None or (ready and not ready.is_set())) and text in {"/quit", "/exit"}:
+            connecting = self.connection.state is State.CONNECTING
+            ready = getattr(self.controller, "ready", None)
+            if (connecting or (ready and not ready.is_set())) and text in {"/quit", "/exit"}:
                 # Do not strand exit behind a command waiting for initialization.
                 self.running = False
                 session.app.exit()
                 return
             if text.startswith("/"):
-                name = text.split(maxsplit=1)[0]
-                if early is not None and not runs_in_terminal(text):
-                    early.append(("command", text, self.popups.stamp()))
-                    if name in MODEL_COMMANDS or mcp_enable(text):
-                        # As in-process: Ctrl+C now cancels it, not the draft.
-                        self.activity.busy = True
-                else:
-                    command(text, self.popups.stamp())
+                self.connection.command(text, self.popups.stamp())
                 return
             if shell_command(text) is not None:
                 mode = "shell"
@@ -3173,11 +2325,7 @@ class PreviewApp:
                 self.send_mode_once = None
             else:
                 return
-            if early is not None:
-                early.append(("submit", text, mode))
-                self.activity.busy = True
-            else:
-                self.controller.submit(text, mode)
+            self.connection.submit(text, mode)
 
         self._submit_typed = submit
         drafts = Drafts(default_dir())
@@ -3255,8 +2403,8 @@ class PreviewApp:
                 items.append(tab_title)
             # Over ssh the session is the remote machine's: a restored local pane can't reopen it.
             if theme.drawer_supported() and not os.environ.get("SSH_CONNECTION"):
-                items.append(drawer.PaneSession(self.active_session_id, terminal))
-                items.append(drawer.PaneHost(self.active_host_id, terminal))
+                items.append(drawer.PaneSession(self.connection.active_session_id, terminal))
+                items.append(drawer.PaneHost(self.connection.active_host_id, terminal))
             self._reconciler = Reconciler(items)
             self._appearance = AppearanceWatch(
                 terminal, active=lambda: self.transcript.theme == "auto"
@@ -3305,7 +2453,7 @@ class PreviewApp:
                 session.app.create_background_task(self._reconciler.run())
             if self._appearance is not None:
                 session.app.create_background_task(self._appearance.run())
-            if early is not None:
+            if self.connection.state is State.CONNECTING:
                 label = (
                     "Resuming session"
                     if self.resuming
@@ -3323,21 +2471,18 @@ class PreviewApp:
                 elif fresh_launch and self.transcript.console.is_terminal:
                     # Preview mode has no backend wait: run just the brief settle sweep.
                     self.activity.finish_startup(ok=True)
-                self.run_controller(self.controller)
+                self.connection.run_controller(self.controller)
                 session.app.create_background_task(initialize())
             if self.initial_prompt:
                 # Queued like a typed message: it waits for the backend the same
                 # way, and Ctrl+C clears it the same way.
                 submit(self.initial_prompt)
-            if self.app_restart_requested and self._app_restart_task is None:
-                # Signalled before the editor ran: act on it now (once: the
-                # editor's future exists a moment before this runs).
-                self._app_restart_task = session.app.create_background_task(self._app_restart())
+            self.app_restart.editor_started()
 
         try:
             await session.app.run_async(pre_run=start)
             # Before `leave_controller` closes the connection the stop goes out on.
-            self.stop_host_on_exit()
+            self.connection.stop_host_on_exit()
         finally:
             # Whatever is still unsent, without waiting for the next save.
             drafts.save()
@@ -3355,7 +2500,7 @@ class PreviewApp:
             if self._kitty_spinners is not None:
                 self._kitty_spinners.close(session.app.output.write_raw, session.app.output.flush)
                 self._kitty_spinners = None
-            await self.leave_controller(self.controller, flush=True)
+            await self.connection.leave_controller(self.controller, flush=True)
             if thread_view is not None:
                 # Close any open thread, and with it the drawer.
                 self.close_btw()
@@ -3366,94 +2511,17 @@ class PreviewApp:
             self.transcript.output = None
         self.print_resume_hint()
 
-    def host_unresponsive(self) -> bool:
-        """Whether the host is still busy a while after this terminal's cancel.
-
-        A hung host keeps its socket open, so it never counts as gone, and
-        Ctrl+C or Ctrl+D would only send more cancels it ignores.
-        """
-        sent = getattr(self.controller, "cancel_sent", None) if self.hosted else None
-        return sent is not None and time.monotonic() - sent >= HOST_CANCEL_GRACE
-
     def cancel(self) -> None:
         """Ctrl+C, for whichever controller this terminal is showing now."""
         # It drops queued commands, auto-open `/btw`s among them: left counted,
         # one would swallow the next `/btw` typed with the same stamp.
         self._auto_opens_pending = 0
-        self.controller.cancel()
-
-    def run_controller(self, controller: SessionController) -> None:
-        """Start an in-process controller's loops, which this terminal owns."""
-        app = self.prompt_session.app
-        controller.closing = lambda: not app.is_running
-        controller.interactive = True
-        self._loops = [
-            app.create_background_task(work)
-            for work in (
-                controller.watch_jobs(),
-                controller.consume(),
-                controller.consume_commands(),
-            )
-        ]
-
-    async def leave_controller(self, controller, *, flush: bool = False) -> None:
-        """Stop showing `controller`: detach from a host, or end an in-process session.
-
-        `flush` (exiting) waits a moment for what was sent to a host to go out.
-        """
-        if self.hosted and controller is self.controller:
-            # Leave before the loop shuts down, so the connection closing
-            # reads as this terminal detaching, not the host dying.
-            detach = getattr(controller, "detach", None)
-            if not flush or detach is None:
-                controller.close()
-                return
-            # And let what was sent go out (a move's continue and typed
-            # messages, a stop) before an exit can cut it off.
-            with suppress(TimeoutError):
-                await asyncio.wait_for(detach(), 2.0)
-            return
-        if not isinstance(controller, SessionController):
-            controller.close()
-            return
-        loops, self._loops = self._loops, []
-        # In-process, the command leaving (/attach, /detach) runs in one of
-        # these loops: awaiting itself would never end. adopt_controller stops it.
-        loops = [task for task in loops if task is not asyncio.current_task()]
-        for task in loops:
-            task.cancel()
-        # Side questions outlive turns, not the terminal; nor does a title request.
-        await controller.side_questions.asides.close()
-        # Stopping them settled them: their journal entries go in before the session closes.
-        await controller.side_questions.records_settled()
-        await controller.names.stop_naming()
-        for task in controller.tasks():
-            if not task.done() and not task.cancelling():
-                task.cancel()
-        await asyncio.gather(*loops, *controller.tasks(), return_exceptions=True)
-        if controller.extensions is not None:
-            await controller.extensions.close()
-            controller.extensions = None
+        self.connection.cancel()
 
     def print_resume_hint(self) -> None:
         if self.hosted:
-            runtime = self.runtime
-            if self.host_stopped:
-                line = "Stopped the session host."
-                if runtime.session_id:
-                    line += f" Continue with: pcode --continue {runtime.session_id}"
-            elif self.session_over:
-                if not runtime.session_id:
-                    return
-                line = f"Continue with: pcode --continue {runtime.session_id}"
-            elif runtime.lost:
-                line = f"The session host {runtime.id} had exited."
-            else:
-                line = (
-                    f"Session {runtime.id} keeps running in the background. "
-                    f"Reattach: pcode --attach {runtime.id}"
-                )
-            self.transcript.console.print(line, markup=False)
+            if line := self.connection.left_behind():
+                self.transcript.console.print(line, markup=False)
             return
         saved = getattr(self.runtime, "session", None)
         if saved is None:
@@ -4131,35 +3199,6 @@ def _restart_hosts(which: str, entries: list, code: str) -> None:
         print("No stale session hosts." if which == "stale" else "No session hosts are running.")
 
 
-def _stopped_session(selector: str, root: Path | None = None) -> str | None:
-    """The saved session `--attach SELECTOR` means when no running host matches it.
-
-    A stopped host's ID still finds its session while /attach lists it; any
-    session ID prefix finds a saved session.
-    """
-    from pcode.host_protocol import list_hosts, list_stopped
-    from pcode.sessions import SessionError, resolve_session
-
-    if any(
-        entry.id.startswith(selector) or entry.session_id.startswith(selector)
-        for entry in list_hosts()
-    ):
-        return None  # One host, or an ambiguous prefix find_host reports.
-    stopped = {
-        entry.session_id
-        for entry in list_stopped(session_dir=root)
-        if entry.id.startswith(selector)
-    }
-    if len(stopped) == 1:
-        return stopped.pop()
-    if selector == "latest":
-        return None  # A word to resolve_session, not an ID.
-    try:
-        return resolve_session(selector, root).name
-    except SessionError:
-        return None
-
-
 def _pick_host(selector: str, workspace: Path):
     """`--attach [HOST]`: by prefix, else the latest in this repository, else the latest."""
     from pcode.host_protocol import find_host, list_hosts
@@ -4373,7 +3412,7 @@ def _email(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 def _leave_host(app) -> None:
     """A terminal on a host exits: a host left running tidies its own worktree."""
     app.runtime.close()
-    if app.host_stopped:
+    if app.connection.tidies_worktree:
         _tidy_stopped_host(app)
 
 
@@ -4570,7 +3609,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if (
         args.attach
         and not args.resume
-        and (stopped := _stopped_session(args.attach, args.session_dir))
+        and (stopped := stopped_session(args.attach, args.session_dir))
     ):
         # Its host stopped once idle; the conversation carries on as --continue would.
         args.attach, args.resume = None, stopped
@@ -4718,7 +3757,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             else:
                 app.run()
                 # `is True`: tests stand a Mock in for the app, which answers every attribute.
-                if app.hosted is True or app.moved_to_host is True:
+                if app.connection.host_has_session is True:
                     # Moved to a host meanwhile (/detach, /attach): leave as a hosted terminal does.
                     _leave_host(app)
                 else:

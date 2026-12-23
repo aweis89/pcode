@@ -100,6 +100,12 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
   `conversation_pickers.py` (`/tools`, `/diffs`, `/links`, `/copy`, `/tree`, `/jobs`,
   `/agents`) and `session_pickers.py` (`/resume`, `/todo`, `/status`, `/config`,
   the model picker). They ask for the controller each time, as `/attach` swaps it.
+- `src/pcode/session_connection.py`: `SessionConnection`, which process runs the session
+  the terminal shows. It holds the current controller, one `State` and why the terminal
+  is leaving (`Exit`), and is the only place that swaps the controller, moves a session
+  into a host or decides what an exit leaves running. `session_hosts.py` (`SessionHosts`)
+  picks and starts the hosts it turns to (`/attach`, `/fork`, `/new PROMPT`, `/restart`);
+  `app_restart.py` acts on SIGUSR2. A change of process takes `connection.lock`.
 
 prompt_toolkit owns the activity panels, menus, and editor in the normal screen.
 `TerminalOutput` batches writes through `in_terminal()` at up to 30 updates per
@@ -186,7 +192,7 @@ see `AGENTS.md` for build and patch rules). Historical and active notes in
 modes, turns, commands, MCP, side questions, jobs). By default it runs in the
 terminal's process with `PreviewApp` as its view. With `--host` (or
 `session_host on`), or after `/detach` moves an in-process session
-(`PreviewApp.move_to_host`), it runs in a host process behind `HostView`; the
+(`SessionConnection.move_to_host`), it runs in a host process behind `HostView`; the
 terminal attaches over the socket protocol with a `RemoteController` and runs
 only its own commands (`TERMINAL_COMMANDS`).
 

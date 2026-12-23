@@ -78,6 +78,7 @@ from pcode.runtime import (
     ToolSummary,
     WorkerStatus,
 )
+from pcode.session_connection import Exit, Previous, State
 from pcode.sessions import SavedSession, is_open, read_info
 from pcode.ui import Activity, create_prompt
 
@@ -1477,7 +1478,7 @@ def test_switch_says_what_it_cannot_switch_to(host_dir):
         app.switch("-")
     asyncio.run(app.run_command("/attach zzzz", idle=True, tag=None))
     assert "No running session host matches 'zzzz'" in output.getvalue()
-    app.previous_host = "gone1234"
+    app.connection.previous = Previous("gone1234")
     asyncio.run(app.run_command("/attach -", idle=True, tag=None))
     assert "The previous session (gone1234) is no longer running" in output.getvalue()
     # Knowing its conversation, the terminal carries that on instead.
@@ -1486,8 +1487,8 @@ def test_switch_says_what_it_cannot_switch_to(host_dir):
     async def open_saved(identity, active_id):
         opened.append(identity)
 
-    app.open_saved_session = open_saved
-    app.previous_session = "sess-1"
+    app.session_hosts.open_saved_session = open_saved
+    app.connection.previous = Previous("gone1234", "sess-1")
     asyncio.run(app.run_command("/attach -", idle=True, tag=None))
     assert opened == ["sess-1"]
 
@@ -1536,7 +1537,7 @@ def test_switch_leaves_a_running_turn_in_its_host_and_comes_back_to_it(tmp_path,
                     # Ctrl+^ is `/switch -`: back to the session shown before.
                     pipe.send_text("\x1e")
                     await seen("Switched to session aaaa1111")
-                    assert app.previous_host == "bbbb2222"
+                    assert app.connection.previous.host == "bbbb2222"
                     # Back mid-turn: the terminal shows A's turn again.
                     await until(lambda: app.activity.busy)
                     script_a.release("hang in a")
@@ -1726,7 +1727,7 @@ def test_a_fork_made_mid_turn_moves_this_session_into_a_host_once_idle(tmp_path,
                     await seen("Switched to session dddd4444")
                     pipe.send_text("\x1e")
                     await seen("Switched to session cccc3333")
-                    assert app.previous_host == "dddd4444"
+                    assert app.connection.previous.host == "dddd4444"
                     pipe.send_text("/detach\r")
 
                 with (
@@ -1817,7 +1818,7 @@ def test_ctrl_caret_resumes_a_session_left_from_this_terminal(tmp_path, host_dir
                     pipe.send_text("/fork\r")
                     await seen("Forked into session dddd4444")
                     await seen(f"left {session_id}")
-                    assert app.previous_host is None and app.previous_session == session_id
+                    assert app.connection.previous == Previous(session=session_id)
                     pipe.send_text("\x1e")
                     await seen(f"Resumed {session_id} in session host cccc3333")
                     assert app.runtime.session_id == session_id
@@ -1964,7 +1965,7 @@ def test_a_move_that_fails_letting_go_here_still_continues_in_the_host(tmp_path,
         app = local_app(tmp_path, script, output)
         hosts: list[SessionHost] = []
         left = []
-        leave = app.leave_controller
+        leave = app.connection.leave_controller
 
         async def failing_leave(controller, **kwargs):
             # The move's, not the exit's.
@@ -1973,11 +1974,11 @@ def test_a_move_that_fails_letting_go_here_still_continues_in_the_host(tmp_path,
                 raise RuntimeError("could not let go")
             await leave(controller, **kwargs)
 
-        app.leave_controller = failing_leave
+        app.connection.leave_controller = failing_leave
 
         async def drive(pipe, seen):
             await hang_with_a_queued_message(app, script, pipe, seen)
-            app.request_app_restart()
+            app.app_restart.request()
 
         try:
             spawn = spawning(tmp_path, asyncio.get_running_loop(), hosts)
@@ -2025,7 +2026,7 @@ def test_the_app_restart_signal_moves_a_local_session_to_a_host_then_exits(tmp_p
             shown = " ".join(output.getvalue().replace("▎", "").split())
             assert "Not run, as this terminal is exiting; run again in the new one" in shown
             assert "still wanted: /help" in shown
-            assert host.carry_received is None and app.detach_requested
+            assert host.carry_received is None and app.connection.exit is Exit.DETACH
             assert "keeps running in the background. Reattach: pcode --attach cccc3333" in (
                 output.getvalue()
             )
@@ -2054,7 +2055,7 @@ def test_the_app_restart_signal_exits_without_resuming_here_when_the_move_fails(
 
         async def drive(pipe, seen):
             await hang_with_a_queued_message(app, script, pipe, seen)
-            app.request_app_restart()
+            app.app_restart.request()
 
         await run_local(app, output, drive, spawn_host)
         text = output.getvalue()
@@ -2086,13 +2087,13 @@ def test_the_app_restart_signal_exits_past_an_open_popup(tmp_path, host_dir):
             )
             app.prompt_session.app.create_background_task(hold_a_popup())
             await opened.wait()
-            app.request_app_restart()
+            app.app_restart.request()
 
         def spawn_host(**kwargs):
             raise AssertionError("nothing saved yet, so nothing to move")
 
         await run_local(app, output, drive, spawn_host)
-        assert app.app_restart_requested and not app.running
+        assert app.connection.exit is Exit.APP_RESTART and not app.running
         app.runtime.close()
 
     asyncio.run(run())
@@ -2152,7 +2153,7 @@ def test_an_app_restart_signal_from_startup_is_acted_on_and_exit_cleanup_stays_c
                 raise AssertionError("nothing saved yet, so nothing to move")
 
             await run_local(app, output, drive, spawn_host)
-            assert app.app_restart_requested and not cli.app_restart_signalled
+            assert app.connection.exit is Exit.APP_RESTART and not cli.app_restart_signalled
             # Exit cleanup is past, and a late signal is noted rather than fatal.
             assert signal.getsignal(signal.SIGUSR2) is cli.remember_app_restart
         finally:
@@ -2179,11 +2180,12 @@ def test_the_app_restart_signal_restarts_a_stale_host_then_detaches(host_dir, mo
                 HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/", code=code)
             )
             app = PreviewApp(model="m", runtime=Host(), console=Console(file=StringIO()))
-            app._restart_host = restart_host
-            app._startup_done.set()
-            await app._app_restart()
+            app.session_hosts.replace_host = restart_host
+            app.connection.started.set()
+            app.connection.exit = Exit.APP_RESTART  # The signal, with no editor to act in.
+            await app.app_restart.run()
             # Left running either way: the terminal detaches rather than stopping it.
-            assert app.detach_requested and not app.running
+            assert app.connection.exit is Exit.DETACH and not app.running
         assert restarted == [True], "only a host on older code restarts"
 
     asyncio.run(run())
@@ -2308,7 +2310,7 @@ def test_commands_wait_while_the_session_moves_and_go_with_it(tmp_path, host_dir
             controller.command("/effort high")
             await asyncio.sleep(0.05)
             assert not controller.command_idle.is_set()
-            controller.resume_here(False)
+            controller.resume_here()
             await until(lambda: controller.command_idle.is_set() and not controller.held_commands)
             assert controller.commands.empty()
         finally:
@@ -2407,11 +2409,36 @@ def test_the_app_restart_signal_starts_nothing_once_the_editor_has_exited():
         done = loop.create_future()
         done.set_result(None)
         for future, expected in ((None, 0), (done, 0), (loop.create_future(), 1)):
-            app.app_restart_requested = False
+            app.connection.exit = None
             fake = SimpleNamespace(future=future, create_background_task=create_background_task)
             app.prompt_session = SimpleNamespace(app=fake)
-            app.request_app_restart()
-            assert app.app_restart_requested and len(started) == expected
+            app.app_restart.request()
+            assert app.connection.exit is Exit.APP_RESTART and len(started) == expected
+
+    asyncio.run(run())
+
+
+def test_ctrl_c_while_a_successor_starts_drops_what_it_was_handed(host_dir):
+    async def run():
+        host = SessionHost(HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/"))
+        host.carried = {"continue": True, "messages": [["queued", "queue"]], "commands": ["/x"]}
+        host.drop_carried()
+        assert host.carried == {"commands": ["/x"]}
+        host.take_over(host.carried)
+        assert host.controller.take_typed() == []
+
+    asyncio.run(run())
+
+
+def test_a_successor_runs_what_it_was_handed_before_what_was_typed_while_it_started(
+    tmp_path, host_dir
+):
+    async def run():
+        host = SessionHost(HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/"))
+        host.controller.submit("typed as it started", "queue")
+        host.take_over({"messages": [["first", "queue"], ["second", "queue"]]})
+        waiting = [text for text, _mode in host.controller.take_typed()]
+        assert waiting == ["first", "second", "typed as it started"]
 
     asyncio.run(run())
 
@@ -2430,7 +2457,7 @@ def test_a_busy_restart_with_no_host_entry_warns_rather_than_stopping_the_turn(h
         output = StringIO()
         app = PreviewApp(model="m", runtime=Host(), console=Console(file=output, width=200))
         app.activity.busy = True
-        await app._restart_host()
+        await app.session_hosts.replace_host()
         assert stopped == []
         assert "The session host did not restart" in output.getvalue()
 
@@ -2552,7 +2579,7 @@ def test_quitting_stops_the_host_as_stop_does(tmp_path, host_dir, keys):
             assert "Stopped the session host." in output.getvalue()
             await asyncio.wait_for(host.stopped.wait(), 5)
             # Left for the terminal to tidy, asking, as after /stop.
-            assert app.host_stopped and host.keep_worktree
+            assert app.connection.exit is Exit.STOP_HOST and host.keep_worktree
         finally:
             await stop_host(host)
 
@@ -2598,7 +2625,7 @@ def test_a_command_that_ends_the_session_reads_as_done_not_as_a_crash(tmp_path, 
             for noise in ("▎", "exited", "Run cancelled", "Stopped the session host"):
                 assert noise not in text, text
             # The terminal left without stopping the host a second time or tidying.
-            assert app.session_over and not app.host_stopped
+            assert app.connection.exit is Exit.ENDED
         finally:
             await stop_host(host)
 
@@ -2741,20 +2768,20 @@ def test_idle_minutes_setting(stored, minutes):
 
 
 def test_attach_to_a_stopped_host_finds_its_session(host_dir, tmp_path, monkeypatch):
-    from pcode.app import _stopped_session
     from pcode.host_protocol import remember_stopped
+    from pcode.session_hosts import stopped_session
 
     monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
     remember_stopped(HostEntry("stop0000", 1, "m", "/w", session_id="sess-1", unseen=True))
-    assert _stopped_session("stop") == "sess-1"
-    assert _stopped_session("zzzz") is None
+    assert stopped_session("stop") == "sess-1"
+    assert stopped_session("zzzz") is None
     write_entry(HostEntry("live0000", os.getpid(), "m", "/w", session_id="sess-2"))
-    assert _stopped_session("live") is None, "a running host is attached to, not resumed"
+    assert stopped_session("live") is None, "a running host is attached to, not resumed"
     write_entry(HostEntry("sto10000", os.getpid(), "m", "/w"))
-    assert _stopped_session("sto") is None, "ambiguous with a running host: find_host says so"
+    assert stopped_session("sto") is None, "ambiguous with a running host: find_host says so"
     saved = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
     try:
-        assert _stopped_session(saved.info.id[:8]) == saved.info.id
+        assert stopped_session(saved.info.id[:8]) == saved.info.id
     finally:
         saved.close()
 
@@ -3133,9 +3160,9 @@ def test_switch_resumes_or_forgets_a_stopped_session(host_dir, monkeypatch, acti
         opened.append(identity)
 
     monkeypatch.setattr(app.popups, "open", popup)
-    monkeypatch.setattr(app, "open_saved_session", open_saved)
+    monkeypatch.setattr(app.session_hosts, "open_saved_session", open_saved)
     app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=None, style=None))
-    asyncio.run(app.switch_session())
+    asyncio.run(app.session_hosts.switch_session())
     assert shown == ["stop0000"]
     assert opened == (["sess-1"] if action == "attach" else [])
     assert list_stopped() == []
@@ -3172,11 +3199,11 @@ def test_restart_stops_keeping_the_worktree_and_resumes_the_session(tmp_path):
         async def start_host_session(prompt="", *, resume=None, note=None):
             started.append((prompt, resume, note))
 
-        app.start_host_session = start_host_session
+        app.session_hosts._start_host = start_host_session
         app.restart("")
         # An async function patches as an AsyncMock, awaitable as it is.
         with patch("pcode.remote.wait_for_exit") as waited:
-            await app.restart_host()
+            await app.session_hosts.restart_host()
         waited.assert_awaited_once_with(4242)
         assert runtime.stopped_with is True
         assert started == [("", "session-1", "Restarted on the current pcode")]
@@ -3412,10 +3439,10 @@ def test_restart_all_restarts_other_stale_hosts_then_this_one(tmp_path, host_dir
         async def restart_host():
             own.append(True)
 
-        app.restart_host = restart_host
+        app.session_hosts.restart_host = restart_host
         app.restart("all")
-        assert app.next_step.func == app.restart_stale_hosts
-        await app.restart_stale_hosts()
+        assert app.next_step.func == app.session_hosts.restart_stale_hosts
+        await app.session_hosts.restart_stale_hosts()
         # Current hosts are left alone; this terminal's own host goes last, the usual way.
         assert restarted == ["othr0001"] and own == [True]
         assert "Restarted othr0001" in output.getvalue()
@@ -3431,7 +3458,7 @@ def test_a_terminal_whose_host_restarted_elsewhere_says_where_it_went():
     output = StringIO()
     app = PreviewApp(model="m", runtime=Host(), console=Console(file=output, width=200))
     app.controller.successor = "bbbb2222"
-    app.host_closed()
+    app.connection.host_closed()
     assert "restarting on the current pcode as bbbb2222" in output.getvalue()
     assert "/attach bbbb2222" in output.getvalue()
 
@@ -3456,7 +3483,8 @@ def test_restart_lets_the_host_start_its_successor_and_attaches_to_it(monkeypatc
 
         async def restart_entry(entry, *, interrupt=False):
             assert interrupt  # A busy host's turn carries over; an idle one just restarts.
-            assert app.restarting  # Its host going away is expected, not a warning.
+            # Its host going away is expected, not a warning.
+            assert app.connection.state is State.REPLACING
             return next(answers)
 
         async def wait_for_host(identity, view, activity):
@@ -3475,18 +3503,18 @@ def test_restart_lets_the_host_start_its_successor_and_attaches_to_it(monkeypatc
         output = StringIO()
         runtime = Host()
         app = PreviewApp(model="m", runtime=runtime, console=Console(file=output, width=200))
-        app.adopt_controller = adopt_controller
-        app.start_host_session = start_host_session
-        await app.restart_host()
+        app.connection.adopt_controller = adopt_controller
+        app.session_hosts._start_host = start_host_session
+        await app.session_hosts.restart_host()
         assert adopted == [("controller bbbb2222", "Restarted on the current pcode (bbbb2222)")]
-        assert runtime.stopped_with is None and not app.restarting
+        assert runtime.stopped_with is None and app.connection.state is State.HOSTED
         # Busy: it says why and stays as it is.
-        await app.restart_host()
+        await app.session_hosts.restart_host()
         assert "did not restart: a background command is running" in output.getvalue()
         assert runtime.stopped_with is None and started == []
         # Older than the call: stopped and resumed from here, as before.
         with patch("pcode.remote.wait_for_exit"):
-            await app.restart_host()
+            await app.session_hosts.restart_host()
         assert runtime.stopped_with is True and started == ["session-1"]
 
     asyncio.run(run())
@@ -4600,16 +4628,16 @@ def test_connect_or_respawn_host_spawns_fresh_host_when_resumed_host_vanished(
         monkeypatch.setattr("pcode.host_protocol.list_hosts", lambda directory=None: [])
         monkeypatch.setenv("PCODE_HOST_ID", "deadbeef")
 
-        app = SimpleNamespace(
+        hosts = PreviewApp(
             model="function:script",
             workspace=tmp_path,
             session_dir=tmp_path / "sessions",
-            activity=SimpleNamespace(),
-        )
+            console=Console(file=StringIO()),
+        ).session_hosts
         launch = HostLaunch(
             "deadhost", process=None, directory=host_dir, resume="sess-123", pid=4242
         )
-        controller, welcome = asyncio.run(PreviewApp._connect_or_respawn_host(app, launch))
+        controller, welcome = asyncio.run(hosts.connect_or_respawn(launch))
         assert controller is fresh_controller
         assert welcome == {"id": "newhost1"}
         assert waited_pids == [4242]
@@ -4628,7 +4656,7 @@ def test_connect_or_respawn_host_spawns_fresh_host_when_resumed_host_vanished(
         monkeypatch.setattr(
             "pcode.host_protocol.list_hosts", lambda directory=None: [successor_entry]
         )
-        controller2, welcome2 = asyncio.run(PreviewApp._connect_or_respawn_host(app, launch))
+        controller2, welcome2 = asyncio.run(hosts.connect_or_respawn(launch))
         assert controller2 is successor_controller
         assert welcome2 == {"id": "succ2222"}
         assert len(spawned) == 1
@@ -4636,7 +4664,7 @@ def test_connect_or_respawn_host_spawns_fresh_host_when_resumed_host_vanished(
         # Explicit --attach (no resume) does not silently spawn a new host.
         attach_only = HostLaunch("deadhost", process=None, directory=host_dir, resume=None)
         with pytest.raises(HostError, match="no longer running"):
-            asyncio.run(PreviewApp._connect_or_respawn_host(app, attach_only))
+            asyncio.run(hosts.connect_or_respawn(attach_only))
 
 
 def test_controller_manage_worker_direct_actions():

@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.output import DummyOutput
@@ -11,6 +12,7 @@ from rich.console import Console
 
 from pcode.app import PreviewApp
 from pcode.host import fork_worktree
+from pcode.session_connection import Exit
 from pcode.session_ui import SessionBrowser, fork_forest
 from pcode.sessions import SavedSession, SessionInfo, list_sessions, read_info
 
@@ -226,12 +228,12 @@ def test_fork_with_a_prompt_leaves_a_busy_session_running(tmp_path):
     app = app_with(Busy(saved))
     try:
         app.fork("try the other approach")
-        assert app.next_step.func == app.fork_session
+        assert app.next_step.func == app.session_hosts.fork_session
         assert app.next_step.args == ("try the other approach",)
         with pytest.raises(ValueError, match="leaving it stops its turn"):
             app.fork("")
         # Once it is due to move into a host, it says the wait is short.
-        app.host_when_idle = True
+        app.connection.move_when_idle = True
         with pytest.raises(ValueError, match="then moves into a background host"):
             app.fork("")
     finally:
@@ -245,7 +247,7 @@ def test_switch_no_longer_forks(tmp_path):
     try:
         app.switch("fork")
         # Read as a host ID prefix, like any other word.
-        assert app.next_step.func == app.switch_session
+        assert app.next_step.func == app.session_hosts.switch_session
         assert app.next_step.args == ("fork",)
     finally:
         saved.close()
@@ -261,7 +263,7 @@ def test_forking_starts_a_host_on_a_copy_in_its_own_worktree(tmp_path):
         patch("pcode.remote.spawn_host", side_effect=RuntimeError("stop here")) as spawn,
         pytest.raises(RuntimeError, match="stop here"),
     ):
-        asyncio.run(app.start_host_session("go", resume=saved.info.id, fork=True))
+        asyncio.run(app.session_hosts.start_host_session("go", resume=saved.info.id, fork=True))
     saved.close()
     options = spawn.call_args.kwargs
     assert (options["resume"], options["fork"], options["worktree"]) == (
@@ -281,9 +283,9 @@ def test_fork_session_forks_the_active_session(tmp_path):
     async def start_host_session(prompt="", *, resume=None, note=None, fork=False):
         started.append((prompt, resume, fork))
 
-    app.start_host_session = start_host_session
+    app.session_hosts.start_host_session = start_host_session
     try:
-        asyncio.run(app.fork_session("go"))
+        asyncio.run(app.session_hosts.fork_session("go"))
     finally:
         saved.close()
     assert started == [("go", saved.info.id, True)]
@@ -333,7 +335,7 @@ def test_new_with_a_prompt_starts_a_background_session(tmp_path):
     async def start_host_session(prompt="", *, resume=None, note=None, fork=False):
         started.append((prompt, resume, fork))
 
-    app.start_host_session = start_host_session
+    app.session_hosts.start_host_session = start_host_session
     try:
         asyncio.run(app.run_command("/new try this", idle=False, tag=None))
     finally:
@@ -349,23 +351,23 @@ def test_the_move_into_a_host_waits_for_an_idle_session(tmp_path):
     queued = []
     app.controller.command = lambda text, tag=None: queued.append((text, tag))
     try:
-        app.hand_off_when_idle()
+        app.connection.queue_idle_move()
         assert queued == [], "not asked for"
-        app.host_when_idle = True
-        app.hand_off_when_idle()
+        app.connection.move_when_idle = True
+        app.connection.queue_idle_move()
         assert queued == [], "mid-turn: a turn cannot move"
         app.activity.busy = False
-        app.hand_off_when_idle()
-        app.hand_off_when_idle()
+        app.connection.queue_idle_move()
+        app.connection.queue_idle_move()
         assert queued == [("/detach", HANDOFF_TAG)], "queued once"
         # Busy again by the time it runs: it waits for the next turn's end, quietly.
         app.activity.busy = True
-        app.hand_off_now()
-        assert app.next_step is None and app.handoff_queued is None
+        app.connection.idle_move_due()
+        assert app.next_step is None and app.connection._move_queued is None
         app.activity.busy = False
-        app.hand_off_when_idle()
-        app.hand_off_now()
-        assert app.next_step.func == app.move_to_host
+        app.connection.queue_idle_move()
+        app.connection.idle_move_due()
+        assert app.next_step.func == app.connection.move_to_host
     finally:
         saved.close()
 
@@ -374,14 +376,14 @@ def test_a_handoff_dropped_with_the_queue_is_queued_again(tmp_path):
     saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
     app = app_with(Busy(saved))
     app.activity.busy = False
-    app.host_when_idle = True
+    app.connection.move_when_idle = True
     queued = []
     app.controller.command = lambda text, tag=None: queued.append(text)
     try:
-        app.hand_off_when_idle()
+        app.connection.queue_idle_move()
         # Ctrl+C: the queued /detach is never dispatched.
         app.controller.prompts.clear()
-        app.hand_off_when_idle()
+        app.connection.queue_idle_move()
         assert queued == ["/detach", "/detach"]
     finally:
         saved.close()
@@ -396,7 +398,7 @@ def test_a_pending_handoff_holds_back_leaving_while_a_side_question_runs(tmp_pat
     try:
         with patch.object(type(app.asides), "running", new_callable=PropertyMock, return_value=1):
             app.switch("-x")  # Nothing pending: an idle session may be left.
-            app.host_when_idle = True
+            app.connection.move_when_idle = True
             with pytest.raises(ValueError, match="until it is idle"):
                 app.switch("-x")
     finally:
@@ -422,13 +424,15 @@ def test_a_move_carries_what_was_typed_in_the_order_it_was_typed(tmp_path):
     sent, here = [], []
 
     class Host:
+        runtime = SimpleNamespace(lost=False)
+
         def submit(self, text, mode):
             sent.append((text, mode))
 
         def command(self, text, tag=None):
             sent.append((text, "command"))
 
-    app._run_in_terminal = lambda text, tag: here.append(text)
+    app.connection.run_in_terminal = lambda text, tag: here.append(text)
     controller = app.controller
     try:
         controller.command("/effort high")
@@ -436,20 +440,25 @@ def test_a_move_carries_what_was_typed_in_the_order_it_was_typed(tmp_path):
         controller.command("/help")  # The terminal's own: run here, not in the host.
         controller.submit("second", "steering")
         controller.command("/compact")
-        unrun = []
-        app._carry_typed(controller, Host(), unrun)
+        output = app.transcript.console.file
+        commands = []
+        app.connection._carry_typed(controller, Host(), commands)
         assert sent == [
             ("/effort high", "command"),
             ("first", "queue"),
             ("second", "steering"),
             ("/compact", "command"),
         ]
-        assert here == ["/help"] and unrun == []
-        # Exiting for an app restart, which would cancel it unrun: for the move to name.
-        app.app_restart_requested = True
-        controller.command("/help")
-        app._carry_typed(controller, Host(), unrun)
-        assert here == ["/help"] and unrun == ["/help"]
+        assert here == []  # Not until the move is over: it may be about the session's host.
+        app.connection._run_carried(commands)
+        assert here == ["/help"] and "Not run" not in output.getvalue()
+        # Exiting for an app restart, which would cancel it unrun: named.
+        app.connection.exit = Exit.APP_RESTART
+        controller.command("/links")
+        commands = []
+        app.connection._carry_typed(controller, Host(), commands)
+        app.connection._run_carried(commands)
+        assert here == ["/help"] and "wanted: /links" in output.getvalue()
     finally:
         saved.close()
 
@@ -465,7 +474,7 @@ def test_new_with_a_prompt_is_never_refused_as_busy(tmp_path):
     async def start_host_session(prompt="", *, resume=None, note=None, fork=False):
         started.append(prompt)
 
-    app.start_host_session = start_host_session
+    app.session_hosts.start_host_session = start_host_session
     try:
         asyncio.run(app.controller.dispatch("/new go", idle=False))
         asyncio.run(app.controller.dispatch("/new", idle=False))
@@ -676,7 +685,7 @@ def test_only_a_fork_with_a_prompt_keeps_the_running_turn(tmp_path, prompt, keep
         patch("pcode.remote.spawn_host", side_effect=RuntimeError("stop here")) as spawn,
         pytest.raises(RuntimeError, match="stop here"),
     ):
-        asyncio.run(app.start_host_session(prompt, resume=saved.info.id, fork=True))
+        asyncio.run(app.session_hosts.start_host_session(prompt, resume=saved.info.id, fork=True))
     saved.close()
     assert spawn.call_args.kwargs["fork_keep_turn"] is keeps
 

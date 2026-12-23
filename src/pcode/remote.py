@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -964,6 +965,38 @@ def spawn_host(
             handover.unlink(missing_ok=True)  # No host will ever read it.
         raise
     return identity, process, log
+
+
+async def spawn_host_async(**options) -> tuple[str, subprocess.Popen, Path]:
+    """`spawn_host` off the event loop. Cancelled, it leaves no host behind.
+
+    Nothing stops a thread half way, and only it learns of a host it starts
+    after its caller has gone: it kills that one itself.
+    """
+    handing_over = threading.Lock()
+    cancelled = False
+    spawned = None
+
+    def spawn():
+        nonlocal spawned
+        started = spawn_host(**options)
+        with handing_over:
+            if not cancelled:
+                spawned = started
+                return started
+        started[1].kill()
+        started[1].wait()
+        return started
+
+    try:
+        return await asyncio.to_thread(spawn)
+    except asyncio.CancelledError:
+        with handing_over:
+            cancelled = True
+        if spawned is not None:  # Just now, with nobody left to give it to.
+            spawned[1].kill()
+            await asyncio.to_thread(spawned[1].wait)
+        raise
 
 
 def write_carry(carry: dict, identity: str, directory: Path) -> Path:

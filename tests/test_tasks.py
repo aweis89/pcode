@@ -362,7 +362,6 @@ def test_cli_task_model_beats_saved_default(tmp_path, monkeypatch):
         )
         with patch("pcode.app.PreviewApp") as preview_app:
             preview_app.return_value.hosted = False
-            preview_app.return_value.moved_to_host = False
             pcode_app.main()
         return preview_app.call_args.kwargs["model"]
 
