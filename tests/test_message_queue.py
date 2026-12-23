@@ -839,6 +839,19 @@ async def test_ctrl_c_as_a_turn_stopped_for_a_move_settles_leaves_nothing_to_car
         assert stage.said == ["first"]
 
 
+@scenario
+async def test_an_interrupt_outlives_the_time_limit_of_the_turn_it_stopped():
+    async with staged() as stage:
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            stage.send("instead", "interrupt")
+            async with stopping:
+                stage.controller.stop_turn()
+        await stage.rest()
+        assert stage.said == ["first", "instead"]
+
+
 # --- Steering a provider takes before it shows it ---
 
 

@@ -1929,9 +1929,9 @@ class SessionController:
     def stop_turn(self) -> None:
         """Stop the running turn, and the commands it waits on, as it ran out of time.
         What was queued behind it may have depended on it, as when one fails."""
-        self.turns.ask_to_stop(Stop.TIMEOUT)
-        self._drop_messages()
-        self.refresh_busy()
+        if self.turns.ask_to_stop(Stop.TIMEOUT):  # Else the queue was seen to already.
+            self._drop_messages()
+            self.refresh_busy()
         self.set_cancel_policy("stop")
         self.turns.cancel()
 
