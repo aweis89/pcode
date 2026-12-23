@@ -1775,7 +1775,7 @@ class SessionController:
             # A turn cannot change models mid-request: a prompt naming one gets
             # its own turn on it, never spliced into one that starts first.
             mode = "queue"
-        if mode == "interrupt" and self.turns.running:
+        if mode == "interrupt" and (self.turns.running or self.turns.starting):
             self.clear_queue()
             self.turns.ask_to_stop(Stop.INTERRUPT)
             # The user is redirecting the model, not cancelling its work: an
@@ -1890,14 +1890,16 @@ class SessionController:
         active = [task for task in self.tasks() if not task.done()]
         # A sign-in waiting beside a turn is not what Ctrl+C aims at: it
         # carries on, and goes with the next Ctrl+C once nothing else runs.
-        if any(task is not self.login_task for task in active):
+        # A turn yet to start has no task: `_run_message` looks before it does.
+        starting = self.turns.starting
+        if starting or any(task is not self.login_task for task in active):
             active = [task for task in active if task is not self.login_task]
         # Ctrl+C means "stop working", so a command the turn is waiting on is
         # stopped with it. A typed follow-up takes the other branch and only
         # abandons the wait. Either way a job the model explicitly backgrounded
         # keeps running: nothing is waiting on it to abandon.
         self.set_cancel_policy("stop")
-        if active:
+        if active or starting:
             # Repeated interrupts must not interrupt persistence/auth cleanup.
             # Side questions are deliberately parallel: an interrupt aimed at
             # the turn must not also throw away work the turn is not doing.
@@ -2449,12 +2451,16 @@ class SessionController:
         await self.apply_pending_reload()
         if self.conductor_mode and _coordination_notice(text, mode, source):
             pending = await asyncio.to_thread(_coordination_pending)
-            if not pending or turn.stop is not None:
+            if not pending and turn.stop is None:
                 self._pass_over(message)
                 return True
+        if turn.stop is not None:
+            # A stop while the reload or the check held it up.
+            self._pass_over(message)
+            self.view.cancelled()
+            return True
         guarded = isinstance(owner, GuardedMessageOwner)
-        if guarded and (turn.stop is not None or not owner.can_start()):
-            # Ctrl+C during reload also revokes a message already taken off the queue.
+        if guarded and not owner.can_start():
             self._pass_over(message)
             return True
         if self.holds.held(HoldKind.MOVE):

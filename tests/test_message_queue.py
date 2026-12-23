@@ -783,10 +783,6 @@ async def test_ctrl_c_twice_stops_one_turn_once():
         assert stage.told() == ["cancelled"]
 
 
-@bug(
-    "Ctrl+C is not looked at after the reload: the message runs anyway, "
-    "with the session reading as idle."
-)
 @scenario
 async def test_ctrl_c_as_a_reload_holds_up_a_message_stops_it():
     async with staged() as stage:
@@ -795,8 +791,26 @@ async def test_ctrl_c_as_a_reload_holds_up_a_message_stops_it():
         stage.send("first")
         async with reload:
             stage.ctrl_c()
+            assert stage.activity.busy  # Until the reload is over.
+            stage.send("next")
         await stage.rest()
-        assert stage.said == []
+        assert stage.said == ["next"]
+        assert stage.told() == ["cancelled"]
+
+
+@scenario
+async def test_an_interrupt_as_a_reload_holds_up_a_message_goes_instead_of_it():
+    async with staged() as stage:
+        reload, owner = Hold(), Owner()
+        reload_before_next_message(stage.controller, reload.wait)
+        stage.send("first", owner=owner)
+        async with reload:
+            stage.send("waits")
+            stage.send("no, this", "interrupt")
+        await stage.rest()
+        assert stage.said == ["no, this"]
+        assert stage.told() == [CLEARED.format(1), "cancelled"]
+        assert owner.heard == ["dropped"]
 
 
 # --- Steering a provider takes before it shows it ---
