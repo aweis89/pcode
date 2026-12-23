@@ -717,7 +717,6 @@ async def test_a_shell_command_is_stopped_and_what_is_sent_next_runs(mode):
         assert stage.told() == [*dropped, cancelled]
 
 
-@bug("A Ctrl+C as a `!command`'s result is recorded says nothing and leaves its row running.")
 @scenario
 async def test_ctrl_c_as_a_shell_commands_result_is_recorded_ends_its_row():
     async with staged() as stage:

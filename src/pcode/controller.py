@@ -2491,9 +2491,11 @@ class SessionController:
                 try:
                     success = await self.turns.run(self.run_shell(text))
                 except asyncio.CancelledError:
+                    # Cancellation before run_shell's first instruction.
                     if self.closing():
                         return False
                     success = False
+                    self.view.cancelled()
             elif not (continuing or self.model):
                 self.view.preview_reply(text)
             else:
@@ -2843,7 +2845,16 @@ class SessionController:
             command, run.output, failed=run.failed, elapsed_seconds=run.elapsed_seconds
         )
         if hasattr(self.runtime, "record_shell"):
-            visible = await self.runtime.record_shell(run)
+            try:
+                visible = await self.runtime.record_shell(run)
+            except asyncio.CancelledError:
+                self.activity.finish_prompt("cancelled")
+                self.view.warning(
+                    "Cancelled as the command's result was being saved; "
+                    "the model may not be told about it."
+                )
+                self.view.redraw()
+                return False
             reduced = not isinstance(visible, str) or visible != run.tool_result()
             self.view.note(
                 "The model sees this command and its "
