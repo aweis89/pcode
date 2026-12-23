@@ -122,7 +122,7 @@ enum PCodeSidebarRowList {
         return PCodeUnread.filterOrder(candidates, sticky: sticky).compactMap { byKey[$0] }
     }
 
-    /// Pure unread counter matching `sidebarRows.filter(isUnread).count` without
+    /// Pure unread counter matching `PCodeSidebarStore.rows.filter(isUnread).count` without
     /// rebuilding/sorting `projectGroups` or laying out fork trees.
     static func countUnread(
         panes: [PCodeSessionPane],

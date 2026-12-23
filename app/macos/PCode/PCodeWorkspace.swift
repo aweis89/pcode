@@ -4601,7 +4601,8 @@ extension PCodeWorkspace {
         let sessionHistory = PCodeHistoryStore()
         private var storeSubscriptions: Set<AnyCancellable> = []
 
-        /// Views still observe the whole workspace, so a store's change reaches them through here.
+        /// The session list observes this, and other views the whole workspace, so a store's
+        /// change reaches them through here.
         init() {
             readState.sessionRead = { [attention] id in
                 attention.resolveAlerts(sessionID: id, kinds: ["failed", "completed"])

@@ -15,6 +15,8 @@ struct PCodeSidebarView: View {
     @AppStorage(PCodeSurface.orderKey) private var surfaceOrder = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
+    /// Kept here because the list unmounts under search, and an open sheet may hold edits.
+    @State private var workTarget: PCodeWorkTarget?
     @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
@@ -124,7 +126,7 @@ struct PCodeSidebarView: View {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else if !browserSidebarActive {
                 PCodeSidebarSessionList(
-                    workspace: workspace, folderDrag: folderDrag, spaceEditor: $spaceEditor,
+                    workspace: workspace, folderDrag: folderDrag, spaceEditor: $spaceEditor, workTarget: $workTarget,
                     onEditProjectSettings: onEditProjectSettings)
                     .equatable()
             }
@@ -136,6 +138,9 @@ struct PCodeSidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(surfaceColors.sidebarBackground)
+        .sheet(item: $workTarget) { target in
+            PCodeWorkTypesSheet(workspace: workspace, target: target).id(target.id)
+        }
         .background(PCodeSwipeMarker.workspace(workspace))
         .onHover {
             workspace.sidebar.hoverChanged($0)
@@ -278,24 +283,25 @@ private struct PCodeSidebarSessionList: View, Equatable {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     let folderDrag: PCodeSidebarFolderDragState
     @Binding var spaceEditor: PCodeSpaceDraft?
+    @Binding var workTarget: PCodeWorkTarget?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var workTarget: PCodeWorkTarget?
 
     init(workspace: PCodeWorkspace, folderDrag: PCodeSidebarFolderDragState, spaceEditor: Binding<PCodeSpaceDraft?>,
-         onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
+         workTarget: Binding<PCodeWorkTarget?>, onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
         self.workspace = workspace
         list = workspace.sidebarList
         resources = workspace.resources
         folderHeights = workspace.sidebarList.folderHeights
         self.folderDrag = folderDrag
         _spaceEditor = spaceEditor
+        _workTarget = workTarget
         self.onEditProjectSettings = onEditProjectSettings
     }
 
     /// The sidebar above redraws with the workspace; that alone is no reason to redraw this.
-    /// The binding and the closure are the window's own and never change.
+    /// The bindings, only written here, and the closure are the window's own and never change.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.folderDrag === rhs.folderDrag
     }
@@ -318,9 +324,6 @@ private struct PCodeSidebarSessionList: View, Equatable {
                     }
                 }
             }
-        }
-        .sheet(item: $workTarget) { target in
-            PCodeWorkTypesSheet(workspace: workspace, target: target).id(target.id)
         }
     }
 

@@ -21,7 +21,7 @@ protocol PCodeSidebarAutoHideHost: AnyObject {
 /// shut redraws only the views that watch it, not everything observing the workspace.
 final class PCodeSidebarAutoHide: ObservableObject {
     // The title bar and workspace layout already observe this object. A divider
-    // drag must not wake the session list and every other workspace observer.
+    // drag must not wake every workspace observer.
     private static let widthKey = "PCodeWorkspaceSidebarWidth"
     @Published var width: CGFloat {
         didSet { defaults.set(Double(width), forKey: Self.widthKey) }
