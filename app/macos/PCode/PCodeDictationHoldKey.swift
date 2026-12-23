@@ -3,81 +3,109 @@ import AVFoundation
 import Combine
 import CoreGraphics
 import SwiftUI
+import WebKit
 
-/// A modifier held by itself to talk (Settings › Speech). Right-hand keys only, so the
-/// left ⌥ and ⌘ keep their everyday chords.
+/// A modifier held by itself to talk (Settings › Speech).
 enum PCodeDictationHoldKey: String, CaseIterable, Identifiable {
-    case rightOption
+    /// The Quick Keys key (⌃ unless changed): a tap opens Quick Keys, a hold talks.
+    case quickKeys
+    /// Either ⌥ key. Saved under its first name, from when only the right one counted.
+    case option = "rightOption"
+    /// The right one only: the left ⌘ is held for too many shortcuts.
     case rightCommand
     case function
     case off
 
     var id: String { rawValue }
 
-    var label: String {
+    func label(trigger: PCodeQuickTrigger) -> String {
         switch self {
-        case .rightOption: "Right Option (⌥)"
+        case .quickKeys: trigger == .off ? "Same as Quick Keys (off)" : "Same as Quick Keys (\(trigger.symbol))"
+        case .option: "Option (⌥)"
         case .rightCommand: "Right Command (⌘)"
         case .function: "Fn / Globe"
         case .off: "Off"
         }
     }
 
-    /// The short name used in sentences ("hold Right ⌥").
-    var shortLabel: String {
+    /// The short name used in sentences ("hold ⌥"); empty when there is no key.
+    func shortLabel(trigger: PCodeQuickTrigger) -> String {
         switch self {
-        case .rightOption: "Right ⌥"
+        case .quickKeys: trigger.symbol
+        case .option: "⌥"
         case .rightCommand: "Right ⌘"
         case .function: "Fn"
         case .off: ""
         }
     }
 
-    /// The key's virtual key code (a `flagsChanged` event's `keyCode`).
-    nonisolated var keyCode: UInt16? {
+    /// Nil when there is nothing to hold.
+    nonisolated func modifier(trigger: PCodeQuickTrigger) -> PCodeHoldModifier? {
         switch self {
-        case .rightOption: 61
-        case .rightCommand: 54
-        case .function: 63
+        case .quickKeys: trigger == .off ? nil : PCodeHoldModifier(keyCodes: trigger.keyCodes, flag: trigger.flag)
+        case .option: PCodeHoldModifier(keyCodes: [58, 61], flag: .option)
+        case .rightCommand: PCodeHoldModifier(keyCodes: [54], flag: .command)
+        case .function: PCodeHoldModifier(keyCodes: [63], flag: .function)
         case .off: nil
         }
     }
 
-    /// The bit in an event's raw modifier flags that is set while this key is down. The
-    /// right-hand keys have their own device bits (`NX_DEVICERALTKEYMASK`,
-    /// `NX_DEVICERCMDKEYMASK`); Fn has only the shared `function` flag.
-    nonisolated var deviceMask: UInt {
-        switch self {
-        case .rightOption: 0x40
-        case .rightCommand: 0x10
-        case .function: NSEvent.ModifierFlags.function.rawValue
-        case .off: 0
-        }
+    /// How long the key must be held alone before it counts. ⌃ and friends start most
+    /// shortcuts, so sharing one takes a more deliberate hold.
+    nonisolated var threshold: TimeInterval { self == .quickKeys ? 0.4 : 0.25 }
+
+    /// How long after engaging another key or click still makes it a (slow) shortcut.
+    nonisolated var chordGrace: TimeInterval { self == .quickKeys ? 1 : 0.4 }
+
+    /// Whether it can be listened for in other apps. The Quick Keys key is held there all
+    /// the time, in terminals above all.
+    nonisolated var worksEverywhere: Bool { self != .quickKeys && self != .off }
+}
+
+/// The physical keys behind a hold key, and how to read them from event flags.
+struct PCodeHoldModifier: Equatable {
+    /// The virtual key codes that count (a `flagsChanged` event's `keyCode`).
+    let keyCodes: Set<UInt16>
+    /// Set while either side of the key is down.
+    let flag: NSEvent.ModifierFlags
+
+    /// The device bit saying which side is down, by key code (`NX_DEVICELALTKEYMASK` and
+    /// friends); Fn has none.
+    nonisolated private static let sideBits: [UInt16: UInt] = [
+        59: 0x1, 62: 0x2000, 56: 0x2, 60: 0x4, 58: 0x20, 61: 0x40, 55: 0x08, 54: 0x10,
+    ]
+
+    /// The device bits of both sides of this key.
+    nonisolated private var bothSides: UInt {
+        if flag == .control { return 0x2001 }
+        if flag == .shift { return 0x6 }
+        if flag == .option { return 0x60 }
+        if flag == .command { return 0x18 }
+        return 0
     }
 
-    /// True when a modifier other than this key is held in `rawFlags`: then the press is
-    /// part of a chord (⇧ plus Right ⌥, both ⌘ keys), not a hold.
-    nonisolated func othersHeld(in rawFlags: UInt) -> Bool {
-        let flags = NSEvent.ModifierFlags(rawValue: rawFlags)
-        var others: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
-        switch self {
-        case .rightOption:
-            others.remove(.option)
-            if rawFlags & 0x20 != 0 { return true }  // left ⌥ too
-        case .rightCommand:
-            others.remove(.command)
-            if rawFlags & 0x08 != 0 { return true }  // left ⌘ too
-        case .function:
-            others.remove(.function)
-        case .off:
-            return false
-        }
-        return !flags.intersection(others).isEmpty
+    /// Whether the event flags say `keyCode` went down, not up. Without any side bits the
+    /// shared flag has to do.
+    nonisolated func isPress(keyCode: UInt16, rawFlags: UInt) -> Bool {
+        guard rawFlags & flag.rawValue != 0 else { return false }
+        return rawFlags & bothSides == 0 || rawFlags & (Self.sideBits[keyCode] ?? 0) != 0
+    }
+
+    /// Whether the system-wide modifier state still has this key down, on either side:
+    /// `flagsChanged` has already told the two apart.
+    nonisolated func isDown(in systemFlags: UInt) -> Bool { systemFlags & flag.rawValue != 0 }
+
+    /// True when a modifier besides `keyCode` is held in `rawFlags`: then the press is part of
+    /// a chord (⇧ plus ⌥, both ⌘ keys), not a hold.
+    nonisolated func othersHeld(with keyCode: UInt16, in rawFlags: UInt) -> Bool {
+        let others = NSEvent.ModifierFlags([.shift, .control, .option, .command, .function]).subtracting(flag)
+        return !NSEvent.ModifierFlags(rawValue: rawFlags).isDisjoint(with: others)
+            || rawFlags & bothSides & ~(Self.sideBits[keyCode] ?? 0) != 0
     }
 }
 
 /// Turns one key's presses into hold-to-talk. A press only counts once it has been held
-/// `threshold` seconds with nothing else pressed, so a quick tap, ⌥E or ⌥-click never
+/// its key's `threshold`, with nothing else pressed, so a quick tap, ⌥E or ⌥-click never
 /// starts dictation; releasing after that finishes it. Another key, click or modifier soon
 /// after engaging (a slow ⌘C) cancels instead: it was a chord after all.
 struct PCodeHoldKeyTracker: Equatable {
@@ -93,33 +121,40 @@ struct PCodeHoldKeyTracker: Equatable {
         case cancel
     }
 
-    /// How long after engaging another input still counts as a chord.
-    static let chordGrace: TimeInterval = 0.4
-
-    var key: PCodeDictationHoldKey
+    let key: PCodeDictationHoldKey
+    let modifier: PCodeHoldModifier?
     private(set) var pressedAt: TimeInterval?
+    /// Which key is down, where either side counts.
+    private var pressedCode: UInt16?
     private(set) var spoiled = false
     private(set) var engaged = false
     private(set) var engagedAt: TimeInterval?
 
-    init(key: PCodeDictationHoldKey) {
+    init(key: PCodeDictationHoldKey, trigger: PCodeQuickTrigger = .control) {
         self.key = key
+        modifier = key.modifier(trigger: trigger)
     }
 
     mutating func localInput(_ event: NSEvent, at time: TimeInterval) -> Output {
+        // A flick coasts on after the fingers lift; that isn't scrolling with the key held.
+        if event.type == .scrollWheel, !event.momentumPhase.isEmpty { return .none }
         // AppKit raises an exception for keyCode on mouse, scroll and system events.
         guard event.type == .flagsChanged else { return otherInput(at: time) }
         return flagsChanged(keyCode: event.keyCode, rawFlags: event.modifierFlags.rawValue, at: time)
     }
 
     mutating func flagsChanged(keyCode: UInt16, rawFlags: UInt, at time: TimeInterval) -> Output {
-        guard let code = key.keyCode else { return .none }
-        guard keyCode == code else { return otherInput(at: time) }
-        if rawFlags & key.deviceMask != 0 {
+        guard let modifier else { return .none }
+        // The other side joining in is a chord too.
+        guard modifier.keyCodes.contains(keyCode), pressedCode == nil || pressedCode == keyCode else {
+            return otherInput(at: time)
+        }
+        if modifier.isPress(keyCode: keyCode, rawFlags: rawFlags) {
             guard pressedAt == nil else { return .none }
             pressedAt = time
+            pressedCode = keyCode
             engaged = false
-            spoiled = key.othersHeld(in: rawFlags)
+            spoiled = modifier.othersHeld(with: keyCode, in: rawFlags)
             return spoiled ? .none : .arm
         }
         let wasEngaged = engaged
@@ -128,22 +163,29 @@ struct PCodeHoldKeyTracker: Equatable {
     }
 
     /// Any other key, modifier or click while ours is down: a chord such as ⌥E. Once talking
-    /// it only counts within `chordGrace` of engaging, so typing while dictating is fine.
+    /// it only counts within the key's `chordGrace` of engaging, so typing while dictating is fine.
     mutating func otherInput(at time: TimeInterval) -> Output {
         guard pressedAt != nil else { return .none }
         guard engaged else {
             spoiled = true
             return .none
         }
-        guard let engagedAt, time - engagedAt < Self.chordGrace else { return .none }
+        guard let engagedAt, time - engagedAt < key.chordGrace else { return .none }
         engaged = false
         spoiled = true
         self.engagedAt = nil
         return .cancel
     }
 
-    mutating func tick(at time: TimeInterval, threshold: TimeInterval) -> Output {
-        guard let pressedAt, !spoiled, !engaged, time - pressedAt >= threshold - 0.001 else { return .none }
+    /// Whether a key that went down at `time` makes this hold a shortcut after all. For keys
+    /// macOS takes before the app sees them (⌃→ switches desktops).
+    func isShortcut(keyDownAt time: TimeInterval) -> Bool {
+        guard engaged, let engagedAt else { return false }
+        return time > engagedAt && time - engagedAt < key.chordGrace
+    }
+
+    mutating func tick(at time: TimeInterval) -> Output {
+        guard let pressedAt, !spoiled, !engaged, time - pressedAt >= key.threshold - 0.001 else { return .none }
         engaged = true
         engagedAt = time
         return .engage
@@ -151,6 +193,7 @@ struct PCodeHoldKeyTracker: Equatable {
 
     mutating func reset() {
         pressedAt = nil
+        pressedCode = nil
         spoiled = false
         engaged = false
         engagedAt = nil
@@ -175,7 +218,7 @@ final class PCodeDictationHoldKeyPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        holdKey = defaults.string(forKey: Key.holdKey).flatMap(PCodeDictationHoldKey.init(rawValue:)) ?? .rightOption
+        holdKey = defaults.string(forKey: Key.holdKey).flatMap(PCodeDictationHoldKey.init(rawValue:)) ?? .quickKeys
         everywhere = defaults.object(forKey: Key.everywhere) as? Bool ?? false
     }
 }
@@ -187,15 +230,13 @@ final class PCodeDictationHoldKeyPreferences: ObservableObject {
 final class PCodeDictationHoldKeyMonitor: ObservableObject {
     static let shared = PCodeDictationHoldKeyMonitor()
 
-    /// How long the key must be held alone before it counts.
-    static let threshold: TimeInterval = 0.25
-
     /// Whether macOS lets Pcode listen to keys in other apps.
     @Published private(set) var accessGranted = CGPreflightListenEventAccess()
     /// Whether the system-wide tap is installed and listening.
     @Published private(set) var listeningEverywhere = false
 
     private let prefs = PCodeDictationHoldKeyPreferences.shared
+    private let quickKeys = PCodeQuickKeysStore.shared
     private var tracker = PCodeHoldKeyTracker(key: .off)
     private var localMonitor: Any?
     private var tap: CFMachPort?
@@ -204,13 +245,18 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     private var started = false
     /// The running dictation began with the hold key, so letting go finishes it.
     private var startedByHold = false
+    /// Runs while the key is down. Menus and other apps swallow the release, so the events
+    /// alone could leave the microphone on.
+    private var watch: Timer?
+    /// What had the keyboard before a hold moved it to the composer.
+    private weak var focusBefore: NSResponder?
 
     func start() {
         guard !started, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         started = true
-        prefs.$holdKey.combineLatest(prefs.$everywhere)
+        prefs.$holdKey.combineLatest(prefs.$everywhere, quickKeys.$trigger)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _ in self?.apply() }
+            .sink { [weak self] _, _, _ in self?.apply() }
             .store(in: &cancellables)
         // Access granted in System Settings takes effect when the user comes back.
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -226,11 +272,58 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 
     private func lostKeyboard() {
         guard tap == nil else { return }
+        letGo()
+    }
+
+    /// The hold is over, however it was noticed.
+    private func letGo() {
+        checkForShortcut()
         tracker.reset()
-        if startedByHold {
-            startedByHold = false
-            PCodeDictation.shared.finish()
+        stopWatch()
+        end(cancelling: false)
+    }
+
+    /// Drops the recording if a key was pressed just after it began.
+    private func checkForShortcut() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if tracker.isShortcut(keyDownAt: now - since), tracker.otherInput(at: now - since) == .cancel {
+            end(cancelling: true)
         }
+    }
+
+    private func end(cancelling: Bool) {
+        guard startedByHold else { return }
+        startedByHold = false
+        guard cancelling else { return PCodeDictation.shared.finish() }
+        PCodeDictation.shared.cancel()
+        // Before the shortcut is delivered: a slow ⌘C copies what was selected.
+        if let view = focusBefore as? NSView, let window = view.window, window.firstResponder !== view {
+            window.makeFirstResponder(view)
+        }
+    }
+
+    private func updateWatch() {
+        guard tracker.pressedAt != nil else { return stopWatch() }
+        guard watch == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let monitor = PCodeDictationHoldKeyMonitor.shared
+                let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
+                if monitor.tracker.modifier?.isDown(in: flags) == true {
+                    monitor.checkForShortcut()
+                } else {
+                    monitor.letGo()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watch = timer
+    }
+
+    private func stopWatch() {
+        watch?.invalidate()
+        watch = nil
     }
 
     /// Show macOS's Input Monitoring prompt. macOS only prompts once, so later requests open
@@ -257,9 +350,13 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 
     private func apply() {
         let key = prefs.holdKey
-        if tracker.key != key { tracker = PCodeHoldKeyTracker(key: key) }
+        let wanted = PCodeHoldKeyTracker(key: key, trigger: quickKeys.trigger)
+        if tracker.key != key || tracker.modifier != wanted.modifier {
+            letGo()
+            tracker = wanted
+        }
         accessGranted = CGPreflightListenEventAccess()
-        if key == .off {
+        if wanted.modifier == nil {
             removeLocalMonitor()
         } else if localMonitor == nil {
             let events: NSEvent.EventTypeMask = [
@@ -276,7 +373,7 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
                 return event
             }
         }
-        if key != .off, prefs.everywhere, accessGranted {
+        if key.worksEverywhere, prefs.everywhere, accessGranted {
             installTap()
         } else {
             removeTap()
@@ -333,6 +430,8 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         default:
             guard !NSApp.isActive else { return }
+            // Still coasting after a flick, as in `localInput`.
+            if type == .scrollWheel, event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0 { return }
             let now = ProcessInfo.processInfo.systemUptime
             let output = type == .flagsChanged
                 ? tracker.flagsChanged(
@@ -344,29 +443,33 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     }
 
     private func handle(_ output: PCodeHoldKeyTracker.Output, global: Bool) {
+        updateWatch()
         switch output {
         case .arm:
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.threshold) { [weak self] in
-                guard let self else { return }
+            let key = tracker.key
+            let pressedAt = tracker.pressedAt
+            DispatchQueue.main.asyncAfter(deadline: .now() + key.threshold) { [weak self] in
+                // The key may have been let go and pressed again since.
+                guard let self, self.tracker.key == key, self.tracker.pressedAt == pressedAt else { return }
                 // A release can go unseen (Pcode lost the keyboard, a stalled main thread):
                 // only engage if the key really is still down.
                 let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
-                guard flags & self.tracker.key.deviceMask != 0 else {
+                guard self.tracker.modifier?.isDown(in: flags) == true else {
                     self.tracker.reset()
                     return
                 }
-                if self.tracker.tick(at: ProcessInfo.processInfo.systemUptime, threshold: Self.threshold) == .engage {
+                // macOS keeps some shortcuts to itself (⌃→ switches desktops), so only the
+                // modifier arrives here. Ask whether a key went down meanwhile.
+                let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+                if sinceKey < key.threshold { _ = self.tracker.otherInput(at: ProcessInfo.processInfo.systemUptime) }
+                if self.tracker.tick(at: ProcessInfo.processInfo.systemUptime) == .engage {
                     self.engage(global: global)
                 }
             }
         case .release:
-            guard startedByHold else { return }
-            startedByHold = false
-            PCodeDictation.shared.finish()
+            end(cancelling: false)
         case .cancel:
-            guard startedByHold else { return }
-            startedByHold = false
-            PCodeDictation.shared.cancel()
+            end(cancelling: true)
         case .none, .engage:
             break
         }
@@ -378,17 +481,41 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
         if !global, Self.workerSelected(
             responder: NSApp.keyWindow?.firstResponder,
             pane: PCodeWorkspaceController.existing?.workspace.selectedPane) { return }
+        if tracker.key == .quickKeys {
+            guard Self.canShareQuickKey(
+                responder: NSApp.keyWindow?.firstResponder, window: NSApp.keyWindow,
+                workspace: PCodeWorkspaceController.existing?.workspace) else { return }
+            // A tap just before may have opened the panel, which would take the next keys.
+            PCodeQuickKeys.shared.end()
+        }
         // The microphone prompt would outlast the hold: ask now, dictate on the next hold.
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
             return
         }
+        // Without access the start would open System Settings, too much for a key held this often.
+        if tracker.key == .quickKeys, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return }
         startedByHold = true
+        focusBefore = global ? nil : NSApp.keyWindow?.firstResponder
         if !global, let composer = Self.focusedComposer() {
             dictation.start(composer)
         } else {
             PCodeDictationPanel.shared.present(dictate: true)
         }
+    }
+
+    /// Dictating gives the composer the keyboard, so a slow ⌃C meant for a shell, a page or a
+    /// search field must not start it: only a composer, or Sessions with no text in use.
+    static func canShareQuickKey(responder: NSResponder?, window: NSWindow?, workspace: PCodeWorkspace?) -> Bool {
+        if let editor = responder as? PCodeComposerTextView { return editor.dictationTarget != nil }
+        guard let workspace, let window, workspace.window === window else { return false }
+        var view = responder as? NSView
+        while let current = view {
+            // A field being edited, or a page in the inspector's browser.
+            if current is NSText || current is WKWebView { return false }
+            view = current.superview
+        }
+        return workspace.quickSurface == .sessions
     }
 
     /// A worker editor (possibly Alongside) must never fall through to Main's saved draft.
@@ -414,11 +541,12 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 struct PCodeDictationHoldKeySettings: View {
     @ObservedObject private var prefs = PCodeDictationHoldKeyPreferences.shared
     @ObservedObject private var monitor = PCodeDictationHoldKeyMonitor.shared
+    @ObservedObject private var quickKeys = PCodeQuickKeysStore.shared
 
     var body: some View {
         Picker(selection: $prefs.holdKey) {
             ForEach(PCodeDictationHoldKey.allCases) { key in
-                Text(key.label).tag(key)
+                Text(key.label(trigger: quickKeys.trigger)).tag(key)
             }
         } label: {
             PCodeSettingLabel("Hold to talk", detail: keyDetail)
@@ -427,12 +555,12 @@ struct PCodeDictationHoldKeySettings: View {
         Toggle(isOn: $prefs.everywhere) {
             PCodeSettingLabel("Use it in any app", detail: everywhereDetail)
         }
-        .disabled(prefs.holdKey == .off)
+        .disabled(!prefs.holdKey.worksEverywhere)
         .onChange(of: prefs.everywhere) { _, on in
             if on { monitor.requestAccess() }
         }
         .settingsAnchor("speech.holdKeyEverywhere")
-        if prefs.everywhere, prefs.holdKey != .off, !monitor.accessGranted {
+        if prefs.everywhere, prefs.holdKey.worksEverywhere, !monitor.accessGranted {
             HStack {
                 Text("Pcode needs Input Monitoring to hear the key in other apps.")
                     .font(.callout)
@@ -441,7 +569,7 @@ struct PCodeDictationHoldKeySettings: View {
                 Button("Allow…") { monitor.requestAccess() }
                 Button("Open System Settings") { PCodeDictationHoldKeyMonitor.openInputMonitoringSettings() }
             }
-        } else if prefs.everywhere, prefs.holdKey != .off, !monitor.listeningEverywhere {
+        } else if prefs.everywhere, prefs.holdKey.worksEverywhere, !monitor.listeningEverywhere {
             Text("Input Monitoring is allowed. Quit and reopen Pcode to finish turning this on.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -452,16 +580,24 @@ struct PCodeDictationHoldKeySettings: View {
         switch prefs.holdKey {
         case .off:
             return "Use the Dictate shortcut or the microphone instead."
+        case .quickKeys where quickKeys.trigger == .off:
+            return "The Quick Keys key is off in Settings › Keyboard Shortcuts, so there is nothing to hold."
+        case .quickKeys:
+            return "Tap \(quickKeys.trigger.symbol) for Quick Keys, or hold it by itself to talk into the composer and "
+                + "let go to stop. Shortcuts that use \(quickKeys.trigger.symbol) work as usual."
         case .function:
             return "Hold Fn by itself to talk and let go to stop. Set System Settings › Keyboard › "
                 + "\"Press 🌐 key to\" to Do Nothing, or macOS reacts to it too."
         default:
-            return "Hold \(prefs.holdKey.shortLabel) by itself to talk into the focused composer and let go to stop. "
+            return "Hold \(prefs.holdKey.shortLabel(trigger: quickKeys.trigger)) by itself to talk into the focused composer and let go to stop. "
                 + "Chords such as ⌥E still type as usual."
         }
     }
 
     private var everywhereDetail: String {
+        if prefs.holdKey == .quickKeys {
+            return "Other apps use the Quick Keys key for their own shortcuts. Pick another key above to talk from any app."
+        }
         if monitor.listeningEverywhere {
             return "From another app, holding the key opens a dictation panel that sends to Conductor, a project "
                 + "or a session."

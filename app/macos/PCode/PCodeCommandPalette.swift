@@ -463,7 +463,8 @@ extension PCodeWorkspace {
         case .insertFile, .dictate:
             guard canPerform(action), let composer = selectedPane?.composer else { return }
             if action == .insertFile { composer.openFilePicker() }
-            else { PCodeDictation.shared.toggle(composer) }
+            // A side thread with the keyboard is dictated into, as its shortcut does.
+            else { PCodeDictation.shared.toggle(PCodeDictationHoldKeyMonitor.focusedComposer() ?? composer) }
         case .commandPalette: toggleCommandPalette()
         case .quickKeys: if canStartQuickKeys { PCodeQuickKeys.shared.begin(in: self, immediately: true) }
         case .toggleShell: toggleShell()

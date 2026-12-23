@@ -216,7 +216,7 @@ enum PCodeSettingsSearch {
                 Entry(.speech, "speech.waveformStyle", "Level display", in: "Dictation",
                       words + ["waveform", "wave", "bars", "siri", "meter", "level"]),
                 Entry(.speech, "speech.holdKey", "Hold to talk", in: "Hold to talk",
-                      words + ["push to talk", "hold key", "right option", "fn", "globe", "hotkey", "shortcut"]),
+                      words + ["push to talk", "hold key", "option", "control", "fn", "globe", "hotkey", "shortcut"]),
                 Entry(.speech, "speech.holdKeyEverywhere", "Use it in any app", in: "Hold to talk",
                       words + ["global", "everywhere", "input monitoring", "panel", "hotkey", "conductor"]),
                 Entry(.speech, "speech.customTerms", "Custom terms", in: "Custom terms",
