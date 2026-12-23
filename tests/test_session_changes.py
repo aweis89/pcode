@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from contextlib import nullcontext
 
 import pytest
@@ -14,7 +15,7 @@ from pcode import session_changes
 from pcode.agent import create_coder
 from pcode.live import AgentRuntime
 from pcode.sessions import SavedSession
-from pcode.worktree import claim, create, finish
+from pcode.worktree import _removing_marker, claim, create, finish
 
 
 @pytest.fixture
@@ -110,6 +111,56 @@ def test_nothing_is_recorded_without_work_or_for_someone_elses_worktree(repo, sa
     assert changes(saved, other) is None
 
 
+def test_work_on_another_branch_is_not_merged_with_the_one_checked_out(saved, tree):
+    commit(tree.path, "one.py", "a\n")
+    git(tree.path, "checkout", "-q", "-b", "second", "main")
+    data = changes(saved, tree)
+    assert files(data) == {"one.py": ("added", 1, 0)}
+    assert not data["merged"] and data["head"] == "" and len(data["unlanded"]) == 1
+
+
+def test_a_squash_merge_counts_once_its_branch_moved_on(repo, saved, tree):
+    commit(tree.path, "one.py", "a\n")
+    git(repo, "merge", "-q", "--squash", "feature")
+    git(repo, "commit", "-q", "-m", "squashed")
+    data = changes(saved, tree)
+    assert data["merged"] and data["unlanded"] == []
+    git(tree.path, "reset", "-q", "--hard", "main")
+    commit(tree.path, "two.py", "b\n")
+    data = changes(saved, tree)
+    assert set(files(data)) == {"one.py", "two.py"}
+    assert not data["merged"] and len(data["unlanded"]) == 1
+
+
+def test_a_pushed_commit_amended_here_counts_once(repo, saved, tree):
+    commit(tree.path, "one.py", "a\n")
+    git(repo, "update-ref", "refs/remotes/origin/feature", "feature")
+    changes(saved, tree)
+    (tree.path / "one.py").write_text("a\nb\n")
+    git(tree.path, "commit", "-q", "-a", "--amend", "-m", "again")
+    assert files(changes(saved, tree)) == {"one.py": ("added", 2, 0)}
+
+
+def test_untracked_files_are_read_without_storing_them(saved, tree):
+    (tree.path / "one.py").write_text("a\n")
+    (tree.path / "sub").mkdir()
+    git(tree.path / "sub", "init", "-q")
+    before = git(tree.path, "count-objects")
+    assert files(changes(saved, tree)) == {"one.py": ("added", 1, 0)}
+    assert git(tree.path, "count-objects") == before
+
+
+def test_a_removal_under_way_does_not_replace_the_record(saved, tree):
+    commit(tree.path, "one.py", "a\n")
+    before = changes(saved, tree)
+    marker = _removing_marker(tree)
+    marker.touch()
+    (tree.path / "README").unlink()
+    assert changes(saved, tree) == before
+    marker.unlink()
+    assert files(changes(saved, tree))["README"] == ("deleted", 0, 1)
+
+
 def test_a_merge_with_conflicts_keeps_the_last_record(repo, saved, tree):
     commit(tree.path, "one.py", "mine\n")
     before = changes(saved, tree)
@@ -143,5 +194,8 @@ def test_shell_edits_are_recorded_however_the_turn_ends(saved, tree, fails):
 
     with pytest.raises(RuntimeError, match="provider broke") if fails else nullcontext():
         asyncio.run(run())
+    for thread in threading.enumerate():  # The turn doesn't wait for its last record.
+        if thread.name == "session-changes":
+            thread.join()
     data = session_changes.load(saved.directory)
     assert files(data) == {"one.py": ("added", 2, 0)} and data["uncommitted"]

@@ -6,6 +6,8 @@ import Foundation
 struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
     struct File: Decodable, Equatable, Hashable, Sendable {
         let path: String
+        /// What it was called before the session renamed it.
+        let names: [String]
         let kind: String
         let added: Int
         let removed: Int
@@ -16,17 +18,20 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
     let root: String
     let main: String
     let base: String
+    /// The commit checked out, empty when the session's commits aren't all in it.
     let head: String
     let uncommitted: Bool
     let merged: Bool
     let pushed: Bool?
+    /// The session's commits not yet seen in `base`, and on its remote where it has one.
+    let unlanded: [String]
     let files: [File]
 
     /// Whether the worktree was there when this was read.
     private(set) var hasWorktree = true
 
     private enum CodingKeys: String, CodingKey {
-        case version, root, main, base, head, uncommitted, merged, pushed, files
+        case version, root, main, base, head, uncommitted, merged, pushed, unlanded, files
     }
 
     static func load(sessionID: String, sessions: URL = PCodeSessionInfo.root) -> Self? {
@@ -42,16 +47,28 @@ struct PCodeRecordedChanges: Decodable, Equatable, Hashable, Sendable {
     /// replaces the edit tools', except that a file edited since the last look during a turn
     /// is shown at once.
     func files(with edits: [PCodeFileDiff], in directory: String, isRunning: Bool) -> [PCodeFileDiff] {
-        let known = Set(files.map(\.path))
+        let known = knownNames
         return diffs + edits.filter { edit in
             let path = edit.resolvedPath(in: directory)
             if path.hasPrefix(root + "/") {
                 return isRunning && !known.contains(String(path.dropFirst(root.count + 1)))
             }
-            // The session moved to the main checkout with its worktree gone, and its earlier
-            // edits now resolve there.
-            return hasWorktree || !path.hasPrefix(main + "/") || !known.contains(String(path.dropFirst(main.count + 1)))
+            return !isMoved(path, known: known)
         }
+    }
+
+    /// Edits of recorded files that resolve to the main checkout: with the worktree gone the
+    /// session moved there, its earlier edits with it. An edit made there since looks the
+    /// same, so Git is asked whether these files have uncommitted changes.
+    func movedPaths(_ edits: [PCodeFileDiff], in directory: String) -> [String] {
+        let known = knownNames
+        return edits.map { $0.resolvedPath(in: directory) }.filter { isMoved($0, known: known) }
+    }
+
+    private var knownNames: Set<String> { Set(files.flatMap { [$0.path] + $0.names }) }
+
+    private func isMoved(_ path: String, known: Set<String>) -> Bool {
+        !hasWorktree && path.hasPrefix(main + "/") && known.contains(String(path.dropFirst(main.count + 1)))
     }
 
     /// Open from the main checkout once the worktree is gone.

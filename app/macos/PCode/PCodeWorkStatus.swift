@@ -180,8 +180,10 @@ final class PCodeWorkWatch: ObservableObject {
         let base: String?
         let pullRequestMerged: Bool
         let isRunning: Bool
-        /// Only with its worktree gone; until then its files are among `paths`.
+        /// Where `paths` can't speak for it: its worktree is gone, or has another branch out.
         var recorded: PCodeRecordedChanges?
+        /// Files that may have been edited again since the worktree went.
+        var movedPaths: [String] = []
     }
 
     struct RecordCheck: Hashable {
@@ -218,7 +220,11 @@ final class PCodeWorkWatch: ObservableObject {
             var states = [await provider.mergeState(
                 in: check.directory, absolutePaths: check.paths, base: check.base,
                 pullRequestMerged: check.pullRequestMerged)]
-            if let recorded = check.recorded { states.append(await provider.mergeState(of: recorded)) }
+            if let recorded = check.recorded {
+                states.append(await provider.mergeState(of: recorded))
+                let moved = await provider.mergeState(in: recorded.main, absolutePaths: check.movedPaths)
+                if case .uncommitted = moved { states.append(moved) }
+            }
             let state = states.compactMap { $0 }.max { $0.distanceFromMerged < $1.distanceFromMerged }
             guard !Task.isCancelled else { return }
             if state != mergeState { mergeState = state }
@@ -352,7 +358,8 @@ struct PCodeWorkWatcher: View {
         return PCodeWorkWatch.MergeCheck(
             directory: directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
             pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight,
-            recorded: watch.recorded.flatMap { $0.hasWorktree ? nil : $0 })
+            recorded: watch.recorded.flatMap { $0.hasWorktree && !$0.head.isEmpty ? nil : $0 },
+            movedPaths: watch.recorded?.movedPaths(changesStore.sessionFiles, in: directory) ?? [])
     }
 }
 

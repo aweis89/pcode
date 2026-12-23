@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct PCodeRecordedChangesTests {
-    private func recorded(root: URL, main: URL, head: String = "", uncommitted: Bool = false, merged: Bool = false)
+    private func recorded(root: URL, main: URL, head: String = "", unlanded: [String] = [], uncommitted: Bool = false, merged: Bool = false)
         throws -> PCodeRecordedChanges {
         let sessions = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-recorded-\(UUID().uuidString)")
         let session = sessions.appendingPathComponent("s1")
@@ -13,8 +13,8 @@ struct PCodeRecordedChangesTests {
         defer { try? FileManager.default.removeItem(at: sessions) }
         let json: [String: Any] = [
             "version": 1, "root": root.path, "main": main.path, "branch": "topic", "base": "master", "head": head,
-            "uncommitted": uncommitted, "merged": merged, "pushed": NSNull(), "commits": [head],
-            "files": [["path": "src/a.py", "kind": "added", "added": 7, "removed": 2]],
+            "uncommitted": uncommitted, "merged": merged, "pushed": NSNull(), "unlanded": unlanded,
+            "files": [["path": "src/a.py", "names": ["src/old.py"], "kind": "added", "added": 7, "removed": 2]],
         ]
         try JSONSerialization.data(withJSONObject: json).write(to: session.appendingPathComponent("changes.json"))
         return try #require(PCodeRecordedChanges.load(sessionID: "s1", sessions: sessions))
@@ -40,10 +40,12 @@ struct PCodeRecordedChangesTests {
         // Its worktree removed, the session carries on in the main checkout.
         try FileManager.default.removeItem(at: root)
         let gone = try recorded(root: root, main: main)
-        let files = gone.files(with: [edits[0], edits[2]], in: main.path, isRunning: false)
+        let files = gone.files(with: [edits[0], PCodeFileDiff(path: "src/old.py", added: 9), edits[2]], in: main.path, isRunning: false)
         #expect(files.map(\.added) == [7, 3])
         #expect(files[0].absolutePath == main.path + "/src/a.py")
         #expect(PCodeRecordedChanges.checkedPaths(files, recorded: gone, in: main.path) == ["/elsewhere/b.py"])
+        #expect(gone.movedPaths(edits, in: main.path) == [main.path + "/src/a.py"])
+        #expect(here.movedPaths(edits, in: root.path).isEmpty)
         let glance = PCodeWorkGlance(
             work: PCodeSessionResults.build(
                 tree: PCodeConversationTree(), changes: gone.diffs, mergeState: .merged(base: "master", pushed: true)).work)
@@ -85,11 +87,13 @@ struct PCodeRecordedChangesTests {
 
         let gone = main.appendingPathComponent(".worktrees/s1")
         let provider = PCodeGitDiffProvider()
-        func state(head: String = head, uncommitted: Bool = false, merged: Bool = false) async throws -> PCodeMergeState? {
+        func state(head: String = head, commit: String? = nil, uncommitted: Bool = false, merged: Bool = false) async throws -> PCodeMergeState? {
             await provider.mergeState(
-                of: try recorded(root: gone, main: main, head: head, uncommitted: uncommitted, merged: merged))
+                of: try recorded(root: gone, main: main, head: head, unlanded: [commit ?? head], uncommitted: uncommitted, merged: merged))
         }
         #expect(try await state() == .unmerged(base: "master"))
+        // Its worktree had another branch out, which the mainline has.
+        #expect(try await state(head: "", commit: head) == .unmerged(base: "master"))
         // pcode saw it land, as a squash merge whose file has changed since.
         #expect(try await state(merged: true) == .merged(base: "master", pushed: nil))
         try git("merge", "-q", "--ff-only", "topic")
