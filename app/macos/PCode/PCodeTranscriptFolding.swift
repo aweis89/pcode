@@ -280,7 +280,7 @@ final class PCodeTranscriptFolding {
     // A `Commands` section over `PCodeToolGrouper.sectionListLimit` folds into one row, and
     // a command that settles later joins that row. Either takes rows that are on display
     // off the screen, so it waits while it would pull answer text on screen upward (the
-    // hard rule in "Answers never jump upward") or shut a command the reader has open or
+    // hard rule in `PCodeShrinkHolds`) or shut a command the reader has open or
     // selected:
     //
     // - a listed section about to fold stays a list (`listedSectionIDs`), the settling

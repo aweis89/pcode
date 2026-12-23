@@ -438,7 +438,8 @@ final class PCodeScrollFollowing {
         let heldAnswerID: String?
         /// The glide has further to go, so frames are needed.
         let extendsGlide: Bool
-        let changedGlide: Bool
+        /// The glide was extended, shortened or stopped, or at least could have been.
+        let touchesGlide: Bool
     }
 
     func place(_ change: Change, latestAnswer: () -> Answer?) -> Placement {
@@ -464,7 +465,7 @@ final class PCodeScrollFollowing {
         guard change.pins else {
             return Placement(
                 documentHeight: documentHeight, originY: viewport.originY + change.originDelta, heldAnswerID: nil,
-                extendsGlide: false, changedGlide: false)
+                extendsGlide: false, touchesGlide: false)
         }
 
         let bottomY = viewport.bottomOriginY(documentHeight: documentHeight)
@@ -490,7 +491,7 @@ final class PCodeScrollFollowing {
         }
         return Placement(
             documentHeight: documentHeight, originY: originY, heldAnswerID: held?.messageID,
-            extendsGlide: glides && deltaBelow > 0.5, changedGlide: true)
+            extendsGlide: glides && deltaBelow > 0.5, touchesGlide: true)
     }
 
     /// Glide on for `dt` seconds: the origin to show, and the answer to stop at once there.

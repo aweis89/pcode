@@ -5676,7 +5676,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 mayGlide: allowSmoothGlide && window != nil, isLive: followsLiveOutput, scale: pixelScale),
             latestAnswer: { latestAnswer(in: scrollView) })
         if placement.extendsGlide { ensureDisplayLinkRunning() }
-        if placement.changedGlide { reportGlide() }
+        if placement.touchesGlide { reportGlide() }
         let targetHeight = placement.documentHeight
 
         let wasApplyingDocumentHeight = isApplyingDocumentHeight

@@ -69,7 +69,7 @@ struct PCodeScrollFollowingTests {
         let page = Page()
         #expect(page.viewport.originY == 600)
         let grown = page.place(1100)
-        #expect(grown.extendsGlide && grown.changedGlide)
+        #expect(grown.extendsGlide && grown.touchesGlide)
         #expect(page.viewport.originY == 600)
         #expect(page.following.glidesWithGrowth && !page.following.isResuming)
         #expect(page.following.glideChange() == true)
@@ -141,7 +141,7 @@ struct PCodeScrollFollowingTests {
     @Test func onlyTheReaderOrRowsAboveMoveAnUnpinnedView() {
         let page = Page()
         page.following.readerTookOver()
-        #expect(!page.place(1400).changedGlide)
+        #expect(!page.place(1400).touchesGlide)
         #expect(page.viewport.originY == 600)
         page.place(1450, by: 50)
         #expect(page.viewport.originY == 650)

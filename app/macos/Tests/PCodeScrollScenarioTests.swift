@@ -322,6 +322,30 @@ struct PCodeScrollScenarioTests {
         recorder.compare(with: "wander-\(seed)")
     }
 
+    /// Leaving again during the pause ends it: its timer, still to fire, must not cut short the
+    /// pause of the next return.
+    @Test @MainActor func aPauseOutlivesTheTimerOfTheOneBefore() async throws {
+        let r = Recorder()
+        defer { r.close() }
+        let doc = r.doc
+        doc.setItems(Self.history(3), pinToBottom: true)
+        r.ask(4)
+        func leaveAndReturn(pausing duration: TimeInterval) {
+            doc.setPaneActive(false)
+            r.run("c\(duration)", lines: 12, open: true)
+            doc.following.dwellDuration = duration
+            doc.setPaneActive(true)
+        }
+        leaveAndReturn(pausing: 0.1)
+        #expect(doc.following.mode == .resumingDwell)
+        leaveAndReturn(pausing: 1000)
+        try await Task.sleep(for: .seconds(0.4))
+        #expect(doc.following.mode == .resumingDwell)
+        leaveAndReturn(pausing: 0.1)
+        for _ in 0..<100 where doc.following.mode == .resumingDwell { try await Task.sleep(for: .seconds(0.05)) }
+        #expect(doc.following.mode == .pinnedToBottom)
+    }
+
     @MainActor private static func play(_ name: String, _ r: Recorder) {
         let doc = r.doc
         switch name {
