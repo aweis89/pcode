@@ -16,7 +16,11 @@ from pathlib import Path
 from pcode.app import PreviewApp
 from pcode.commands import Command
 from pcode.jobs import JobRegistry
+from pcode.preferences import save_preferences
 from pcode.runtime import Message
+
+# An "untrusted" footer label leaves no room for the job count at 40 columns.
+save_preferences(folder_trust="off", tips="off")
 
 class Runtime:
     session = None

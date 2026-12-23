@@ -137,6 +137,8 @@ def pane(request, tmp_path):
                 "paced_scrollback": "off",
                 "group_tools": "off",
                 "show_hints": "off",
+                # Tips are picked at random, and one says "second", as some panes type.
+                "tips": "off",
                 # Row counters find the editor by its border glyphs.
                 "frame_style": "borders",
                 "key_prefix": "ctrl",

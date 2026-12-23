@@ -407,7 +407,8 @@ def test_trust_command_shows_status_toggles_skills_and_rebuilds_agent(tmp_path, 
     app = PreviewApp(
         model="test",
         workspace=repo,
-        console=Console(file=stream, width=140, color_system=None),
+        # Wide enough that no temporary path wraps.
+        console=Console(file=stream, width=1000, color_system=None),
         runtime=AgentRuntime(create_agent("test", repo)),
     )
 

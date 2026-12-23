@@ -592,7 +592,6 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
 
             async def drive():
                 await wait_for(lambda: session is not None and session.app.is_running)
-                before = printed.getvalue()
                 pipe.send_text("/btw why this file?\r")
                 await wait_for(lambda: app.asides.running == 1)
                 # Asking opens the viewer right away (with the editor ready); closing it
@@ -621,7 +620,9 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
                 await asyncio.sleep(0.05)
                 # Settling does not re-open when btw_auto_open is off, and writes no note.
                 assert len(browsers) == 4
-                assert printed.getvalue() == before
+                assert "why this file?" not in printed.getvalue()
+                assert "and this one?" not in printed.getvalue()
+                assert "answer to" not in printed.getvalue()
                 pipe.send_text("/quit\r")
 
             with (

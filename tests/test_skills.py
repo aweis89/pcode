@@ -276,6 +276,9 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
                 calls.append(f"enable {name}")
                 self.enabled[name] = object()
 
+            def unsandboxed_stdio_servers(self):  # Asked by a session host as it starts.
+                return []
+
         class Runtime:
             session = None
             recovery_blocked = ""
