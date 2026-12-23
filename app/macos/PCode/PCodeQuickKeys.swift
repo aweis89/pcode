@@ -98,6 +98,9 @@ final class PCodeQuickKeys: ObservableObject {
     /// The window it is listening in.
     private(set) weak var workspace: PCodeWorkspace?
 
+    /// The numbers on the editors, while the first key is awaited.
+    @Published private(set) var editors = PCodeQuickEditors()
+
     /// The letters on the sidebar's rows.
     let jump = PCodeQuickJump()
 
@@ -276,6 +279,7 @@ final class PCodeQuickKeys: ObservableObject {
     func begin(in target: PCodeWorkspace, immediately: Bool = false) {
         end()
         workspace = target
+        editors = PCodeQuickEditors(in: target.window)
         state = PCodeQuickState(surface: target.quickSurface, visible: immediately || store.delay <= 0)
         if state?.visible == false {
             let show = DispatchWorkItem { [weak self] in self?.state?.visible = true }
@@ -298,6 +302,7 @@ final class PCodeQuickKeys: ObservableObject {
         let jumped = state?.jumping == true ? workspace : nil
         jump.end()
         if state != nil { state = nil }
+        if !editors.tags.isEmpty { editors = PCodeQuickEditors() }
         // Held open while there were letters on it.
         jumped?.sidebar.scheduleHideIfPointerOutside()
     }
@@ -379,6 +384,8 @@ final class PCodeQuickKeys: ObservableObject {
         case .character("?"):
             end()
             perform(.quick(.shortcutSettings), in: workspace)
+        case .character(let character) where current.path.isEmpty && editors.focus(character, in: workspace):
+            end()
         case .character(let character):
             if let item = item(for: character, in: current, workspace) { choose(item) } else { miss() }
         }

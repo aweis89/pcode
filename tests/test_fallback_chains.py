@@ -534,7 +534,7 @@ def test_model_command_switches_directly_to_chain(tmp_path, monkeypatch):
     async def fake_switch(model: str) -> None:
         switched.append(model)
 
-    monkeypatch.setattr(app.controller, "switch_model", fake_switch)
+    monkeypatch.setattr(app.controller.session_model, "switch", fake_switch)
     asyncio.run(app.controller.run_command("/model chain:work"))
     assert switched == ["chain:work"]
 
@@ -2198,7 +2198,7 @@ def test_rate_limit_failover_adopts_fallback_model_and_syncs_next_turn(tmp_path,
 
     # Explicitly confirming the fallback model clears the rate-limit indicator
     # and persists defaults.
-    asyncio.run(controller.activate_model("antigravity:gemini-4-neon"))
+    asyncio.run(controller.session_model.activate("antigravity:gemini-4-neon"))
     assert controller.model == "antigravity:gemini-4-neon"
     assert controller.rate_limit_fallback_from is None
     assert controller.session_state()["rate_limit_fallback_from"] == ""
@@ -2241,7 +2241,7 @@ def test_rate_limit_failover_clears_on_switching_to_another_model_and_restores_o
     app.controller.workspace = tmp_path
     app.controller.runtime = AgentRuntime(Agent(m_agy), saved)
     app.controller.startup_pending = False
-    asyncio.run(app.controller.activate_model("claude:claude-opus-4-6"))
+    asyncio.run(app.controller.session_model.activate("claude:claude-opus-4-6"))
     assert app.controller.model == "claude:claude-opus-4-6"
     assert app.controller.rate_limit_fallback_from is None
     assert read_info(saved.directory).rate_limit_fallback_from is None
@@ -2381,7 +2381,7 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
         lambda spec, *, side=False: agy_m if spec == "antigravity:gemini-4-neon" else claude_m,
     )
 
-    # 1. Confirming the fallback model while `_adopt_failover_model` is in flight must
+    # 1. Confirming the fallback model while `adopt_failover` is in flight must
     #    NOT take the no-op fast path; `runtime.agent` and `session.json` must adopt it.
     entered = threading.Event()
     release = threading.Event()
@@ -2410,7 +2410,9 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
     async def run_concurrent_confirm():
         turn_task = asyncio.create_task(controller.run_turn("hello"))
         await asyncio.to_thread(entered.wait, 5)
-        confirm_task = asyncio.create_task(controller.activate_model("antigravity:gemini-4-neon"))
+        confirm_task = asyncio.create_task(
+            controller.session_model.activate("antigravity:gemini-4-neon")
+        )
         await confirm_task
         release.set()
         await turn_task
@@ -2429,7 +2431,7 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
     )
 
     async def slow_agy(_messages, _info):
-        await controller.activate_model("openai-codex:gpt-5.4")
+        await controller.session_model.activate("openai-codex:gpt-5.4")
         yield "after manual switch"
 
     agy_mid = FunctionModel(stream_function=slow_agy, model_name="gemini-4-neon")
@@ -2437,8 +2439,7 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
         "pcode.agent.resolve_candidate_model",
         lambda spec, *, side=False: agy_mid if spec == "antigravity:gemini-4-neon" else claude_m,
     )
-    controller.model = "claude:claude-opus-4-6"
-    controller.rate_limit_fallback_from = None
+    controller.session_model.start_on("claude:claude-opus-4-6")
     controller.runtime = AgentRuntime(Agent(claude_m), saved)
     asyncio.run(controller.run_turn("race me"))
     assert controller.model == "openai-codex:gpt-5.4"
@@ -2450,29 +2451,18 @@ def test_rate_limit_failover_races_and_rollback(tmp_path, monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr("pcode.agent.create_agent", boom_create)
-    controller.model = "antigravity:gemini-4-neon"
-    controller.rate_limit_fallback_from = "claude:claude-opus-4-6"
-    controller._pending_failover_model = (
-        "antigravity:gemini-4-neon",
-        "openai-codex:gpt-5.4",
-        "antigravity:gemini-4-neon",
-        "claude:claude-opus-4-6",
-    )
-    controller.model = "openai-codex:gpt-5.4"
-    controller.rate_limit_fallback_from = "antigravity:gemini-4-neon"
-    gen = controller._model_generation
-    asyncio.run(
-        controller._adopt_failover_model(
-            "openai-codex:gpt-5.4",
-            from_spec="antigravity:gemini-4-neon",
-            previous_model="antigravity:gemini-4-neon",
-            previous_fallback="claude:claude-opus-4-6",
-            generation=gen,
-        )
-    )
+    saved.info.model = "antigravity:gemini-4-neon"
+    saved.info.rate_limit_fallback_from = "claude:claude-opus-4-6"
+    choice = controller.session_model
+    choice.start_on("antigravity:gemini-4-neon", saved.info)
+    generation = choice.generation
+    choice.failed_over(generation, "antigravity:gemini-4-neon", "openai-codex:gpt-5.4")
+    assert controller.model == "openai-codex:gpt-5.4"
+    assert controller.rate_limit_fallback_from == "antigravity:gemini-4-neon"
+    asyncio.run(choice.adopt_failover(generation))
     assert controller.model == "antigravity:gemini-4-neon"
     assert controller.rate_limit_fallback_from == "claude:claude-opus-4-6"
-    assert controller._pending_failover_model is None
+    assert not controller.session_model.adopting
 
     # 4. RemoteController propagates `rate_limit_fallback_from` from `session_state`.
     remote = RemoteController(app, app.activity)
@@ -2653,7 +2643,7 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             await asyncio.wait_for(in_failover.wait(), timeout=5)
             # Main turn is on the failover model, while `runtime.agent` still holds Claude.
             assert controller.model == "antigravity:gemini-4-neon"
-            assert controller._pending_failover_model is not None
+            assert controller.session_model.adopting
             assert controller.runtime.agent.model is claude_m
 
             # 1. Default `/btw` (empty target) resolves the failover model + its saved effort.
@@ -2670,9 +2660,11 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             )
 
             # 2. Explicit `$antigravity:gemini-4-neon` and `+low` also resolve the failover model.
-            opt_explicit = await controller.target_options(SideTarget("antigravity:gemini-4-neon"))
+            opt_explicit = await controller.session_model.target_options(
+                SideTarget("antigravity:gemini-4-neon")
+            )
             assert opt_explicit["model"].model is created_side_models[-1]
-            opt_effort = await controller.target_options(SideTarget("", "low"))
+            opt_effort = await controller.session_model.target_options(SideTarget("", "low"))
             assert opt_effort["model"].model is created_side_models[-1]
             assert side_calls[-1] == (
                 "antigravity:gemini-4-neon",
@@ -2751,7 +2743,7 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
                 controller.names.naming_task.cancel()
                 await asyncio.gather(controller.names.naming_task, return_exceptions=True)
 
-        assert controller._pending_failover_model is None
+        assert not controller.session_model.adopting
         assert controller.runtime.agent.model is agy_adopted_m
 
     asyncio.run(run())
@@ -2769,21 +2761,17 @@ def test_check_effort_ignores_stale_agent_model_while_failover_is_pending(monkey
     controller.runtime = SimpleNamespace(
         agent=SimpleNamespace(model=SimpleNamespace(supports_effort=False))
     )
-    controller.model = "openai-codex:gpt-5.4"
-    controller._pending_failover_model = (
-        "claude:claude-opus-4-6",
-        "openai-codex:gpt-5.4",
-        "claude:claude-opus-4-6",
-        None,
-    )
+    choice = controller.session_model
+    choice.start_on("claude:claude-opus-4-6")
+    choice.failed_over(choice.generation, "claude:claude-opus-4-6", "openai-codex:gpt-5.4")
     seen: list[tuple[str, object]] = []
 
     def fake_effort_setting_accept(name: str, resolved=None):
         seen.append((name, resolved))
         return "openai_reasoning_effort" if resolved is None else None
 
-    monkeypatch.setattr("pcode.controller.effort_setting", fake_effort_setting_accept)
-    controller.check_effort(SideTarget("", "low"))
+    monkeypatch.setattr("pcode.session_effort.effort_setting", fake_effort_setting_accept)
+    controller.effort.check(SideTarget("", "low"))
     assert seen == [("openai-codex:gpt-5.4", None)]
 
     # And in reverse: a stale agent that *did* support effort must not mask a failover model
@@ -2794,7 +2782,7 @@ def test_check_effort_ignores_stale_agent_model_while_failover_is_pending(monkey
         seen.append((name, resolved))
         return None if resolved is None else "anthropic_thinking"
 
-    monkeypatch.setattr("pcode.controller.effort_setting", fake_effort_setting_reject)
+    monkeypatch.setattr("pcode.session_effort.effort_setting", fake_effort_setting_reject)
     with pytest.raises(ValueError, match="openai-codex:gpt-5.4"):
-        controller.check_effort(SideTarget("", "low"))
+        controller.effort.check(SideTarget("", "low"))
     assert seen == [("openai-codex:gpt-5.4", None)]

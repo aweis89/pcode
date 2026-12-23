@@ -16,6 +16,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel, FunctionSt
 from rich.console import Console
 
 from pcode.app import PreviewApp
+from pcode.aside import SideTarget
 from pcode.host import OBSERVER_SKIPPED_KINDS
 from pcode.host_protocol import EVENT_TYPES
 from pcode.live import AgentRuntime
@@ -132,7 +133,7 @@ def test_the_session_shows_the_model_that_answered_until_its_own_does(tmp_path):
             console=Console(file=StringIO(), width=120),
         )
         controller = app.controller
-        runtime.response_ended = controller._response_ended
+        runtime.response_ended = controller.session_model.response_ended
 
         async def ask():
             async for _ in runtime.stream("hello"):
@@ -143,11 +144,11 @@ def test_the_session_shows_the_model_that_answered_until_its_own_does(tmp_path):
         assert controller.session_state()["served_model"] == "claude:claude-haiku-5-5"
         assert read_info(session.directory).served_model == "claude:claude-haiku-5-5"
         # A `$MODEL` turn runs on its own choice.
-        controller.borrowed_turn = object()
+        controller.session_model.turn_started(SideTarget("openai:gpt-5"))
         model.served = "claude-opus-5-6"
         await ask()
         assert controller.served_model == "claude:claude-haiku-5-5"
-        controller.borrowed_turn = None
+        controller.session_model.turn_ended()
         await ask()
         assert controller.served_model is None
         assert read_info(session.directory).served_model is None
@@ -155,12 +156,12 @@ def test_the_session_shows_the_model_that_answered_until_its_own_does(tmp_path):
         model.served = "claude-haiku-5-5"
         await ask()
         for other in ("claude:claude-opus-5-5", "claude:opus", "openai:gpt-6.3-astra"):
-            controller.model = other
+            controller.session_model.start_on(other)
             assert controller.served_model is None
             await ask()
             assert controller.served_model is None
         # Shown already, but missing from a new session's file: still saved.
-        controller.model = "claude:claude-opus-5-6"
+        controller.session_model.start_on("claude:claude-opus-5-6")
         await ask()
         session.info.served_model = None
         await ask()

@@ -375,6 +375,74 @@ struct PCodeSpeechTests {
         #expect(!session.editor.textView.hidesCaret)
     }
 
+    // MARK: Spoken commands
+
+    /// What Apple's recogniser wrote for these commands, read aloud.
+    @Test(arguments: [
+        ("Slash by the way, why is the build slow?", "/btw why is the build slow?"),
+        ("Slash side why is the build slow?", "/side why is the build slow?"),
+        ("Slash compact.", "/compact"),
+        ("Um, slash compact.", "/compact"),
+        ("Forward slash compact.", "/compact"),
+        ("/Compact.", "/compact"),
+        ("Slash work tree finish.", "/worktree finish"),
+        ("Slash MCP enable all.", "/mcp enable-all"),
+        ("Slash effort x high.", "/effort xhigh"),
+        ("Slash rename fix the login.", "/rename fix the login"),
+        ("Slash skill GitHub PR review.", "/skill:github-pr-review"),
+        ("Slash GitHub PR review.", "/skill:github-pr-review"),
+        ("Slash compact Keep the API decisions. Drop the rest.", "/compact Keep the API decisions. Drop the rest."),
+    ])
+    func spokenCommandsBecomeCommands(heard: String, line: String) {
+        #expect(PCodeSpeechCommand.commandLine(in: heard, catalog: Self.commands) == line)
+    }
+
+    @Test(arguments: [
+        "Slash the budget in half.", "Compact the session.", "Slash", "",
+        "The slash compact command is slow.",
+        "Slash commands are broken.",  // `/commands` takes nothing
+        "Slash effort high is too slow.",
+        "Slash all right.",
+    ])
+    func ordinaryDictationStaysText(heard: String) {
+        #expect(PCodeSpeechCommand.commandLine(in: heard, catalog: Self.commands) == nil)
+    }
+
+    private static let commands = PCodeCommandCatalog(snapshot: .init(commands: [
+        PCodeCommand("/btw", "", aliases: ["/side"], freeArguments: true),
+        PCodeCommand("/compact", "", freeArguments: true),
+        PCodeCommand("/worktree", "", arguments: ["status", "merge", "finish"]),
+        PCodeCommand("/mcp", "", arguments: ["list", "enable", "enable-all"], freeArguments: true),
+        PCodeCommand("/effort", "", arguments: ["low", "high", "xhigh"]),
+        PCodeCommand("/rename", "", freeArguments: true),
+        PCodeCommand("/skill:github-pr-review", "", freeArguments: true),
+    ]))
+
+    /// The command is a separate undo step, so one ⌘Z gives the words back.
+    @Test @MainActor func undoBringsBackTheSpokenWords() {
+        let (session, window) = composer("", selection: NSRange(location: 0, length: 0), id: "test-dictation-command")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction.show(finalized: "Slash", volatile: " help")
+        #expect(transaction.isWholeDraft)
+        #expect(transaction.commit("Slash help.", as: "/help"))
+        transaction.close()
+        #expect(textView.string == "/help")
+        #expect(textView.undoManager?.groupsByEvent == true)
+        textView.undoManager?.undo()
+        #expect(textView.string == "Slash help.")
+        textView.undoManager?.undo()
+        #expect(textView.string.isEmpty)
+
+        textView.insertText("Notes: ", replacementRange: textView.selectedRange())
+        let later = PCodeDictationTransaction(textView: textView, session: session)
+        later.show(finalized: "slash help", volatile: "")
+        #expect(!later.isWholeDraft)
+        later.restore()
+        later.close()
+    }
+
     @Test func queuedAudioIsACopy() throws {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))

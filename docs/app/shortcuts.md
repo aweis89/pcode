@@ -20,6 +20,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `p` | New session in another project |
 | `⌃` then `c` | Show or hide Conductor |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
+| `⌃` then `1`–`9` | Move to another message editor: sessions side by side, [`/btw`](../side-questions.md), Conductor. With more than one on screen, each shows its number |
 | `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
 | `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |

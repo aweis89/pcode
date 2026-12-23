@@ -339,7 +339,7 @@ def test_hosted_delete_clears_host_entry(tmp_path):
     async def run():
         entry = HostEntry(id="h-del", pid=1, model="test:local", workspace=str(tmp_path))
         host = SessionHost(entry, directory=hosts)
-        host.controller.model = "test:local"
+        host.controller.session_model.start_on("test:local")
         host.controller.workspace = tmp_path
         host.controller.runtime = AgentRuntime(
             Agent(FunctionModel(stream_function=model)),

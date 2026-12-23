@@ -322,7 +322,7 @@ def _make_controller(tmp_path) -> tuple[SessionController, _StubView]:
     view = _StubView()
     controller = SessionController(view, Activity(), _StubRuntime())
     controller.workspace = tmp_path
-    controller.model = "google-cloud:gemini-4-neon"
+    controller.session_model.start_on("google-cloud:gemini-4-neon")
     return controller, view
 
 
@@ -338,7 +338,7 @@ def test_login_google_cloud_auto_continues_failed_auth_turn(monkeypatch, tmp_pat
         pass
 
     monkeypatch.setattr(gcl, "google_cloud_login", fake_login)
-    monkeypatch.setattr(controller, "refresh_live_model_async", fake_refresh)
+    monkeypatch.setattr(controller.session_model, "refresh_async", fake_refresh)
 
     async def run():
         controller.login_requested = "google-cloud"
@@ -387,7 +387,7 @@ def test_auth_watcher_auto_continues_when_adc_file_updates(monkeypatch, tmp_path
     async def fake_refresh(**kwargs):
         pass
 
-    monkeypatch.setattr(controller, "refresh_live_model_async", fake_refresh)
+    monkeypatch.setattr(controller.session_model, "refresh_async", fake_refresh)
 
     async def run():
         controller._start_auth_watch("google-cloud")

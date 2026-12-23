@@ -290,6 +290,10 @@ private struct PCodeSidebarSessionList: View, Equatable {
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
+    @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
+    @State private var layoutHeight: CGFloat = 0
+    @State private var heightCache = PCodeSidebarHeightCache()
 
     init(workspace: PCodeWorkspace, folderDrag: PCodeSidebarFolderDragState, spaceEditor: Binding<PCodeSpaceDraft?>,
          workTarget: Binding<PCodeWorkTarget?>, onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
@@ -310,7 +314,14 @@ private struct PCodeSidebarSessionList: View, Equatable {
     }
 
     var body: some View {
-        PCodeSidebarFooterLayout {
+        let isToDo = list.groupMode == .todo && !list.unreadFilterOn
+        let todoSections = isToDo ? list.flatSections() : []
+        let running = todoSections.filter { $0.kind == .running }
+        let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty } == true
+        let done = todoSections.filter { $0.kind == .done }
+        PCodeSidebarFooterLayout(
+            footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
+        ) {
             sessionList
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .topTrailing) {
@@ -318,14 +329,34 @@ private struct PCodeSidebarSessionList: View, Equatable {
                         .fixedSize()
                         .padding(.trailing, 10)
                 }
+            if hasRunningTray, let runningSection = running.first {
+                runningFooter(running, liveCount: runningSection.liveCount)
+            }
             VStack(spacing: 0) {
-                if list.groupMode == .todo, !list.unreadFilterOn {
-                    doneFooter
+                if isToDo {
+                    doneFooter(done, hasRunningTray: hasRunningTray)
                 } else if !resources.sessionHistory.archivedHistory.isEmpty {
                     PCodeArchivedSessionsFooter(count: resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
                     }
                 }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            heightCache.height = height
+            // Only invalidate the session list when an expanded Done drawer needs the container height.
+            if list.groupMode == .todo, !list.unreadFilterOn, !doneCollapsed, abs(height - layoutHeight) > 0.5 {
+                layoutHeight = height
+            }
+        }
+        .onChange(of: doneCollapsed) { _, isCollapsed in
+            if !isCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
+                layoutHeight = heightCache.height
+            }
+        }
+        .onChange(of: isToDo) { _, active in
+            if active, !doneCollapsed, abs(heightCache.height - layoutHeight) > 0.5 {
+                layoutHeight = heightCache.height
             }
         }
     }
@@ -485,16 +516,48 @@ private struct PCodeSidebarSessionList: View, Equatable {
     /// Status or To Do across all projects.
     @ViewBuilder
     private func flatList(now: Date) -> some View {
-        // Done has its own place, below the list (`doneFooter`).
-        flatSections(list.flatSections().filter { $0.kind != .done }, now: now)
+        // In To Do, Running sits anchored above Done at the bottom of the sidebar.
+        let excluded: Set<PCodeSidebarFlatSectionKind> = list.groupMode == .todo ? [.running, .done] : [.done]
+        flatSections(list.flatSections().filter { !excluded.contains($0.kind) }, now: now)
+    }
+
+    /// To Do's running sessions, anchored above Done so active work stays distinct from To Do.
+    private func runningFooter(
+        _ running: [PCodeSidebarRowList.FlatSection],
+        liveCount: Int
+    ) -> some View {
+        let selectedKey = list.selectedRowKey
+        let selectedRunningKey = selectedKey.flatMap { key in
+            running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
+        }
+        return PCodeRunningFooter(count: liveCount, selectedRowKey: selectedRunningKey) {
+            PCodeSidebarAgeClock { now in
+                VStack(alignment: .leading, spacing: 2) {
+                    flatSections(running, now: now, showsHeaders: false)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 8)
+                .padding(.bottom, 6)
+            }
+        }
     }
 
     /// To Do's finished sessions, where the other views have Archived.
-    private var doneFooter: some View {
-        let done = list.flatSections().filter { $0.kind == .done }
+    private func doneFooter(
+        _ done: [PCodeSidebarRowList.FlatSection],
+        hasRunningTray: Bool
+    ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
         return PCodeDoneFooter(
-            count: (done.first?.liveCount ?? 0) + list.olderCount
+            count: (done.first?.liveCount ?? 0) + list.olderCount,
+            hasRunningTray: hasRunningTray,
+            collapsed: $doneCollapsed,
+            customHeight: $doneCustomHeight,
+            containerHeight: layoutHeight,
+            onResizeStateChange: { resizing in
+                workspace.sidebar.isResizing = resizing
+                if !resizing { workspace.sidebar.scheduleHideIfPointerOutside() }
+            }
         ) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
@@ -505,7 +568,7 @@ private struct PCodeSidebarSessionList: View, Equatable {
                             .padding(.leading, 8)
                             .padding(.vertical, 4)
                     }
-                    flatSections(done, now: now)
+                    flatSections(done, now: now, showsHeaders: false)
                     if archived > 0 {
                         PCodeArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
                     }
@@ -517,7 +580,11 @@ private struct PCodeSidebarSessionList: View, Equatable {
         }
     }
 
-    private func flatSections(_ sections: [PCodeSidebarRowList.FlatSection], now: Date) -> some View {
+    private func flatSections(
+        _ sections: [PCodeSidebarRowList.FlatSection],
+        now: Date,
+        showsHeaders: Bool = true
+    ) -> some View {
         PCodeFlatSidebarSectionsView(
             workspace: workspace,
             list: list,
@@ -527,6 +594,7 @@ private struct PCodeSidebarSessionList: View, Equatable {
             paneTitles: workspace.paneTitles,
             sections: sections,
             now: now,
+            showsHeaders: showsHeaders,
             rowMenu: { rowMenu($0) }
         )
     }
@@ -874,71 +942,6 @@ private struct PCodeSidebarHistoryButton: View {
     }
 }
 
-/// The session list with a footer pinned below it. The footer grows with its content into
-/// all the room the list leaves empty; when both overflow, each keeps half and scrolls.
-struct PCodeSidebarFooterLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        if let width = proposal.width, let height = proposal.height { return CGSize(width: width, height: height) }
-        let ideals = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
-        return proposal.replacingUnspecifiedDimensions(by: CGSize(
-            width: ideals.map(\.width).max() ?? 0, height: ideals.map(\.height).reduce(0, +)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 2 else { return }
-        let (list, footer) = (subviews[0], subviews[1])
-        // A scroll view offered no height answers with its content's.
-        let unbounded = ProposedViewSize(width: bounds.width, height: nil)
-        let half = bounds.height / 2
-        var footerHeight = footer.sizeThatFits(unbounded).height
-        if footerHeight > half {
-            footerHeight = min(footerHeight, bounds.height - min(list.sizeThatFits(unbounded).height, half))
-        }
-        let listHeight = bounds.height - footerHeight
-        list.place(at: bounds.origin, proposal: .init(width: bounds.width, height: listHeight))
-        footer.place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY + listHeight),
-            proposal: .init(width: bounds.width, height: footerHeight))
-    }
-}
-
-/// The To Do view's Done section, pinned below the list so finished sessions leave it.
-/// Opened, it scrolls by itself in the room `PCodeSidebarFooterLayout` gives it.
-private struct PCodeDoneFooter<Content: View>: View {
-    let count: Int
-    @ViewBuilder var content: () -> Content
-    @AppStorage("PCodeSidebarDoneCollapsed") private var collapsed = true
-    @State private var hovering = false
-
-    var body: some View {
-        Divider()
-        Button { collapsed.toggle() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12))
-                Text("Done")
-                Text(count, format: .number).monospacedDigit()
-                Spacer(minLength: 0)
-                Image(systemName: collapsed ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-            .padding(.horizontal, 14)
-            .frame(height: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(collapsed ? "Show done sessions" : "Hide done sessions")
-        .accessibilityLabel("Done, \(count) sessions")
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-        if !collapsed {
-            ScrollView(.vertical) { content() }
-        }
-    }
-}
-
 /// Observes Peek and pending selection here rather than invalidating the whole sidebar.
 private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     let workspace: PCodeWorkspace
@@ -950,6 +953,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var paneTitles: PCodePaneTitleSignal
     let sections: [PCodeSidebarRowList.FlatSection]
     let now: Date
+    var showsHeaders = true
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
     @Namespace private var sessionMoves
@@ -1016,7 +1020,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
-                let folded = collapsed(section.kind).wrappedValue
+                let folded = showsHeaders ? collapsed(section.kind).wrappedValue : false
                 let olderCount = section.kind.pagesHistory ? list.olderCount : 0
                 let count = section.entries.count + olderCount
                 let budget = section.kind.pagesHistory ? list.historyLimit
@@ -1032,7 +1036,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         selected: { $0.row.key == selectedKey }
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    if section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
+                    if showsHeaders && section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))

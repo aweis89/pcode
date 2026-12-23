@@ -188,7 +188,7 @@ def test_a_fan_out_sends_only_the_first_summary(tmp_path):
 
     async def run():
         app.controller.submit = lambda text, mode, **_: sent_on.append(text)
-        app.controller.target_options = _same_model
+        app.controller.session_model.target_options = _same_model
         await app.controller.side_questions.start(
             "send it to main", [SideTarget("test:a"), SideTarget("test:b")]
         )
@@ -617,7 +617,7 @@ def test_end_to_end_aside_two_way_send_to_host_wait_true_journals_side_source(
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = "test:local"
+            host.controller.session_model.start_on("test:local")
             host.controller.runtime = runtime
             await host.serve()
             host.start()

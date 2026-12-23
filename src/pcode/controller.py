@@ -16,6 +16,7 @@ from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -40,6 +41,8 @@ from pcode.error_report import error_message, workspace_gone
 from pcode.jobs import OUTPUT_TAIL_BYTES, WATCHED_PREFIX, format_duration
 from pcode.logins import Logins
 from pcode.mcp_servers import McpServers
+from pcode.model_commands import ModelCommands
+from pcode.model_completions import ModelCompletions
 from pcode.preferences import (
     EFFORTS,
     SETTINGS,
@@ -47,18 +50,15 @@ from pcode.preferences import (
     apply_effort,
     apply_thinking,
     canonical,
-    effort_for,
-    effort_setting,
-    effort_unavailable,
     from_project,
     load_preferences,
-    save_model_effort,
     save_preferences,
     subagent_models,
-    supports_persistent,
 )
 from pcode.rpc import transportable
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
+from pcode.session_effort import SessionEffort
+from pcode.session_model import SessionModel
 from pcode.session_names import SessionNames
 from pcode.session_overview import SessionOverview
 from pcode.shell_mode import execute, shell_command
@@ -810,13 +810,20 @@ class SessionController:
     - Background work: compaction and history rewrites.
     - Shell jobs: the footer's active count, a watched tail, and job wake-ups.
     - History: `/compact`, `/autocompact`, `/continue`.
-    - The session: skills, extensions and sub-agents, building the runtime,
-      switching models, effort, worktrees, startup, and resuming.
-    - `$MODEL` targets: what a turn or a side question on another model runs on.
+    - The session: skills, extensions and sub-agents, building the runtime
+      and its agent, worktrees, startup, and resuming.
     - Conversation branches (`/tree`).
 
     Collaborators own the rest, each with its own state:
 
+    - `session_model` (`pcode.session_model.SessionModel`): which model runs next
+      and why: the user's choice, its team, a rate-limit failover and its
+      adoption, the model that answered, and what a `$MODEL` target runs on.
+    - `effort` (`pcode.session_effort.SessionEffort`): the effort it runs at,
+      `/effort` and `/persistent`.
+    - `model_commands` (`pcode.model_commands.ModelCommands`): the `/model`
+      picker and its catalog, `/team` and `/chain`; `model_completions`
+      completes their arguments, here and in an attached terminal.
     - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
     - `side_questions` (`pcode.side_questions.SideQuestions`): `/btw` and its threads.
     - `mcp_servers` (`pcode.mcp_servers.McpServers`): `/mcp`, enabling servers and
@@ -843,7 +850,6 @@ class SessionController:
         # startup (extensions, MCP defaults) as launch would have. An
         # in-process preview's /model only swaps the runtime, as it always has.
         self.starts_on_model = False
-        self.model: str | None = None
         self.workspace = Path.cwd()
         # Where saved sessions live, and whether this one is saved.
         self.session_dir: Path | None = None
@@ -861,26 +867,12 @@ class SessionController:
         # Pending local task ID (`--task ID` or `/todo` take) to bind once a
         # saved session exists, so the card points at this session on disk.
         self.task_id: str | None = None
-        # A started task's own effort (`effort:`): this session only, never saved,
-        # and dropped by /effort or a switch to another model.
-        self.session_effort: str | None = None
-        self._effort_before_persistent: str | None = None
-        # When set, `self.model` was auto-switched away from this model spec because
-        # of a provider rate limit; cleared by any explicit model selection.
-        self.rate_limit_fallback_from: str | None = None
-        # (session model, the other model answering for it); see `served_model`.
-        self._served: tuple[str | None, str | None] = (None, None)
-        # The model team in use (`pcode.teams.Team`), picked with /model team:NAME:
-        # `self.model` is then its lead. Picking any other model clears it.
-        self.team: Team | None = None
-        # Deferred `(from_spec, to_spec, previous_model, previous_fallback)` recorded
-        # mid-turn when rate-limit failover succeeds, promoted into `runtime.agent`
-        # once `stream()` exits. Kept set while `_adopt_failover_model` is in flight so
-        # a concurrent `/model` confirmation cannot take the no-op fast path.
-        self._pending_failover_model: tuple[str, str, str | None, str | None] | None = None
-        # Monotonic guard so an explicit `/model` or `/resume` always beats an in-flight
-        # failover adoption.
-        self._model_generation: int = 0
+        # Which model the session is on and why, at which effort it runs, and the
+        # commands that choose them.
+        self.session_model = SessionModel(self)
+        self.effort = SessionEffort(self)
+        self.model_commands = ModelCommands(self)
+        self.model_completions = ModelCompletions(self)
         # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
@@ -893,8 +885,6 @@ class SessionController:
         # The runtime is built once the event loop is up (see initialize_runtime).
         self._needs_runtime = False
         self._loop: asyncio.AbstractEventLoop | None = None
-        # The `$MODEL`/`+EFFORT` target of the running turn, if it has one.
-        self.borrowed_turn = None
         # User extensions load with the runtime; their commands register once it exists.
         self.extensions = None
         # The /advisor choice: `advisor_model` until changed, kept across agent
@@ -930,7 +920,6 @@ class SessionController:
         self.overview = SessionOverview(self)
         # The session's title and /rename name, and the requests asking for them.
         self.names = SessionNames(self)
-        self._model_suggestions: tuple[str | None, float, list[str]] | None = None
         # Whether the owner is shutting down, so a cancelled turn is not a Ctrl+C.
         self.closing: Callable[[], bool] = lambda: False
         self.prompts = PromptQueue(activity)
@@ -1002,6 +991,36 @@ class SessionController:
         self.registry = CommandRegistry()
         self.register_commands()
 
+    # --- Read by the terminal, which asks a `RemoteController` the same ---
+
+    @property
+    def model(self) -> str | None:
+        return self.session_model.model
+
+    @property
+    def rate_limit_fallback_from(self) -> str | None:
+        return self.session_model.fallback_from
+
+    @property
+    def served_model(self) -> str | None:
+        return self.session_model.served
+
+    @property
+    def team(self) -> "Team | None":
+        return self.session_model.team
+
+    def current_effort(self) -> str:
+        return self.effort.current()
+
+    def reasoning_deadline(self) -> str:
+        return self.effort.reasoning_deadline()
+
+    def adjust_effort(self, direction: int) -> None:
+        self.effort.adjust(direction)
+
+    def model_suggestions(self) -> list[str]:
+        return self.model_commands.suggestions()
+
     # --- Slash commands ---
 
     def register_commands(self) -> None:
@@ -1054,16 +1073,16 @@ class SessionController:
                 "/model",
                 "Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, "
                 "chain:NAME, or team:NAME); keeps the conversation",
-                self.select_model,
+                self.model_commands.select,
                 free_arguments=True,
-                argument_completer=self.model_command_completions,
+                argument_completer=self.model_completions.model_command_completions,
                 group="Model",
             ),
             Command(
                 "/chain",
                 "Manage model fallback chains and rate-limit backups: list / add NAME MODEL1 ... / "
                 "show NAME / remove NAME / backup [set MODEL1 ... | clear]",
-                self.manage_chains,
+                self.model_commands.chains,
                 ("list", "add", "show", "remove", "backup"),
                 free_arguments=True,
                 argument_descriptions={
@@ -1073,14 +1092,14 @@ class SessionController:
                     "remove": "Delete a fallback chain",
                     "backup": "Show, set, or clear this profile's rate-limit backup models",
                 },
-                argument_completer=self.chain_completions,
+                argument_completer=self.model_completions.chain_completions,
                 group="Model",
             ),
             Command(
                 "/team",
                 "Manage model teams (a lead model plus a worker model): list / add NAME LEAD "
                 "WORKER / show NAME / remove NAME / use NAME / off",
-                self.manage_teams,
+                self.model_commands.teams,
                 ("list", "add", "show", "remove", "use", "off"),
                 free_arguments=True,
                 argument_descriptions={
@@ -1091,21 +1110,21 @@ class SessionController:
                     "use": "Run this session on a team (same as /model team:NAME)",
                     "off": "Drop the team and keep its lead as the model",
                 },
-                argument_completer=self.team_completions,
+                argument_completer=self.model_completions.team_completions,
                 group="Model",
             ),
             Command(
                 "/effort",
                 "Set reasoning effort or use persistent mode on GPT-6.3 Astra",
-                self.effort,
+                self.effort.set,
                 (*EFFORTS, "persistent"),
-                argument_provider=self.effort_arguments,
+                argument_provider=self.effort.arguments,
                 group="Model",
             ),
             Command(
                 "/persistent",
                 "Toggle persistent reasoning for this session (GPT-6.3 Astra)",
-                self.persistent,
+                self.effort.set_persistent,
                 ("on", "off"),
                 group="Model",
             ),
@@ -1190,7 +1209,7 @@ class SessionController:
                 "bare lists",
                 self.subagents,
                 free_arguments=True,
-                argument_completer=self.model_list_completions,
+                argument_completer=self.model_completions.model_list_completions,
                 group="Model",
             ),
             Command(
@@ -1351,6 +1370,8 @@ class SessionController:
 
     def session_state(self) -> dict:
         """What a terminal attached to a host shows of the session, beyond the live panel."""
+        from pcode.teams import team_rows
+
         saved = getattr(self.runtime, "session", None)
         if saved is None and self.startup_pending:
             saved = getattr(self, "_saved_session", None)
@@ -1387,7 +1408,7 @@ class SessionController:
             # The model team in use ({"name", "lead", "worker"}), or None; `model` is its lead.
             "team": self.team.as_dict() if self.team else None,
             # Every configured team, for a picker's `Team · NAME` rows (lead → worker).
-            "teams": self._team_rows(),
+            "teams": team_rows(),
             "effort": self.current_effort(),
             "reasoning_deadline": self.reasoning_deadline(),
             "context": self.context_label(),
@@ -1663,8 +1684,7 @@ class SessionController:
             self.advisor,
             **agent_kwargs,
         )
-        apply_effort(agent, self.model, self.effort_for(self.model))
-        apply_thinking(agent, self.model, self.activity.thinking_mode)
+        self.effort.tune(agent, self.model)
         self.extensions = loaded
         self.runtime.replace_agent(agent)
         self.register_extension_commands()
@@ -1896,7 +1916,7 @@ class SessionController:
             return  # From a mismatched terminal over the host socket; keep the current mode.
         self.activity.thinking_mode = mode
         agent = getattr(self.runtime, "agent", None)
-        if agent is not None and self.model and self._pending_failover_model is None:
+        if agent is not None and self.model and not self.session_model.adopting:
             apply_thinking(agent, self.model, mode)
 
     async def query(self, name: str, *args):
@@ -2290,6 +2310,11 @@ class SessionController:
             if task is not current:
                 task.cancel()
 
+    def clear_auth_failure(self) -> None:
+        """Forget that a turn failed for a sign-in: what is asked next is not that turn."""
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
+
     def dismiss_auth_retry(self) -> None:
         """Stop auto-continuing after the user dismisses an auth failure notice."""
         self._cancel_auth_watch()
@@ -2358,7 +2383,7 @@ class SessionController:
                 agent = getattr(self.runtime, "agent", None)
                 if agent is not None:
                     reset_google_cloud_credentials(agent.model)
-                await self.refresh_live_model_async(changed_provider="google-cloud")
+                await self.session_model.refresh_async(changed_provider="google-cloud")
                 if not self._can_auto_continue_auth("google-cloud"):
                     return
                 # Nothing in the transcript said a sign-in happened (it ran in
@@ -2943,8 +2968,8 @@ class SessionController:
         """
         if not prompt:
             raise ValueError("Nothing to send after the model; add the prompt after it.")
-        self.check_effort(target)
-        options = await self.target_options(target)
+        self.effort.check(target)
+        options = await self.session_model.target_options(target)
         if source:
             options["source"] = source
         if "model" in options:
@@ -3022,38 +3047,15 @@ class SessionController:
             self.activity.status = f"Retrying · {text}"
             self.view.turn_retry(text)
 
-        turn_generation = self._model_generation
+        generation = self.session_model.generation
         if hasattr(runtime, "retry_notice"):
             runtime.retry_notice = retry_notice
         if hasattr(runtime, "failover_activated"):
-
-            def failover_activated(from_spec: str, to_spec: str) -> None:
-                if self._model_generation != turn_generation:
-                    return
-                if not to_spec or to_spec == self.model:
-                    return
-                if self._pending_failover_model is not None:
-                    _, _, previous_model, previous_fallback = self._pending_failover_model
-                else:
-                    previous_model = self.model
-                    previous_fallback = self.rate_limit_fallback_from
-                self._pending_failover_model = (
-                    from_spec,
-                    to_spec,
-                    previous_model,
-                    previous_fallback,
-                )
-                self.model = to_spec
-                self.session_effort = None
-                self.rate_limit_fallback_from = from_spec
-                self.view.session_changed()
-                self.view.redraw()
-
-            runtime.failover_activated = failover_activated
+            runtime.failover_activated = partial(self.session_model.failed_over, generation)
         if hasattr(runtime, "warning_notice"):
             runtime.warning_notice = self.view.warning
         if hasattr(runtime, "response_ended"):
-            runtime.response_ended = self._response_ended
+            runtime.response_ended = self.session_model.response_ended
         if hasattr(runtime, "notice"):
             runtime.notice = self.view.note
         if hasattr(runtime, "tool_notice"):
@@ -3070,7 +3072,7 @@ class SessionController:
             (None, text) if continuing or wake or provider_wake else prompt_target(text)
         )
         # A `/model` during this turn says which model the rest of it is on.
-        self.borrowed_turn = chosen
+        self.session_model.turn_started(chosen)
         stream_source = (
             runtime.stream("", provider_continuation=True)
             if provider_wake
@@ -3117,7 +3119,7 @@ class SessionController:
             # A turn that ended before its first event opened the session all the same.
             if getattr(runtime, "session", None) is not None:
                 self.names.start_naming(first_prompt)
-            self.borrowed_turn = None
+            self.session_model.turn_ended()
             self.turn_compaction_idle.set()
             self.view.turn_ended()
             # MCP work started beside the turn may outlast it.
@@ -3127,15 +3129,7 @@ class SessionController:
         # Abandoning a wait is the exception, not the rule: restore the safe
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
-        if self._pending_failover_model is not None and self._model_generation == turn_generation:
-            from_spec, to_spec, previous_model, previous_fallback = self._pending_failover_model
-            await self._adopt_failover_model(
-                to_spec,
-                from_spec=from_spec,
-                previous_model=previous_model,
-                previous_fallback=previous_fallback,
-                generation=turn_generation,
-            )
+        await self.session_model.adopt_failover(generation)
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
@@ -3148,8 +3142,7 @@ class SessionController:
             else:
                 self._cancel_auth_watch()
         else:
-            self.activity.failed_auth_provider = ""
-            self._cancel_auth_watch()
+            self.clear_auth_failure()
         self._persist_session_context()
         self.report_finished_jobs()
         self.view.redraw()
@@ -4232,31 +4225,6 @@ class SessionController:
         chosen = ", ".join(names) if names else "none; sub-agents run on the session's model"
         self.view.note(f"Sub-agent models: {chosen}. Reloading.")
 
-    def model_list_completions(self, argument: str):
-        """Complete the word being typed in `/subagents` from the /model catalog.
-
-        Names already typed are not offered again, and `off` only as the first word.
-        Only the newest version of each family (and the session's model) is
-        offered; older names still work.
-        """
-        from prompt_toolkit.completion import Completion
-
-        from pcode.models import latest_models
-        from pcode.teams import single_models
-
-        words = argument.split()
-        fragment = words.pop() if words and not argument[-1].isspace() else ""
-        if words[:1] == ["off"]:
-            return
-        if not words and "off".startswith(fragment):
-            yield Completion(
-                "off", start_position=-len(fragment), display_meta="Only the session's model"
-            )
-        needle = fragment.casefold()
-        for model in latest_models(single_models(self.model_suggestions()), keep=self.model):
-            if model not in words and needle in model.casefold():
-                yield Completion(model, start_position=-len(fragment))
-
     async def set_advisor(self, argument: str) -> None:
         """`/advisor` picks the advisor; `MODEL` or `off` sets it; `--save` makes it the default.
 
@@ -4277,7 +4245,7 @@ class SessionController:
         if words:
             name = words[0]
         else:
-            name = await self.pick_model(self.advisor.name)
+            name = await self.model_commands.pick(self.advisor.name)
             if name is None:
                 self.view.note(f"Advisor: {self.advisor.name or 'off'}. {ADVISOR_USAGE}")
                 return
@@ -4395,6 +4363,7 @@ class SessionController:
             self.advisor.name = saved_advisor()
             self.advisor._native.clear()
         loaded = await asyncio.to_thread(self._load_extensions)
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         # Construct first, so a failure leaves the previous agent in place.
         agent = await asyncio.to_thread(
             create_agent,
@@ -4403,9 +4372,9 @@ class SessionController:
             loaded.capabilities,
             loaded.subagents,
             self.advisor,
+            **agent_kwargs,
         )
-        apply_effort(agent, self.model, self.effort_for(self.model))
-        apply_thinking(agent, self.model, self.activity.thinking_mode)
+        self.effort.tune(agent, self.model)
         self.extensions = loaded
         self.runtime.replace_agent(agent)
         await self.runtime.refresh_context()
@@ -4491,6 +4460,11 @@ class SessionController:
         runtime.team = self.team
         return runtime
 
+    def _record_settings(self, info) -> None:
+        """Copy the session's /advisor and team choices into its manifest (`SessionInfo`)."""
+        record_advisor(self.advisor, info)
+        info.team = self.team.as_dict() if self.team else None
+
     def _create_session(self, model: str | None = None):
         from pcode.sessions import SavedSession
 
@@ -4561,211 +4535,44 @@ class SessionController:
         if notice := await check_in_background():
             self.view.warning(notice)
 
-    async def switch_model(self, model: str) -> None:
-        """Adopt a model now, even mid-turn: the turn's next request goes to it.
+    # What `session_model` asks for when the session moves to another model.
 
-        A running turn follows the runtime's agent between requests (see
-        `live.FollowAgent`), so the switch lands where steering does. The
-        request in flight keeps its model; a `$MODEL` or `+EFFORT` turn keeps
-        its own to the end.
-        """
-        # Read before the agent is built: the turn can end, or another start,
-        # while it is.
-        previous, running, borrowed = self.model, self.turn_running(), self.borrowed_turn
-        await self.activate_model(model)
-        if running and self.turn_running() and self.model != previous:
-            self.view.note(
-                f"This turn stays on {borrowed.model or previous}; the next one uses {model}."
-                if borrowed is not None
-                else f"The request in flight finishes on {previous}; the next one uses {model}."
-            )
+    async def build_agent(self, model: str, *, load_extensions: bool = False):
+        """An agent for `model` as this session runs one, built off the event loop.
 
-    async def _adopt_failover_model(
-        self,
-        model: str,
-        *,
-        from_spec: str,
-        previous_model: str | None,
-        previous_fallback: str | None,
-        generation: int,
-    ) -> None:
-        """Promote a rate-limit fallback model into the session's active agent.
-
-        Leaves the user's saved default preference (`preferences.json`) untouched while
-        updating the live runtime, `session.json`, and UI so subsequent prompts go
-        straight to the fallback model.
+        `load_extensions` loads the user's extensions if nothing has yet.
         """
         from pcode.agent import create_agent
-        from pcode.live import AgentRuntime
 
-        def rollback() -> None:
-            if self._model_generation != generation:
-                return
-            self._pending_failover_model = None
-            self.model = previous_model
-            self.rate_limit_fallback_from = previous_fallback
-            self.view.session_changed()
-
-        try:
-            if self.extensions is None:
-                self.extensions = await asyncio.to_thread(self._load_extensions)
-            capabilities = self.extensions.capabilities if self.extensions else ()
-            subagents = self.extensions.subagents if self.extensions else ()
-            agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
-            agent = await asyncio.to_thread(
-                create_agent,
-                model,
-                self.workspace,
-                capabilities,
-                subagents,
-                self.advisor,
-                **agent_kwargs,
-            )
-        except Exception as error:  # noqa: BLE001 - adoption failure must not break a completed turn.
-            if self._model_generation != generation:
-                return
-            rollback()
-            self.view.warning(
-                f"Could not switch session to fallback model {model}: {error_message(error)}"
-            )
-            return
-        except BaseException:
-            rollback()
-            raise
-        if self._model_generation != generation:
-            retire = getattr(agent.model, "retire", None)
-            if callable(retire):
-                retire()
-            return
-        apply_effort(agent, model, self.effort_for(model))
-        apply_thinking(agent, model, self.activity.thinking_mode)
-        save = self.save_sessions or getattr(self.runtime, "session_factory", None) is not None
-        factory = (lambda: self._create_session(model)) if save else None
-        if isinstance(self.runtime, AgentRuntime):
-            saved = self.runtime.session
-            if saved is not None:
-                prev_saved_model = saved.info.model
-                prev_saved_fallback = saved.info.rate_limit_fallback_from
-                prev_saved_served = saved.info.served_model
-                saved.info.model = model
-                saved.info.rate_limit_fallback_from = from_spec
-                saved.info.served_model = None
-                try:
-                    saved.save_info()
-                except OSError:
-                    saved.info.model = prev_saved_model
-                    saved.info.rate_limit_fallback_from = prev_saved_fallback
-                    saved.info.served_model = prev_saved_served
-            self.runtime.replace_agent(agent)
-            self.runtime.session_factory = factory
-            self._pending_failover_model = None
-            await self.runtime.refresh_context()
-        else:
-            self._pending_failover_model = None
-        if self._model_generation != generation:
-            return
-        self.model = model
-        self.rate_limit_fallback_from = from_spec
-        self._persist_session_context()
-        self.view.session_changed()
-
-    async def activate_model(self, model: str) -> None:
-        """Run the conversation on `model` from its next request.
-
-        A `team:NAME` runs it on the team's lead and makes the team the
-        session's; any other model drops the team.
-        """
-        from pcode.agent import create_agent
-        from pcode.live import AgentRuntime
-        from pcode.teams import is_team_spec, resolve_team
-
-        if is_team_spec(model):
-            if self.conductor_mode:
-                raise ValueError(
-                    "Conductor uses a single model; model teams are for project sessions."
-                )
-            team = await asyncio.to_thread(resolve_team, model)
-            model = team.lead
-        else:
-            team = None
-        recovering = self.startup_error is not None
-        starting = recovering or (self.starts_on_model and not self.model)
-        if model == self.model and not recovering and self._pending_failover_model is None:
-            self._model_generation += 1
-            was_fallback = self.rate_limit_fallback_from is not None
-            team_changed = team != self.team
-            self.rate_limit_fallback_from = None
-            if was_fallback and isinstance(self.runtime, AgentRuntime):
-                saved = self.runtime.session
-                if saved is not None and saved.info.rate_limit_fallback_from is not None:
-                    saved.info.rate_limit_fallback_from = None
-                    with suppress(OSError):
-                        saved.save_info(touch=False)
-            self._set_team(team)
-            self._persist_model(model)
-            if was_fallback or team_changed:
-                self.view.session_changed()
-                self.view.note(self._model_note(model))
-            else:
-                self.view.note(f"Already using {team.spec if team else model}.")
-            return
-        if starting and self.extensions is None:
+        if load_extensions and self.extensions is None:
             self.extensions = await asyncio.to_thread(self._load_extensions)
-        # Construct first: a missing provider/login must leave the old session intact.
-        capabilities = self.extensions.capabilities if self.extensions else ()
-        subagents = self.extensions.subagents if self.extensions else ()
         agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         agent = await asyncio.to_thread(
             create_agent,
             model,
             self.workspace,
-            capabilities,
-            subagents,
+            self.extensions.capabilities if self.extensions else (),
+            self.extensions.subagents if self.extensions else (),
             self.advisor,
             **agent_kwargs,
         )
-        apply_effort(agent, model, self.effort_for(model))
-        apply_thinking(agent, model, self.activity.thinking_mode)
-        save = self.save_sessions or getattr(self.runtime, "session_factory", None) is not None
-        factory = (lambda: self._create_session(model)) if save else None
-        if recovering:
-            await self._finish_startup(AgentRuntime(agent, self._saved_session))
-        if isinstance(self.runtime, AgentRuntime):
-            saved = self.runtime.session
-            if saved is not None:
-                previous_model = saved.info.model
-                previous_fallback = saved.info.rate_limit_fallback_from
-                previous_served = saved.info.served_model
-                saved.info.model = model
-                saved.info.rate_limit_fallback_from = None
-                saved.info.served_model = None
-                try:
-                    saved.save_info()
-                except OSError:
-                    saved.info.model = previous_model
-                    saved.info.rate_limit_fallback_from = previous_fallback
-                    saved.info.served_model = previous_served
-                    raise
-            self.runtime.replace_agent(agent)
-            self.runtime.session_factory = factory
-        elif starting:
-            await self._finish_startup(AgentRuntime(agent, session_factory=factory))
-        else:
-            self.runtime = AgentRuntime(agent, session_factory=factory)
-        # Picking the first model (a task with none and no saved default) keeps it.
-        if self.model is not None and model != self.model:
-            self.session_effort = None
-        self._model_generation += 1
-        self._pending_failover_model = None
-        self.rate_limit_fallback_from = None
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
-        self.model = model
-        self._set_team(team)
-        await self.runtime.refresh_context()
-        self._persist_session_context()
-        self._persist_model(model)
-        self.save_sessions = save
+        self.effort.tune(agent, model)
+        return agent
+
+    def session_factory_for(self, model: str) -> Callable | None:
+        """What starts this conversation's file on `model`; None when it is not saved."""
+        if not self.save_sessions and getattr(self.runtime, "session_factory", None) is None:
+            return None
+        return lambda: self._create_session(model)
+
+    def use_agent(self, agent, session_factory: Callable | None) -> None:
+        """Carry the conversation on with `agent`, from its next request."""
+        self.runtime.replace_agent(agent)
+        self.runtime.session_factory = session_factory
+
+    def model_activated(self, *, saving: bool, starting: bool, recovering: bool) -> None:
+        """/model has taken effect, perhaps `starting` a session that had none, or a failed one."""
+        self.save_sessions = saving
         if starting and not self.conductor_mode:
             self.mcp_servers.defaults_requested = True
         if recovering:
@@ -4775,401 +4582,6 @@ class SessionController:
                 self.view.session_changed()
                 self.view.replay_conversation()
                 self.conversation_shown = True
-        self.view.session_changed()
-        self.view.note(f"{self._model_note(model)} Continuing the current conversation.")
-        self.show_startup_context()
-        self.warn_without_credentials()
-
-    # --- Model teams ---
-
-    def _set_team(self, team: "Team | None") -> None:
-        """Make `team` the session's (None for none), recorded in its manifest at once."""
-        self.team = team
-        if hasattr(self.runtime, "team"):
-            self.runtime.team = team
-        session = getattr(self.runtime, "session", None)
-        info = getattr(session, "info", None)
-        value = team.as_dict() if team else None
-        if info is None or getattr(info, "team", None) == value:
-            return
-        info.team = value
-        with suppress(OSError):
-            session.save_info(touch=False)
-
-    def _record_settings(self, info) -> None:
-        """Copy the session's /advisor and team choices into its manifest (`SessionInfo`)."""
-        record_advisor(self.advisor, info)
-        info.team = self.team.as_dict() if self.team else None
-
-    def _persist_model(self, model: str) -> None:
-        """Save `model` as the default, with the team (or none) beside it."""
-        updates: dict[str, str | None] = {"model": model}
-        # Conductor keeps its own model; teams are for project sessions.
-        if not self.conductor_mode and (self.team or load_preferences().get("team")):
-            updates["team"] = self.team.name if self.team else None
-        self.persist_defaults(**updates)
-
-    @property
-    def served_model(self) -> str | None:
-        """The model answering for this session when the provider swapped its own for it.
-
-        Tied to the model it answered for, so choosing another clears it.
-        """
-        model, served = self._served
-        return served if model == self.model else None
-
-    def restore_served_model(self, info) -> None:
-        """Take a saved session's `served_model`, if it was saved for the model in use."""
-        self._served = (info.model, info.served_model)
-
-    def _response_ended(self, event) -> None:
-        """Show which model answered when it is not the session's, and when it is again."""
-        from pcode.accounts import strip_profile
-        from pcode.fallback_chains import is_chain_spec
-
-        # A `$MODEL` turn runs on its own choice, which says nothing about the session's.
-        if not self.model or not event.model or self.borrowed_turn is not None:
-            return
-        if not is_chain_spec(self.model):
-            # A swap of the model /model just switched away from, still in flight.
-            asked = f"{event.provider}:{event.requested}"
-            if event.requested and asked != strip_profile(self.model):
-                return
-        served = f"{event.provider}:{event.model}" if event.requested else None
-        # Checked apart from what is shown: a new session's file starts without it.
-        saved = getattr(self.runtime, "session", None)
-        if (
-            saved is not None
-            and saved.info.model == self.model
-            and saved.info.served_model != served
-        ):
-            saved.info.served_model = served
-            with suppress(OSError):
-                saved.save_info(touch=False)
-        if served != self.served_model:
-            self._served = (self.model, served)
-            self.view.session_changed()
-
-    def _model_note(self, model: str) -> str:
-        team = self.team
-        if team is None:
-            return f"Model: {model}."
-        return f"Team {team.spec}: {team.lead} leads; workers run on {team.worker}."
-
-    @staticmethod
-    def _team_rows() -> list[dict[str, str]]:
-        from pcode.teams import list_teams
-
-        return [{"name": t.name, "lead": t.lead, "worker": t.worker} for t in list_teams().values()]
-
-    def _adopt_startup_team(self) -> None:
-        """Expand the team a session starts on, before its agent is built.
-
-        A `team:NAME` model (`-m` or resolved from the saved `team` default by
-        `default_startup_model`) runs on the team's lead. If a saved default
-        team no longer exists on disk, it is dropped from defaults and falls
-        back to the saved plain `model` with a warning. A resumed session on
-        its saved model gets back the team snapshot it recorded; an explicit
-        plain model (`-m <lead>` or task model) stays plain.
-        """
-        from pcode.teams import TEAM_PREFIX, Team, get_team, is_team_spec, parse_team_name
-
-        model = self.model or ""
-        if self.conductor_mode:
-            if is_team_spec(model):
-                raise ValueError(
-                    "Conductor uses a single model; model teams are for project sessions."
-                )
-            self.team = None
-            return
-        if is_team_spec(model):
-            name = parse_team_name(model) or ""
-            team = get_team(name)
-            if team is not None:
-                self.model, self.team = team.lead, team
-                return
-            preferences = load_preferences()
-            saved_team = str(preferences.get("team") or "").strip().removeprefix(TEAM_PREFIX)
-            fallback = str(preferences.get("model") or "").strip()
-            if saved_team == name and fallback and not is_team_spec(fallback):
-                self.view.warning(
-                    f"The saved team {TEAM_PREFIX}{name} no longer exists; starting on {fallback}."
-                )
-                self.persist_defaults(team=None)
-                self.model, self.team = fallback, None
-                return
-            if saved_team == name:
-                self.persist_defaults(team=None)
-            raise ValueError(f"Unknown model team: {TEAM_PREFIX}{name}. List with /team.")
-        saved = self._saved_session
-        if self.resuming and saved is not None:
-            self.team = Team.from_dict(saved.info.team) if saved.info.model == model else None
-            return
-
-    async def manage_teams(self, argument: str) -> None:
-        """`/team`: list, add, show, remove, use, or leave model teams."""
-        from pcode.teams import (
-            TEAM_PREFIX,
-            get_team,
-            list_teams,
-            remove_team,
-            save_team,
-            validate_team_name,
-        )
-
-        tokens = argument.split()
-        action = tokens[0].lower() if tokens else "list"
-        if action == "list":
-            if len(tokens) > 1:
-                raise ValueError("Usage: /team list")
-            teams = list_teams()
-            if not teams:
-                self.view.note(
-                    "No model teams configured. Add one with `/team add NAME LEAD WORKER`, "
-                    "then pick it with `/model team:NAME` or `/team use NAME`."
-                )
-                return
-            active = self.team.name if self.team else None
-            lines = ["Model teams (lead -> worker; pick with /model team:NAME or /team use NAME):"]
-            lines.extend(
-                f"  {team.spec}: {team.lead} -> {team.worker}"
-                + ("  (active)" if name == active else "")
-                for name, team in teams.items()
-            )
-            self.view.note("\n".join(lines))
-            return
-        if action == "add":
-            if len(tokens) != 4:
-                raise ValueError("Usage: /team add NAME LEAD WORKER")
-            name = tokens[1].removeprefix(TEAM_PREFIX)
-            team = save_team(name, tokens[2], tokens[3])
-            self._model_suggestions = None
-            self.view.note(f"Saved model team {team.spec}: {team.lead} -> {team.worker}.")
-            # The session on this team takes the new definition now; others
-            # take it when they pick the team again.
-            if self.team is not None and self.team.name == team.name and team != self.team:
-                await self.switch_model(team.spec)
-            else:
-                self.view.session_changed()
-            return
-        if action == "show":
-            if len(tokens) != 2:
-                raise ValueError("Usage: /team show NAME")
-            name = tokens[1].removeprefix(TEAM_PREFIX)
-            team = get_team(name)
-            if team is None:
-                raise ValueError(f"Unknown model team: {TEAM_PREFIX}{name}. List with /team.")
-            self.view.note(f"{team.spec}\n  Lead: {team.lead}\n  Worker: {team.worker}")
-            return
-        if action in ("remove", "rm", "delete"):
-            if len(tokens) != 2:
-                raise ValueError("Usage: /team remove NAME")
-            name = tokens[1].removeprefix(TEAM_PREFIX)
-            removed = remove_team(name)
-            self._model_suggestions = None
-            if not removed:
-                self.view.note(f"No model team named {TEAM_PREFIX}{name}.")
-                return
-            note = f"Removed model team {TEAM_PREFIX}{name}."
-            if self.team is not None and self.team.name == name:
-                note += " This session keeps it until you pick another model."
-            self.view.session_changed()
-            self.view.note(note)
-            return
-        if action == "use":
-            if len(tokens) != 2:
-                raise ValueError("Usage: /team use NAME")
-            name = validate_team_name(tokens[1].removeprefix(TEAM_PREFIX))
-            await self.switch_model(TEAM_PREFIX + name)
-            return
-        if action == "off":
-            if len(tokens) != 1:
-                raise ValueError("Usage: /team off")
-            if self.team is None:
-                self.view.note("No model team is active.")
-                return
-            left = self.team
-            self._set_team(None)
-            if self.model and not self.rate_limit_fallback_from:
-                self._persist_model(self.model)
-            self.view.session_changed()
-            self.view.note(f"Left team {left.spec}; staying on {self.model}.")
-            return
-        raise ValueError(
-            "Usage: /team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]"
-        )
-
-    def team_completions(self, argument: str):
-        """Tab completions for `/team` team names and model specs."""
-        from prompt_toolkit.completion import Completion
-
-        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
-        from pcode.models import latest_models
-        from pcode.teams import list_teams, single_models
-
-        if not argument or " " not in argument:
-            # Top-level subcommands come from Command.arguments in SlashCompleter.
-            return
-        trailing = argument[-1].isspace()
-        words = argument.split()
-        action = words[0].lower()
-        fragment = "" if trailing else words[-1]
-        completed = words[1:] if trailing else words[1:-1]
-        if action in ("show", "remove", "rm", "delete", "use", "add") and not completed:
-            needle = fragment.removeprefix("team:").casefold()
-            for name, team in list_teams().items():
-                if needle in name.casefold():
-                    yield Completion(
-                        name,
-                        start_position=-len(fragment),
-                        display_meta=f"{team.lead} -> {team.worker}",
-                    )
-            return
-        if action != "add" or len(completed) > 2:
-            return
-        needle = fragment.casefold()
-        for name, members in list_chains().items():
-            entry = f"{CHAIN_PREFIX}{name}"
-            if needle in entry.casefold():
-                yield Completion(
-                    entry, start_position=-len(fragment), display_meta=" -> ".join(members)
-                )
-        for model in latest_models(single_models(self.model_suggestions()), keep=self.model):
-            if not model.startswith(CHAIN_PREFIX) and needle in model.casefold():
-                yield Completion(model, start_position=-len(fragment))
-
-    # --- Effort ---
-
-    def effort_for(self, model: str | None) -> str | None:
-        """The effort to build `model`'s agent with: this session's own, else the saved one."""
-        if self.session_effort and (self.model is None or model == self.model):
-            return self.session_effort
-        return self._saved_effort(model)
-
-    def _saved_effort(self, model: str | None) -> str | None:
-        if self.conductor_mode:
-            return load_preferences().get("conductor_effort") or "default"
-        return effort_for(model)
-
-    def reasoning_deadline(self) -> str:
-        if self.current_effort() != "persistent" or not self.turn_running():
-            return ""
-        from pcode.compaction import reasoning_deadline
-
-        if self.model.partition(":")[0].partition("@")[0] == "openai-codex":
-            return self.runtime.context.codex_deadline
-        cutoff = reasoning_deadline(self.runtime.context_history or ())
-        if cutoff and cutoff["run_id"] == self.runtime.context.run_id:
-            return cutoff["item"]["deadline"]
-        return ""
-
-    def current_effort(self) -> str:
-        if not self.model:
-            return "n/a"
-        from pcode.preferences import current_effort, effort_setting
-
-        if self._pending_failover_model is not None:
-            if effort_setting(self.model, None) is None:
-                return "n/a"
-            return self.effort_for(self.model) or "default"
-        return current_effort(getattr(self.runtime, "agent", None), self.model)
-
-    def effort_arguments(self) -> tuple[str, ...]:
-        return (*EFFORTS, "persistent") if supports_persistent(self.model) else EFFORTS
-
-    def restart_effort(self) -> str | None:
-        """Carry a session's fixed effort across host restart, never the opt-in."""
-        if self.session_effort == "persistent":
-            return self._effort_before_persistent
-        return self.session_effort
-
-    def persistent(self, argument: str) -> None:
-        if not supports_persistent(self.model):
-            self.view.flash("Persistent mode requires GPT-6.3 Astra on OpenAI or Codex.")
-            return
-        agent = getattr(self.runtime, "agent", None)
-        if agent is None or self._pending_failover_model is not None:
-            self.view.flash("Persistent mode is unavailable until the agent has started.")
-            return
-        current = self.current_effort()
-        active = current == "persistent"
-        enable = argument == "on" if argument else not active
-        if enable != active:
-            if enable:
-                # Another session can change the saved effort while this one runs.
-                self._effort_before_persistent = current
-                self.session_effort = "persistent"
-            else:
-                self.session_effort = self._effort_before_persistent
-                self._effort_before_persistent = None
-            apply_effort(agent, self.model, self.effort_for(self.model) or "default")
-        self.view.flash(f"Effort: {self.current_effort()} (this session only).")
-
-    def effort(self, argument: str) -> None:
-        value = argument.strip().lower()
-        if value == "persistent":
-            self.persistent("on")
-            return
-        agent = getattr(self.runtime, "agent", None)
-        adopting = self._pending_failover_model is not None
-        gated = (
-            effort_setting(self.model, None) is None
-            if adopting
-            else (agent is not None and effort_setting(self.model, agent.model) is None)
-        )
-        usage = f"Usage: /effort {'|'.join(self.effort_arguments())}"
-        if not value:
-            self.view.flash(
-                effort_unavailable(self.model)
-                if gated
-                else f"Effort: {self.current_effort()}. {usage}"
-            )
-            return
-        if value not in EFFORTS:
-            self.view.flash(usage)
-            return
-        if agent is None:
-            self.view.flash("Effort is unavailable until the agent has started.")
-            return
-        # `default` clears a level saved before the model was known to be gated,
-        # so it stays allowed where setting one does not.
-        if gated and value != "default":
-            self.view.flash(effort_unavailable(self.model))
-            return
-        # Replace rather than mutate: a request already sent keeps its settings,
-        # and a running turn's next request reads the new ones. While failover
-        # adoption is pending, `agent` still belongs to the previous model; the
-        # saved effort is applied as soon as the adopted agent is built.
-        if not adopting:
-            apply_effort(agent, self.model, value)
-            apply_thinking(agent, self.model, self.activity.thinking_mode)
-        self.session_effort = None
-        if not self.rate_limit_fallback_from:
-            self.persist_defaults(model=self.model)
-        # Per model: raising effort on one model must not raise it on the next.
-        # In Conductor mode, keep effort independent of project session defaults.
-        try:
-            if self.conductor_mode:
-                save_preferences(conductor_effort=value)
-            else:
-                save_model_effort(self.model, value)
-        except OSError, ValueError:
-            self.view.warning("Could not save defaults; this selection applies only here.")
-        if gated:
-            self.view.flash(f"Cleared the saved effort; {self.model} has no effort control.")
-            return
-        self.view.flash(f"Effort: {self.current_effort()} (next request).")
-
-    def adjust_effort(self, direction: int) -> None:
-        levels = ("low", "medium", "high", "xhigh")
-        current = self.current_effort()
-        if current == "persistent":
-            if direction < 0:
-                self.effort("xhigh")
-            return
-        # The provider default is unspecified; use medium as the starting point.
-        index = levels.index(current) if current in levels else 1
-        self.effort(levels[max(0, min(len(levels) - 1, index + direction))])
 
     # --- Plan usage ---
 
@@ -5344,17 +4756,11 @@ class SessionController:
         self.names.cancel_naming()
         self.mcp_servers.clear_status()
         self.runtime.reset()
-        # A started task's effort was for its conversation, not the next one.
-        if self.session_effort is not None:
-            self.session_effort = None
-            if (agent := getattr(self.runtime, "agent", None)) is not None and self.model:
-                apply_effort(agent, self.model, self._saved_effort(self.model) or "default")
-                apply_thinking(agent, self.model, self.activity.thinking_mode)
+        self.effort.conversation_ended()
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
-        self._served = (None, None)
+        self.clear_auth_failure()
+        self.session_model.conversation_ended()
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
             self.view.note(
@@ -5379,6 +4785,7 @@ class SessionController:
         await self.names.stop_naming()
         self.mcp_servers.clear_status()
         self.runtime.reset()
+        self.effort.conversation_ended()
         # Drain after reset so no newly-settled /btw starts recording to the old
         # session and any in-flight write finishes before the directory is removed.
         await self.side_questions.records_settled()
@@ -5391,9 +4798,8 @@ class SessionController:
             forget_stopped(identity)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
-        self._served = (None, None)
+        self.clear_auth_failure()
+        self.session_model.conversation_ended()
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
@@ -5406,309 +4812,6 @@ class SessionController:
             self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
-
-    async def select_model(self, argument: str) -> None:
-        """Pick a model in the terminal, or switch directly when an argument is given."""
-        target = argument.strip()
-        if target:
-            await self.switch_model(target)
-            return
-        model = await self.pick_model(
-            self.team.spec if self.team else self.model,
-            teams=not self.conductor_mode,
-        )
-        if model is not None:
-            await self.switch_model(model)
-
-    async def pick_model(self, current: str | None, *, teams: bool = False) -> str | None:
-        """The /model picker over the reachable providers and configured chains.
-
-        `teams` lists `team:NAME` entries first, for picking the session's model.
-        """
-        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
-        from pcode.models import active_providers, model_catalog
-        from pcode.teams import TEAM_PREFIX, list_teams
-
-        providers = await asyncio.to_thread(active_providers, self.model)
-        await asyncio.to_thread(self._refresh_grok_models)
-        chains = await asyncio.to_thread(list_chains)
-        chain_entries = [f"{CHAIN_PREFIX}{name}" for name in chains]
-        if teams:
-            names = await asyncio.to_thread(list_teams)
-            chain_entries = [*(f"{TEAM_PREFIX}{name}" for name in names), *chain_entries]
-        if not providers and not chain_entries:
-            self.view.note(
-                "No active model providers. Use /login to sign in, "
-                "set ANTHROPIC_API_KEY, run codex login, or export another "
-                "provider's API key (see docs/providers.md). "
-                "If model_providers is set, check that it allows an active provider."
-            )
-            return None
-        values = [*chain_entries, *model_catalog(providers, current)]
-        picker_providers = set(providers) | {"chain"}
-        if teams:
-            picker_providers.add("team")
-        return await self.view.choose_model(values, picker_providers, current)
-
-    def _refresh_grok_models(self) -> None:
-        """Learn what the Grok Build account offers, unless that is known. Blocks."""
-        from pcode.models import active_providers
-
-        if "grok" in active_providers(self.model):
-            from pcode import grok_models
-
-            grok_models.refresh()
-            self._model_suggestions = None
-
-    def model_command_completions(self, argument: str):
-        """Complete `/model` arguments: `team:NAME` and `chain:NAME` entries, then the catalog."""
-        from prompt_toolkit.completion import Completion
-
-        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
-        from pcode.teams import is_team_spec, list_teams
-
-        if " " in argument:
-            return
-        needle = argument.casefold()
-        if not getattr(self, "conductor_mode", False):
-            for team in list_teams().values():
-                if needle in team.spec.casefold():
-                    yield Completion(
-                        team.spec,
-                        start_position=-len(argument),
-                        display_meta=f"{team.lead} -> {team.worker}",
-                    )
-        for name, members in list_chains().items():
-            entry = f"{CHAIN_PREFIX}{name}"
-            if needle in entry.casefold():
-                yield Completion(
-                    entry,
-                    start_position=-len(argument),
-                    display_meta=" -> ".join(members),
-                )
-        for model in self.model_suggestions():
-            if (
-                not model.startswith(CHAIN_PREFIX)
-                and not is_team_spec(model)
-                and needle in model.casefold()
-            ):
-                yield Completion(model, start_position=-len(argument))
-
-    def manage_chains(self, argument: str) -> None:
-        """`/chain`: list, add, show, or remove named model fallback chains."""
-        from pcode.fallback_chains import (
-            CHAIN_PREFIX,
-            expand_failover_plan,
-            get_chain,
-            list_chains,
-            remove_chain,
-            save_chain,
-        )
-        from pcode.profiles import (
-            DEFAULT_PROFILE_NAME,
-            active_profile_fallback_models,
-            active_profile_id,
-            active_profile_name,
-            set_profile_fallback_models,
-        )
-
-        tokens = argument.split()
-        action = tokens[0].lower() if tokens else "list"
-        if action == "list":
-            if len(tokens) > 1:
-                raise ValueError("Usage: /chain list")
-            chains = list_chains()
-            backups = active_profile_fallback_models()
-            profile_label = active_profile_name() or DEFAULT_PROFILE_NAME
-            if not chains and not backups:
-                self.view.note(
-                    "No fallback chains configured. "
-                    "Add one with `/chain add NAME MODEL1 MODEL2 ...`, "
-                    "then select it with `/model chain:NAME` or `$chain:NAME`, "
-                    "or set rate-limit backups with `/chain backup set MODEL1 MODEL2 ...`."
-                )
-                return
-            lines: list[str] = []
-            if chains:
-                lines.append(
-                    "Fallback chains (use with /model chain:NAME, -m chain:NAME, or $chain:NAME):"
-                )
-                lines.extend(
-                    f"  {CHAIN_PREFIX}{name}: {' -> '.join(members)}"
-                    for name, members in chains.items()
-                )
-            if backups:
-                if lines:
-                    lines.append("")
-                lines.append(f"Rate-limit backups ({profile_label}): {' -> '.join(backups)}")
-            self.view.note("\n".join(lines))
-            return
-        if action in ("backup", "backups"):
-            profile_id = active_profile_id()
-            profile_label = active_profile_name() or DEFAULT_PROFILE_NAME
-            if len(tokens) == 1:
-                backups = active_profile_fallback_models()
-                if not backups:
-                    self.view.note(
-                        f"No rate-limit backups configured for profile {profile_label}. "
-                        "Set them with `/chain backup set MODEL1 [MODEL2 ...]` "
-                        "or in Settings > Profiles."
-                    )
-                    return
-                self.view.note(f"Rate-limit backups ({profile_label}): {' -> '.join(backups)}")
-                return
-            sub = tokens[1].lower()
-            if sub == "clear":
-                if len(tokens) != 2:
-                    raise ValueError("Usage: /chain backup clear")
-                set_profile_fallback_models(profile_id, [])
-                self.view.note(f"Cleared rate-limit backups for profile {profile_label}.")
-                return
-            models = tokens[2:] if sub == "set" else tokens[1:]
-            if not models:
-                raise ValueError("Usage: /chain backup [set MODEL1 [MODEL2 ...] | clear]")
-            saved = set_profile_fallback_models(profile_id, models)
-            self.view.note(
-                f"Saved rate-limit backups for profile {profile_label}: {' -> '.join(saved)}."
-            )
-            return
-        if action == "add":
-            if len(tokens) < 3:
-                raise ValueError("Usage: /chain add NAME MODEL1 [MODEL2 ...]")
-            name = tokens[1].removeprefix(CHAIN_PREFIX)
-            models = tokens[2:]
-            saved = save_chain(name, models)
-            self._model_suggestions = None
-            self.refresh_live_model()
-            self.view.note(f"Saved fallback chain {CHAIN_PREFIX}{name}: {' -> '.join(saved)}.")
-            return
-        if action == "show":
-            if len(tokens) != 2:
-                raise ValueError("Usage: /chain show NAME")
-            name = tokens[1].removeprefix(CHAIN_PREFIX)
-            members = get_chain(name)
-            if members is None:
-                raise ValueError(f"Unknown fallback chain: {CHAIN_PREFIX}{name}. List with /chain.")
-            lines = [f"{CHAIN_PREFIX}{name}: {' -> '.join(members)}"]
-            try:
-                expanded = expand_failover_plan(f"{CHAIN_PREFIX}{name}")
-            except ValueError as error:
-                lines.append(f"Warning: {error}")
-            else:
-                specs = [c.spec for c in expanded]
-                if specs != members:
-                    lines.append(f"Expanded order: {' -> '.join(specs)}")
-            self.view.note("\n".join(lines))
-            return
-        if action in ("remove", "rm", "delete"):
-            if len(tokens) != 2:
-                raise ValueError("Usage: /chain remove NAME")
-            name = tokens[1].removeprefix(CHAIN_PREFIX)
-            removed = remove_chain(name)
-            self._model_suggestions = None
-            if removed:
-                self.view.note(f"Removed fallback chain {CHAIN_PREFIX}{name}.")
-            else:
-                self.view.note(f"No fallback chain named {CHAIN_PREFIX}{name}.")
-            return
-        raise ValueError(
-            "Usage: /chain [list | add NAME MODEL1 MODEL2 ... | show NAME | remove NAME | "
-            "backup [set MODEL1 ... | clear]]"
-        )
-
-    def chain_completions(self, argument: str):
-        """Tab completions for `/chain` subcommands, chain names, and model entries."""
-        from prompt_toolkit.completion import Completion
-
-        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
-        from pcode.models import latest_models
-
-        if not argument or " " not in argument:
-            # Top-level subcommands come from Command.arguments in SlashCompleter.
-            return
-        trailing = argument[-1].isspace()
-        words = argument.split()
-        action = words[0].lower()
-        fragment = "" if trailing else words[-1]
-        completed = words[1:] if trailing else words[1:-1]
-
-        if action in ("show", "remove", "rm", "delete"):
-            if completed:
-                return
-            needle = fragment.removeprefix(CHAIN_PREFIX).casefold()
-            for name, members in list_chains().items():
-                if needle in name.casefold():
-                    yield Completion(
-                        name,
-                        start_position=-len(fragment),
-                        display_meta=" -> ".join(members),
-                    )
-            return
-        if action in ("backup", "backups"):
-            if not completed:
-                needle = fragment.casefold()
-                for sub, desc in (
-                    ("set", "Set ordered rate-limit backup models or chains"),
-                    ("clear", "Clear this profile's rate-limit backups"),
-                ):
-                    if needle in sub:
-                        yield Completion(sub, start_position=-len(fragment), display_meta=desc)
-            if completed and completed[0].lower() == "clear":
-                return
-            used = set(completed[1:] if completed and completed[0].lower() == "set" else completed)
-            needle = fragment.casefold()
-            for name, members in list_chains().items():
-                entry = f"{CHAIN_PREFIX}{name}"
-                if entry not in used and needle in entry.casefold():
-                    yield Completion(
-                        entry,
-                        start_position=-len(fragment),
-                        display_meta=" -> ".join(members),
-                    )
-            from pcode.teams import single_models
-
-            for model in latest_models(single_models(self.model_suggestions()), keep=self.model):
-                if (
-                    not model.startswith(CHAIN_PREFIX)
-                    and model not in used
-                    and needle in model.casefold()
-                ):
-                    yield Completion(model, start_position=-len(fragment))
-            return
-        if action == "add":
-            if not completed:
-                # Completing the new/existing chain name.
-                needle = fragment.casefold()
-                for name, members in list_chains().items():
-                    if needle in name.casefold():
-                        yield Completion(
-                            name,
-                            start_position=-len(fragment),
-                            display_meta=" -> ".join(members),
-                        )
-                return
-            # Completing model specs (after `add NAME`).
-            used = set(completed[1:])
-            needle = fragment.casefold()
-            for name, members in list_chains().items():
-                if name == completed[0]:
-                    continue
-                entry = f"{CHAIN_PREFIX}{name}"
-                if entry not in used and needle in entry.casefold():
-                    yield Completion(
-                        entry,
-                        start_position=-len(fragment),
-                        display_meta=" -> ".join(members),
-                    )
-            from pcode.teams import single_models
-
-            for model in latest_models(single_models(self.model_suggestions()), keep=self.model):
-                if (
-                    not model.startswith(CHAIN_PREFIX)
-                    and model not in used
-                    and needle in model.casefold()
-                ):
-                    yield Completion(model, start_position=-len(fragment))
 
     def manage_accounts(self, argument: str) -> None:
         """`/accounts`: list, reorder, rename, or remove multi-account profiles."""
@@ -5770,7 +4873,7 @@ class SessionController:
                 raise ValueError("Usage: /accounts order PROVIDER PROFILE1 [PROFILE2 ...]")
             provider = tokens[1]
             new_order = reorder_profiles(provider, tokens[2:])
-            self.refresh_live_model(changed_provider=provider, failover_only=True)
+            self.session_model.refresh(changed_provider=provider, failover_only=True)
             self.view.note(f"Account rotation order for {provider}: {' -> '.join(new_order)}.")
             return
         if action == "rename":
@@ -5778,7 +4881,7 @@ class SessionController:
                 raise ValueError("Usage: /accounts rename PROVIDER OLD NEW")
             provider, old_name, new_name = tokens[1], tokens[2], tokens[3]
             rename_profile(provider, old_name, new_name)
-            self.refresh_live_model(changed_provider=provider, failover_only=True)
+            self.session_model.refresh(changed_provider=provider, failover_only=True)
             self.view.note(
                 f"Renamed account profile {provider}@{old_name} to {provider}@{new_name}."
             )
@@ -5792,7 +4895,7 @@ class SessionController:
                 raise ValueError("Usage: /accounts remove PROVIDER@PROFILE")
             removed = remove_profile(provider, profile)
             if removed:
-                self.refresh_live_model(
+                self.session_model.refresh(
                     changed_provider=provider, changed_profile=profile, failover_only=True
                 )
                 self.view.note(f"Removed account profile {provider}@{profile}.")
@@ -5874,10 +4977,10 @@ class SessionController:
     async def initialize_runtime(self) -> None:
         """Build the agent (off the event loop) and restore a resumed conversation."""
         self._loop = asyncio.get_running_loop()
-        self._adopt_startup_team()
+        self.session_model.expand_team()
         if self._needs_runtime:
             # Beside startup, not in it: completions pick the list up when it lands.
-            threading.Thread(target=self._refresh_grok_models, daemon=True).start()
+            threading.Thread(target=self.model_commands.refresh_grok, daemon=True).start()
             # A cancelled to_thread await does not stop its thread. Keep ownership
             # until it finishes so a late-created runtime cannot leak on exit.
             task = asyncio.create_task(asyncio.to_thread(self._create_runtime))
@@ -5893,112 +4996,14 @@ class SessionController:
                 raise
             agent = getattr(runtime, "agent", None)
             if agent is not None:
-                apply_effort(agent, self.model, self.effort_for(self.model))
-                apply_thinking(agent, self.model, self.activity.thinking_mode)
-            await self._finish_startup(runtime)
+                self.effort.tune(agent, self.model)
+            await self.start_runtime(runtime)
         elif self.resuming:
             await self.runtime.restore()
             self._show_repair_notice(self.runtime)
             self.side_questions.restore()
 
-    def _live_model_refresh_target(
-        self,
-        *,
-        changed_provider: str | None = None,
-        changed_profile: str | None = None,
-        failover_only: bool = False,
-    ) -> tuple[object, str, bool] | None:
-        """Return `(agent, model_spec, is_failover)` when `agent.model` should be rebuilt."""
-        agent = getattr(self.runtime, "agent", None)
-        current = self.model or ""
-        if agent is None or not current:
-            return None
-        from pcode.accounts import account_provider, parse_model_spec
-        from pcode.fallback_chains import FailoverModel, is_chain_spec
-
-        parsed = parse_model_spec(current)
-        is_failover = (
-            is_chain_spec(current) or parsed.is_wildcard or isinstance(agent.model, FailoverModel)
-        )
-        matches_single = False
-        if not failover_only and not is_failover and changed_provider is not None:
-            same_provider = account_provider(parsed.provider) == account_provider(changed_provider)
-            if same_provider:
-                if changed_profile is None:
-                    matches_single = parsed.profile is None
-                else:
-                    matches_single = parsed.profile == changed_profile
-        if not is_failover and not matches_single:
-            return None
-        return agent, current, is_failover
-
-    def _apply_rebuilt_model(self, agent, rebuilt) -> None:
-        previous = agent.model
-        agent.model = rebuilt
-        if previous is not rebuilt:
-            retire = getattr(previous, "retire", None)
-            if callable(retire):
-                retire()
-
-    def refresh_live_model(
-        self,
-        *,
-        changed_provider: str | None = None,
-        changed_profile: str | None = None,
-        failover_only: bool = False,
-    ) -> None:
-        """Rebuild the live agent's model after account/chain changes."""
-        target = self._live_model_refresh_target(
-            changed_provider=changed_provider,
-            changed_profile=changed_profile,
-            failover_only=failover_only,
-        )
-        if target is None:
-            return
-        agent, current, is_failover = target
-        from pcode.agent import resolve_model
-
-        try:
-            rebuilt = resolve_model(current)
-        except Exception as error:
-            if is_failover:
-                self.view.warning(
-                    f"Active model {current} could not be refreshed ({error}); "
-                    "switch models with /model or add an account."
-                )
-            return
-        self._apply_rebuilt_model(agent, rebuilt)
-
-    async def refresh_live_model_async(
-        self,
-        *,
-        changed_provider: str | None = None,
-        changed_profile: str | None = None,
-        failover_only: bool = False,
-    ) -> None:
-        """Async variant of `refresh_live_model` for `/login` and `/logout`."""
-        target = self._live_model_refresh_target(
-            changed_provider=changed_provider,
-            changed_profile=changed_profile,
-            failover_only=failover_only,
-        )
-        if target is None:
-            return
-        agent, current, is_failover = target
-        from pcode.agent import resolve_model
-
-        try:
-            rebuilt = await asyncio.to_thread(resolve_model, current)
-        except Exception as error:
-            if is_failover:
-                self.view.warning(
-                    f"Active model {current} could not be refreshed ({error}); "
-                    "switch models with /model or add an account."
-                )
-            return
-        self._apply_rebuilt_model(agent, rebuilt)
-
-    async def _finish_startup(self, runtime) -> None:
+    async def start_runtime(self, runtime) -> None:
         """Adopt the first runtime: at launch, or from /model after launch failed."""
         self.runtime = runtime
         self.mcp_servers.clear_status()
@@ -6008,14 +5013,8 @@ class SessionController:
             await runtime.restore()
             self._show_repair_notice(runtime)
             saved = getattr(runtime, "session", None)
-            if (
-                saved is not None
-                and self.rate_limit_fallback_from is None
-                and saved.info.model == self.model
-            ):
-                self.rate_limit_fallback_from = saved.info.rate_limit_fallback_from
             if saved is not None:
-                self.restore_served_model(saved.info)
+                self.session_model.conversation_restored(saved.info)
             self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
             self.side_questions.restore()
             self._seen_stopped_host()
@@ -6086,7 +5085,7 @@ class SessionController:
                 )
                 saved.info.model = self.model
                 saved.info.rate_limit_fallback_from = None
-            apply_effort(agent, saved.info.model, self._saved_effort(saved.info.model))
+            apply_effort(agent, saved.info.model, self.effort.saved(saved.info.model))
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
             await runtime.restore()
@@ -6121,26 +5120,15 @@ class SessionController:
             self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
         self._seen_stopped_host()
         self.side_questions.restore()
-        self.session_effort = None  # a task's effort belongs to the conversation left
-        self._model_generation += 1
-        self._pending_failover_model = None
-        self.model = saved.info.model
-        self.rate_limit_fallback_from = (
-            None if retired is not None else saved.info.rate_limit_fallback_from
-        )
-        self.restore_served_model(saved.info)
-        from pcode.teams import Team
-
-        # A session on a retired model carries on without its team.
-        self._set_team(Team.from_dict(saved.info.team) if retired is None else None)
+        self.effort.forget()  # a task's effort belongs to the conversation left
+        self.session_model.conversation_opened(saved.info, retired=retired is not None)
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""
         self.activity.prompt_kind = "user"
         self.activity.prompt_detail = ""
         self.activity.turn_outcome = ""
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
+        self.clear_auth_failure()
         self.view.replay_conversation()
         self._show_repair_notice(runtime)
         if retired is not None:
@@ -6252,76 +5240,7 @@ class SessionController:
         self.view.commands_changed()
         self.view.note(f"Workspace: {workspace}")
 
-    # --- `$MODEL` targets, for a turn or a side question, and conversation branches (/tree) ---
-
-    def qualified(self, target: SideTarget) -> SideTarget:
-        """`target` with a bare model name put under this session's provider.
-
-        Done before anything else reads the name (an `ask_host` model), so a bare name for the
-        conversation's own model shares its cache and its effort is judged on
-        the real provider. See `pcode.models.qualify_model`; `side_model`
-        applies the same rule and its fallback to anything still bare.
-        """
-        from dataclasses import replace
-
-        from pcode.models import qualify_model
-
-        if not target.model:
-            return target
-        return replace(target, model=qualify_model(target.model, self.model))
-
-    def check_effort(self, target: SideTarget) -> None:
-        """Refuse an effort the way /effort refuses it, before anything starts.
-
-        Rather than asking at an effort the provider would reject. The
-        conversation's own model is judged on the object /effort judges, so
-        one command cannot accept what the other refuses; another model is
-        judged on its name, which is all that is known before `side_model`
-        resolves it.
-        """
-        if not target.effort:
-            return
-        agent = getattr(self.runtime, "agent", None)
-        name = target.model or self.model
-        resolved = (
-            getattr(agent, "model", None)
-            if name == self.model and self._pending_failover_model is None
-            else None
-        )
-        if effort_setting(name, resolved) is None:
-            raise ValueError(effort_unavailable(name))
-
-    async def target_options(self, target: SideTarget) -> dict:
-        """How a run asks `target`: `AgentRuntime.aside`/`stream` keyword arguments.
-
-        Another model is resolved now, so a bad name fails before anything is
-        sent. The conversation's own model needs nothing, or, at another
-        effort, its settings with that effort applied, taken now so a later
-        /effort cannot reach a run already asked. While a mid-turn rate-limit
-        failover is awaiting adoption (`_pending_failover_model`), `self.model`
-        has already moved on while `self.runtime.agent` still holds the
-        pre-failover model, so resolve `self.model` explicitly instead of
-        reusing that stale agent.
-        """
-        from pcode.agent import side_model, with_effort
-
-        if target.model not in ("", self.model):
-            resolved = await asyncio.to_thread(side_model, target.model, target.effort, self.model)
-            return {"model": resolved}
-        if self._pending_failover_model is not None and self.model:
-            resolved = await asyncio.to_thread(
-                side_model,
-                self.model,
-                target.effort or self.effort_for(self.model) or "",
-                self.model,
-            )
-            return {"model": resolved}
-        if not target.effort:
-            return {}
-        agent = self.runtime.agent
-        return {
-            "settings": with_effort(self.model, agent.model, agent.model_settings, target.effort)
-        }
+    # --- Conversation branches (/tree) and completing `$MODEL` words ---
 
     def aside_completions(self, argument: str):
         """Complete the `$MODEL` word being typed in a prompt or `/btw` from the /model catalog.
@@ -6352,34 +5271,13 @@ class SessionController:
                     display=model,
                 )
 
-    def model_suggestions(self) -> list[str]:
-        """The /model picker's catalog plus configured teams and chains, kept briefly.
-
-        Teams lead; a choice that needs one model (`$MODEL`, /advisor, chain
-        members) leaves them out with `teams.single_models`.
-        """
-        from time import monotonic
-
-        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
-        from pcode.models import active_providers, model_catalog
-        from pcode.teams import TEAM_PREFIX, list_teams
-
-        cached = self._model_suggestions
-        if cached is None or cached[0] != self.model or monotonic() - cached[1] > 30:
-            teams = [f"{TEAM_PREFIX}{name}" for name in list_teams()]
-            chains = [f"{CHAIN_PREFIX}{name}" for name in list_chains()]
-            models = [*teams, *chains, *model_catalog(active_providers(self.model), self.model)]
-            cached = self._model_suggestions = (self.model, monotonic(), models)
-        return cached[2]
-
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
         draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()
         self.activity.turn_outcome = ""
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
+        self.clear_auth_failure()
         self.view.show_branch()
         self.view.note(
             "Context switched; previous branches are kept. File changes and tool effects "

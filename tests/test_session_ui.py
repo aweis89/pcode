@@ -495,7 +495,7 @@ def test_session_overview_reports_storage_and_feeds_context(tmp_path):
     saved = SavedSession.create("test:local", tmp_path, root)
     stream = StringIO()
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=stream, width=200))
-    app.model = "test:local"
+    app.controller.session_model.start_on("test:local")
     app.runtime = AgentRuntime(Agent("test"), saved)
     try:
         rows = dict(app.controller.overview.rows())
@@ -519,7 +519,7 @@ def test_session_overview_attributes_prompt_overhead_after_a_request(tmp_path):
     (workspace / "AGENTS.md").write_text("Repository rules.\n")
     stream = StringIO()
     app = PreviewApp(workspace=workspace, console=Console(file=stream, width=200))
-    app.model = "test:local"
+    app.controller.session_model.start_on("test:local")
     app.runtime = AgentRuntime(Agent("test"), None)
     try:
         app.runtime.request_parameters = request_parameters(workspace)["parameters"]
@@ -701,7 +701,7 @@ def test_resume_carries_a_retired_model_on_with_the_current_one(tmp_path):
         identity = saved.info.id
         saved.close()
         app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-        app.controller.model = "test"
+        app.controller.session_model.start_on("test")
         await app.controller.resume_session(identity)
         try:
             assert app.model == "test"
@@ -730,7 +730,7 @@ def test_resume_without_a_current_model_reports_the_unknown_one(tmp_path):
         identity = saved.info.id
         saved.close()
         app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-        app.controller.model = None
+        app.controller.session_model.start_on(None)
         with pytest.raises(UserError) as raised:
             await app.controller.resume_session(identity)
         assert error_message(raised.value).startswith("Unknown model: meridian:claude-opus-5-5")
@@ -748,7 +748,7 @@ def test_rename_names_the_session_for_resume(tmp_path):
 
     root = tmp_path / "sessions"
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-    app.model = "test:local"
+    app.controller.session_model.start_on("test:local")
     app.runtime = AgentRuntime(Agent("test"), None)
     with pytest.raises(ValueError, match="first prompt"):
         app.controller.names.rename("Cache work")

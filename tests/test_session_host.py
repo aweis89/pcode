@@ -306,7 +306,7 @@ async def start_host(
     )
     host = SessionHost(entry)
     controller = host.controller
-    controller.model = "function:script"
+    controller.session_model.start_on("function:script")
     controller.workspace = workspace
     if saved is not None:
         entry.session_id = saved.info.id
@@ -699,7 +699,7 @@ def test_a_resumed_conversation_is_drawn_once_the_host_has_loaded_it(tmp_path, h
         )
         host = SessionHost(entry)
         controller = host.controller
-        controller.model = "function:script"
+        controller.session_model.start_on("function:script")
         controller.workspace = tmp_path
         saved = SavedSession.open(identity, tmp_path / "sessions", tmp_path)
         controller._saved_session = saved
@@ -938,8 +938,8 @@ def test_btw_model_names_complete_as_soon_as_a_terminal_attaches(tmp_path, host_
             await controller.start(welcome)
             # A new model changes the catalog; the terminal's follows with the state.
             catalog.append("anthropic:claude-sonnet")
-            host.controller._model_suggestions = None
-            host.controller.model = "anthropic:claude-sonnet"
+            host.controller.model_commands.forget_suggestions()
+            host.controller.session_model.start_on("anthropic:claude-sonnet")
             host.push_state()
             await until(lambda: "anthropic:claude-sonnet" in controller.model_suggestions())
             controller.close()
@@ -3694,8 +3694,13 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             assert (msg["method"], msg["args"]) == ("note", ["after replay"])
 
             # Changing model/effort/context notifies transcript observers with `session_metadata`.
-            host.controller.model = "anthropic:claude-sonnet"
-            host.controller.rate_limit_fallback_from = "claude:claude-opus-4-6"
+            recorded = SimpleNamespace(
+                model="anthropic:claude-sonnet",
+                rate_limit_fallback_from="claude:claude-opus-4-6",
+                served_model=None,
+                team=None,
+            )
+            host.controller.session_model.start_on("anthropic:claude-sonnet", recorded)
             host.controller.current_effort = lambda: "high"
             host.controller.context_label = lambda: " · 12k/200k"
             host.push_state()
@@ -4428,7 +4433,7 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
                 assert not loaded and not mcp_started
                 # Activating a model upgrades the host from PreviewRuntime to AgentRuntime,
                 # finishing startup as a launch with a model would have.
-                await controller.activate_model("function:script")
+                await controller.session_model.activate("function:script")
                 assert isinstance(controller.runtime, AgentRuntime)
                 assert len(loaded) == 1
                 await controller.follow_up()  # What the host runs after /model returns.
@@ -4464,7 +4469,7 @@ def test_in_process_preview_model_only_swaps_the_runtime(tmp_path, monkeypatch):
         controller = SessionController(View(), Activity(), PreviewRuntime())
         controller.workspace = tmp_path
         assert not controller.starts_on_model
-        await controller.activate_model("function:script")
+        await controller.session_model.activate("function:script")
         try:
             assert isinstance(controller.runtime, AgentRuntime)
             assert controller.model == "function:script"
@@ -4563,7 +4568,7 @@ def test_resumed_host_without_a_model_waits_for_model_to_restore(tmp_path, host_
             try:
                 assert not terminal.startup_pending
                 assert "pick one with /model" in str(terminal.startup_error)
-                await controller.activate_model("function:script")
+                await controller.session_model.activate("function:script")
                 assert controller.startup_error is None
                 assert isinstance(controller.runtime, AgentRuntime)
                 assert controller.runtime.session is saved
