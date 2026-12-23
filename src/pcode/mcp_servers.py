@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from pcode.queue_holds import HoldKind
+
 if TYPE_CHECKING:
     from pcode.controller import SessionController
 
@@ -33,7 +35,7 @@ class McpServers:
         # Servers marked enabled in mcp.json, enabled without a browser after a
         # conversation starts (startup, /new, resume).
         self.defaults_requested = False
-        # They wait for the change in progress, and start as it ends.
+        # They wait for the change in progress, or a move, and start as it ends.
         self._defaults_wait = False
         # Per-session MCP status details for Pcode.app's native indicator and popover.
         self._enabling_defaults = False
@@ -450,8 +452,9 @@ class McpServers:
 
     def start_defaults(self) -> None:
         self.defaults_requested = False
-        if self.task is not None:
+        if self.task is not None or self.controller.holds.held(HoldKind.MOVE):
             # One change at a time, so that Ctrl+C and a move find all there is.
+            # After a move they are the next process's to start (`resume_here`).
             self._defaults_wait = True
             return
         if self.controller.conductor_mode or getattr(self.runtime, "mcp", None) is None:
@@ -473,6 +476,18 @@ class McpServers:
             names=names,
             enabling_defaults=True,
         )
+
+    def start_waiting_defaults(self) -> None:
+        """What they waited for is over: nothing changes any more, or no move is made."""
+        if self._defaults_wait and self.task is None and not self.controller.superseded:
+            self._defaults_wait = False
+            self.start_defaults()
+
+    def drop_waiting_defaults(self) -> None:
+        """A cancel stops those asked for before it, not any asked for since."""
+        if self._defaults_wait:
+            self._defaults_wait = False
+            self.view.warning("Default MCP enable cancelled; those servers stay off.")
 
     def start_logout(self, name: str, *, quiet: bool = False) -> None:
         self.start_task(
@@ -609,11 +624,7 @@ class McpServers:
                 self.status = ""
                 self._enabling_defaults = False
                 self._enabling_names.clear()
-                defaults, self._defaults_wait = self._defaults_wait, False
-                if defaults and task.cancelling():
-                    self.view.warning("Default MCP enable cancelled; those servers stay off.")
-                elif defaults:
-                    self.start_defaults()  # Before what waits for this may go.
+                self.start_waiting_defaults()  # Before what waits for this may go.
                 self.controller.queue.mcp_ended(work)
                 self.controller.refresh_busy()
                 self.view.redraw()
@@ -635,6 +646,7 @@ class McpServers:
             return
         if not self._beside_turn:
             self.controller.clear_queue()  # It waited for this.
+        self.drop_waiting_defaults()
         self.task.cancel()
 
     def cancels(self) -> str:

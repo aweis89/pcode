@@ -1347,6 +1347,85 @@ async def test_a_move_given_up_on_as_the_turn_unwinds_continues_it():
                 moving.cancel()
                 await asyncio.gather(moving, return_exceptions=True)
                 assert stage.controller.turns.to_continue
+        stage.controller.resume_here()
+
+
+@scenario
+async def test_a_turn_waiting_to_go_on_after_a_move_keeps_the_session_busy():
+    """So Ctrl+C reaches it: with nothing queued, only this turn is left to stop."""
+    async with staged() as stage:
+        nodes = iter(["before", "after"])
+        stage.controller._active_node = lambda: next(nodes)
+        stage.send("first")
+        async with stage.hold("tool first"):
+            assert await stage.controller.settle_for_handoff()
+        assert stage.activity.busy
+        stage.ctrl_c()
+        assert not stage.activity.busy
+        stage.controller.resume_here()
+        await stage.rest()
+        assert stage.said == ["first"]
+
+
+@pytest.mark.parametrize("sent", ["unwinding", "settled"])
+@scenario
+async def test_an_interrupt_during_a_move_replaces_the_turn_it_stopped(sent, monkeypatch):
+    monkeypatch.setattr("pcode.controller.interrupted_turn", lambda _runtime: True)
+    async with staged() as stage:
+        nodes = iter(["before", "after", "after", "after"])
+        stage.controller._active_node = lambda: next(nodes)
+        stage.send("first")
+        stopping = stage.hold("stopping first")
+        async with stage.hold("tool first"):
+            moving = asyncio.create_task(stage.controller.settle_for_handoff())
+            async with stopping:
+                if sent == "unwinding":
+                    stage.send("no, this", "interrupt")
+        await moving
+        if sent == "settled":
+            stage.send("no, this", "interrupt")
+        stage.controller.resume_here()
+        await stage.rest()
+        assert stage.model.turns == ["first", "no, this"]
+
+
+@scenario
+async def test_default_servers_asked_for_after_a_cancel_still_start(docs_server, monkeypatch):
+    monkeypatch.setattr("pcode.mcp.default_servers", lambda: ["usual"])
+    async with staged() as stage:
+        servers, unwinding, enable = stage.controller.mcp_servers, Hold(), stage.model.mcp.enable
+
+        async def slow_to_stop(name, **options):
+            if name != "docs":
+                return await enable(name, **options)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await unwinding.wait()
+
+        monkeypatch.setattr(stage.model.mcp, "enable", slow_to_stop)
+        servers.set_enabled("docs", True)
+        await asyncio.sleep(0)
+        servers.cancel()
+        async with unwinding:
+            servers.start_defaults()
+        await stage.until(lambda: "usual" in stage.model.mcp.enabled, "enabled the usual one")
+        await stage.rest()
+
+
+@scenario
+async def test_default_servers_wait_out_a_move_and_start_if_it_is_not_made(
+    docs_server, monkeypatch
+):
+    monkeypatch.setattr("pcode.mcp.default_servers", lambda: ["usual"])
+    async with staged() as stage:
+        servers = stage.controller.mcp_servers
+        await stage.controller.settle_for_handoff()
+        servers.start_defaults()
+        assert servers.task is None
+        stage.controller.resume_here()
+        await stage.until(lambda: "usual" in stage.model.mcp.enabled, "enabled the usual one")
+        await stage.rest()
 
 
 @scenario

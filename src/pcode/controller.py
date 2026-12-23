@@ -1634,6 +1634,9 @@ class SessionController:
         """
         if not self.superseded:
             working = self.turns.starting or self.working() or self.command_jobs.running
+            # A turn stopped for a move goes on once that is over, so Ctrl+C still has
+            # something to stop, though nothing runs meanwhile.
+            working = working or (self._move_hold is not None and self.turns.to_continue)
             self.activity.set_busy(BusySource.SESSION, self.queue.busy or working)
 
     # --- Shell waits ---
@@ -1776,8 +1779,11 @@ class SessionController:
             # A turn cannot change models mid-request: a prompt naming one gets
             # its own turn on it, never spliced into one that starts first.
             mode = "queue"
-        if mode == "interrupt" and (self.turns.running or self.turns.starting):
+        # A turn stopped for a move is as good as running: it goes on afterwards.
+        moving = self._move_hold is not None and self.turns.to_continue
+        if mode == "interrupt" and (self.turns.running or self.turns.starting or moving):
             self.clear_queue()
+            self.turns.to_continue = False
             self.turns.ask_to_stop(Stop.INTERRUPT)
             # The user is redirecting the model, not cancelling its work: an
             # in-flight shell wait is abandoned, and its command keeps running
@@ -1895,6 +1901,7 @@ class SessionController:
         self.turns.ask_to_stop(Stop.CTRL_C)
         self.turns.to_continue = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
+        self.mcp_servers.drop_waiting_defaults()
         self.command_jobs.stop_waiting()
         self.refresh_busy()
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
@@ -2111,6 +2118,7 @@ class SessionController:
         for task in work:
             task.cancel()
         await asyncio.gather(*work, return_exceptions=True)
+        self.refresh_busy()
         return self.turns.to_continue
 
     def _continues(self, turn: RunningTurn) -> bool:
@@ -2139,6 +2147,8 @@ class SessionController:
         self._release_move()
         if self.turns.to_continue:
             self.continue_interrupted()
+        self.mcp_servers.start_waiting_defaults()
+        self.refresh_busy()
 
     def continue_interrupted(self) -> bool:
         """`/continue` the turn a move or restart stopped, ahead of anything queued.
