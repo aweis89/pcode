@@ -4202,6 +4202,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         guard !isPaneActive else { return }
         isPaneActive = true
+        // The open paragraph isn't redrawn while away, and its text may have paused since.
+        if liveTurn.message != nil { scheduleTextPause() }
 
         guard following.mode == .pausedAway else { return }
         completeAllReveals()

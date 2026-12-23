@@ -175,7 +175,8 @@ import Testing
         ("I'll load the tools and start one.", "I'll load the tools and start one."),
         ("Checking **now**", "Checking **now**"), ("Checking **", "Checking"), ("Some **bold te", "Some"),
         ("1. one\n2", "1. one"), ("1. one\n2.", "1. one"), ("See [the docs]", "See"), ("Call `make`", "Call `make`"),
-        ("- one\n-", "- one"),
+        ("- one\n-", "- one"), ("Coverage is 95%", "Coverage is 95%"), ("Starting 🚀", "Starting 🚀"),
+        ("今から始めます。", "今から始めます。"),
     ])
     func pausedTextIsShownWhole(tail: String, expected: String) {
         #expect(PCodeMarkdownDraft.pausedPrefix(of: tail) == expected)
@@ -218,6 +219,19 @@ import Testing
         #expect(Self.prose(doc) == ["Starting it"])
         for _ in 0..<100 where Self.prose(doc) != ["Starting it now."] { try await Task.sleep(for: .milliseconds(50)) }
         #expect(Self.prose(doc) == ["Starting it now."])
+    }
+
+    @Test @MainActor func textThatPausedWhileAwayShowsOnReturning() async throws {
+        let (_, doc, window) = Self.liveDoc()
+        defer { window.contentView = nil }
+        doc.appendStreamingDelta("Starting it ")
+        doc.setPaneActive(false)
+        doc.appendStreamingDelta("with the new tools.")
+        doc.textPaused()
+        #expect(Self.prose(doc) == ["Starting it"])
+        doc.setPaneActive(true)
+        for _ in 0..<100 where Self.prose(doc) == ["Starting it"] { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(Self.prose(doc) == ["Starting it with the new tools."])
     }
 
     @Test @MainActor func draftThatBecomesATableIsReplacedInPlace() {
