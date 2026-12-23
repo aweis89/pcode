@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -67,6 +67,9 @@ icons: ## Browse terminal icon candidates (ARGS="--category thinking --single-ce
 
 cache-report: ## Report prompt-cache behavior from saved sessions (SESSION=latest|all|<id>)
 	uv run python scripts/cache_report.py $(or $(SESSION),latest) $(ARGS)
+
+compaction-report: ## Report compactions in saved sessions, or check quality (ARGS='--check MODEL')
+	uv run python scripts/compaction_report.py $(ARGS)
 
 shell-report: ## Report how the model used the shell tool in saved sessions (SESSION=latest|all|<id>)
 	uv run python scripts/shell_report.py $(or $(SESSION),latest) $(ARGS)

@@ -27,6 +27,11 @@ Each instruction file gets its own line so oversized `AGENTS.md` files stand out
 
 Compaction replaces older conversation history with a structured summary (goals, decisions, current state, file paths, verification results, next steps) while keeping recent messages verbatim (~20k tokens, scaled down for smaller windows).
 
+Two things sit beside the summary, so they never depend on how well it was written:
+
+- **Your own messages**, word for word, up to about 8k tokens: the first one and then the newest. Very long pastes are shortened. A limit you set early ("never touch this file") survives any number of compactions.
+- **A short note of facts**: files changed with the file tools, open plan steps, running shell jobs and workers, and how to search this session for anything the summary left out.
+
 ```text
 /compact
 /compact Preserve auth debugging findings, exact file paths, and failing tests
@@ -34,8 +39,9 @@ Compaction replaces older conversation history with a structured summary (goals,
 ```
 
 - Manual (`/compact`): runs while idle using the current model (Ctrl+C cancels). Adds a `/tree` checkpoint on the current branch without deleting or redacting saved history; earlier tool output stays reachable via session recall and spill handles.
-- Automatic (`autocompact`): on by default; triggers before any request near 90% of the context window (saving a checkpoint first). Set a lower cap with `/autocompact 200k` (minimum 50k; works mid-turn) to keep large-window models fast and cheap; `/autocompact auto` removes the cap.
-- Cached summaries (`autocompact_in_context`): on by default. When the prompt cache is still warm (the last response arrived within a few minutes), automatic compaction asks the conversation's own model for the summary with the same instructions and tools, so the provider reads the history from its cache and only the request for a summary and the summary itself are new tokens. `claude:` models do this by forking the Claude Code session. It keeps only the latest step (your new prompt, or the last tool calls and their results) verbatim, with a few quoted excerpts in the summary. If the cache is cold, there is no Claude Code session to fork, or the attempt fails, it falls back to the separate summary above. `/compact` always uses the separate summary, and `antigravity:` and `grok:` models compact their own context either way.
+- Automatic (`autocompact`): on by default; triggers before any request at 400k tokens, or near 90% of the context window when that is less (saving a checkpoint first). Set your own cap with `/autocompact 200k` (minimum 50k; works mid-turn), higher than 400k if you want to use more of a large window; `/autocompact auto` goes back to the default. Long-running workers compact the same way.
+- After a refusal: if the provider refuses a request as too long, pcode compacts and sends it again instead of failing the turn (unless `/autocompact off`).
+- Cached summaries (`autocompact_in_context`): on by default. When the prompt cache is still warm (the last response arrived within about 5 minutes, or 30 on OpenAI, Codex and Google Cloud), automatic compaction asks the conversation's own model for the summary with the same instructions and tools, so the provider reads the history from its cache and only the request for a summary and the summary itself are new tokens. `claude:` models do this by forking the Claude Code session. The summary can include a few quoted excerpts. If the cache is cold, there is no Claude Code session to fork, or the attempt fails, it falls back to the separate summary above. `/compact` always uses the separate summary, and `antigravity:` and `grok:` models compact their own context either way.
 - On the model's request (`compact_tool`): off by default. `pcode config set compact_tool on` (from the next launch) gives the model a `compact_context` tool, so it can compact when it finishes a phase of work, such as exploring the code, and say what the summary must keep, instead of being interrupted wherever the limit falls. Small contexts are refused (under 100k tokens, or half the automatic limit if that is lower), as are more than 5 requests in one turn, and `/autocompact off` turns it off too. `antigravity:` and `grok:` models, workers and side questions don't use it.
 - Custom windows: if a deployment isn't in the model catalog, pass `PCODE_CONTEXT_WINDOW=128000` (applies to both the footer and automatic compaction). See [Context settings](configuration.md#context).
 

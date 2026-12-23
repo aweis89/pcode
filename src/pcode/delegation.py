@@ -233,8 +233,8 @@ class ResumableAgent(WrapperAgent):
         except LookupError:
             outer = None
         # Responses already counted, by run: earlier runs and earlier attempts.
-        # By run id rather than position, which retries shift. (Responses a
-        # run's own compaction drops before it ends still go uncounted.)
+        # By run id rather than position, which retries shift. Responses a
+        # run's own compaction drops are counted there (`dropped_tokens`).
         seen = {m.run_id for m in message_history or () if isinstance(m, ModelResponse)}
         spent = 0
         backup_candidates: list[FailoverCandidate] = []
@@ -306,7 +306,7 @@ class ResumableAgent(WrapperAgent):
                         spent += sum(m.usage.total_tokens for m in added)
                         seen.update(m.run_id for m in added)
                         if handle is not None:
-                            handle.tokens = earlier + spent
+                            handle.tokens = earlier + spent + handle.dropped_tokens
                         if outer is not None:
                             # For Harness's `keep_partial_output` on a timeout or stop.
                             outer.messages[:] = captured

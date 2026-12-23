@@ -1,6 +1,10 @@
 """Exceptions for failed `claude:` requests, and what to tell the user about them."""
 
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelContextWindowExceededError,
+    ModelHTTPError,
+)
 
 MISSING_SDK = (
     "claude: models need pcode's optional `claude` extra, which is not installed. "
@@ -11,6 +15,10 @@ MISSING_SDK = (
 
 class ClaudeHTTPError(ModelHTTPError):
     """An API error the CLI reported for a `claude:` request."""
+
+
+class ClaudeOverflowError(ClaudeHTTPError, ModelContextWindowExceededError):
+    """The conversation is longer than the model's window: compacting it can help."""
 
 
 class ClaudeProcessError(ModelAPIError):

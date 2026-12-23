@@ -52,7 +52,13 @@ from pcode import change_events, retries, session_changes
 from pcode.agent import SideModel, is_unknown_model, worker_toolsets
 from pcode.aside import SideReply
 from pcode.background_delegation import AbandonedDelegations
-from pcode.compaction import AutoCompaction, ContextTracking, effective_window, summarize
+from pcode.compaction import (
+    AutoCompaction,
+    ContextTracking,
+    WorkerCompaction,
+    compact_conversation,
+    compact_native,
+)
 from pcode.conversation_ids import model_conversation
 from pcode.conversation_tree import ConversationTree
 from pcode.diagnostics import (
@@ -438,7 +444,8 @@ class AgentRuntime:
                 shared_capability
                 for shared_capability in capability.shared_capabilities
                 if not isinstance(
-                    shared_capability, (StepPersistence, TokenAccounting, NestedPolicyGuard)
+                    shared_capability,
+                    (StepPersistence, TokenAccounting, NestedPolicyGuard, WorkerCompaction),
                 )
             ]
             if self.session is not None:
@@ -446,6 +453,7 @@ class AgentRuntime:
             # Count a delegated request where it happens. Child tokens also
             # aggregate into the parent's run usage, which nothing reads.
             shared.append(TokenAccounting(record=self.totals.add))
+            shared.append(WorkerCompaction(self))
             # Enforce hard sub-agent policy limits (`usage=off`, `token_budget`,
             # `allowed_models`) on nested workers too.
             shared.append(
@@ -1119,29 +1127,11 @@ class AgentRuntime:
         from pcode.antigravity import unwrap
 
         if (native := unwrap(self.agent.model)) is not None:
-            from pcode.compaction import CompactionResult
-
-            sizes = await native.compact(self.history, str(self._workspace_dir()), focus)
-            if sizes is None:
-                # With history, None means Antigravity never saw it, not that
-                # it is small: "within the budget" would be false.
-                return CompactionResult(self.history, 0, 0, False, unseen=bool(self.history))
-            return CompactionResult(self.history, sizes[0] or 0, sizes[1] or 0, False, native=True)
+            return await compact_native(native, self.history, str(self._workspace_dir()), focus)
         usage = RunUsage()
-        # Size the kept history and summary to the autocompact cap, as automatic
-        # compaction does, or the result can land just under it and recompact.
-        window = None
-        if self.auto_compact and (limit := self.auto_compact_limit):
-            window = min(effective_window(self.agent.model) or limit, limit)
         try:
             async with self.agent:
-                result = await summarize(
-                    self.history,
-                    model=self.agent.model,
-                    focus=focus or None,
-                    usage=usage,
-                    window=window,
-                )
+                result, made = await compact_conversation(self, focus, usage)
         finally:
             # A cancelled/failed summary can still have incurred provider usage.
             self.totals.add(usage)
@@ -1153,11 +1143,9 @@ class AgentRuntime:
         record = {
             "node_id": str(uuid4()),
             "parent_id": self.tree.active,
-            "focus": focus,
+            **made,
             "messages": ModelMessagesTypeAdapter.dump_python(result.messages, mode="json"),
             "plan": [item.model_dump(mode="json") for item in await self.plan_store.get_items()],
-            "before": result.before,
-            "after": result.after,
         }
         if self.session:
             self.session.append("compaction_checkpoint", sync=True, **record)
