@@ -744,7 +744,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             rowWidth: width, metaWidth: 0, durationWidth: durationWidth, controlsWidth: reserveControls)
             - Self.minCollapsedTextWidth)
         let badgeWidth: CGFloat? = badgeIdentity.flatMap { identity in
-            let intrinsic = PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.shortName)
+            let intrinsic = PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.displayName)
             if isExpanded { return intrinsic }
             return metaRoom >= PCodeDelegateModelBadgeView.minimumWidth ? min(intrinsic, metaRoom) : nil
         }

@@ -121,41 +121,49 @@ def _named(task_id: str, worker_id: str) -> str:
     return f"worker {worker_id}, task {task_id}" if worker_id else f"task {task_id}"
 
 
-def detached_message(task_id: str, worker_id: str = "") -> str:
+def model_note(handle: Any) -> str:
+    """The worker's model for a receipt, and the one it replaces; "" while unknown."""
+    if handle is None or not handle.model:
+        return ""
+    changed = handle.model_changed_from
+    return f", model {handle.model}" + (f", changed from {changed}" if changed else "")
+
+
+def detached_message(task_id: str, worker_id: str = "", model: str = "") -> str:
     return (
-        f"The user sent a follow-up, so this delegation ({_named(task_id, worker_id)}) moved "
-        f"to the background; the sub-agent is still working. {WAIT_ADVICE} Answer the user, "
+        f"The user sent a follow-up, so this delegation ({_named(task_id, worker_id)}{model}) "
+        f"moved to the background; the sub-agent is still working. {WAIT_ADVICE} Answer the user, "
         "continue independent work, or end your response to wait for it."
     )
 
 
-def holding_back_message(task_id: str, worker_id: str = "") -> str:
+def holding_back_message(task_id: str, worker_id: str = "", model: str = "") -> str:
     return (
         "The user sent a message recently and this delegation was holding back your other "
-        f"results, so it ({_named(task_id, worker_id)}) moved to the background; the sub-agent "
-        f"is still working. {WAIT_ADVICE} Finish what the user asked first, then continue "
-        "independent work or end your response to wait for it."
+        f"results, so it ({_named(task_id, worker_id)}{model}) moved to the background; the "
+        f"sub-agent is still working. {WAIT_ADVICE} Finish what the user asked first, then "
+        "continue independent work or end your response to wait for it."
     )
 
 
-def question_detached_message(task_id: str, worker_id: str = "") -> str:
+def question_detached_message(task_id: str, worker_id: str = "", model: str = "") -> str:
     return (
-        f"A worker asked you a question, so this delegation ({_named(task_id, worker_id)}) "
+        f"A worker asked you a question, so this delegation ({_named(task_id, worker_id)}{model}) "
         f"moved to the background; it is still working. {WAIT_ADVICE} The question follows; "
         "answer it with manage_worker."
     )
 
 
-def background_message(task_id: str, worker_id: str = "") -> str:
+def background_message(task_id: str, worker_id: str = "", model: str = "") -> str:
     return (
-        f"Started in the background ({_named(task_id, worker_id)}). {WAIT_ADVICE} "
+        f"Started in the background ({_named(task_id, worker_id)}{model}). {WAIT_ADVICE} "
         "Dispatch other independent work, talk to the user, or end your response to wait."
     )
 
 
-def timeout_detached_message(task_id: str, worker_id: str = "") -> str:
+def timeout_detached_message(task_id: str, worker_id: str = "", model: str = "") -> str:
     return (
-        f"This delegation ({_named(task_id, worker_id)}) is still running, so it moved "
+        f"This delegation ({_named(task_id, worker_id)}{model}) is still running, so it moved "
         f"to the background to avoid the client tool timeout. {WAIT_ADVICE} "
         "Continue independent work or end your response to wait for it."
     )
@@ -424,7 +432,7 @@ class BackgroundDelegation(BackgroundTools):
                     if not handle.started:
                         # Refused before delegate_task ran (another capability, a
                         # validation error): no worker exists, so none stays running.
-                        hub.release(handle)
+                        hub.release(handle, task_id)
                 if child.cancelled and not stop_requested():
                     if child.detached:
                         self._live -= 1
@@ -483,14 +491,14 @@ class BackgroundDelegation(BackgroundTools):
                         handle.cancel = scope.cancel
                     await ctx.emit(DelegationDetached())
                     if background:
-                        return background_message(task_id, worker_id)
+                        return background_message(task_id, worker_id, model_note(handle))
                     if question:
-                        return question_detached_message(task_id, worker_id)
+                        return question_detached_message(task_id, worker_id, model_note(handle))
                     if timed_out:
-                        return timeout_detached_message(task_id, worker_id)
+                        return timeout_detached_message(task_id, worker_id, model_note(handle))
                     if holding_back and not steered:
-                        return holding_back_message(task_id, worker_id)
-                    return detached_message(task_id, worker_id)
+                        return holding_back_message(task_id, worker_id, model_note(handle))
+                    return detached_message(task_id, worker_id, model_note(handle))
                 with anyio.move_on_after(POLL_SECONDS):
                     await child.done.wait()
         except BaseException:

@@ -40,7 +40,7 @@ When the lead delegates without naming a model, pcode picks the first of these t
 3. **A global worker model** (a `provider:model` set as `model` in global `agents.json`), or an explicit global `same`, which keeps workers on the session's model.
 4. Otherwise (global `model` unset or `auto`): **quota spill** if you turned it on and it applies right now, then a legacy [model team](model-teams.md#model-teams)'s worker, then [`manager_worker_model`](manager.md), and finally the session's own model.
 
-A model the lead names on a delegation always wins, subject to `allowed_models`. `/agents status` shows which step decided and why.
+A model the lead names on a delegation always wins, subject to `allowed_models`. When the lead sends a finished worker a follow-up without naming a model, the worker stays on the model it was already using, even if the session's model or these settings have changed since. `/agents status` shows which step decided and why.
 
 ### Quota spill (optional)
 

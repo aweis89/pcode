@@ -70,6 +70,6 @@ struct PCodeAgentOverviewCardTests {
         #expect(PCodeAgentOverviewCard.compactMetadataText(model: "", workerID: "w2", fallback: "meta") == "w2")
         #expect(PCodeAgentOverviewCard.compactMetadataText(model: "", workerID: "", fallback: "meta") == "meta")
         #expect(PCodeAgentOverviewCard.compactMetadataText(
-            model: "anthropic:claude-sonnet-4-6", workerID: "w2", fallback: "meta") != "w2")
+            model: "anthropic:claude-sonnet-4-6", workerID: "w2", fallback: "meta") == "Anthropic: Sonnet 4.6")
     }
 }
