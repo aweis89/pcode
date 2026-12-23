@@ -40,6 +40,7 @@ struct PCodeSidebarView: View {
                 if showsConductor { conductorButton }
             } else {
                 HStack(spacing: 2) {
+                    newConversationButton
                     if showsConductor {
                         conductorButton
                     } else {
@@ -94,7 +95,7 @@ struct PCodeSidebarView: View {
         .accessibilityValue(workspace.isConductorRunning ? "Running" : "")
     }
 
-    /// Search, filter, view options and New Conversation. The filter and options only change
+    /// Search, filter and view options. The filter and options only change
     /// the session list, so they are off while search covers it.
     @ViewBuilder
     private var sessionControls: some View {
@@ -128,6 +129,10 @@ struct PCodeSidebarView: View {
             onAddProject: { workspace.openDirectoryPicker() }
         )
         .disabled(searching)
+    }
+
+    /// First on the line: apart from the list's controls, and still when the sidebar resizes.
+    private var newConversationButton: some View {
         sidebarIconButton("square.and.pencil", help: newConversationHelp) { workspace.newSession() }
             .accessibilityLabel(newConversationLabel)
             .accessibilityHint("Command N")
