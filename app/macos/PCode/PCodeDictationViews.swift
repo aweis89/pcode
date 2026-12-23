@@ -25,12 +25,14 @@ struct PCodeDictationMicButton: View {
     }
 }
 
-/// Takes the toolbar's place while a composer is dictating: live input levels, the
-/// elapsed time, and Cancel / Done.
+/// Takes the controls row's place while a composer is dictating (`PCodeComposerFrame`): live
+/// input levels, the elapsed time, and Cancel / Done. The draft stays in view beside it.
 struct PCodeDictationBar: View {
     @ObservedObject var dictation: PCodeDictation
     let accent: NSColor
     var scale: CGFloat = 1
+    /// Stops the running turn, when there is one.
+    var onStop: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -54,6 +56,7 @@ struct PCodeDictationBar: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
+            if let onStop { PCodeStripStopButton(help: "Stop turn", action: onStop) }
             Button("Cancel") { PCodeDictation.shared.cancel() }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5 * scale, weight: .medium))

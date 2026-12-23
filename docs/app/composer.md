@@ -114,7 +114,16 @@ Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Inser
 
 ## Dictation
 
-On macOS 26 or later, click the microphone beside Send or press `⌥⌘V` to dictate into the composer. Tap the shortcut to start and again to stop, or hold it and release when you're done. Words appear as you speak, dimmed until the recogniser is sure of them, and a live waveform replaces the toolbar so you can see the microphone is picking you up.
+On macOS 26 or later, you can talk instead of type. Start in whichever way suits you:
+
+- **Hold `⌃`** by itself, talk, and let go. It's the [Quick Keys](shortcuts.md#quick-keys) key: a tap opens Quick Keys, a hold talks. `⌃C` and other shortcuts still work.
+- **Tap `⌃`, then `v`**, and do the same again to stop.
+- **Press `⌥⌘V`** to start and again to stop, or hold it while you talk.
+- **Click the microphone** beside Send.
+
+Your draft stays in view. A pulsing caret that swells with your voice shows where the words are going, and they appear there as you speak, tinted, and dimmed until the recogniser is sure of them. A live waveform takes over the row of controls so you can see the microphone is picking you up. You can start talking straight away: what you say while the speech model loads is kept. The very first time, macOS may have to download the model; wait until the bar says Listening.
+
+Holding `⌃` works in Sessions; in Terminal, Browser and other apps it's left alone, since shells use it constantly. To talk from any app, choose Option, Right Command or Fn as the hold key in **Settings → Speech** and turn on **Use it in any app**.
 
 While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancels and puts your draft back exactly as it was. Dictation replaces any selected text and goes in at the caret, so you can type part of a prompt, insert a file, then speak the rest. `⌘Z` removes a whole dictation in one step.
 
@@ -123,6 +132,14 @@ Speech is transcribed on your Mac and audio is never saved. With Apple Intellige
 Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
 
 To add names ahead of time, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
+
+### Dictating with the Gemini app
+
+If you have Google's [Gemini app for Mac](https://support.google.com/gemini/answer/17011627), its **Speak to Window** feature types at the cursor in other apps, including Pcode's composer. It's worth trying if you already pay for a Gemini plan or find Apple's recogniser gets your words wrong: hold `Fn`, talk, and let go. There's nothing to set up in Pcode.
+
+- Your speech goes to Google, along with context from the window you're in. Pcode's own dictation stays on your Mac.
+- Pcode's custom terms and learned corrections don't apply to it.
+- Leave Pcode's **Hold to talk** key on something other than Fn, so the two don't both start.
 
 ## Drafts, images, status strip, and editing modes
 

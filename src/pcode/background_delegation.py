@@ -61,7 +61,12 @@ from pydantic_ai_harness.background_tools._capability import (
     _position_in_response,
 )
 
-from pcode.steering import run_request, steering_pending, take_steering
+from pcode.steering import (
+    holding_back_results,
+    run_request,
+    steering_pending,
+    take_steering,
+)
 from pcode.worker_channel import hub_for, resume_hint
 
 DELEGATE = "delegate_task"
@@ -129,6 +134,15 @@ def detached_message(task_id: str, worker_id: str = "", model: str = "") -> str:
         f"The user sent a follow-up, so this delegation ({_named(task_id, worker_id)}{model}) "
         f"moved to the background; the sub-agent is still working. {WAIT_ADVICE} Answer the user, "
         "continue independent work, or end your response to wait for it."
+    )
+
+
+def holding_back_message(task_id: str, worker_id: str = "", model: str = "") -> str:
+    return (
+        "The user sent a message recently and this delegation was holding back your other "
+        f"results, so it ({_named(task_id, worker_id)}{model}) moved to the background; the "
+        f"sub-agent is still working. {WAIT_ADVICE} Finish what the user asked first, then "
+        "continue independent work or end your response to wait for it."
     )
 
 
@@ -468,7 +482,9 @@ class BackgroundDelegation(BackgroundTools):
                 # waiting call would block, so it detaches like steering.
                 question = hub is not None and hub.has_undelivered()
                 timed_out = own_loop and (monotonic() - started >= MCP_DETACH_SECONDS)
-                if background or question or timed_out or steering_pending(ctx):
+                steered = steering_pending(ctx)
+                holding_back = holding_back_results(ctx)
+                if background or question or timed_out or steered or holding_back:
                     child.detached = True
                     self._live += 1
                     if handle is not None:
@@ -480,6 +496,8 @@ class BackgroundDelegation(BackgroundTools):
                         return question_detached_message(task_id, worker_id, model_note(handle))
                     if timed_out:
                         return timeout_detached_message(task_id, worker_id, model_note(handle))
+                    if holding_back and not steered:
+                        return holding_back_message(task_id, worker_id, model_note(handle))
                     return detached_message(task_id, worker_id, model_note(handle))
                 with anyio.move_on_after(POLL_SECONDS):
                     await child.done.wait()

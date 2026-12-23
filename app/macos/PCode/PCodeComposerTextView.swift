@@ -199,11 +199,17 @@ final class PCodeComposerTextView: NSTextView {
         vi?.reset()
     }
 
-    private var viShowsBlock: Bool { vi.map { $0.mode != .insert } ?? false }
+    private var viShowsBlock: Bool { !hidesCaret && (vi.map { $0.mode != .insert } ?? false) }
+
+    /// The caret's colour, whether or not it is showing.
+    var caretColor: NSColor { viCaretColor }
+
+    /// Dictation draws a caret of its own (`PCodeDictationCaret`).
+    var hidesCaret = false { didSet { viModeChanged() } }
 
     /// Normal mode hides the bar caret for a block drawn over the character (`draw(_:)`).
     private func viModeChanged() {
-        super.insertionPointColor = viShowsBlock ? .clear : viCaretColor
+        super.insertionPointColor = hidesCaret || viShowsBlock ? .clear : viCaretColor
         needsDisplay = true
     }
 
@@ -211,7 +217,7 @@ final class PCodeComposerTextView: NSTextView {
         get { super.insertionPointColor }
         set {
             viCaretColor = newValue ?? .textColor
-            super.insertionPointColor = viShowsBlock ? .clear : newValue
+            super.insertionPointColor = hidesCaret || viShowsBlock ? .clear : newValue
         }
     }
 

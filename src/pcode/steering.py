@@ -1,5 +1,7 @@
 """Deliver pending steering between model requests; never skip tools."""
 
+from contextlib import aclosing
+
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -9,7 +11,9 @@ from pydantic_ai.messages import ModelRequest, UserPromptPart
 STEERING_REMINDER = (
     "[pcode] The user sent the message(s) above while you were working. If they asked "
     "a question, answer it with message_user as soon as you have the answer, then "
-    "continue the task. You can follow instructions directly."
+    "continue the task. You can follow instructions directly. If they asked for something "
+    "quick, do it before you wait on a command or job again, and don't call a wait beside "
+    "a tool whose result you need for it: results of one step arrive together."
 )
 # A side question has no `message_user`: its own answer is the message.
 SIDE_STEERING_REMINDER = (
@@ -39,6 +43,7 @@ class Steering(AbstractCapability):
         prepare=None,
         reminder=None,
         commit_messages=None,
+        held_results=None,
     ):
         self.take_messages = take_messages
         # A peek that consumes nothing, for waits that should hand back early.
@@ -52,6 +57,8 @@ class Steering(AbstractCapability):
         # messages without displaying/journaling them yet, returning a callback
         # that commits them once the model actually reaches the step boundary.
         self.commit_messages = commit_messages
+        # The turn's `HeldResults`, told of each delivery; None never cuts a wait short.
+        self.held_results = held_results
 
     async def take(self, *, remind: bool = True) -> list:
         """The pending messages, consumed, each as the model is to be sent it.
@@ -60,6 +67,8 @@ class Steering(AbstractCapability):
         the message steers natively (the reminder describes pcode's own loop).
         """
         messages = self.take_messages()
+        if messages and self.held_results is not None:
+            self.held_results.message_delivered()
         if self.prepare is not None:
             messages = [await self.prepare(message) for message in messages]
         if messages and self.reminder and remind:
@@ -107,6 +116,16 @@ class Steering(AbstractCapability):
             run_request(ctx, request_context).parts.append(UserPromptPart(content))
         return request_context
 
+    async def wrap_run_event_stream(self, ctx, *, stream):
+        if self.held_results is None:
+            async for event in stream:
+                yield event
+            return
+        # Closed here, not whenever it is collected, so no step's state outlives it.
+        async with aclosing(self.held_results.watch(stream)) as watched:
+            async for event in watched:
+                yield event
+
 
 def _noop() -> None:
     pass
@@ -119,6 +138,15 @@ def _steering(ctx):
 
 def steering_pending(ctx) -> bool:
     return any(capability.has_messages() for capability in _steering(ctx))
+
+
+def holding_back_results(ctx) -> bool:
+    """Whether the wait running as this call should end to let other results through."""
+    return any(
+        capability.held_results.wait_should_end(ctx.tool_call_id)
+        for capability in _steering(ctx)
+        if capability.held_results is not None
+    )
 
 
 async def take_user_steering(ctx) -> list:
