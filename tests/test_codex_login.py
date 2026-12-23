@@ -370,7 +370,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
     async def noop_after_command(tag=None):
         pass
 
-    async def fake_switch_model(target: str) -> None:
+    async def fake_switch_model(target: str, *, save: bool) -> None:
         switched_to.append(target)
 
     monkeypatch.setattr(app, "after_command", noop_after_command)
@@ -387,10 +387,8 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
             assert first is not None and not first.done()
             # Same-provider model switch does not cancel the waiting Codex sign-in.
             assert not controller._should_cancel_blocking_login("/model openai-codex:other-model")
-            # Invalid extra flags are not treated as a valid provider switch.
-            assert not controller._should_cancel_blocking_login(
-                "/model --save claude:claude-opus-5-5"
-            )
+            assert not controller._should_cancel_blocking_login("/model --save")
+            assert controller._should_cancel_blocking_login("/model claude:claude-opus-5-5 --save")
             # Switching to a named profile on the same provider unblocks a default login.
             assert controller._should_cancel_blocking_login("/model openai-codex@work:gpt-5")
             # Different-provider model switch cancels the blocking sign-in and runs `/model`.

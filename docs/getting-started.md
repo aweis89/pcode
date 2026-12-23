@@ -61,8 +61,8 @@ pcode -m openai-codex:gpt-5.6-luna       # ChatGPT subscription
 pcode -m anthropic:claude-sonnet-5       # API key (ANTHROPIC_API_KEY, etc.)
 ```
 
-`Ctrl+L` (or `/model`) switches models anytime and saves your choice for future
-launches. See [providers and models](providers.md) for the full list and
+`Ctrl+L` (or `/model`) switches models anytime, for this session. Add `--save` (`/model NAME --save`) to
+start new sessions on it too. See [providers and models](providers.md) for the full list and
 fallback chains, and [sub-agents](subagents.md) for delegation controls.
 
 ## Your first session

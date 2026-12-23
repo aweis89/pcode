@@ -21,7 +21,7 @@ struct PCodeComposerToolbarLayoutTests {
             name: "review", lead: "antigravity:claude-opus-5-5", worker: "google-cloud:gemini-3.1-pro-preview"))!
     private static let workerPair = PCodeNativeSessionPaneContent.modelPillDisplay(
         model: "provider:long-lead-model", team: nil,
-        worker: PCodeEffectiveWorker(spec: "provider:long-worker-model", source: .pairing(lead: "provider:long-lead-model")))!
+        worker: PCodeEffectiveWorker(spec: "provider:long-worker-model", source: .session))!
     private static let longPaired = PCodeComposerModelPillDisplay(
         provider: nil, model: "antigravity-claude-opus-5-5-extended-thinking", isTeam: true,
         worker: "google-cloud-gemini-3.1-pro-preview-latest")

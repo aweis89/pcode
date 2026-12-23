@@ -3,9 +3,8 @@
 When the user turns on "send workers elsewhere when a plan runs hot", Pcode.app
 samples quota and persists per-profile routes to
 `<config_dir>/implementation-routing.json` (where `config_dir` is
-`pcode.preferences.config_dir()`). Spill is only consulted after the session's
-worker override, the lead's worker pairing, and a global worker model (see
-`pcode.agent_policy`). Schema::
+`pcode.preferences.config_dir()`). Spill is only consulted while workers use the
+session's own model (see `pcode.agent_policy`). Schema::
 
     {
         "version": 2,
@@ -65,8 +64,7 @@ REMINDER_TAG = "<implementation-routing>"
 REMINDER = """\
 <implementation-routing>
 Quota spill sends `delegate_task` workers to {worker} by default \
-(checked at each delegation). Pass `model` only when the user asks for a specific \
-model or the task needs a stronger one, such as a code review.
+(checked at each delegation). Pass `model` only when the user asks for a specific model.
 </implementation-routing>"""
 
 
@@ -298,7 +296,7 @@ def select_route_for_model(
         mode = policy.get("mode")
         now = time.time()
         if mode in ("off", "manual"):
-            # `manual` (a pinned worker) is retired; worker pairings replace it.
+            # `manual` (a pinned worker) is retired; the worker model setting replaces it.
             logger.debug("Implementation routing is off (mode=%s)", mode)
             return None
         if mode != "auto":

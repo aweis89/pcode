@@ -236,8 +236,7 @@ def _explicit_model(call, args: dict) -> bool:
     """Whether the model itself named a worker model.
 
     Read from the call as the model sent it, so a model another hook filled in
-    (manager mode's `manager_worker_model`) does not count: the team's worker
-    wins whichever hook runs first.
+    does not count.
     """
     raw = args
     if call is not None:
@@ -475,12 +474,12 @@ class NestedPolicyGuard(AbstractCapability):
             ancestor_hubs=self.ancestor_hubs,
         )
 
-    def _policy(self) -> agent_policy.AgentPolicy:
+    def policy(self) -> agent_policy.AgentPolicy:
         return agent_policy.load_policy(_resolve_dir(self.session_dir))
 
     def _run_slots(self) -> agent_policy.DynamicWorkerSlots:
         if self._slots is None:
-            self._slots = agent_policy.DynamicWorkerSlots(lambda: self._policy().max_concurrent)
+            self._slots = agent_policy.DynamicWorkerSlots(lambda: self.policy().max_concurrent)
         return self._slots
 
     def _spent(self, ctx) -> int:
@@ -540,7 +539,7 @@ class NestedPolicyGuard(AbstractCapability):
             return await handler(args)
         if self._sync_nested(ctx):
             return await handler(args)
-        policy = self._policy()
+        policy = self.policy()
         if _will_refuse_delegate(ctx, policy, args, spent_fn=lambda: self._spent(ctx)):
             return await handler(args)
         async with self._run_slots():
@@ -550,12 +549,12 @@ class NestedPolicyGuard(AbstractCapability):
         if not isinstance(args, dict):
             return args
         if tool_def.name == WORKFLOW:
-            _check_workflow(ctx, self._policy(), spent_fn=lambda: self._spent(ctx))
+            _check_workflow(ctx, self.policy(), spent_fn=lambda: self._spent(ctx))
             return args
         if tool_def.name != DELEGATE:
             return args
         self._sync_nested(ctx)
-        policy = self._policy()
+        policy = self.policy()
         if policy.usage == "off":
             raise ModelRetry(
                 "Sub-agent delegation is disabled for this session (usage=off). "
@@ -672,7 +671,7 @@ class TeamCapability(AbstractCapability):
         worker: str | None = None
         clear_model = False
         if explicit:
-            reason = "Model specified on this delegation"
+            reason = "Chosen by the lead"
         elif _continuing(args):
             # Defaults are for new workers; this one stays on the model it has.
             reason = "Continued worker's model"
@@ -686,18 +685,14 @@ class TeamCapability(AbstractCapability):
             )
         else:
             # Same order as `agent_policy.effective_worker_model`, so status matches.
-            # `manager_worker_model` is left to manager mode's own hook, which
-            # only fills a model this one left unset (source `session`).
-            choice = agent_policy.configured_worker(policy, session)
+            choice = agent_policy.configured_worker(policy)
             if choice is None:
                 route = await routing.resolve_worker(ctx, allowed_models=allowed)
                 choice = agent_policy.fallback_worker(
                     session, route=route, team=_current_team(self.team)
                 )
             reason = choice.reason
-            if choice.source in agent_policy.SAME_SOURCES:
-                clear_model = True
-            elif choice.source != "session":
+            if choice.source != "session":
                 worker = choice.model
 
         if worker:
@@ -765,7 +760,7 @@ class TeamCapability(AbstractCapability):
                 )
             elif not policy.has_explicit_settings and eff.source == "routing_auto" and eff.model:
                 parts.append(UserPromptPart(routing.reminder(eff.model)))
-            elif policy.has_explicit_settings or eff.source in ("pairing", "pairing_same"):
+            elif policy.has_explicit_settings:
                 parts.append(
                     UserPromptPart(
                         agent_policy.reminder(
@@ -792,17 +787,6 @@ def reminder(
         role = (
             f"You lead the model team {team.spec}; configured sub-agent model "
             f"{policy.invalid_model!r} is invalid."
-        )
-    elif model_source in agent_policy.SAME_SOURCES:
-        target = f"{worker} (`same`)" if worker else "the session's model (`same`)"
-        role = (
-            f"You lead the model team {team.spec}; sub-agent policy overrides workers to "
-            f"{target} unless you pass another model."
-        )
-    elif model_source == "pairing" and worker:
-        role = (
-            f"You lead the model team {team.spec}; workers run on {worker} (the user's saved "
-            "pairing for this lead model) unless you pass another model."
         )
     else:
         effective_worker = worker or team.worker

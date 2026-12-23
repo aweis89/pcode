@@ -14,9 +14,9 @@ In every session (without opting into `/manager`):
 
 Legacy `/manager [on [request]|off|status]` remains compatible as an explicit
 opt-in for manager memory (`.pcode/manager/decisions.md` and project-scoped
-`lessons.md`), forced worktree isolation when `worktree` is on, and legacy
-`manager_worker_model` / `manager_token_budget` fallbacks when no explicit
-worker policy (`agents.json` / `pcode.agent_policy`) overrides them.
+`lessons.md`), forced worktree isolation when `worktree` is on, and the legacy
+`manager_token_budget` fallback when no explicit worker policy (`agents.json` /
+`pcode.agent_policy`) overrides it.
 
 On by default (`/extensions off manager` removes it). Tool definitions and
 instructions are fixed for the session so the cached prompt prefix never shifts.
@@ -94,7 +94,7 @@ class _LinkedWorker:
 @dataclass(frozen=True)
 class _PolicySnapshot:
     usage: str | None = None
-    explicit_model: str | None = None
+    worker_model: str | None = None
     explicit_budget: int | None = None
     allowed_models: tuple[str, ...] = ()
 
@@ -130,26 +130,17 @@ def _session_directory(hub: worker_channel.WorkerHub | None) -> Path | None:
     return workers_dir.parent if isinstance(workers_dir, Path) else None
 
 
-def _policy_snapshot(session_directory: Path | None, session_model=None) -> _PolicySnapshot:
-    """`explicit_model` is set when /agents (session, pairing, global) picks the worker."""
-    from pcode.agent_policy import SAME_SOURCES, configured_worker, load_policy, resolve_model_spec
+def _policy_snapshot(session_directory: Path | None) -> _PolicySnapshot:
+    """What `/agents` settings say; `worker_model` is None for the session's own."""
+    from pcode.agent_policy import MODEL_MODES, load_policy
 
     policy = load_policy(session_directory)
-    choice = configured_worker(policy, session_model) if policy.invalid_model is None else None
-    explicit = (
-        None
-        if choice is None
-        else resolve_model_spec(choice.model) or "the session model"
-        if choice.source in SAME_SOURCES
-        else str(choice.model)
-    )
     return _PolicySnapshot(
         usage=policy.usage,
-        explicit_model=explicit,
+        worker_model=None if policy.model in MODEL_MODES else policy.model,
         explicit_budget=policy.token_budget
         if policy.sources["token_budget"] != "default"
         else None,
-        allowed_models=policy.allowed_models,
     )
 
 
@@ -415,11 +406,7 @@ def setup(pcode) -> None:
                 if limit
                 else f"Worker tokens: {spent:,} (no budget; set manager_token_budget)"
             )
-        if policy.explicit_model is not None:
-            lines.append(f"Worker model: {policy.explicit_model} (from /agents policy)")
-        else:
-            model = preference("manager_worker_model")
-            lines.append(f"Worker model: {model or 'the session model'}")
+        lines.append(f"Worker model: {policy.worker_model or 'the session model'}")
         if not worktree_on():
             lines.append("Worker isolation: off (the worktree preference is off).")
         else:
@@ -529,8 +516,8 @@ def setup(pcode) -> None:
     def total(hub) -> int:
         return hub.total_tokens() if hub is not None else 0
 
-    def check_delegation(hub, args: dict, session_model=None) -> dict:
-        policy = _policy_snapshot(_session_directory(hub), session_model)
+    def check_delegation(hub, args: dict) -> dict:
+        policy = _policy_snapshot(_session_directory(hub))
         if policy.explicit_budget is None:
             limit = budget()
             if limit and (spent := total(hub)) >= limit:
@@ -540,15 +527,6 @@ def setup(pcode) -> None:
                     f"({spent:,} used). Do not delegate more: finish with what the "
                     "workers produced, and tell the user they can raise manager_token_budget."
                 )
-        if policy.usage == "off" or policy.explicit_model is not None:
-            return args
-        model = str(preference("manager_worker_model") or "").strip()
-        agent = str(args.get("agent_name") or "worker")
-        # A continued worker keeps the model it has.
-        named = any(str(args.get(key) or "").strip() for key in ("model", "continue_worker"))
-        if model and agent == "worker" and not named:
-            if not policy.allowed_models or model in policy.allowed_models:
-                args = {**args, "model": model}
         return args
 
     def check_plan(hub, name: str, args: dict) -> None:
@@ -633,7 +611,7 @@ def setup(pcode) -> None:
             check_plan(hub, name, args)
             return args
         if name == DELEGATE and active():
-            return check_delegation(hub, args, getattr(ctx, "model", None))
+            return check_delegation(hub, args)
         return args
 
     @pcode.hooks.on.before_model_request

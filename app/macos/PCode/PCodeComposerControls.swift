@@ -805,7 +805,7 @@ struct PCodeComposerAgentsButton: View {
     }
 }
 
-/// Only the toolbar needs to reflow when a worker pairing changes or the agent count
+/// Only the toolbar needs to reflow when the workers change or the agent count
 /// grows. Use the same effective worker to measure and render the model pill.
 struct PCodeComposerToolbarWorkers<Content: View>: View {
     @ObservedObject var pane: PCodeSessionPane
@@ -815,8 +815,8 @@ struct PCodeComposerToolbarWorkers<Content: View>: View {
     let content: (PCodeEffectiveWorker?, Int) -> Content
     @State private var storeCount = 0
 
+    /// Redraws the pill when quota spill moves (`workerSpillRoute`).
     @ObservedObject private var routing = PCodeImplementationRouting.shared
-    @State private var policy = PCodeSessionAgentPolicySnapshot.default
 
     private var activeSessionID: String? {
         if !session.state.sessionID.isEmpty { return session.state.sessionID }
@@ -834,11 +834,9 @@ struct PCodeComposerToolbarWorkers<Content: View>: View {
 
     private var worker: PCodeEffectiveWorker? {
         guard !session.isConductor else { return nil }
-        let profileID = session.conductorProfileID
-            ?? PCodeProfileStore.shared.profile(forProject: session.directory).id
         return PCodeSessionAgents.pillWorker(
-            policy: policy, lead: model, team: team,
-            spillRoute: PCodeSessionAgents.spillRoute(lead: model, profileID: profileID, routing: routing))
+            policy: session.effectiveAgentsPolicy, lead: model, team: team,
+            spillRoute: session.workerSpillRoute)
     }
 
     var body: some View {
@@ -867,8 +865,7 @@ struct PCodeComposerToolbarWorkers<Content: View>: View {
 
     private func refreshPolicy() {
         guard !session.isConductor else { return }
-        let next = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
-        if next != policy { policy = next }
+        session.takeAgentsPolicy(PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory))
     }
 }
 
@@ -929,9 +926,10 @@ struct PCodeComposerModelPill: View {
                                 picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
                                 placeholder: "Search, or provider:model-id", showsNote: false,
                                 rowText: PCodeNativePickerView.modelText,
-                                accessory: session.isConductor ? nil : AnyView(PCodeModelPickerTabs(picker: picker)),
+                                accessory: session.isConductor
+                                    ? nil : AnyView(PCodeModelPickerRoles(picker: picker, session: session)),
                                 footer: session.isConductor
-                                    ? nil : AnyView(PCodeModelPickerWorkersRow(picker: picker, showsEffort: false)),
+                                    ? nil : AnyView(PCodeModelPickerDefaultsRow(picker: picker, session: session)),
                                 column: AnyView(PCodeModelPickerEffortColumn(picker: picker, session: session)))
                                 .modelPickerEffortChords(picker, session: session)
                                 .frame(width: 300 + PCodeModelPickerEffortColumn.width)

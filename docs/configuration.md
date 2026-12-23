@@ -19,7 +19,7 @@ pcode config reset                # Remove all saved defaults
 
 Inside a session, bare `/config` opens the searchable settings editor (or [Pcode Settings](app/settings.md) in Pcode.app, also `⌘,`), where you can inspect effective sources and switch between user and project scope. Direct subcommands (`/config list`, `get`, `set`, `unset`, `diff`, `reset`, `project ...`) work with tab completion too.
 
-**Most config edits take effect on the next launch.** To change an active session and save the default immediately, use `/theme`, `/effort`, `/model`, or `/autocompact` (for the sandbox, `/sandbox on|off` toggles only the current session and `/sandbox default on|off` saves the default for new sessions). Layout settings (`attach_tasks`, `attach_activity`, `tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, `live_edits`) also apply immediately via `/config`. CLI flags like `--theme` and `--model` never overwrite saved defaults.
+**Most config edits take effect on the next launch.** To change an active session and save the default immediately, use `/theme` or `/autocompact`. `/model` and `/effort` change only the current session unless you add `--save` (for the sandbox, `/sandbox on|off` toggles only the current session and `/sandbox default on|off` saves the default for new sessions). Layout settings (`attach_tasks`, `attach_activity`, `tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, `live_edits`) also apply immediately via `/config`. CLI flags like `--theme` and `--model` never overwrite saved defaults.
 
 ## Model provider filter
 
@@ -54,8 +54,8 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```
 
 - `usage`: `"off"`, `"auto"` (default, practical delegation), or `"prefer"`.
-- `model` (independent of `usage`): unset (default), `"same"`, or a `provider:model` spec. A session `model` beats any pairing; a global spec or `same` applies only to leads without a pairing, and a global `same` also skips quota spill. Unset (or `"auto"` from older files) means "no choice here".
-- `workers` (global file only): worker model pairings, `{"<lead provider:model>": "<worker provider:model>"}`. This is the main way to choose worker models; see [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen). Malformed entries are skipped.
+- `model`: which model workers run on, `"same"` (default, the session's own model) or a `provider:model` spec. The global value is the default that new sessions copy; see [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen).
+- `worker_effort`: how hard workers think, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"default"` (the worker model's own effort).
 - `max_concurrent`: max concurrent workers per session (default `10`; `0` unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited).
 - `allowed_models`: optional list of exact `provider:model` specs restricting which models workers may run on.
@@ -92,7 +92,7 @@ Each profile can store its own API keys, tokens, and `${VAR}` MCP secrets withou
 - Values live owner-only under `~/.config/pcode/profiles/` and are never displayed again after saving. Variables already exported in the process environment win (marked overridden in `/env`), so a repo's `.envrc` can still override a profile. Sessions started in another profile's folder drop the first profile's variables.
 - pcode reads `/env` changes immediately; shell commands see `--shell` changes starting with the next session.
 
-Non-default profiles also store their own model and provider defaults (`model`, `team`, `model_providers`, `advisor_model`, `subagent_models`, `manager_worker_model`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
+Non-default profiles also store their own model and provider defaults (`model`, `team`, `model_providers`, `advisor_model`, `subagent_models`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
 
 ## Per-repository overrides
 
@@ -128,7 +128,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | --- | --- | --- |
 | `model` | `null` (offline preview) | Model name, normally `provider:model` |
 | `team` | unset | Compatibility: [`/team`](model-teams.md#model-teams) new sessions start on; set by `/model team:NAME` (prefer [Sub-agents](subagents.md)) |
-| `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (fallback for models `/effort` hasn't set) |
+| `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (fallback for models without a level saved by `/effort LEVEL --save`) |
 | `conductor_model` | empty | Model for Pcode.app's global Conductor (`⌥⌘K`); empty falls back to `model`. User-only |
 | `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` for global Conductor. User-only |
 | `conductor_profile` | empty | Account profile ID for global Conductor; empty uses Default. User-only |
@@ -219,7 +219,6 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `subagent_models` | empty | `,`-separated models suggested to `delegate_task` ([`/subagents`](tools.md#sub-agents-on-other-models); `/reload` to apply) |
 | `advisor_model` | unset | Stronger model the session can consult ([`/advisor`](model-teams.md#advisor)) |
 | `worker_concurrency` | `0` | Legacy fallback for max concurrent built-in workers when `max_concurrent` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited; `/reload` to apply) |
-| `manager_worker_model` | unset | Legacy fallback worker model for [manager mode](manager.md) when no session override, pairing, or global worker model in [`agents.json`](#sub-agents-agentsjson) applies |
 | `manager_token_budget` | `0` | Legacy fallback worker token cap for [manager mode](manager.md) when `token_budget` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited) |
 | `tool_output_mode` | `spill` | `spill`, `truncate`, `off` (see [tool output limits](context.md#tool-output-limits)) |
 | `tool_output_threshold` | `10000` | Characters that trigger spill or truncation |

@@ -156,7 +156,7 @@ def test_worker_identity_is_live_and_replayable_without_worker_telemetry(tmp_pat
             event = live[record["call_id"]]
             assert record["lead"] == event.lead and event.lead
             assert record["model"] == event.model
-            assert record["reason"] == event.reason == "Default worker model"
+            assert record["reason"] == event.reason == "Same as lead"
             assert not any(record.get(k) for k in ("tokens", "question", "status", "fallback"))
     finally:
         saved.close()

@@ -37,7 +37,7 @@ On **Default**, **Sign Out** is hidden for shared CLI credentials so Pcode never
 
 Under **Rate-Limit Backups**, build an ordered fallback list of models (`provider:model`, such as `claude:claude-opus-5-5`, `antigravity:gemini-4-neon`, or `openai-codex:gpt-6.2-sol`) or named `/chain`s (`chain:NAME`). Whenever a turn hits a rate limit or quota wall, pcode automatically rolls over to the next backup in order, skipping the model that just failed.
 
-Under **Model Teams** (compatibility), you can still pair a lead model with a worker model under one name (`team:NAME`), even across providers. Saved teams are shared across profiles, while picking a model or team (`⌘L` or `/model`) inside a non-default profile saves that profile's model preferences without touching **Default**. For most setups, configuring worker behavior in **Settings → Agents** (below) is simpler; see [Sub-agents](../subagents.md) and [Advisor and model teams](../model-teams.md).
+Under **Model Teams** (compatibility), you can still pair a lead model with a worker model under one name (`team:NAME`), even across providers. Saved teams are shared across profiles, while saving a model or team for new sessions inside a non-default profile changes that profile's model preferences without touching **Default**. For most setups, configuring worker behavior in **Settings → Agents** (below) is simpler; see [Sub-agents](../subagents.md) and [Advisor and model teams](../model-teams.md).
 
 ### MCP servers, secrets, and browser isolation
 
@@ -55,17 +55,15 @@ Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agen
   - **Auto (default):** practical delegation. The main agent handles small, tightly coupled work directly and delegates separable, parallel, or context-heavy pieces when it helps.
   - **Prefer:** lean toward delegating implementation, exploration, and separable work to workers while the main session plans and reviews.
   - **Off:** disable sub-agent delegation.
-- **Worker Models:** which model sub-agents run on, depending on the lead.
-  - **Default:** workers for any lead without a pairing. **Automatic** (the default) keeps workers on the session's own model, or lets quota spill move them when you've turned it on. **Same as lead** always keeps them on the session's model, even when spill is on. Or pick a model. Pcode never moves workers to another provider unless you choose to.
-  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`; a lead pinned to itself shows **Same as lead**. Add, change, or remove rows here, or set them on the fly from the **Workers** tab in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider. Each row also has an effort menu for those workers; **Auto** uses the worker model's own effort.
+- **New Sessions → Workers:** the model and effort sub-agents use in sessions you start from now on. **Same as lead** (the default) follows each session's own model. Or pick a model, and an effort if you like; **Auto** is the worker model's own. Sessions you already have keep their workers. Change one from [`⌘L` → **Workers**](composer.md#lead-and-workers). Pcode never moves workers to another provider unless you choose to.
 - **Limits:** `max_concurrent` (default `10`, `0` for unlimited) and an optional worker `token_budget` (`0` for unlimited).
 - **Advanced:** click to reveal quota spill, **Allowed Worker Models** (an optional list of exact `provider:model` specs that delegated workers are limited to), and legacy **Model Teams**.
 
-Workers pick their model in this order, and the first match wins: the session's `/agents model` override, then the pairing for the lead, then the Default when it's a model or **Same as lead**, then quota spill, then the lead itself. The composer's model pill shows the result whenever it differs from the lead.
+The composer's model pill shows the worker model whenever it differs from the lead. See [how it's chosen](../subagents.md#how-the-worker-model-is-chosen).
 
 ### Quota spill
 
-Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list the models workers may spill to. It's off by default, and it only kicks in when nothing above already chose the worker (no session override, pairing, or Default other than **Automatic**). It never switches the lead model. The old **Manual** routing mode is gone; to pin workers to one model, set the Default or a pairing instead.
+Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list the models workers may spill to. It's off by default, and it only moves workers that are **Same as lead**, never ones you fixed to a model. It never switches the lead model.
 
 When quota spill is on, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your **Reserve**. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
 

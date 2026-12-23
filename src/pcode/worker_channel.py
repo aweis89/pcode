@@ -326,6 +326,11 @@ class WorkerHub:
         # `<session>/workers` once attached to a saved session; memory only before.
         self._directory: Path | None = None
 
+    @property
+    def session_directory(self) -> Path | None:
+        """The saved session these workers belong to."""
+        return self._directory.parent if self._directory is not None else None
+
     def attach(self, session_directory: Path | None) -> None:
         """Save finished workers under this session, and resume them from it.
 

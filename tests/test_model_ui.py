@@ -494,7 +494,7 @@ def test_model_chosen_mid_run_is_adopted_without_waiting_for_the_turn(monkeypatc
         output = StringIO()
         app = PreviewApp(model=MODELS[0], runtime=Runtime(), console=Console(file=output))
 
-        async def activate(model):
+        async def activate(model, *, save):
             app.controller.session_model.start_on(model)
 
         async def choose(*_):

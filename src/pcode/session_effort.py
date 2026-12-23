@@ -1,5 +1,8 @@
 """The reasoning effort a session runs at: `/effort`, `/persistent`, and a task's own level.
 
+`/effort` changes this session alone, and is recorded in it; `--save` also makes the
+level the default for the model in new sessions.
+
 `SessionEffort` is a collaborator of `SessionController`, which holds one as
 `controller.effort`. It owns what this session alone asks for. The levels saved
 per model are `pcode.preferences`; the model itself is `controller.session_model`.
@@ -7,12 +10,14 @@ per model are `pcode.preferences`; the model itself is `controller.session_model
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pcode.aside import SideTarget
 from pcode.preferences import (
     EFFORTS,
+    SAVE_FLAG,
     apply_effort,
     apply_thinking,
     current_effort,
@@ -27,15 +32,18 @@ from pcode.preferences import (
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
+    from pcode.sessions import SessionInfo
 
 
 @dataclass(frozen=True)
 class OwnEffort:
     """What one session asks for in place of the effort saved for its model."""
 
-    # A level for this session only, never saved: a started task's (`effort:`),
-    # or the one `/persistent off` returned to.
+    # A started task's level (`effort:`), one picked with /effort, or the one
+    # `/persistent off` returned to.
     level: str | None = None
+    # Picked with /effort: the session keeps it like its model, through /new and a resume.
+    chosen: bool = False
     # Persistent reasoning, on top of `level`: what turning it off goes back to.
     persistent: bool = False
 
@@ -47,6 +55,9 @@ class SessionEffort:
         self.controller = controller
         # Dropped by /effort, by another model, and by another conversation.
         self._own = OwnEffort()
+        # The saved levels as first read here: another session saving a new one
+        # must not reach this session when its agent is rebuilt.
+        self._saved: dict[str | None, str | None] = {}
 
     @property
     def view(self):
@@ -85,13 +96,43 @@ class SessionEffort:
         """The model `own` was for is back, its agent still running at it."""
         self._own = own
 
+    @property
+    def recorded(self) -> str | None:
+        """What the session's manifest keeps, so a resume runs at it again.
+
+        None for a started task's level, which was for its conversation, and for a
+        Conductor, which has one saved effort of its own.
+        """
+        if self._own.chosen:
+            return self._own.level
+        if self._own.level or self.controller.conductor_mode:
+            return None
+        level = self.current()
+        return level if level in EFFORTS else None
+
+    def adopt(self, info: SessionInfo) -> None:
+        """Take back the level picked in a saved session; one set for this start wins."""
+        level = info.effort if info.model == self.model else None
+        if level in EFFORTS and self._own.level in (None, level):
+            self._own = replace(self._own, level=level, chosen=True)
+
+    def _record(self) -> None:
+        """Write the picked level to the manifest now, so a restart before a turn keeps it."""
+        session = getattr(self.controller.runtime, "session", None)
+        info = getattr(session, "info", None)
+        if info is None or getattr(info, "effort", None) == self.recorded:
+            return
+        info.effort = self.recorded
+        with suppress(OSError):
+            session.save_info(touch=False)
+
     def conversation_ended(self) -> None:
-        """A started task's effort was for its conversation, not the next one."""
+        """A started task's effort was for its conversation; a level picked here stays."""
         if self.own is None:
             return
-        self.forget()
+        self._own = replace(self._own, persistent=False) if self._own.chosen else OwnEffort()
         if self._agent is not None and self.model:
-            apply_effort(self._agent, self.model, self.saved(self.model) or "default")
+            apply_effort(self._agent, self.model, self.for_model(self.model) or "default")
             apply_thinking(self._agent, self.model, self.controller.activity.thinking_mode)
 
     # --- What runs at which level ---
@@ -105,7 +146,17 @@ class SessionEffort:
     def saved(self, model: str | None) -> str | None:
         if self.controller.conductor_mode:
             return load_preferences().get("conductor_effort") or "default"
-        return effort_for(model)
+        if model not in self._saved:
+            self._saved[model] = effort_for(model)
+        return self._saved[model]
+
+    def save_default(self) -> None:
+        """Start new sessions on this model at the level in use, if that isn't so already."""
+        level = self.current()
+        if self.controller.conductor_mode or level not in EFFORTS:
+            return
+        if level != (effort_for(self.model) or "default"):
+            save_model_effort(self.model, level)
 
     def tune(self, agent, model: str | None) -> None:
         """Set a newly built agent for `model` to its effort and the session's thinking mode."""
@@ -169,13 +220,18 @@ class SessionEffort:
         enable = argument == "on" if argument else not active
         if enable != active:
             # Another session can change the saved effort while this one runs.
-            self._own = OwnEffort(current if enable else self._own.level, enable)
+            level = current if enable else self._own.level
+            self._own = replace(self._own, level=level, persistent=enable)
             apply_effort(self._agent, self.model, self.for_model(self.model) or "default")
         self.view.flash(f"Effort: {self.current()} (this session only).")
 
     def set(self, argument: str) -> None:
-        """`/effort [LEVEL]`; bare says what it is."""
-        value = argument.strip().lower()
+        """`/effort [LEVEL] [--save]`; bare says what it is, `--save` alone saves that."""
+        words = argument.lower().split()
+        save = SAVE_FLAG in words
+        value = " ".join(word for word in words if word != SAVE_FLAG)
+        if save and not value and self.current() in EFFORTS:
+            value = self.current()
         if value == "persistent":
             self.set_persistent("on")
             return
@@ -186,7 +242,7 @@ class SessionEffort:
             if adopting
             else (agent is not None and effort_setting(self.model, agent.model) is None)
         )
-        usage = f"Usage: /effort {'|'.join(self.arguments())}"
+        usage = f"Usage: /effort {'|'.join(self.arguments())} [{SAVE_FLAG}]"
         if not value:
             self.view.flash(
                 effort_unavailable(self.model) if gated else f"Effort: {self.current()}. {usage}"
@@ -210,22 +266,28 @@ class SessionEffort:
         if not adopting:
             apply_effort(agent, self.model, value)
             apply_thinking(agent, self.model, self.controller.activity.thinking_mode)
-        self.forget()
-        if not self.controller.session_model.fallback_from:
-            self.controller.persist_defaults(model=self.model)
-        # Per model: raising effort on one model must not raise it on the next.
-        # In Conductor mode, keep effort independent of project session defaults.
-        try:
-            if self.controller.conductor_mode:
-                save_preferences(conductor_effort=value)
-            else:
-                save_model_effort(self.model, value)
-        except OSError, ValueError:
-            self.view.warning("Could not save defaults; this selection applies only here.")
+        conductor = self.controller.conductor_mode
+        # A Conductor has one effort of its own, always saved. A level saved for a
+        # model that takes none is only ever cleared.
+        self._own = OwnEffort() if conductor or gated else OwnEffort(value, chosen=True)
+        self._record()
+        save = save or conductor or gated
+        if save:
+            try:
+                if conductor:
+                    save_preferences(conductor_effort=value)
+                else:
+                    # Per model: raising effort on one must not raise it on the next.
+                    save_model_effort(self.model, value)
+                    self._saved[self.model] = value
+            except OSError, ValueError:
+                self.view.warning("Could not save defaults; this selection applies only here.")
+                save = False
         if gated:
             self.view.flash(f"Cleared the saved effort; {self.model} has no effort control.")
             return
-        self.view.flash(f"Effort: {self.current()} (next request).")
+        scope = "saved for new sessions" if save else "this session only"
+        self.view.flash(f"Effort: {self.current()} (next request, {scope}).")
 
     def adjust(self, direction: int) -> None:
         """One level up or down, for the editor's shortcuts."""

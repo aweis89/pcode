@@ -25,7 +25,11 @@ from typing import TYPE_CHECKING
 
 from pcode.aside import SideTarget
 from pcode.error_report import error_message
-from pcode.preferences import apply_thinking, load_preferences
+from pcode.preferences import (
+    apply_thinking,
+    load_preferences,
+    record_recent_provider,
+)
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
@@ -49,6 +53,11 @@ class Replaced:
 
     choice: Choice
     effort: OwnEffort
+
+
+def scope(saved: bool) -> str:
+    """Which sessions a choice reaches, for the note about it."""
+    return "Also saved for new sessions." if saved else "This session only."
 
 
 class SessionModel:
@@ -204,8 +213,10 @@ class SessionModel:
 
     # --- The user's choice ---
 
-    async def switch(self, model: str) -> None:
+    async def switch(self, model: str, *, save: bool = False) -> None:
         """Adopt a model now, even mid-turn: the turn's next request goes to it.
+
+        It is this session's alone unless `save` makes it the default for new ones.
 
         A running turn follows the runtime's agent between requests (see
         `live.FollowAgent`), so the switch lands where steering does. The
@@ -216,7 +227,7 @@ class SessionModel:
         # while it is.
         previous, borrowed = self.model, self._turn_target
         running = self.controller.turns.running
-        await self.activate(model)
+        await self.activate(model, save=save)
         if running and self.controller.turns.running and self.model != previous:
             self.view.note(
                 f"This turn stays on {borrowed.model or previous}; the next one uses {model}."
@@ -224,7 +235,7 @@ class SessionModel:
                 else f"The request in flight finishes on {previous}; the next one uses {model}."
             )
 
-    async def activate(self, model: str) -> None:
+    async def activate(self, model: str, *, save: bool = False) -> None:
         """Run the conversation on `model` from its next request.
 
         A `team:NAME` runs it on the team's lead and makes the team the
@@ -248,7 +259,7 @@ class SessionModel:
         # While adopting, the agent is still the old model's, so even the backup's
         # own name needs one built.
         if model == self.model and not recovering and not self.adopting:
-            self._confirm(team)
+            self._confirm(team, save=save)
             return
         # Construct first: a missing provider/login must leave the old session intact.
         agent = await controller.build_agent(model, load_extensions=starting)
@@ -262,7 +273,6 @@ class SessionModel:
             await controller.start_runtime(AgentRuntime(agent, session_factory=factory))
         else:
             controller.runtime = AgentRuntime(agent, session_factory=factory)
-        # Picking the first model (a task with none and no saved default) keeps it.
         if self.model is not None and model != self.model:
             controller.effort.forget()
         self._generation += 1
@@ -272,16 +282,24 @@ class SessionModel:
         self.set_team(team)
         await self.runtime.refresh_context()
         controller._persist_session_context()
-        self._persist(model)
+        # A first model has no default to differ from, so it becomes it. A
+        # Conductor has one model of its own, always saved.
+        save = save or controller.conductor_mode or not load_preferences().get("model")
+        if save:
+            self.save_default()
+        else:
+            # Best effort: it only orders the /model list, recently used first.
+            with suppress(OSError, ValueError):
+                record_recent_provider(model)
         controller.model_activated(
             saving=factory is not None, starting=starting, recovering=recovering
         )
         self.view.session_changed()
-        self.view.note(f"{self._note(model)} Continuing the current conversation.")
+        self.view.note(f"{self._note(model)} {scope(save)} Continuing the current conversation.")
         controller.show_startup_context()
         controller.warn_without_credentials()
 
-    def _confirm(self, team: Team | None) -> None:
+    def _confirm(self, team: Team | None, *, save: bool) -> None:
         """The model in use was picked again: a backup becomes the user's own choice."""
         from pcode.live import AgentRuntime
 
@@ -296,10 +314,11 @@ class SessionModel:
                 with suppress(OSError):
                     saved.save_info(touch=False)
         self.set_team(team)
-        self._persist(self.model)
-        if was_fallback or team_changed:
+        if save := save or self.controller.conductor_mode:
+            self.save_default()
+        if was_fallback or team_changed or save:
             self.view.session_changed()
-            self.view.note(self._note(self.model))
+            self.view.note(f"{self._note(self.model)} {scope(save)}")
         else:
             self.view.note(f"Already using {team.spec if team else self.model}.")
 
@@ -309,22 +328,26 @@ class SessionModel:
         if saved is None:
             return
         info = saved.info
-        before = info.model, info.rate_limit_fallback_from, info.served_model
+        before = info.model, info.rate_limit_fallback_from, info.served_model, info.effort
+        if choice.model != info.model:
+            info.effort = None  # It was the level for the model left.
         info.model, info.rate_limit_fallback_from = choice.model, choice.fallback_from
         info.served_model = None
         try:
             saved.save_info()
         except OSError:
-            info.model, info.rate_limit_fallback_from, info.served_model = before
+            info.model, info.rate_limit_fallback_from, info.served_model, info.effort = before
             raise
 
-    def _persist(self, model: str) -> None:
-        """Save `model` as the default, with the team (or none) beside it."""
-        updates: dict[str, str | None] = {"model": model}
+    def save_default(self) -> None:
+        """Start new sessions on this model, with the team (or none) and effort beside it."""
+        updates: dict[str, str | None] = {"model": self.model}
         # Conductor keeps its own model; teams are for project sessions.
         if not self.controller.conductor_mode and (self._team or load_preferences().get("team")):
             updates["team"] = self._team.name if self._team else None
         self.controller.persist_defaults(**updates)
+        with suppress(OSError, ValueError):
+            self.controller.effort.save_default()
 
     def _note(self, model: str) -> str:
         team = self._team
@@ -349,10 +372,8 @@ class SessionModel:
             session.save_info(touch=False)
 
     def leave_team(self) -> None:
-        """Drop the team and stay on the model, which becomes the default unless it is a backup."""
+        """Drop the team and stay on its lead, in this session."""
         self.set_team(None)
-        if self.model and not self.fallback_from:
-            self._persist(self.model)
 
     # --- A turn's own model, and a rate limit moving it ---
 

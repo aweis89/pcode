@@ -219,7 +219,7 @@ class Setting:
                     f"(use {value.removeprefix(TEAM_PREFIX)!r})."
                 )
             validate_team_name(value)
-        elif key in ("manager_worker_model", "advisor_model", "conductor_model"):
+        elif key in ("advisor_model", "conductor_model"):
             from pcode.teams import refuse_team
 
             refuse_team(value)
@@ -434,18 +434,13 @@ SETTINGS = {
         whole_number=True,
         description="Concurrent worker cap; 0 is unlimited (reload to apply)",
     ),
-    # Read at each delegation by the bundled manager extension (/manager).
-    "manager_worker_model": Setting(
-        None,
-        description="Model /manager workers run on when the agent names none; "
-        "unset uses the session's model",
-    ),
     # Saved beside `model` (which holds the team's lead) by /model team:NAME.
     "team": Setting(
         None,
-        description="Model team new sessions start on (a /team name); set by /model team:NAME, "
-        "cleared by picking a plain model",
+        description="Model team new sessions start on (a /team name); set by "
+        "/model team:NAME --save, cleared by saving a plain model",
     ),
+    # Read at each delegation by the bundled manager extension (/manager).
     "manager_token_budget": Setting(
         "0",
         whole_number=True,
@@ -1052,6 +1047,9 @@ USER_ONLY = frozenset(
     }
 )
 
+# On /model, /effort, /agents and /advisor: also make the choice the default for new sessions.
+SAVE_FLAG = "--save"
+
 # Settings a repository may override only once its folder is trusted: each can
 # steer model/provider cost, pass pager/command arguments to delta, create or
 # auto-merge worktrees, inject skill directories, disable tool-output
@@ -1061,7 +1059,6 @@ TRUSTED_PROJECT_ONLY = frozenset(
         "model",
         "advisor_model",
         "subagent_models",
-        "manager_worker_model",
         "team",
         "effort",
         "delta_args",
@@ -1090,7 +1087,6 @@ PROFILE_SCOPED_SETTINGS = frozenset(
         "model_providers",
         "advisor_model",
         "subagent_models",
-        "manager_worker_model",
         "team",
     }
 )

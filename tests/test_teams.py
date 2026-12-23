@@ -168,7 +168,7 @@ def test_side_models_and_chains_refuse_teams(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="pick it with /model team:duo"):
         set_profile_fallback_models("default", ["team:duo"])
     with pytest.raises(ValueError, match="pick it with /model team:duo"):
-        SETTINGS["manager_worker_model"].validate("manager_worker_model", "team:duo")
+        SETTINGS["advisor_model"].validate("advisor_model", "team:duo")
     with pytest.raises(ValueError, match="pick it with /model team:duo"):
         SETTINGS["advisor_model"].validate("advisor_model", "team:duo")
     with pytest.raises(ValueError, match="pick it with /model team:duo"):
@@ -233,7 +233,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
     save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
     async def run():
-        await app.controller.session_model.switch("team:duo")
+        await app.controller.session_model.switch("team:duo", save=True)
         assert app.model == "anthropic:claude-opus-4-6"
         assert app.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
         assert runtime.team == app.team
@@ -259,7 +259,7 @@ def test_pick_team_activates_lead_persists_and_plain_model_clears(tmp_path, monk
         assert state["teams"] == [state["team"]]
 
         # Switching to the same lead as a plain model clears the team.
-        await app.controller.session_model.switch("anthropic:claude-opus-4-6")
+        await app.controller.session_model.switch("anthropic:claude-opus-4-6", save=True)
         assert app.model == "anthropic:claude-opus-4-6"
         assert app.team is None
         assert runtime.team is None
@@ -509,69 +509,6 @@ def test_team_capability_worker_injection_rules(monkeypatch):
             _ctx(), call=_call(args), tool_def=delegate_def, args=args
         )
         assert "model" not in out
-
-    asyncio.run(run())
-
-
-def test_team_worker_wins_over_manager_worker_model_in_either_order(tmp_path, monkeypatch):
-    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
-    from pcode.extensions import manager as manager_ext
-
-    # Wire up a minimal fake extension host like tests/test_manager_mode.py.
-    hooks_before_tool = []
-
-    class FakeHooks:
-        @property
-        def on(self):
-            return self
-
-        def before_tool_execute(self, fn):
-            hooks_before_tool.append(fn)
-            return fn
-
-        def before_model_request(self, fn):
-            return fn
-
-    commands = {}
-    api = SimpleNamespace(
-        id="manager",
-        is_worker=False,
-        workspace=tmp_path,
-        hooks=FakeHooks(),
-        ui=SimpleNamespace(notify=lambda *a, **k: None),
-        register_command=lambda name, desc, fn, **k: commands.setdefault(name, fn),
-        add_capability=lambda cap: None,
-    )
-    monkeypatch.setattr(
-        "pcode.preferences.load_preferences",
-        lambda *a, **k: {"manager_worker_model": "openai:gpt-5-mini", "worktree": "off"},
-    )
-    manager_ext.setup(api)
-    commands["/manager"]("on")
-    manager_guard = hooks_before_tool[-1]
-
-    team_cap = TeamCapability(Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4"))
-    tool_def = SimpleNamespace(name="delegate_task")
-    raw_args = {"task": "build it"}
-    call = _call(raw_args)
-
-    async def run():
-        # Order 1: manager runs first, team runs second -> team wins.
-        a = await manager_guard(_ctx(), call=call, tool_def=tool_def, args=dict(raw_args))
-        assert a["model"] == "openai:gpt-5-mini"
-        b = await team_cap.before_tool_execute(_ctx(), call=call, tool_def=tool_def, args=a)
-        assert b["model"] == "openai:gpt-5.4"
-
-        # Order 2: team runs first, manager runs second -> team still wins.
-        c = await team_cap.before_tool_execute(
-            _ctx(), call=call, tool_def=tool_def, args=dict(raw_args)
-        )
-        assert c["model"] == "openai:gpt-5.4"
-        d = await manager_guard(_ctx(), call=call, tool_def=tool_def, args=c)
-        assert d["model"] == "openai:gpt-5.4"
-
-        # Clean up global manager state in this workspace.
-        commands["/manager"]("off")
 
     asyncio.run(run())
 

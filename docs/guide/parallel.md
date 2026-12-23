@@ -115,8 +115,8 @@ the worker runs on that subscription or API login. This works across
 subscriptions in either direction, including Antigravity sessions delegating to
 Claude or Codex workers and vice versa.
 
-To pair a worker model with the current lead, use the **Workers** row in
-`⌘L` or run `/agents model SPEC --save`. Turn on optional quota spill in
+To run all of a session's workers on another model, pick it under **Workers** in
+`⌘L` or run `/agents model SPEC`. Turn on optional quota spill in
 **Settings → Agents → Advanced**. pcode never routes across providers without opt-in. You
 can also register a standing list of extra models the agent can pick from on
 its own with `/subagents`:

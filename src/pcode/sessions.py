@@ -56,6 +56,8 @@ class SessionInfo(BaseModel):
     # The /advisor choice made in this session ("" for off), restored on resume
     # and by a host; None leaves the resuming process's choice (or the default).
     advisor: str | None = None
+    # The /effort chosen in this session, for `model` only; None follows the level saved for it.
+    effort: str | None = None
     # The model team in use (`Team.as_dict`: name, lead, worker), restored on
     # resume and by a host; None when the session runs on a plain model.
     team: dict[str, str] | None = None
@@ -1188,6 +1190,12 @@ class SavedSession(SessionJournal):
             workers = source / "workers"
             if workers.is_dir() and not workers.is_symlink():
                 shutil.copytree(workers, directory / "workers", ignore=_unsaved_workers)
+            # Its sub-agent choices. A source without any follows the default until
+            # the copy is opened, which pins it.
+            policy = source / "agents.json"
+            if policy.is_file() and not policy.is_symlink():
+                private_file(directory / policy.name)
+                shutil.copyfile(policy, directory / policy.name)
             stamp = now()
             updates: dict[str, object] = {
                 "id": identity,
