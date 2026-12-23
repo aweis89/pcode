@@ -122,7 +122,7 @@ class SessionEffort:
         return current_effort(self._agent, self.model)
 
     def reasoning_deadline(self) -> str:
-        if self.current() != "persistent" or not self.controller.turn_running():
+        if self.current() != "persistent" or not self.controller.turns.running:
             return ""
         from pcode.compaction import reasoning_deadline
 

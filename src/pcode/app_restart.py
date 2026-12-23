@@ -107,7 +107,7 @@ class AppRestart:
         deadline = time.monotonic() + timeout
         while (
             getattr(runtime, "session", None) is None
-            and (self.activity.queued_prompts or controller.turn_running())
+            and (self.activity.queued_prompts or controller.turns.running)
             and time.monotonic() < deadline
         ):
             await asyncio.sleep(0.05)

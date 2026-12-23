@@ -79,9 +79,9 @@ def at_rest(controller) -> bool:
     """Nothing runs, nothing waits, and nothing holds back what is sent next."""
     return (
         not controller.working()
-        and controller.turn_idle.is_set()
+        and controller.turns.current is None
         and not controller.holds.held(HoldKind.COMMAND, HoldKind.MCP, HoldKind.HISTORY)
-        and controller.commands.empty()
+        and not controller.queue.waiting_commands
         and not controller.activity.queued_prompts
     )
 
@@ -829,10 +829,6 @@ async def test_steering_taken_mid_step_is_shown_once_however_the_turn_ends(endin
         assert not any(line.startswith("Cleared") for line in stage.told())
 
 
-@bug(
-    "The late commit takes the new message off the panel by its words, "
-    "and the turn loop dies on the empty panel."
-)
 @scenario
 async def test_steering_repeated_after_ctrl_c_is_a_message_of_its_own():
     async with staged(SteeredMidStep) as stage:
@@ -1284,7 +1280,6 @@ async def test_a_startup_that_fails_says_what_it_dropped_and_refuses_the_next():
 
 
 @pytest.mark.parametrize("command", ["/continue", "/compact", "/mcp enable docs"])
-@bug("A refused command is never counted as started, so it holds the session busy until a Ctrl+C.")
 @scenario
 async def test_a_command_refused_after_a_failed_startup_leaves_the_session_idle(command):
     from pcode.controller import STARTUP_FAILED

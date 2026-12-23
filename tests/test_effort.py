@@ -126,7 +126,7 @@ def test_persistent_deadline_and_shortcuts_follow_the_current_turn(monkeypatch):
     app.handle("/persistent on")
     app.controller.adjust_effort(1)
     assert app.current_effort() == "persistent"
-    monkeypatch.setattr(app.controller, "turn_running", lambda: True)
+    monkeypatch.setattr(type(app.controller.turns), "running", True)
     deadline = {"type": "reasoning_deadline", "deadline": "2026-12-08T14:00:00Z"}
     app.runtime.context_history = [
         ModelResponse(

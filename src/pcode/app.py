@@ -39,7 +39,6 @@ from pcode.config import (
 )
 from pcode.config import USAGE as CONFIG_USAGE
 from pcode.controller import (
-    HANDOFF_TAG,
     SessionController,
     background_prompt,
     bare_agents,
@@ -50,6 +49,7 @@ from pcode.drafts import Drafts, default_dir
 from pcode.error_report import error_message, workspace_gone
 from pcode.host_watch import HostWatch
 from pcode.library_log import install as install_library_log
+from pcode.message_queue import HANDOFF_TAG
 from pcode.popups import Popups, PopupSuperseded
 from pcode.preferences import (
     ANTHROPIC_THINKS_BY_DEFAULT,

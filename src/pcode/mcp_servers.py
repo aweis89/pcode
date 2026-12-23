@@ -5,17 +5,15 @@
 what is known about each server (being enabled, needs a sign-in, failed). The
 servers themselves live in `runtime.mcp` (see `pcode.mcp`).
 
-What an MCP change holds back stays with the controller's queues: it takes
-a hold on the queue while it runs, and `controller.steering_before_mcp` counts
-the messages that may still reach a running turn.
+What an MCP change holds back is the queue's to know: it is told when one starts
+and ends (`MessageQueue.mcp_started`), and which steering still reaches a running
+turn follows from that.
 """
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
-
-from pcode.queue_holds import HoldKind
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
@@ -572,12 +570,11 @@ class McpServers:
         model request. It keeps its status line and, should this fail, the
         messages queued behind it, which were not waiting on this change.
         """
-        self.controller.hold_later_steering()
-        hold = self.controller.holds.take(HoldKind.MCP)
+        self.controller.queue.mcp_started()
         self.status = status
         self._enabling_defaults = enabling_defaults
         self._enabling_names = set(names)
-        beside_turn = self.controller.turn_running()
+        beside_turn = self.controller.turns.running
 
         def finished(task):
             success = False
@@ -599,13 +596,12 @@ class McpServers:
                     self.controller.clear_queue()
                 self.task = None
                 self.controller.refresh_busy()
-                if not self.controller.turn_running():
+                if not self.controller.turns.running:
                     self.activity.status = ""
                 self.status = ""
                 self._enabling_defaults = False
                 self._enabling_names.clear()
-                self.controller.steering_before_mcp = None
-                hold.release()
+                self.controller.queue.mcp_ended()
                 self.view.redraw()
                 self.view.session_changed()
 
@@ -628,14 +624,14 @@ class McpServers:
         """How to abandon MCP work, which Ctrl+C stops along with any turn."""
         return (
             "Ctrl+C cancels it and the running turn."
-            if self.controller.turn_running()
+            if self.controller.turns.running
             else "Ctrl+C cancels."
         )
 
     def mid_turn(self) -> str:
         """Says when an MCP change reaches a turn already running."""
         return (
-            ", from the running turn's next model request" if self.controller.turn_running() else ""
+            ", from the running turn's next model request" if self.controller.turns.running else ""
         )
 
     def report_error(self, name: str, error: Exception) -> None:

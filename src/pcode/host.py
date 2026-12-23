@@ -41,7 +41,7 @@ from pathlib import Path
 from pcode import remote_profile
 from pcode.activity import NOTICE_SECONDS
 from pcode.activity import ActivityState as Activity
-from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
+from pcode.controller import INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.event_loop import new_event_loop
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
@@ -64,6 +64,7 @@ from pcode.host_protocol import (
     write_entry,
 )
 from pcode.jobs import registry as job_registry
+from pcode.message_queue import COMMAND_MODE
 from pcode.queue_holds import HoldKind
 from pcode.rpc import Peer, broadcast
 from pcode.runtime import (
@@ -2317,13 +2318,10 @@ class SessionHost:
         """The remote profile's wall clock ran out: stop the turn and say why."""
         self._turn_clock = None
         controller = self.controller
-        task = controller.live_task
-        if task is None or task.done():
+        if not controller.turns.running:
             return
         self.view.warning(remote_profile.BUDGET.expire())
-        # As Ctrl+C does: commands the turn is waiting on stop with it.
-        controller.set_cancel_policy("stop")
-        task.cancel()
+        controller.stop_turn()
 
     def turn_finished(self) -> None:
         if self._turn_clock is not None:
@@ -2448,7 +2446,7 @@ class SessionHost:
         print(f"restarting mid-work as {self.successor}", file=sys.stderr, flush=True)
         try:
             interrupted = await controller.settle_for_handoff()
-            typed = controller.take_typed()
+            typed = controller.queue.take_typed()
             # A command is its sender's, and that terminal goes with this host:
             # the successor names them rather than running them for nobody.
             commands = [text for text, mode in typed if mode == COMMAND_MODE]
@@ -2491,7 +2489,7 @@ class SessionHost:
             return
         # Typed before anything a terminal sent while this host started.
         for text, mode in reversed(messages):
-            controller.prompts.put(text, mode, first=True)
+            controller.queue.put(text, mode, first=True)
         controller.refresh_busy()
         if carry.get("continue"):
             controller.continue_interrupted()

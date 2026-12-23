@@ -4402,7 +4402,7 @@ def test_post_settle_continuation_supports_steering_and_cancel(fake_agy, tmp_pat
                 await asyncio.sleep(0.02)
             app_cancel.controller.cancel()
             for _ in range(200):
-                if not app_cancel.activity.busy and app_cancel.controller.live_task is None:
+                if not app_cancel.activity.busy and app_cancel.controller.turns.current is None:
                     break
                 await asyncio.sleep(0.02)
             app_cancel.controller.submit("fresh after cancel", "queue")
@@ -4438,7 +4438,7 @@ def test_cancel_quarantines_trailing_updates_until_next_prompt(fake_agy, tmp_pat
                 await asyncio.sleep(0.01)
             app.controller.cancel()
             for _ in range(200):
-                if not app.activity.busy and app.controller.live_task is None:
+                if not app.activity.busy and app.controller.turns.current is None:
                     break
                 await asyncio.sleep(0.01)
             # Wait past fake_agy's trailing post-cancel frame: must not reopen a turn.

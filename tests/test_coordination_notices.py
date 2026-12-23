@@ -20,7 +20,7 @@ OTHER = NOTICE.replace("a" * 32, "b" * 32)
 
 @pytest.fixture
 def controller():
-    view = SimpleNamespace(after_turn=AsyncMock())
+    view = SimpleNamespace(after_turn=AsyncMock(), cancelled=Mock())
     controller = SessionController(view, Activity(), SimpleNamespace())
     controller.conductor_mode = True
     controller.session_model.start_on("test")
@@ -28,7 +28,7 @@ def controller():
     controller.open_queue()
 
     def stop_when_empty():
-        if not controller.prompts:
+        if not controller.queue.waiting:
             controller.running = False
 
     view.session_changed = stop_when_empty
@@ -70,7 +70,7 @@ async def test_rechecks_at_dispatch_and_drops_stale_without_a_turn(controller, m
     controller.run_turn.assert_not_awaited()
     controller.view.after_turn.assert_not_awaited()
     assert not controller.activity.queued and not controller.activity.busy
-    assert controller.turn_idle.is_set() and controller.live_message is None
+    assert controller.turns.current is None
 
 
 @pytest.mark.anyio
@@ -132,7 +132,7 @@ async def test_clear_during_lookup_does_not_resurrect_a_cancelled_notice(control
     cleared = threading.Event()
 
     def clear():
-        controller.clear_queue()
+        controller.cancel()
         cleared.set()
 
     def list_requests():
@@ -147,7 +147,7 @@ async def test_clear_during_lookup_does_not_resurrect_a_cancelled_notice(control
     await asyncio.wait_for(controller.consume(), 2)
     controller.run_turn.assert_not_awaited()
     assert owner.mock_calls == [call.dropped()]
-    assert controller.turn_idle.is_set() and not controller.activity.busy
+    assert controller.turns.current is None and not controller.activity.busy
 
 
 @pytest.mark.anyio

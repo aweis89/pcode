@@ -532,8 +532,8 @@ def test_semantic_shortlist_keeps_distinct_turns(tmp_path, root):
 
 
 def test_consumed_steering_is_journaled_and_recallable(tmp_path, root):
-    from pcode.controller import Steer
     from pcode.live import AgentRuntime
+    from pcode.message_queue import Steer
 
     saved = SavedSession.create("test", tmp_path, root)
     sent_at = "2026-10-16T12:00:00+00:00"

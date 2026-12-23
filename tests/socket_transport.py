@@ -65,6 +65,8 @@ def host_for(app) -> SessionHost | None:
         "side_questions",
         "mcp_servers",
         "command_jobs",
+        "queue",
+        "turns",
         "overview",
         "names",
         "session_model",

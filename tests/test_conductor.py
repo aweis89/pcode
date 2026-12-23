@@ -600,7 +600,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
 
                     sent = await send(ctx, "h-steer", "long turn")
                     assert sent["status"] == "sent"
-                    while not controller.turn_running():
+                    while not controller.turns.running:
                         await asyncio.sleep(0.02)
 
                     submitted = []
@@ -608,7 +608,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
                     real_submit, real_turn_ended = controller.submit, controller.turn_ended
 
                     def record_submit(text, mode, **kwargs):
-                        submitted.append((mode, controller.turn_running()))
+                        submitted.append((mode, controller.turns.running))
                         real_submit(text, mode, **kwargs)
 
                     def record_turn_ended(success):

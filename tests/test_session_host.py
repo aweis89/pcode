@@ -630,16 +630,16 @@ def test_a_message_the_dead_loop_fetched_but_never_took_runs_after_the_restart(t
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())
         controller = host.controller
-        real = controller.prompts.current
+        real = controller.queue.take
         crashed = []
 
-        def crash_once(item):
+        def crash_once():
             if not crashed:
-                crashed.append(item)
-                raise RuntimeError("between get and taken")
-            return real(item)
+                crashed.append(True)
+                raise RuntimeError("woken, but nothing taken")
+            return real()
 
-        controller.prompts.current = crash_once
+        controller.queue.take = crash_once
         try:
             terminal, view, _ = await attach(host)
             terminal.submit("first", "queue")
@@ -2018,7 +2018,7 @@ def test_the_app_restart_signal_moves_a_local_session_to_a_host_then_exits(tmp_p
             # A terminal command waiting its turn: the exit would cancel it unrun.
             app.controller.hold_for_move()
             app.controller.command("/help")
-            await until(lambda: app.controller.held_commands)
+            await until(lambda: app.controller.queue.waiting_commands)
             os.kill(os.getpid(), signal.SIGUSR2)
 
         try:
@@ -2211,7 +2211,7 @@ def test_a_busy_host_restarts_mid_turn_and_its_successor_continues_it(tmp_path, 
             # A command sent once the move holds the queue goes nowhere until it lands.
             host.controller.hold_for_move()
             terminal.command("/effort high")
-            await until(lambda: host.controller.held_commands)
+            await until(lambda: host.controller.queue.waiting_commands)
             # Busy, so a plain restart says why not.
             assert "skipped" in await request_host(host.entry, "restart")
             answer = await request_host(host.entry, "restart", True)
@@ -2303,10 +2303,10 @@ def test_commands_wait_while_the_session_moves_and_go_with_it(tmp_path, host_dir
             # Held, then taken by the move.
             controller.hold_for_move()
             controller.command("/effort high")
-            await until(lambda: controller.held_commands)
+            await until(lambda: controller.queue.waiting_commands)
             await asyncio.sleep(0.05)
-            assert controller.held_commands and controller.holds.held(HoldKind.COMMAND)
-            assert controller.take_typed() == [("/effort high", "command")]
+            assert controller.queue.waiting_commands and controller.holds.held(HoldKind.COMMAND)
+            assert controller.queue.take_typed() == [("/effort high", "command")]
             assert not controller.holds.held(HoldKind.COMMAND)
             # Waiting, then run here once the move did not happen.
             controller.command("/effort high")
@@ -2314,9 +2314,12 @@ def test_commands_wait_while_the_session_moves_and_go_with_it(tmp_path, host_dir
             assert controller.holds.held(HoldKind.COMMAND)
             controller.resume_here()
             await until(
-                lambda: not controller.holds.held(HoldKind.COMMAND) and not controller.held_commands
+                lambda: (
+                    not controller.holds.held(HoldKind.COMMAND)
+                    and not controller.queue.waiting_commands
+                )
             )
-            assert controller.commands.empty()
+            assert controller.queue.waiting_commands == []
         finally:
             await stop_host(host)
 
@@ -2354,13 +2357,11 @@ def test_a_move_puts_back_a_prompt_cancelled_before_its_turn_was_journaled(tmp_p
             await asyncio.wait_for(reached.wait(), 5)
             assert await controller.settle_for_handoff() is False
             # Its sender had its result (started, then cancelled): put back without it.
-            assert controller.prompts._fetched is None
-            queued = list(controller.prompts._items._queue)
-            assert [(text, who) for _g, text, _m, who, _s, _src in queued] == [
+            assert [(message.text, message.owner) for message in controller.queue.waiting] == [
                 ("first prompt", None)
             ]
             assert owner.told == ["started"]
-            assert controller.take_typed() == [("first prompt", "queue")]
+            assert controller.queue.take_typed() == [("first prompt", "queue")]
             assert script.requests == []
         finally:
             await stop_host(host)
@@ -2390,7 +2391,7 @@ def test_a_move_keeps_a_prompt_waiting_on_a_reload_from_starting(tmp_path, host_
             assert not settling.done(), "waits for the reload"
             release.set()
             assert await asyncio.wait_for(settling, 5) is False
-            assert controller.take_typed() == [("after the reload", "queue")]
+            assert controller.queue.take_typed() == [("after the reload", "queue")]
             assert script.requests == []
         finally:
             await stop_host(host)
@@ -2429,7 +2430,7 @@ def test_ctrl_c_while_a_successor_starts_drops_what_it_was_handed(host_dir):
         host.drop_carried()
         assert host.carried == {"commands": ["/x"]}
         host.take_over(host.carried)
-        assert host.controller.take_typed() == []
+        assert host.controller.queue.take_typed() == []
 
     asyncio.run(run())
 
@@ -2441,7 +2442,7 @@ def test_a_successor_runs_what_it_was_handed_before_what_was_typed_while_it_star
         host = SessionHost(HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/"))
         host.controller.submit("typed as it started", "queue")
         host.take_over({"messages": [["first", "queue"], ["second", "queue"]]})
-        waiting = [text for text, _mode in host.controller.take_typed()]
+        waiting = [text for text, _mode in host.controller.queue.take_typed()]
         assert waiting == ["first", "second", "typed as it started"]
 
     asyncio.run(run())
@@ -4835,7 +4836,7 @@ def test_shutdown_cancel_records_interrupted_while_user_cancel_records_cancelled
                 await stop_host(host)
             else:
                 host.controller.cancel()
-                await asyncio.wait_for(host.controller.turn_idle.wait(), timeout=5)
+                await asyncio.wait_for(host.controller.turns.settled(), timeout=5)
                 await stop_host(host)
             return saved.info.status
         finally:

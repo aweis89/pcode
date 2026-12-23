@@ -29,13 +29,7 @@ from pcode import spare_host
 from pcode.activity import BusySource
 from pcode.aside import Aside, Asides, apply_state
 from pcode.commands import Command, CommandRegistry
-from pcode.controller import (
-    MODEL_COMMANDS,
-    SESSION_FIELDS,
-    VIEW_CALLS,
-    SessionController,
-    mcp_enable,
-)
+from pcode.controller import SESSION_FIELDS, VIEW_CALLS, SessionController
 from pcode.host_mirror import MIRROR_ENV, MirrorSink, mirror_root
 from pcode.host_protocol import (
     LINE_LIMIT,
@@ -52,6 +46,7 @@ from pcode.host_protocol import (
     socket_path,
 )
 from pcode.jobs import Job, JobRegistry
+from pcode.message_queue import starts_work
 from pcode.model_completions import ModelCompletions
 from pcode.remote_profile import RemoteProfile, scrubbed_env
 from pcode.rpc import Peer, RemoteError, decode
@@ -653,7 +648,7 @@ class RemoteController:
         self.peer.notify("continue_interrupted")
 
     def command(self, text: str, tag=None) -> None:
-        if text.split()[0] in MODEL_COMMANDS or mcp_enable(text):
+        if starts_work(text):
             self.activity.set_busy(BusySource.SENT, True)
         self._command_waits.append(self.activity.begin_wait(f"Running {text.split()[0]}"))
         self.peer.notify("command", text, tag)

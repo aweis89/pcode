@@ -4,8 +4,11 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from pcode.controller import PromptQueue, SessionController
-from pcode.queue_holds import HoldKind
+from turns import begin_turn
+
+from pcode.controller import SessionController
+from pcode.message_queue import MessageQueue
+from pcode.queue_holds import HoldKind, QueueHolds
 from pcode.ui import Activity
 
 
@@ -13,22 +16,22 @@ def panel():
     return SimpleNamespace(queued_prompts=[], queued_modes=[], queued=0)
 
 
-def test_queue_keeps_the_panel_in_step():
-    async def run():
-        activity = panel()
-        prompts = PromptQueue(activity)
-        prompts.put("one", "queue")
-        prompts.put("two", "steering")
-        prompts.put("again", "continue", first=True)
-        assert activity.queued_prompts == ["again", "one", "two"]
-        assert activity.queued_modes == ["continue", "queue", "steering"]
-        assert activity.queued == len(prompts) == 3
-        item = await prompts.get()
-        assert item[:4] == (0, "again", "continue", None) and prompts.current(item)
-        prompts.taken()
-        assert activity.queued_prompts == ["one", "two"] and activity.queued == 2
+def message_queue(activity=None) -> MessageQueue:
+    return MessageQueue(activity or panel(), QueueHolds())
 
-    asyncio.run(run())
+
+def test_queue_keeps_the_panel_in_step():
+    activity = panel()
+    queue = message_queue(activity)
+    queue.put("one", "queue")
+    queue.put("two", "steering")
+    queue.put("again", "continue", first=True)
+    assert activity.queued_prompts == ["again", "one", "two"]
+    assert activity.queued_modes == ["continue", "queue", "steering"]
+    assert activity.queued == len(queue.waiting) == 3
+    message = queue.take()
+    assert (message.text, message.mode, message.owner) == ("again", "continue", None)
+    assert activity.queued_prompts == ["one", "two"] and activity.queued == 2
 
 
 def test_a_queued_messages_owner_hears_when_it_is_dropped_and_keeps_its_place():
@@ -42,64 +45,85 @@ def test_a_queued_messages_owner_hears_when_it_is_dropped_and_keeps_its_place():
         def dropped(self):
             self.heard.append("dropped")
 
-    async def run():
-        prompts = PromptQueue(panel())
-        mine, other = Owner(), Owner()
-        prompts.put("mine", "queue", owner=mine)
-        prompts.put("steer me", "steering")
-        prompts.put("first", "continue", first=True, owner=other)
-        # Reordering keeps each item's owner with it.
-        assert prompts.take_steering() == ["steer me"]
-        for owner in (other, mine):
-            assert (await prompts.get())[3] is owner
-            prompts.taken()
-        prompts.put("mine", "queue", owner=mine)
-        assert prompts.clear() == 1
-        assert mine.heard == ["dropped"] and other.heard == []
-
-    asyncio.run(run())
+    queue = message_queue()
+    mine, other = Owner(), Owner()
+    queue.put("mine", "queue", owner=mine)
+    queue.put("steer me", "steering")
+    queue.put("first", "continue", first=True, owner=other)
+    # Reordering keeps each message's owner with it.
+    assert queue.take_steering() == ["steer me"]
+    assert [queue.take().owner for _ in range(2)] == [other, mine]
+    queue.put("mine", "queue", owner=mine)
+    assert queue.drop_messages() == 1
+    assert mine.heard == ["dropped"] and other.heard == []
 
 
 def test_steering_is_taken_out_of_line_and_the_rest_keep_their_order():
-    async def run():
-        activity = panel()
-        prompts = PromptQueue(activity)
-        prompts.put("queued first", "queue")
-        prompts.put("steer me", "steering")
-        prompts.put("queued second", "queue")
-        assert prompts.take_steering() == ["steer me"]
-        assert activity.queued_prompts == ["queued first", "queued second"]
-        assert activity.queued == 2
-        assert [(await prompts.get())[1] for _ in range(2)] == ["queued first", "queued second"]
-
-    asyncio.run(run())
+    activity = panel()
+    queue = message_queue(activity)
+    queue.put("queued first", "queue")
+    queue.put("steer me", "steering")
+    queue.put("queued second", "queue")
+    assert queue.take_steering() == ["steer me"]
+    assert activity.queued_prompts == ["queued first", "queued second"]
+    assert activity.queued == 2
+    assert [queue.take().text for _ in range(2)] == ["queued first", "queued second"]
 
 
 def test_taken_steering_says_when_it_was_sent():
-    prompts = PromptQueue(panel())
+    queue = message_queue()
     before = datetime.now(timezone.utc)
-    prompts.put("steer me", "steering")
+    queue.put("steer me", "steering")
     after = datetime.now(timezone.utc)
-    [steer] = prompts.take_steering()
+    [steer] = queue.take_steering()
     assert steer == "steer me"
     assert before <= datetime.fromisoformat(steer.sent_at) <= after
 
 
-def test_clear_starts_a_generation_that_makes_fetched_items_stale():
+def test_steering_a_provider_has_leaves_the_panel_as_it_is_shown_and_no_other_like_it():
+    activity = panel()
+    queue = message_queue(activity)
+    queue.put("go on", "steering")
+    [sent] = queue.take_steering(keep_visible=True)
+    queue.put("go on", "steering")
+    assert activity.queued_prompts == ["go on", "go on"]
+    assert [message.text for message in queue.waiting] == ["go on"]
+    queue.steering_shown(sent)
+    queue.steering_shown(sent)
+    assert activity.queued_prompts == ["go on"] and queue.take_steering() == ["go on"]
+    # Dropping counts only what no model had, and a late showing changes nothing.
+    queue.put("again", "steering")
+    [sent] = queue.take_steering(keep_visible=True)
+    assert queue.drop_messages() == 0 and activity.queued_prompts == []
+    queue.put("again", "steering")
+    queue.steering_shown(sent)
+    assert activity.queued_prompts == ["again"]
+
+
+def test_a_message_dropped_as_it_became_ready_is_not_taken():
     async def run():
-        activity = panel()
-        prompts = PromptQueue(activity)
-        prompts.put("fetched before the clear", "queue")
-        item = await prompts.get()
-        prompts.put("dropped", "queue")
-        assert prompts.clear() == 2
-        assert not prompts.current(item)
-        assert activity.queued_prompts == [] and activity.queued == 0
-        prompts.put("after", "steering")
-        # Steering from before a clear is never delivered.
-        assert prompts.take_steering() == ["after"]
+        queue = message_queue()
+        ready = asyncio.create_task(queue.message_ready())
+        await asyncio.sleep(0)
+        queue.put("dropped", "queue")
+        assert queue.drop_messages() == 1
+        await asyncio.sleep(0)
+        assert not ready.done()
+        queue.put("after", "queue")
+        await ready
+        assert queue.take().text == "after"
 
     asyncio.run(run())
+
+
+def test_two_holders_of_a_kind_do_not_release_each_other():
+    holds = QueueHolds()
+    first, second = holds.take(HoldKind.HISTORY), holds.take(HoldKind.HISTORY)
+    first.release()
+    first.release()
+    assert holds.held(HoldKind.HISTORY) and holds.held() and not holds.held(HoldKind.MCP)
+    second.release()
+    assert not holds.held()
 
 
 class Session:
@@ -150,7 +174,7 @@ class Session:
 async def turn(controller: SessionController) -> asyncio.Event:
     """Start a stand-in turn that runs until cancelled or released."""
     release = asyncio.Event()
-    controller.live_task = asyncio.create_task(release.wait())
+    begin_turn(controller, release.wait())
     await asyncio.sleep(0)
     return release
 
@@ -164,14 +188,15 @@ def test_interrupt_cancels_the_turn_but_keeps_its_own_message():
         controller.submit("do this instead", "interrupt")
         # The shell wait is abandoned, not killed: the model is being redirected.
         assert session.policies == ["detach"]
-        assert controller.live_task.cancelling()
+        task = controller.turns.task
+        assert task.cancelling()
         assert ("note", "Cleared 1 queued message(s).") in session.shown
         assert session.activity.queued_prompts == ["do this instead"]
-        await asyncio.gather(controller.live_task, return_exceptions=True)
-        controller.live_task = None
+        await asyncio.gather(task, return_exceptions=True)
+        controller.turns.end()
         controller.turn_ended(False)
         assert session.activity.queued_prompts == ["do this instead"]
-        assert session.activity.busy and not controller.interrupt_pending
+        assert session.activity.busy
 
     asyncio.run(run())
 
@@ -195,7 +220,7 @@ def test_messages_waiting_with_nothing_running_are_reported_once(caplog):
 
     session = Session()
     controller = session.controller
-    controller.prompts.put("never taken", "queue")
+    controller.queue.put("never taken", "queue")
     controller.holds.take(HoldKind.MCP)
     with caplog.at_level("WARNING", logger="pcode.controller"):
         controller._check_stalled_queue(now=100.0)
@@ -207,7 +232,7 @@ def test_messages_waiting_with_nothing_running_are_reported_once(caplog):
     assert "mcp=held" in record.getMessage()
     assert "consume is not running" in record.getMessage()
     # Once the queue drains, a later stall is reported afresh.
-    controller.prompts.clear()
+    controller.queue.drop_messages()
     controller._check_stalled_queue(now=300.0)
     assert controller._stalled_since is None and not controller._stall_reported
 
@@ -232,32 +257,30 @@ def test_steering_releases_a_shell_wait_only_while_a_turn_runs():
 def test_steering_peek_respects_modes_mcp_ordering_and_queue_resets():
     session = Session()
     controller = session.controller
-    controller.prompts.put("queued", "queue")
-    controller.prompts.put("interrupt", "interrupt")
+    controller.queue.put("queued", "queue")
+    controller.queue.put("interrupt", "interrupt")
     assert not controller.has_steering()
-    controller.prompts.put("before enable", "steering")
+    controller.queue.put("before enable", "steering")
     assert controller.has_steering()
-    controller.hold_later_steering()
-    controller.pending_mcp = 1
-    controller.prompts.put("after enable", "steering")
+    controller.command("/mcp enable docs")
+    controller.queue.put("after enable", "steering")
     assert controller.has_steering()
     assert controller.has_steering()  # Peeking doesn't consume or render anything.
-    assert controller.prompts.steering() == 2
+    assert [m.text for m in controller.queue.waiting[2:]] == ["before enable", "after enable"]
     assert session.shown == [] and session.redraws == 0
     assert controller.take_steering() == ["before enable"]
     assert not controller.has_steering()
     assert controller.take_steering() == []
-    controller.pending_mcp = 0
+    controller.queue.drop_commands()
     assert controller.has_steering()
     assert controller.take_steering() == ["after enable"]
     assert not controller.has_steering()
-    assert controller.steering_before_mcp is None
 
-    controller.prompts.put("discarded", "steering")
+    controller.queue.put("discarded", "steering")
     assert controller.has_steering()
     controller.clear_queue()
     assert not controller.has_steering()
-    controller.prompts.put("fresh generation", "steering")
+    controller.queue.put("fresh generation", "steering")
     assert controller.has_steering()
     assert controller.take_steering() == ["fresh generation"]
     assert not controller.has_steering()
@@ -270,9 +293,10 @@ def test_cancel_stops_work_then_side_questions_then_just_says_so():
         await turn(controller)
         controller.submit("queued", "queue")
         controller.cancel()
-        assert session.policies == ["stop"] and controller.live_task.cancelling()
+        task = controller.turns.task
+        assert session.policies == ["stop"] and task.cancelling()
         assert session.shown == [("note", "Cleared 1 queued message(s).")]
-        await asyncio.gather(controller.live_task, return_exceptions=True)
+        await asyncio.gather(task, return_exceptions=True)
 
         session = Session(asides=2)
         session.controller.cancel()
@@ -290,20 +314,27 @@ def test_model_commands_hold_the_session_busy_until_they_start():
     async def run():
         session = Session()
         controller = session.controller
+        controller.open_queue()
         controller.command("/compact keep the plan", tag="popup")
         controller.command("/mcp enable docs")
         assert session.activity.busy and controller.holds.held(HoldKind.COMMAND)
-        generation, text, idle, tag, _sent_at = await controller.commands.get()
-        assert (generation, text, idle, tag) == (0, "/compact keep the plan", True, "popup")
-        controller.command_started(text)
+        command = await controller.queue.next_command()
+        assert (command.text, command.idle, command.tag) == (
+            "/compact keep the plan",
+            True,
+            "popup",
+        )
+        controller.refresh_busy()
         # The MCP command behind it still holds the session.
         assert session.activity.busy
+        controller.queue.command_finished(command)
+        assert controller.holds.held(HoldKind.COMMAND)
         controller.clear_queue()
         assert session.shown == [("warning", "Pending MCP enable command cancelled.")]
-        assert not controller.commands_pending
-        await controller.commands.get()
-        controller.command_finished()
-        assert not controller.holds.held(HoldKind.COMMAND)
+        assert not controller.queue.busy and not controller.holds.held(HoldKind.COMMAND)
+        # It still comes out, for whoever sent it to hear that it did not run.
+        command = await controller.queue.next_command()
+        assert command.text == "/mcp enable docs" and command.dropped
         controller.refresh_busy()
         assert not session.activity.busy
 

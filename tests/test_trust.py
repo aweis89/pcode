@@ -680,7 +680,7 @@ def test_untrusted_project_preferences_cannot_inject_external_skill_dirs(tmp_pat
 
 
 def test_trust_during_startup_rebuilds_when_runtime_finishes(tmp_path, monkeypatch):
-    from pcode.controller import FRONTEND_COMMANDS
+    from pcode.message_queue import FRONTEND_COMMANDS
 
     assert "/trust" not in FRONTEND_COMMANDS
 

@@ -33,15 +33,15 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from pcode.activity import BusySource
-from pcode.controller import (
+from pcode.controller import SessionController, runs_in_terminal
+from pcode.error_report import error_message
+from pcode.message_queue import (
     COMMAND_MODE,
     HANDOFF_TAG,
-    MODEL_COMMANDS,
-    SessionController,
     mcp_enable,
-    runs_in_terminal,
+    model_command,
+    starts_work,
 )
-from pcode.error_report import error_message
 from pcode.runtime import in_host
 
 if TYPE_CHECKING:
@@ -268,7 +268,7 @@ class SessionConnection:
 
         Before a first host answers, that is only what was typed ahead for it. While
         the session changes process, it is also the turn the next one is to
-        continue: a session here notes that itself (`handoff_interrupted`).
+        continue: a session here notes that itself (`Turns.to_continue`).
         """
         replacing = self.state is State.REPLACING
         if replacing:
@@ -286,7 +286,7 @@ class SessionConnection:
         self._waiting.clear()
         if any(mcp_enable(text) for text in commands):
             self.transcript.warning("Pending MCP enable command cancelled.")
-        if any(text.split()[0] in MODEL_COMMANDS for text in commands):
+        if any(model_command(text) for text in commands):
             self.transcript.warning("Pending model command cancelled.")
         if prompts:
             self.transcript.flash(f"Cleared {prompts} queued message(s).")
@@ -295,10 +295,7 @@ class SessionConnection:
     def _show_waiting(self) -> None:
         """Read as busy while what waits is work: as in-process, Ctrl+C then
         cancels it, not the draft."""
-        work = any(
-            kind == "submit" or text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text)
-            for kind, text, _ in self._waiting
-        )
+        work = any(kind == "submit" or starts_work(text) for kind, text, _ in self._waiting)
         self.activity.set_busy(BusySource.TYPED, work)
 
     @property
@@ -519,10 +516,10 @@ class SessionConnection:
             and controller.running
             and not self.hosted
             # One at a time; one Ctrl+C dropped with the queue no longer counts.
-            and self._move_queued != controller.prompts.generation
+            and self._move_queued != controller.queue.drops
             and self._can_move_now()
         ):
-            self._move_queued = controller.prompts.generation
+            self._move_queued = controller.queue.drops
             # Through the command queue, so it waits for any command running now.
             # The tag tells it from a `/detach` typed meanwhile (see run_command).
             controller.command("/detach", HANDOFF_TAG)
@@ -580,7 +577,7 @@ class SessionConnection:
         # Both before the host starts: it takes the session's lock, and adopts
         # jobs while it boots.
         # A title still being asked for would be written beside the host's own.
-        stopped = previous.handoff_interrupted
+        stopped = previous.turns.to_continue
         await previous.names.stop_naming()
         released = jobs.release(saved.info.id) if jobs is not None else None
         saved.close()
@@ -639,7 +636,7 @@ class SessionConnection:
         # meanwhile waits for `controller.start`. Only commands this terminal
         # runs itself wait for the end: `/detach` or `/attach` means the session
         # in its host, which is not shown until then.
-        interrupted = previous.handoff_interrupted
+        interrupted = previous.turns.to_continue
         if interrupted:
             controller.continue_interrupted()
         commands: list[str] = []
@@ -666,7 +663,7 @@ class SessionConnection:
 
         Commands the terminal runs itself go in `commands`, for `_run_carried`.
         """
-        for text, mode in previous.take_typed():
+        for text, mode in previous.queue.take_typed():
             if controller.runtime.lost and not runs_in_terminal(text):
                 # Gone again: released once that is shown, which names it.
                 self._waiting.append(("submit", text, mode))

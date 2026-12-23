@@ -9,6 +9,7 @@ import pytest
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
+from turns import begin_turn
 
 from pcode.app import PreviewApp
 from pcode.mcp import config_path
@@ -541,7 +542,7 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
                 turn_alive = False
                 raise
 
-        ctrl.live_task = asyncio.create_task(fake_turn())
+        turn = begin_turn(ctrl, fake_turn())
         try:
             ctrl.mcp_servers.set_enabled("defaults", True)
             await asyncio.wait_for(started.wait(), 5)
@@ -555,13 +556,13 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
             ctrl.mcp_servers.cancel()
             await ctrl.holds.until_free(HoldKind.MCP)
             assert turn_alive is True
-            assert not ctrl.live_task.cancelled()
+            assert not turn.cancelled()
             by_name = {item["name"]: item for item in ctrl.session_state()["mcp"]["servers"]}
             assert by_name["defaults"]["needs_sign_in"] is True
             assert by_name["defaults"]["enabled"] is False
         finally:
-            ctrl.live_task.cancel()
-            await asyncio.gather(ctrl.live_task, return_exceptions=True)
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
 
     asyncio.run(run())
 
