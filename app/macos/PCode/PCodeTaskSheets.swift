@@ -398,13 +398,6 @@ struct PCodeTaskDetailSheet: View {
         savedTask.jira
     }
 
-    private var dateSummary: (label: String, tooltip: String)? {
-        PCodeTaskDateFormatter.relativeSummary(
-            createdAt: savedTask.createdAt,
-            updatedAt: savedTask.updatedAt
-        )
-    }
-
     var body: some View {
         let snap = typography.snapshot
 
@@ -591,7 +584,8 @@ struct PCodeTaskDetailSheet: View {
         PCodeTaskDocumentBody(
             title: title,
             bodyText: bodyText,
-            dateSummary: dateSummary,
+            createdAt: savedTask.createdAt,
+            updatedAt: savedTask.updatedAt,
             hasUnsavedChanges: hasUnsavedChanges,
             activeBlockerTitles: activeBlockerTitles,
             typography: snap,
@@ -1639,7 +1633,8 @@ enum PCodeTaskMarkdown {
 struct PCodeTaskDocumentBody: View {
     let title: String
     let bodyText: String
-    let dateSummary: (label: String, tooltip: String)?
+    let createdAt: String
+    let updatedAt: String
     var hasUnsavedChanges: Bool = false
     let activeBlockerTitles: [String]
     let typography: PCodeTypographySnapshot
@@ -1650,7 +1645,12 @@ struct PCodeTaskDocumentBody: View {
     var onAddDetails: (() -> Void)? = nil
     let onCopyCode: (String) -> Void
 
+    private func dateSummary(now: Date) -> (label: String, tooltip: String)? {
+        PCodeTaskDateFormatter.relativeSummary(createdAt: createdAt, updatedAt: updatedAt, now: now)
+    }
+
     var body: some View {
+        let hasDate = dateSummary(now: Date()) != nil
         let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Untitled task"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1666,13 +1666,18 @@ struct PCodeTaskDocumentBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
 
-                if dateSummary != nil || hasUnsavedChanges {
+                if hasDate || hasUnsavedChanges {
                     HStack(spacing: 10) {
-                        if let date = dateSummary {
-                            Text(date.label)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .help(date.tooltip)
+                        if hasDate {
+                            // The age moves on while the task stays open.
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                if let date = dateSummary(now: context.date) {
+                                    Text(date.label)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .help(date.tooltip)
+                                }
+                            }
                         }
                         if hasUnsavedChanges {
                             Text("Unsaved draft")
@@ -1834,10 +1839,6 @@ struct PCodeTaskPeekCard: View {
             hasSession: !current.sessionID.isEmpty,
             isBlocked: !activeBlockerTitles.isEmpty
         )
-        let dateSummary = PCodeTaskDateFormatter.relativeSummary(
-            createdAt: current.createdAt,
-            updatedAt: current.updatedAt
-        )
 
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -1919,7 +1920,8 @@ struct PCodeTaskPeekCard: View {
             PCodeTaskDocumentBody(
                 title: current.title,
                 bodyText: current.body,
-                dateSummary: dateSummary,
+                createdAt: current.createdAt,
+                updatedAt: current.updatedAt,
                 activeBlockerTitles: activeBlockerTitles,
                 typography: typography.snapshot,
                 surfaceBackground: surfaceBackground,

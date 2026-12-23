@@ -91,7 +91,8 @@ struct PCodeResultCard: View {
 
     // MARK: Building blocks
 
-    private func sectionTitle(_ text: String, detail: String? = nil) -> some View {
+    /// `since` adds how long ago that was, kept current while the card is open.
+    private func sectionTitle(_ text: String, detail: String? = nil, since: Date? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(text.uppercased())
                 .font(.system(size: 10.5, weight: .semibold))
@@ -101,6 +102,13 @@ struct PCodeResultCard: View {
                 Text(detail)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
+            }
+            if let since {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(Self.relativeTime(since, now: context.date) ?? "")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
     }
@@ -196,7 +204,7 @@ struct PCodeResultCard: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle(
                 answer.fuller != nil ? "Latest update" : isLatest ? "Answer" : "Latest finished answer",
-                detail: Self.relativeTime(answer.endedAt))
+                since: answer.endedAt)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: answer.isContinuation ? "arrow.triangle.2.circlepath" : "text.bubble")
                     .font(.system(size: 10.5))
@@ -210,7 +218,7 @@ struct PCodeResultCard: View {
             .help(answer.isContinuation ? "Continued from: \(answer.title)" : answer.title)
             markdown(answer.markdown)
             if let fuller = answer.fuller {
-                sectionTitle("Full answer", detail: Self.relativeTime(fuller.at))
+                sectionTitle("Full answer", since: fuller.at)
                     .padding(.top, 8)
                 markdown(fuller.markdown)
             }

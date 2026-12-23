@@ -132,14 +132,17 @@ struct PCodeArchivedSessionsSheet: View {
                 Text(info.label)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(PCodeArchivedSessions.subtitle(
-                    info,
-                    profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }
-                ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(PCodeArchivedSessions.subtitle(
+                        info,
+                        now: context.date,
+                        profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }
+                    ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Restore") { workspace.restore(info: info) }
