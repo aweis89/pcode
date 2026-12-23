@@ -18,6 +18,11 @@ from pcode.skills import load_skill, skill_prompt
 if TYPE_CHECKING:
     from pcode.live import AgentRuntime
 
+# What `/continue`'s briefing puts before the request it repeats.
+BRIEFED_REQUEST = (
+    "\n\nCheck the current state before repeating any of them, then carry on with the request:\n\n"
+)
+
 
 async def model_content(runtime: AgentRuntime, prompt: str | None, model) -> str | list | None:
     """`prompt` with its skill and images, saying what came along and what could not."""
@@ -27,7 +32,12 @@ async def model_content(runtime: AgentRuntime, prompt: str | None, model) -> str
     # but the user heard about them the first time.
     report = prompt not in runtime.prompts_reported
     runtime.prompts_reported.add(prompt)
-    text = await with_skill(runtime, prompt, show=report)
+    briefing, marker, request = prompt.partition(BRIEFED_REQUEST)
+    if marker:
+        # The interrupted turn already showed the skill.
+        text = briefing + marker + await _with_skill(runtime, request, show=False)
+    else:
+        text = await _with_skill(runtime, prompt, show=report)
     # From the prompt alone: images a skill mentions were not attached by the user.
     attached = await asyncio.to_thread(attach, prompt, runtime._workspace_dir())
     if attached.names:
@@ -46,7 +56,7 @@ async def model_content(runtime: AgentRuntime, prompt: str | None, model) -> str
     return [text, *attached.content[1:]]
 
 
-async def with_skill(runtime: AgentRuntime, prompt: str, *, show: bool) -> str:
+async def _with_skill(runtime: AgentRuntime, prompt: str, *, show: bool) -> str:
     """`prompt` with the text of the skill it invokes; `show` gives that a row."""
     workspace = runtime._workspace_dir()
     try:
@@ -69,5 +79,7 @@ async def with_skill(runtime: AgentRuntime, prompt: str, *, show: bool) -> str:
         )
         if runtime.session is not None:
             runtime.session.event(event, run_id=run_id)
+        else:
+            runtime.inspections.event(event)
         runtime.tool_notice(event)
     return skill_prompt(skill, text, prompt, workspace)

@@ -192,6 +192,9 @@ def skill_commands(
         names = [PREFIX + skill.name] if style != "bare" else []
         if style in ("bare", "both"):
             names.append("/" + skill.name)
+        if style == "bare":
+            # The form a prompt is kept in, so a recalled one can be sent again.
+            names.append(PREFIX + skill.name)
         description = skill.description or f"Run the {skill.name} skill ({skill.path})"
         # Skill descriptions are written for a model, not for a completion menu.
         if len(description) > 96:

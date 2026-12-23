@@ -94,7 +94,7 @@ from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
 from pcode.profiling import activity as profiled_activity
-from pcode.prompt_content import model_content, with_skill
+from pcode.prompt_content import BRIEFED_REQUEST, model_content
 from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
 from pcode.review_policy import review_instruction
@@ -1366,9 +1366,7 @@ class AgentRuntime:
                 # The settled history may predate tools that already ran, and
                 # resuming it would have the model call them again. Tell it
                 # what started instead, as a new message.
-                # Inside a briefing the request no longer leads, so its skill is read here.
-                asked = await with_skill(self, original, show=False)
-                send, request = interrupted_briefing(tools, asked), original
+                send, request = interrupted_briefing(tools, original), original
             elif not self.history:
                 send = original
             # A completed text response would short-circuit Agent.run(None).
@@ -2397,13 +2395,7 @@ def interrupted_briefing(tools: list[dict], request: str) -> str:
         lines.append(f"- {tool['name']}{label} ({outcome})")
     if not tools:
         lines.append("- (the calls were not recorded)")
-    lines += [
-        "",
-        "Check the current state before repeating any of them, then carry on with the request:",
-        "",
-        request,
-    ]
-    return "\n".join(lines)
+    return "\n".join(lines) + BRIEFED_REQUEST + request
 
 
 RETRY_CEILING = re.compile(r"^Tool '(?P<tool>[^']+)' exceeded max retries count of (?P<limit>\d+)")

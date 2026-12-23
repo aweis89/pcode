@@ -1,5 +1,6 @@
 import asyncio
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -132,7 +133,7 @@ def test_the_model_gets_the_instructions_their_folder_and_the_request(tmp_path):
     "style,expected,aliases",
     [
         ("prefix", "/skill:review", ()),
-        ("bare", "/review", ()),
+        ("bare", "/review", ("/skill:review",)),
         ("both", "/skill:review", ("/review",)),
         ("off", None, ()),
     ],
@@ -390,3 +391,31 @@ def test_a_turn_sends_the_skill_but_keeps_the_prompt_as_typed(tmp_path):
     ]
     assert [r["name"] for r in records if r["kind"] == "ToolSummary"] == ["skill", "skill"]
     runtime.session.close()
+
+
+def test_continuing_an_interrupted_skill_sends_its_text_without_a_second_row(tmp_path):
+    from pcode.inspection import ToolArchive
+    from pcode.live import interrupted_briefing
+    from pcode.prompt_content import model_content
+
+    write_skill(tmp_path, ".claude", "review", body="Review ./shot.png carefully.")
+    (tmp_path / "shot.png").write_bytes(b"not an image")
+    rows, warnings = [], []
+    runtime = SimpleNamespace(
+        prompts_reported=set(),
+        session=None,
+        inspections=ToolArchive(),
+        context=SimpleNamespace(run_id="r1"),
+        _workspace_dir=lambda: tmp_path,
+        tool_notice=rows.append,
+        warning_notice=warnings.append,
+    )
+    briefing = interrupted_briefing([], "/skill:review PR 12")
+    sent = asyncio.run(model_content(runtime, briefing, None))
+    assert sent.startswith("Your previous turn was interrupted")
+    assert "Review ./shot.png carefully." in sent and sent.endswith("\n\nPR 12")
+    assert (rows, warnings) == ([], [])
+
+    # An unsaved session has no journal, so its inspector is told directly.
+    asyncio.run(model_content(runtime, "/skill:review PR 12", None))
+    assert len(rows) == len(runtime.inspections.calls) == 1
