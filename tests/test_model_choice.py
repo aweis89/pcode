@@ -631,3 +631,26 @@ def test_delete_ends_a_tasks_effort_as_new_does(tmp_path, monkeypatch):
         assert session.controller.effort.restart_level is None
 
     session.run(work)
+
+
+def test_a_failed_adoption_applies_the_thinking_mode_chosen_meanwhile(tmp_path, monkeypatch):
+    # `claude:` returns readable thinking whatever the mode; `anthropic:` is asked for it.
+    model = "anthropic:claude-opus-4-6"
+    session = Session(tmp_path, monkeypatch, model=model, backups=(CODEX,))
+
+    async def work():
+        controller = session.controller
+        controller.set_thinking("off")
+        session.limited.add(model)
+        session.broken.add(CODEX)
+        session.answering = asyncio.Event()
+        turn = asyncio.create_task(session.turn())
+        await session.answering.wait()
+        controller.set_thinking("scrollback")
+        # The agent is still the first model's, so it is left alone until it is back.
+        assert "anthropic_thinking" not in (controller.runtime.agent.model_settings or {})
+        await session.finish(turn)
+        session.settled_on(model)
+        assert "anthropic_thinking" in (controller.runtime.agent.model_settings or {})
+
+    session.run(work)

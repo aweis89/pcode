@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from pcode.aside import SideTarget
 from pcode.error_report import error_message
-from pcode.preferences import load_preferences
+from pcode.preferences import apply_thinking, load_preferences
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
@@ -426,6 +426,9 @@ class SessionModel:
         replaced, self._replaced = self._replaced, None
         self._choice = replaced.choice
         self.controller.effort.restore(replaced.effort)
+        # A thinking mode chosen meanwhile was not applied to it.
+        if (agent := getattr(self.runtime, "agent", None)) is not None:
+            apply_thinking(agent, self.model, self.controller.activity.thinking_mode)
         self.view.session_changed()
 
     # --- What answers ---
