@@ -100,6 +100,16 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
   `conversation_pickers.py` (`/tools`, `/diffs`, `/links`, `/copy`, `/tree`, `/jobs`,
   `/agents`) and `session_pickers.py` (`/resume`, `/todo`, `/status`, `/config`,
   the model picker). They ask for the controller each time, as `/attach` swaps it.
+  `side_threads.py` (`SideThreads`) says which `/btw` thread the editor replies to and
+  when one opens; `side_questions.py` asks the questions, `btw_view.py` draws the threads
+  and `aside_ui.py` is the popup viewer. `typed_input.py` (`TypedInput`) is Enter, Ctrl+C
+  and Ctrl+D, and the send mode. `terminal_chrome.py` (`TerminalChrome`) is what the
+  emulator shows around the editor: tab progress, title, the pane's session, light or
+  dark. `host_watch.py` announces other sessions' finished turns.
+  `_run_editor` sets all of this up, starts it and closes it in one place, in an order
+  `tests/test_editor_lifecycle.py` pins. Commands are registered in groups
+  (`_app_commands` and so on) beside their handlers; adding or rewording one changes
+  `tests/data/terminal_commands.txt` (`uv run python tests/test_terminal_commands.py`).
 - `src/pcode/session_connection.py`: `SessionConnection`, which process runs the session
   the terminal shows. It holds the current controller, one `State` and why the terminal
   is leaving (`Exit`), and is the only place that swaps the controller, moves a session
