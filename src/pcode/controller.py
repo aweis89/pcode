@@ -947,7 +947,7 @@ class SessionController:
         # queued prompts wait there instead of starting a turn here.
         self.handoff_idle = asyncio.Event()
         # A turn was stopped for that move, and whoever has the session next is
-        # to continue it.
+        # to continue it. Ctrl+C meanwhile means not to (`cancel`).
         self.handoff_interrupted = False
         # Set while `consume` is between messages: the last turn has settled,
         # its `after_turn` included.
@@ -2229,7 +2229,10 @@ class SessionController:
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
-        self.interrupt_pending = False
+        # Cleared here, once: the turn, failing as it stops, must not drop what
+        # is sent meanwhile too.
+        self.interrupt_pending = self.turn_running()
+        self.handoff_interrupted = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
         if callable(clear_wake):

@@ -908,7 +908,6 @@ def test_ctrl_c_during_a_move_drops_the_queue_everywhere(play):
     play(scenario)
 
 
-@bug("Ctrl+C during a mid-turn move says the turn was cancelled, and the host runs it anyway")
 def test_ctrl_c_during_a_move_stops_the_turn_too(play):
     async def scenario(stage):
         app = await stage.open()
@@ -922,6 +921,44 @@ def test_ctrl_c_during_a_move_stops_the_turn_too(play):
         await stage.type("typed after")
         await stage.until(lambda: "cccc3333" in stage.asked())
         assert stage.asked()["cccc3333"][0] == "typed after"
+
+    play(scenario)
+
+
+def test_ctrl_c_as_this_process_lets_go_stops_the_turn_in_the_host(play):
+    async def scenario(stage):
+        app = await stage.open()
+        await stage.mid_turn()
+        hold = stage.hold_step("let go")
+        await stage.type("/detach")
+        await stage.moving(hold)
+        await stage.until(lambda: "hang on" in stage.scripts["cccc3333"].gates)
+        app.cancel()
+        hold.go()
+        await stage.seen("the background host cccc3333")
+        await stage.say("typed after")
+        assert stage.asked()["cccc3333"] == ["hang on", "typed after"]
+
+    play(scenario)
+
+
+def test_ctrl_c_during_a_restart_stops_the_turn_the_successor_would_continue(play):
+    async def scenario(stage):
+        await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.mid_turn()
+        boot = stage.hold_boot()
+        await stage.type("/restart")
+        await stage.moving(boot)
+        await stage.type("typed before")
+        app.cancel()
+        await stage.type("typed after")
+        boot.go()
+        await stage.seen("Restarted on the current pcode")
+        await stage.seen("Echo: typed after")
+        assert stage.asked()[shows(app)][-1] == "typed after"
+        for dropped in ("queued before", "typed before"):
+            assert dropped not in stage.asked()[shows(app)]
 
     play(scenario)
 

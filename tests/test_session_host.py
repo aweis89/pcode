@@ -2418,6 +2418,18 @@ def test_the_app_restart_signal_starts_nothing_once_the_editor_has_exited():
     asyncio.run(run())
 
 
+def test_ctrl_c_while_a_successor_starts_drops_what_it_was_handed(host_dir):
+    async def run():
+        host = SessionHost(HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/"))
+        host.carried = {"continue": True, "messages": [["queued", "queue"]], "commands": ["/x"]}
+        host.drop_carried()
+        assert host.carried == {"commands": ["/x"]}
+        host.take_over(host.carried)
+        assert host.controller.take_typed() == []
+
+    asyncio.run(run())
+
+
 def test_a_successor_runs_what_it_was_handed_before_what_was_typed_while_it_started(
     tmp_path, host_dir
 ):

@@ -147,7 +147,9 @@ class SessionConnection:
         self._prompt = prompt
         # The conversation itself, with the terminal as its view.
         self.controller = SessionController(terminal.view, activity, runtime)
-        # The step between two settled states, if one is under way (see `state`).
+        # The host a session here was handed to, until this terminal shows it.
+        self._incoming = None
+        # Any other step between two settled states, if one is under way (see `state`).
         self._transit: State | None = None
         self.exit: Exit | None = None
         # One change of process at a time, starting a host included. Not `/attach`'s
@@ -169,6 +171,9 @@ class SessionConnection:
         self.run_in_terminal: Callable[[str, object], None] | None = None
         # Typed while no host can take it, for the one that will: (kind, text, mode or tag).
         self._waiting: list[tuple[str, str, object]] = []
+        # Ctrl+C came while the host was being replaced: the next one is not to
+        # carry on the turn, nor what was queued behind it.
+        self._cancel_successor = False
         # The in-process controller's loops, while this terminal runs them.
         self._loops: list[asyncio.Task] = []
 
@@ -185,6 +190,8 @@ class SessionConnection:
 
     @property
     def state(self) -> State:
+        if self._incoming is not None:
+            return State.HANDED_OVER
         if self._transit is not None:
             return self._transit
         if not self.hosted:
@@ -258,9 +265,22 @@ class SessionConnection:
             self.controller.command(text, tag)
 
     def cancel(self) -> None:
-        """Ctrl+C. Before the host answers, it drops what was typed ahead for it."""
-        if not self._waiting:
+        """Ctrl+C: stops the turn and drops what is queued, wherever each is by now.
+
+        Before a first host answers, that is what was typed ahead for it. While
+        the session changes process, it is also the turn the next one is to
+        continue: a session here notes that itself (`handoff_interrupted`).
+        """
+        replacing = self.state is State.REPLACING
+        if replacing:
+            self._cancel_successor = True
+            if self.runtime.lost:
+                self.terminal.view.cancelled()  # Said here, with no host left to.
+        if self._incoming is not None:
+            self._incoming.cancel()
+        if replacing or not self._waiting:
             self.controller.cancel()
+        if not self._waiting:
             return
         commands = [text for kind, text, _ in self._waiting if kind == "command"]
         prompts = len(self._waiting) - len(commands)
@@ -406,6 +426,7 @@ class SessionConnection:
         finally:
             if self._transit is State.REPLACING:  # Not replaced.
                 self._transit = None
+                self._cancel_successor = False
                 self._release_typed()
 
     # Moving a session that runs here into a host
@@ -502,6 +523,7 @@ class SessionConnection:
         # Both before the host starts: it takes the session's lock, and adopts
         # jobs while it boots.
         # A title still being asked for would be written beside the host's own.
+        stopped = previous.handoff_interrupted
         await previous.names.stop_naming()
         released = jobs.release(saved.info.id) if jobs is not None else None
         saved.close()
@@ -528,7 +550,7 @@ class SessionConnection:
             )
             # From here the host owns the session: an exit before this terminal
             # shows it must leave its worktree to it.
-            self._transit = State.HANDED_OVER
+            self._incoming = controller
         except BaseException as error:
             if process is not None and process.poll() is None:
                 # Killed, never stopped: a stopped host tidies the worktree
@@ -569,6 +591,8 @@ class SessionConnection:
         where = (
             f"Moved mid-turn; continuing in the background host {identity}"
             if interrupted
+            else f"Moved to the background host {identity}, its turn cancelled"
+            if stopped
             else f"Moved to background session {identity}"
         )
         try:
@@ -716,7 +740,7 @@ class SessionConnection:
                 self.previous = Previous(previous.id, previous.runtime.session_id or None)
             previous.close()
         self.controller = controller
-        self._transit = None
+        self._transit = self._incoming = None
         if controller.workspace is not None:
             from pcode.preferences import set_project_root
             from pcode.profiles import apply_profile_env
@@ -728,6 +752,9 @@ class SessionConnection:
             # the loop running this command ends once it has finished.
             self._retire(previous)
         controller.on_closed = self.host_closed
+        if self._cancel_successor:
+            self._cancel_successor = False
+            controller.cancel()  # Ahead of what was typed since.
         try:
             await self.terminal.show(controller, welcome, note, preserve_welcome=preserve_welcome)
         finally:

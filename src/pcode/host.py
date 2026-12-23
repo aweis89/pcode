@@ -644,6 +644,7 @@ class _Client:
         )
 
     def cancel(self) -> None:
+        self.host.drop_carried()
         self.host.controller.cancel()
 
     def set_thinking(self, mode: str) -> None:
@@ -2463,6 +2464,15 @@ class SessionHost:
             self.carried = {**(self.carried or {}), "continue": True}
         else:
             self.take_over({"continue": True})
+
+    def drop_carried(self) -> None:
+        """Ctrl+C while still starting: the turn and queue handed over are not carried on."""
+        if self.carried is None:
+            return
+        if count := len(self.carried.get("messages") or ()):
+            self.view.note(f"Cleared {count} queued message(s).")
+        # Never run either way, and still to be named.
+        self.carried = {"commands": self.carried.get("commands")}
 
     def take_over(self, carry: dict) -> None:
         """Carry on from the host this one replaced mid-turn: its turn first, then its queue."""
