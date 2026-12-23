@@ -128,7 +128,8 @@ if sys.argv[-1] == "models":
         print("Available models:\n  - grok-4.7\n  * claude-opus-5-6 (default)\n  - gpt-6-luna")
     sys.exit()
 
-log({"argv": sys.argv[1:], "keys": [k for k in ("XAI_API_KEY",) if k in os.environ]})
+keys = [k for k in ("XAI_API_KEY",) if k in os.environ]
+log({"argv": sys.argv[1:], "keys": keys, "asks": os.environ.get("GROK_ASK_USER_QUESTION")})
 for line in sys.stdin:
     message = json.loads(line)
     log(message)

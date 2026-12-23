@@ -1105,8 +1105,11 @@ deliberately not used here. Traps:
   `_x.ai/task_completed`, then an unprompted reply closed by `turn_completed`.
   Real Grok took 8 seconds between the two. Nothing can wake a finished worker
   or side question, so their turns stay open until that reply.
-- `_x.ai/ask_user_question` and `_x.ai/exit_plan_mode` are requests. Refused,
-  Grok asks in text, but a plan is never repeated, so pcode shows the request's.
+- `ask_user_question` sends a request (`_x.ai/ask_user_question`, then
+  `cursor/ask_question`) that pcode has no form for. `GROK_ASK_USER_QUESTION=0`
+  removes the tool, so the model asks in text instead of after a failed call.
+- `_x.ai/exit_plan_mode` is a request too. Refused, Grok never repeats the plan
+  in text, so pcode shows the request's.
 - Grok reads `AGENTS.md` only in folders it trusts, so pcode always sends its own
   copy in `_meta.rules`. In a folder Grok trusts it sees them twice.
 

@@ -225,7 +225,10 @@ class GrokBackend(AcpBackend):
         from pcode.profile_secrets import denied_names
 
         hidden = SCRUBBED_ENV.union(denied_names())
-        return {name: value for name, value in os.environ.items() if name not in hidden}
+        env = {name: value for name, value in os.environ.items() if name not in hidden}
+        # pcode has no form to show, so the tool could only fail: ask in text.
+        env["GROK_ASK_USER_QUESTION"] = "0"
+        return env
 
     def translator(self) -> Translator:
         return GrokTranslator()
