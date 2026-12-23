@@ -513,10 +513,15 @@ final class PCodeHistoryStore: ObservableObject {
     /// They need the saved sessions, and are given only once.
     var needsToDoStart: Bool { hasLoaded && !todoStarted }
 
-    func startToDo(read: some Sequence<PCodeSessionInfo>, now: Date = Date()) {
+    /// `open` are the sessions whose last turn may have ended since the index was loaded.
+    func startToDo(
+        read: some Sequence<PCodeSessionInfo>, needsAction: [String: Bool], open: Set<String>, now: Date = Date()
+    ) {
         todoStarted = true
         UserDefaults.standard.set(true, forKey: Self.todoStartedKey)
-        doneMarks = PCodeSessionDone.starting(doneMarks, read: read, now: now)
+        doneMarks = PCodeSessionDone.starting(doneMarks, read: read, needsAction: needsAction, now: now) {
+            open.contains($0.id) ? savedTurns($0.id) : $0.turns
+        }
     }
 
     /// Sessions marked done or reopened, for the To Do view (`PCodeSessionDone`).
@@ -555,9 +560,15 @@ final class PCodeHistoryStore: ObservableObject {
         max(historyByID[id]?.turns ?? 0, PCodeSessionInfo.diskTurnCount(sessionID: id) ?? 0)
     }
 
-    /// Mark sessions whose change was verified as delivered.
-    func markDelivered(_ items: some Sequence<PCodeReviewItem>) {
+    /// Follow what a check of each session's change found: whether a mark's session already
+    /// needed the user, and changes verified as delivered.
+    func reviewed(_ items: some Sequence<PCodeReviewItem>) {
         var marks = doneMarks
+        for item in items {
+            if let mark = marks[item.id], mark.needsAction == nil {
+                marks[item.id]?.needsAction = item.snapshot.status.needsAction
+            }
+        }
         for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
             // Not loaded yet: the next check tries again.
             guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }

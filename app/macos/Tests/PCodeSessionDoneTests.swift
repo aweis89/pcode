@@ -79,7 +79,10 @@ struct PCodeSessionDoneTests {
             ], now: now)
         #expect(marks.keys.sorted() == ["outdated", "read", "reopened"])
         #expect(isDone(marks["read"]))
+        // Not checked yet: whatever it needs may be old. Once settled, a new blocker counts.
         #expect(isDone(marks["read"], needsAction: true))
+        let known = PCodeSessionDone.starting([:], read: [try info("read", days: 1)], needsAction: ["read": false], now: now)
+        #expect(!isDone(known["read"], needsAction: true))
         // The next turn brings it back like any other.
         #expect(!isDone(marks["read"], turns: 4))
         #expect(marks["reopened"] == reopened)
@@ -175,6 +178,30 @@ struct PCodeSessionDoneTests {
         #expect(workspace.doneAction(for: row) == .reopen)
         workspace.setDone(false, row: row)
         #expect(section() == .todo)
+    }
+
+    @Test @MainActor func theFirstCheckSettlesWhatAStartingMarkNeeds() throws {
+        let id = "settle-\(UUID().uuidString.lowercased())"
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(
+            #"{"id":"\#(id)","workspace":"/tmp/settle","updated":"\#(stamp)","turns":1}"#.utf8))
+        let key = "PCodeWorkspaceToDoStarted", started = UserDefaults.standard.object(forKey: key)
+        let store = PCodeHistoryStore()
+        defer {
+            store.forgetDone([id])
+            UserDefaults.standard.set(started, forKey: key)
+        }
+        store.startToDo(read: [info], needsAction: [:], open: [])
+        #expect(store.doneMarks[id]?.done == true && store.doneMarks[id]?.needsAction == nil)
+        func check(_ status: PCodeWorkSnapshot.Status) {
+            store.reviewed([PCodeReviewItem(
+                project: "/tmp/settle", title: "", snapshot: .init(sessionID: id, status: status, reason: ""),
+                checkedAt: Date())])
+        }
+        check(.waiting)
+        #expect(store.doneMarks[id]?.needsAction == false)
+        check(.blocked)
+        #expect(store.doneMarks[id]?.needsAction == false)
     }
 
     /// To Do lists all recent work; the slice the other views and the Board read must not grow.

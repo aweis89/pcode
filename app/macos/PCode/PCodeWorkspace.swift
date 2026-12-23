@@ -226,6 +226,7 @@ final class PCodeWorkspace: ObservableObject {
     private var projectPaneSubscription: AnyCancellable?
 
     private var hostWatcherSubscription: AnyCancellable?
+    private var hostScanSubscription: AnyCancellable?
     @Published var editingSchedule: PCodeScheduleEditTarget?
     @Published var collapsedScheduleFolders: Set<String> = []
     @Published var boardProjectPath: String?
@@ -242,7 +243,7 @@ final class PCodeWorkspace: ObservableObject {
         get { resources.reviewItems }
         set {
             resources.reviewItems = newValue
-            resources.sessionHistory.markDelivered(newValue.values)
+            resources.sessionHistory.reviewed(newValue.values)
             let actionable = Set(newValue.compactMap { $0.value.snapshot.status.needsAction ? $0.key : nil })
             if actionable != resources.actionableReviewIDs {
                 resources.actionableReviewIDs = actionable
@@ -599,6 +600,15 @@ final class PCodeWorkspace: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] statuses in
                 self?.handleHostStatusesUpdate(statuses)
+            }
+        // Delivered like the statuses above, so after the first of them.
+        hostScanSubscription = PCodeHostWatcher.shared.$hasScanned
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.resources.hostsKnown = true
+                self.presentations.first { $0.sidebarGroupMode == .todo }?.startToDoIfNeeded()
             }
         resources.taskBoard.start(
             isSettledRun: { [weak self] in self?.isSettledScheduleRun($0) ?? false },
@@ -1653,7 +1663,7 @@ final class PCodeWorkspace: ObservableObject {
     /// replies and sessions that are running, failed or waiting on the user stay.
     private func startToDoIfNeeded() {
         let history = resources.sessionHistory
-        guard sidebarGroupMode == .todo, history.needsToDoStart else { return }
+        guard sidebarGroupMode == .todo, resources.hostsKnown, history.needsToDoStart else { return }
         let facts = rowFacts
         let open = Dictionary(
             panes.compactMap { pane in pane.sessionID.map { ($0, pane) } }, uniquingKeysWith: { first, _ in first })
@@ -1661,7 +1671,7 @@ final class PCodeWorkspace: ObservableObject {
             let row = open[info.id].map(PCodeSidebarRow.pane) ?? .recent(info)
             return !history.isStarred(info.id) && !facts.isUnread(row)
                 && facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
-        })
+        }, needsAction: reviewItems.mapValues(\.snapshot.status.needsAction), open: Set(open.keys))
         for workspace in presentations {
             workspace.todoHeldKey = workspace.selectedPane.flatMap { workspace.todoHold(for: $0) }
         }
@@ -5072,6 +5082,8 @@ extension PCodeWorkspace {
         // Also reaches a detached service owner, absent from activePresentations.
         let groupInputsChanged = PassthroughSubject<Void, Never>()
         var allHostStatuses: [String: PCodeHostStatus] = [:]
+        /// `allHostStatuses` is from a finished scan, not just empty at launch.
+        var hostsKnown = false
         let workMonitor = PCodeWorkMonitor()
         @Published var reviewItems: [String: PCodeReviewItem] = [:]
         let paneTitles = PCodePaneTitleSignal()

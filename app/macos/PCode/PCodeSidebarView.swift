@@ -393,6 +393,13 @@ struct PCodeSidebarView: View {
         ) {
             PCodeSidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
+                    if done.isEmpty {
+                        Text("Nothing done yet")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 8)
+                            .padding(.vertical, 4)
+                    }
                     flatSections(done, now: now)
                     if archived > 0 {
                         PCodeArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
