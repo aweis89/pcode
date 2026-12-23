@@ -2052,7 +2052,7 @@ class PreviewApp:
             self._startup_error = error
             self.transcript.error(error_message(error), title="Agent startup failed")
             controller.clear_queue()
-            self.activity.busy = False
+            controller.refresh_busy()
         else:
             app.create_background_task(self._refresh_metadata())
             app.create_background_task(controller.warn_outdated())

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from pcode.activity import BusySource
 from pcode.controller import (
     COMMAND_MODE,
     HANDOFF_TAG,
@@ -243,7 +244,7 @@ class SessionConnection:
             self.not_sent([text])
         elif self._hold_typed():
             self._waiting.append(("submit", text, mode))
-            self.activity.busy = True
+            self._show_waiting()
         else:
             self.controller.submit(text, mode)
 
@@ -258,9 +259,7 @@ class SessionConnection:
             self.not_sent([text])
         elif hold:
             self._waiting.append(("command", text, tag))
-            if text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text):
-                # As in-process: Ctrl+C now cancels it, not the draft.
-                self.activity.busy = True
+            self._show_waiting()
         else:
             self.controller.command(text, tag)
 
@@ -291,7 +290,16 @@ class SessionConnection:
             self.transcript.warning("Pending model command cancelled.")
         if prompts:
             self.transcript.flash(f"Cleared {prompts} queued message(s).")
-        self.activity.busy = False
+        self._show_waiting()
+
+    def _show_waiting(self) -> None:
+        """Read as busy while what waits is work: as in-process, Ctrl+C then
+        cancels it, not the draft."""
+        work = any(
+            kind == "submit" or text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text)
+            for kind, text, _ in self._waiting
+        )
+        self.activity.set_busy(BusySource.TYPED, work)
 
     @property
     def typed_ahead(self) -> bool:
@@ -304,13 +312,14 @@ class SessionConnection:
         if self.state is State.LOST:
             if waiting:
                 self.not_sent([text for _, text, _ in waiting])
-                self.activity.busy = False
+                self._show_waiting()
             return
         for kind, text, detail in waiting:
             if kind == "command":
                 self.command(text, detail)
             else:
                 self.submit(text, detail)
+        self._show_waiting()
 
     def not_sent(self, texts: list[str], why: str = "no session is running to take it") -> None:
         """Name what was typed and will reach no model, so it can be sent again."""
@@ -384,6 +393,7 @@ class SessionConnection:
         if self._waiting:
             self.not_sent([text for _, text, _ in self._waiting], "this terminal is exiting")
             self._waiting.clear()
+            self._show_waiting()
         if self.state is State.REPLACING:
             if self.exit is not Exit.STOP_HOST:  # Else stopped to be replaced from here.
                 self.exit = Exit.DETACH
@@ -445,10 +455,15 @@ class SessionConnection:
             self.transcript.warning(
                 f"The session host {runtime.id} has exited. /attach picks another;{session}"
             )
-        self.activity.busy = False
+        self.session_gone()
         if self.activity.startup_label:
             self.activity.finish_startup(ok=False)
         self.terminal.redraw()
+
+    def session_gone(self) -> None:
+        """The host shown has stopped: whatever it was last busy with, it no longer is."""
+        self.activity.set_busy(BusySource.SESSION, False)
+        self.activity.set_busy(BusySource.SENT, False)
 
     @contextmanager
     def replacing_host(self) -> Iterator[None]:
@@ -655,6 +670,7 @@ class SessionConnection:
             if controller.runtime.lost and not runs_in_terminal(text):
                 # Gone again: released once that is shown, which names it.
                 self._waiting.append(("submit", text, mode))
+                self._show_waiting()
             elif mode != COMMAND_MODE:
                 controller.submit(text, mode)
             elif runs_in_terminal(text):

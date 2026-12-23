@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pcode import spare_host
+from pcode.activity import BusySource
 from pcode.aside import Aside, Asides, apply_state
 from pcode.commands import Command, CommandRegistry
 from pcode.controller import (
@@ -558,8 +559,12 @@ class RemoteController:
     def apply_field(self, name: str, value) -> None:
         if name not in SESSION_FIELDS:
             return
-        if name == "busy" and not value:
-            self.cancel_sent = None
+        if name == "busy":
+            if not value:
+                self.cancel_sent = None
+            self.activity.set_busy(BusySource.SESSION, bool(value))
+            self.activity.set_busy(BusySource.SENT, False)  # Answered for, whatever it was.
+            return
         if name == "prompt_state" and value != getattr(self.activity, name):
             # Autohiding the task list is this terminal's preference, applied here.
             if value == "running":
@@ -639,17 +644,17 @@ class RemoteController:
     def submit(self, text: str, mode: str) -> None:
         # Set now so Enter + Ctrl+C in one input batch cancels the pending
         # request rather than clearing the draft; the host's state follows.
-        self.activity.busy = True
+        self.activity.set_busy(BusySource.SENT, True)
         self.peer.notify("submit", text, mode)
 
     def continue_interrupted(self) -> None:
         """Continue the turn this terminal stopped to move its session here (`/detach`)."""
-        self.activity.busy = True
+        self.activity.set_busy(BusySource.SENT, True)
         self.peer.notify("continue_interrupted")
 
     def command(self, text: str, tag=None) -> None:
         if text.split()[0] in MODEL_COMMANDS or mcp_enable(text):
-            self.activity.busy = True
+            self.activity.set_busy(BusySource.SENT, True)
         self._command_waits.append(self.activity.begin_wait(f"Running {text.split()[0]}"))
         self.peer.notify("command", text, tag)
 

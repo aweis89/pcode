@@ -2492,7 +2492,7 @@ class SessionHost:
         # Typed before anything a terminal sent while this host started.
         for text, mode in reversed(messages):
             controller.prompts.put(text, mode, first=True)
-            controller.activity.busy = True
+        controller.refresh_busy()
         if carry.get("continue"):
             controller.continue_interrupted()
 

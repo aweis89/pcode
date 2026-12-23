@@ -541,7 +541,7 @@ class SessionHosts:
             elif stopped and runtime.session_id:
                 message += f" pcode --continue {runtime.session_id} resumes it."
             if stopped:
-                self.activity.busy = False
+                self.connection.session_gone()
             self.transcript.error(message)
             return True
         if successor:

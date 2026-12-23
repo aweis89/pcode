@@ -22,6 +22,8 @@ class CommandJobs:
         self.controller = controller
         # The job a command asked for: its label, its detail, and the work.
         self.requested: tuple[str, str, Callable[[], list[str]]] | None = None
+        # Whether one holds the session busy: until it ends, or Ctrl+C.
+        self.running = False
 
     @property
     def view(self):
@@ -52,6 +54,10 @@ class CommandJobs:
         if lines:
             self.view.note("\n".join(lines))
 
+    def stop_waiting(self) -> None:
+        """Ctrl+C: its thread cannot be stopped, but the session goes on without it."""
+        self.running = False
+
     async def perform(self) -> None:
         assert self.requested is not None
         label, detail, job = self.requested
@@ -59,7 +65,8 @@ class CommandJobs:
         if self.activity.prompt_state == "running":
             await self._perform_alongside(label, detail, job)
             return
-        self.activity.busy = True
+        self.running = True
+        self.controller.refresh_busy()
         self.activity.start_prompt(label, kind="system", detail=detail)
         self.view.redraw()
         state = "failed"
@@ -72,7 +79,8 @@ class CommandJobs:
             self._report(lines)
         finally:
             self.activity.finish_prompt(state)
-            self.activity.busy = bool(self.activity.queued_prompts)
+            self.running = False
+            self.controller.refresh_busy()
             self.view.redraw()
 
     async def _perform_alongside(

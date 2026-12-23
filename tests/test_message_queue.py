@@ -1191,7 +1191,6 @@ async def test_a_message_sent_right_after_ctrl_c_on_mcp_work_still_runs(docs_ser
         assert stage.said == ["next"]
 
 
-@bug("A slow command that ends sets busy from the queue alone, whatever else is running.")
 @scenario
 async def test_a_slow_commands_end_leaves_mcp_work_beside_it_busy(docs_server, monkeypatch):
     monkeypatch.setattr("pcode.usage.usage_report", lambda _target: ["usage"])

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
 from pcode import agent_policy, claude_notices
+from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
 from pcode.advisor import record as record_advisor
@@ -1965,10 +1966,15 @@ class SessionController:
         return bool(self.pending_mcp or self.pending_model_command)
 
     def refresh_busy(self) -> None:
-        """Busy while anything is queued, pending, or running."""
-        self.activity.busy = bool(
-            self.activity.queued_prompts or self.commands_pending or self.working()
-        )
+        """Work out whether the session is busy: while anything is queued, pending, or running.
+
+        Called after each change to one of those, and the only place that says so.
+        Not once another controller has the terminal, whose activity this one shares.
+        """
+        if not self.superseded:
+            waiting = bool(self.activity.queued_prompts) or self.commands_pending
+            working = self.working() or self.command_jobs.running
+            self.activity.set_busy(BusySource.SESSION, waiting or working)
 
     # --- Shell waits ---
 
@@ -2120,9 +2126,9 @@ class SessionController:
             if not self.live_task.cancelling():
                 self.live_task.cancel()
         self.prompts.put(text, mode, owner=owner, source=source)
-        # Set immediately so Enter + Ctrl+C in one input batch cancels the
-        # pending request rather than clearing the user's draft.
-        self.activity.busy = True
+        # At once, so Enter + Ctrl+C in one input batch cancels the pending
+        # request rather than clearing the user's draft.
+        self.refresh_busy()
         if mode == "steering" and self.turn_running():
             # Queued above, released here: the wait returns its handle and the
             # next model request carries this message.
@@ -2199,13 +2205,12 @@ class SessionController:
         self._hold_for_commands()
         if text.split()[0] in MODEL_COMMANDS:
             self.pending_model_command += 1
-            self.activity.busy = True
         if mcp_enable(text):
             self.hold_later_steering()
             self.pending_mcp += 1
-            # Enter + Ctrl+C in one input batch must cancel activation before
-            # its command worker has had a chance to start OAuth.
-            self.activity.busy = True
+        # Enter + Ctrl+C in one input batch must cancel a pending activation
+        # before its command worker has had a chance to start OAuth.
+        self.refresh_busy()
 
     def command_started(self, text: str) -> None:
         """A command from `command` is being handled: it no longer holds the session busy."""
@@ -2218,8 +2223,7 @@ class SessionController:
         self.refresh_busy()
 
     def command_finished(self) -> None:
-        if self.commands_pending:
-            self.activity.busy = True
+        self.refresh_busy()
         if self.commands.empty() and not self.startup_commands:
             self._release_commands()
 
@@ -2270,6 +2274,8 @@ class SessionController:
         self.interrupt_pending = self.turn_running()
         self.handoff_interrupted = False  # A turn stopped for a move stays stopped.
         self.clear_queue()
+        self.command_jobs.stop_waiting()
+        self.refresh_busy()
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
         if callable(clear_wake):
             clear_wake(quarantine=True)
@@ -2295,7 +2301,6 @@ class SessionController:
             self.side_questions.cancel_summaries()
         # Nothing in the foreground: stop what runs beside it, each one saying so.
         elif not (self.side_questions.cancel() + self.names.cancel_background_rename()):
-            self.activity.busy = False
             # A command that ended the session cancels nothing the user ran.
             if self.running:
                 self.view.cancelled()
@@ -2480,7 +2485,7 @@ class SessionController:
                 # is its result. Telling it again would break "exactly once",
                 # and where the message runs next nobody answers it.
                 self.prompts.put(text, mode, first=True, source=source)
-                self.activity.busy = True
+                self.refresh_busy()
                 self.handoff_interrupted = False
         self.side_questions.cancel()  # Summaries too.
         work = [
@@ -2660,7 +2665,7 @@ class SessionController:
             # cancellation keep their usual meaning.
             mode = "queue" if queued else load_preferences().get("send_mode", "steering")
             self.prompts.put(prompt, mode)
-            self.activity.busy = True
+            self.refresh_busy()
         if self.mcp_servers.defaults_requested:
             self.mcp_servers.start_defaults()
         # Not once the terminal shows another controller (/detach, /attach):
@@ -2741,7 +2746,7 @@ class SessionController:
         task = asyncio.create_task(self.logins.perform_login(source, beside=beside))
         self.login_task = task
         self._login_source = source
-        self.activity.busy = True
+        self.refresh_busy()
         if beside:
             task.add_done_callback(self._login_finished)
             return
@@ -2820,7 +2825,7 @@ class SessionController:
                 self.clear_queue()
                 if owner is not None:
                     owner.dropped()
-                self.activity.busy = False
+                self.refresh_busy()
                 self.view.warning(STARTUP_FAILED)
                 continue
             await self.holds.until_free()
@@ -3285,10 +3290,6 @@ class SessionController:
         turns the result into the closing note.
         """
         hold = self.holds.take(HoldKind.HISTORY)
-        self.activity.busy = True
-        self.activity.status = status
-        self.activity.start_prompt(label, kind="system", detail=detail)
-        self.view.note(note)
 
         def finished(task):
             success = False
@@ -3317,6 +3318,10 @@ class SessionController:
 
         self.compact_task = asyncio.create_task(work)
         self.compact_task.add_done_callback(finished)
+        self.refresh_busy()
+        self.activity.status = status
+        self.activity.start_prompt(label, kind="system", detail=detail)
+        self.view.note(note)
 
     # --- Jobs: a footer count, a watched tail, exits, and wake-ups ---
 
@@ -3761,7 +3766,7 @@ class SessionController:
         # Sent idle, before any prompts now queued behind it: keep that order.
         self.prompts.put(previous, "continue", first=True)
         self.activity.start_prompt(previous)
-        self.activity.busy = True
+        self.refresh_busy()
 
     # --- The session: its runtime, model, effort, extensions, and skills ---
 

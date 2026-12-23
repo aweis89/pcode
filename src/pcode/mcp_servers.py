@@ -612,12 +612,12 @@ class McpServers:
         self.task = asyncio.create_task(coroutine)
         # A done callback also handles cancellation before the coroutine starts.
         self.task.add_done_callback(finished)
-        # Publish MCP task metadata before flipping `activity.busy` so clients see
+        # Publish MCP task metadata before the session reads as busy so clients see
         # `enabling_defaults` before `busy: true` and never flash a turn spinner.
         self.view.session_changed()
         if not beside_turn:
             self.activity.status = status
-        self.activity.busy = True
+        self.controller.refresh_busy()
 
     def cancel(self) -> None:
         """Cancel only the in-flight MCP task without interrupting any running model turn."""
