@@ -493,7 +493,8 @@ struct PCodeBtwSideChatCard: View {
             surface: PCodeComposerSurface(
                 style: composerStyle, theme: theme, background: cardSurfaceNSColor,
                 focused: inputFocused),
-            dictating: dictating
+            dictation: dictating ? dictation : nil, dictationAccent: Self.accent,
+            onStop: isThreadRunning ? { session.cancelBtw() } : nil
         ) {
             composerPills
             Spacer(minLength: 0)
@@ -507,7 +508,7 @@ struct PCodeBtwSideChatCard: View {
         } editor: {
             PCodeComposerEditorRow(
                 placement: placement, height: .measured(min(inputHeight, Self.maxInputHeight)),
-                dictation: dictating ? dictation : nil, accent: Self.accent, onTap: { input.focus() }
+                dictating: dictating, onTap: { input.focus() }
             ) {
                 fileButton
             } trailing: {
