@@ -709,6 +709,34 @@ struct PCodeGitDiffProvider: Sendable {
         }
     }
 
+    /// Where recorded changes stand. With their worktree gone, that is whether the branch they
+    /// were meant for has the last commit made there, asked in the main checkout. Changes that
+    /// were never committed went with the worktree, so nothing is said about them.
+    func mergeState(of recorded: PCodeRecordedChanges) async -> PCodeMergeState? {
+        guard !recorded.files.isEmpty else { return nil }
+        if recorded.hasWorktree {
+            return await mergeState(in: recorded.root, absolutePaths: recorded.diffs.compactMap(\.absolutePath))
+        }
+        guard !recorded.uncommitted else { return nil }
+        let asRecorded = recorded.merged ? PCodeMergeState.merged(base: recorded.base, pushed: recorded.pushed) : nil
+        guard isExistingDirectory(recorded.main) else { return asRecorded }
+        do {
+            let known = try await runGit(
+                ["rev-parse", "--verify", "--quiet", "\(recorded.head)^{commit}"], in: recorded.main)
+            guard known.status == 0,
+                  let base = try await targetBranch(in: recorded.main, preferred: recorded.base),
+                  base.name == recorded.base else { return asRecorded }
+            let state = try await landedState(
+                of: recorded.head, in: recorded.main, base: base,
+                pathspecs: recorded.files.map { ":(literal)" + $0.path })
+            // A squash merge can stop looking like one as its files change further.
+            if case .unmerged = state { return asRecorded ?? state }
+            return state
+        } catch {
+            return asRecorded
+        }
+    }
+
     private enum RepositoryMergeState {
         /// Git tracks none of the files (ignored, or deleted before ever being committed).
         case untracked
@@ -729,17 +757,23 @@ struct PCodeGitDiffProvider: Sendable {
         let tracked = try await runGit(["ls-files", "-z", "--"] + pathspecs, in: root)
         guard tracked.status == 0 else { return .unknown }
         if tracked.stdout.isEmpty { return .untracked }
+        return .state(try await landedState(of: "HEAD", in: root, base: base, pathspecs: pathspecs))
+    }
 
+    /// Whether `base` has `revision`, locally or on `origin`.
+    private func landedState(
+        of revision: String, in root: String, base: (name: String, hasLocal: Bool, hasRemote: Bool), pathspecs: [String]
+    ) async throws -> PCodeMergeState {
         func contains(_ ref: String) async throws -> Bool {
-            if try await runGit(["merge-base", "--is-ancestor", "HEAD", ref], in: root).status == 0 { return true }
-            // A squash or rebase merge leaves HEAD outside `ref`, with the same content in it.
+            if try await runGit(["merge-base", "--is-ancestor", revision, ref], in: root).status == 0 { return true }
+            // A squash or rebase merge leaves it outside `ref`, with the same content in there.
             return try await runGit(
-                ["diff", "--quiet", "--no-ext-diff", "--no-textconv", ref, "HEAD", "--"] + pathspecs, in: root
+                ["diff", "--quiet", "--no-ext-diff", "--no-textconv", ref, revision, "--"] + pathspecs, in: root
             ).status == 0
         }
         let local = base.hasLocal ? try await contains("refs/heads/\(base.name)") : false
         let pushed: Bool? = base.hasRemote ? try await contains("refs/remotes/origin/\(base.name)") : nil
-        return .state(local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name))
+        return local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name)
     }
 
     /// The branch pcode made this worktree from, which its work goes back to (`pcode-base` in

@@ -161,6 +161,8 @@ final class PCodeWorkWatch: ObservableObject {
     /// The commit checked out in the session's own worktree.
     @Published private(set) var head: String?
     @Published private(set) var glance: PCodeWorkGlance?
+    /// What pcode recorded of the session's worktree.
+    @Published private(set) var recorded: PCodeRecordedChanges?
 
     private var checkout: String?
 
@@ -178,19 +180,46 @@ final class PCodeWorkWatch: ObservableObject {
         let base: String?
         let pullRequestMerged: Bool
         let isRunning: Bool
+        /// Only with its worktree gone; until then its files are among `paths`.
+        var recorded: PCodeRecordedChanges?
+    }
+
+    struct RecordCheck: Hashable {
+        let sessionID: String?
+        let isRunning: Bool
+    }
+
+    /// pcode saves its record before a turn is over, so the read that starts here when
+    /// `isRunning` changes has the turn's last word. Later ones see a worktree removed.
+    func followRecord(_ check: RecordCheck) async {
+        while !Task.isCancelled {
+            let latest = await Task.detached(priority: .utility) {
+                check.sessionID.flatMap { PCodeRecordedChanges.load(sessionID: $0) }
+            }.value
+            guard !Task.isCancelled else { return }
+            if latest != recorded { recorded = latest }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    /// The session's changes: `edits` are what its edit tools reported.
+    func files(edits: [PCodeFileDiff], in directory: String, isRunning: Bool) -> [PCodeFileDiff] {
+        recorded?.files(with: edits, in: directory, isRunning: isRunning) ?? edits
     }
 
     /// Nothing is said while a turn runs: the files are changing under the answer.
     func followMergeState(_ check: MergeCheck) async {
-        guard !check.isRunning, !check.paths.isEmpty else {
+        guard !check.isRunning, !check.paths.isEmpty || check.recorded != nil else {
             if mergeState != nil { mergeState = nil }
             return
         }
         let provider = PCodeGitDiffProvider()
         while !Task.isCancelled {
-            let state = await provider.mergeState(
+            var states = [await provider.mergeState(
                 in: check.directory, absolutePaths: check.paths, base: check.base,
-                pullRequestMerged: check.pullRequestMerged)
+                pullRequestMerged: check.pullRequestMerged)]
+            if let recorded = check.recorded { states.append(await provider.mergeState(of: recorded)) }
+            let state = states.compactMap { $0 }.max { $0.distanceFromMerged < $1.distanceFromMerged }
             guard !Task.isCancelled else { return }
             if state != mergeState { mergeState = state }
             try? await Task.sleep(for: .seconds(60))
@@ -296,32 +325,34 @@ struct PCodeWorkWatcher: View {
     var body: some View {
         let item = pane.sessionID.flatMap { workspace.reviewItems[$0] }
         let review = item?.snapshot
-        let mergeCheck = mergeCheck(review: review)
+        let changes = watch.files(
+            edits: changesStore.sessionFiles, in: pane.workDirectory, isRunning: pane.isTurnInFlight)
+        let mergeCheck = mergeCheck(review: review, changes: changes)
+        let recordCheck = PCodeWorkWatch.RecordCheck(sessionID: pane.sessionID, isRunning: pane.isTurnInFlight)
         let prCheck = PCodeWorkWatch.PRCheck(pane: pane, workspace: workspace)
         let glance = PCodeWorkGlance(
             work: PCodeSessionResults.work(
                 review: review, reviewCheckedAt: item?.checkedAt, reviewable: review?.showsChange ?? false,
                 branchPR: watch.branchPR?.pr, branchPRCheckedAt: watch.branchPR?.checkedAt, head: watch.head,
-                changes: changesStore.sessionFiles, mergeState: watch.mergeState),
+                changes: changes, mergeState: watch.mergeState),
             trackedWork: pane.sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
+            .task(id: recordCheck) { await watch.followRecord(recordCheck) }
             .task(id: mergeCheck) { await watch.followMergeState(mergeCheck) }
             .task(id: prCheck) { await watch.followPullRequest(prCheck) }
             .onChange(of: glance, initial: true) { _, glance in watch.show(glance) }
     }
 
-    private func mergeCheck(review: PCodeWorkSnapshot?) -> PCodeWorkWatch.MergeCheck {
+    private func mergeCheck(review: PCodeWorkSnapshot?, changes: [PCodeFileDiff]) -> PCodeWorkWatch.MergeCheck {
         let directory = pane.workDirectory
-        let paths = changesStore.sessionFiles.map { file -> String in
-            if let absolute = file.absolutePath { return absolute }
-            return file.path.hasPrefix("/") ? file.path : (directory as NSString).appendingPathComponent(file.path)
-        }
+        let paths = PCodeRecordedChanges.checkedPaths(changes, recorded: watch.recorded, in: directory)
         let pr = PCodeSessionResults.pullRequest(review: review, branchPR: watch.branchPR?.pr, head: watch.head)?.pr
         return PCodeWorkWatch.MergeCheck(
             directory: directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
-            pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight)
+            pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight,
+            recorded: watch.recorded.flatMap { $0.hasWorktree ? nil : $0 })
     }
 }
 
@@ -458,7 +489,8 @@ struct PCodeWorkTitleStatus: View {
     }
 }
 
-/// A closed session's status: its pull request and tracked work. Its files aren't loaded.
+/// A closed session's status: its pull request, its tracked work, and the changes pcode
+/// recorded in its worktree. The edits in its transcript aren't loaded.
 struct PCodeClosedWorkStatus: View {
     let sessionID: String
     let directory: String
@@ -468,12 +500,15 @@ struct PCodeClosedWorkStatus: View {
     /// The commit the session's worktree is on now, so a pull request that merged before later
     /// commits isn't shown as theirs. Nil in a main checkout, or once the worktree is gone.
     @State private var head: String?
+    @State private var recorded: PCodeRecordedChanges?
+    @State private var mergeState: PCodeMergeState?
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     var body: some View {
         let item = workspace.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
             tree: PCodeConversationTree(), review: item?.snapshot, reviewCheckedAt: item?.checkedAt, head: head,
+            changes: recorded?.diffs ?? [], mergeState: mergeState,
             trackedWork: workspace.resources.taskBoard.trackedWork(for: sessionID))
         PCodeWorkStatusButton(
             glance: PCodeWorkGlance(work: results.work, trackedWork: results.trackedWork),
@@ -485,9 +520,15 @@ struct PCodeClosedWorkStatus: View {
                     actions: actions(item))
             }
         }
-        .task(id: directory) {
-            let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: directory)
+        .task(id: [sessionID, directory]) {
+            let id = sessionID
+            let provider = PCodeGitDiffProvider()
+            let latest = await Task.detached { PCodeRecordedChanges.load(sessionID: id) }.value
+            let state = if let latest { await provider.mergeState(of: latest) } else { PCodeMergeState?.none }
+            let checkout = await provider.worktreeCheckout(in: directory)
             guard !Task.isCancelled else { return }
+            recorded = latest
+            mergeState = state
             head = checkout?.split(separator: " ").last.map(String.init)
         }
     }

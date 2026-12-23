@@ -732,13 +732,17 @@ struct PCodePaneResultView: View {
             branchPR: watch.branchPR?.pr,
             branchPRCheckedAt: watch.branchPR?.checkedAt,
             head: watch.head,
-            changes: changesStore.sessionFiles,
+            changes: changes,
             mergeState: watch.mergeState,
             commands: commandsStore.commands,
             trackedWork: sessionID.map { workspace.resources.taskBoard.trackedWork(for: $0) } ?? [])
     }
 
     private var directory: String { pane.workDirectory }
+
+    private var changes: [PCodeFileDiff] {
+        watch.files(edits: changesStore.sessionFiles, in: directory, isRunning: pane.isTurnInFlight)
+    }
 
     private var actions: PCodeResultCardActions {
         var actions = PCodeResultCardActions()
@@ -765,10 +769,14 @@ struct PCodePaneResultView: View {
                 guard let pane else { return }
                 onLeave?()
                 pane.flushDeferredInspectorEvents()
-                if let filePath {
+                let edits = pane.changesStore.sessionFiles
+                if let filePath, edits.contains(where: { $0.path == filePath }) {
                     pane.inspectorState.openChanges(filePath: filePath, scope: .session)
+                } else if let file = changes.first(where: { $0.path == filePath }) {
+                    // Changed by a command: the Inspector has no edit of it to show.
+                    pane.openFileInInspector(path: file.resolvedPath(in: directory), line: nil, endLine: nil)
                 } else {
-                    pane.inspectorState.openChanges(scope: .session)
+                    pane.inspectorState.openChanges(scope: edits.isEmpty ? .branch : .session)
                 }
             }
         }

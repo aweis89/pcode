@@ -463,6 +463,15 @@ def _record_base(worktree: Worktree, base: str | None) -> None:
             path.with_name(BASE_FILE).write_text(f"{target}\n")
 
 
+def recorded_base(worktree: Worktree) -> str:
+    """The branch `_record_base` saved for this worktree, or ""."""
+    path = _owner_path(worktree)
+    try:
+        return path.with_name(BASE_FILE).read_text().strip() if path else ""
+    except OSError:
+        return ""
+
+
 def claim(worktree: Worktree, owner: str) -> None:
     """Record a session that owns `worktree`; only owners tidy it on exit.
 
@@ -744,6 +753,9 @@ def _remove(worktree: Worktree, force: bool = False) -> str:
         # Put the deleted files back rather than force: git then checks the
         # tree itself at removal time, so anything written since still counts.
         _git(worktree.path, "checkout", "--", ":/", check=False)
+    from pcode.session_changes import record_owners
+
+    record_owners(worktree)
     marker = _removing_marker(worktree)
     if marker is not None:
         with contextlib.suppress(OSError):

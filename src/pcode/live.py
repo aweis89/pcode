@@ -48,7 +48,7 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, StepPersis
 from pydantic_ai_harness.sub_agents import SubAgents
 from pydantic_ai_harness.tool_output_limits import ToolOutputLimits
 
-from pcode import change_events, retries
+from pcode import change_events, retries, session_changes
 from pcode.agent import SideModel, is_unknown_model, worker_toolsets
 from pcode.aside import SideReply
 from pcode.background_delegation import AbandonedDelegations
@@ -591,6 +591,8 @@ class AgentRuntime:
 
     async def restore(self) -> None:
         if self.session:
+            # A turn cut short by a crash never saved what it changed.
+            session_changes.record_in_background(self.session.directory, self._workspace_dir())
             self.history = await self.session.recover(repair=True)
             await self.plan_store.set_items(
                 [SizedPlanItem.model_validate(item) for item in self.session.latest_plan()]
@@ -1907,15 +1909,20 @@ class AgentRuntime:
         context.compaction_usage = RunUsage()
         tools_started = False
         try:
-            async with aclosing(
-                self._stream(
-                    send,
-                    context,
-                    chosen,
-                    source=source,
-                    provider_continuation=provider_continuation,
-                )
-            ) as stream:
+            async with (
+                session_changes.following(
+                    saved.directory if saved else None, self._workspace_dir()
+                ),
+                aclosing(
+                    self._stream(
+                        send,
+                        context,
+                        chosen,
+                        source=source,
+                        provider_continuation=provider_continuation,
+                    )
+                ) as stream,
+            ):
                 async for event in stream:
                     if isinstance(event, ToolStarted):
                         tools_started = True
