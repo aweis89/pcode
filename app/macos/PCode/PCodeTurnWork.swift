@@ -255,7 +255,7 @@ extension PCodeNarration {
         return start
     }
 
-    /// A job or an agent reporting that all went well, not someone asking for something.
+    /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.
     static func isRoutineEvent(_ item: PCodeTranscriptItem) -> Bool {
         item.promptSource == "event_group" || item.eventCard?.quiet == true
     }
@@ -289,7 +289,8 @@ extension PCodeNarration {
             }
             switch item.payload {
             case .thinking, .note, .continuation(.background): break
-            case .prompt where isRoutineEvent(item): break
+            // A reply to a non-zero exit may be news ("CI failed"), however short.
+            case .prompt where isRoutineEvent(item) && item.eventCard?.nonZeroExits == 0: break
             // A job's completion notice, not a call the model made.
             case .tool where !isToolLike(item): break
             default:

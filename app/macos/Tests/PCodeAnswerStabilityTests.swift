@@ -204,12 +204,39 @@ extension PCodeTranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
-    @Test func mixedJobWakeNamesTheFailureButStaysCompact() {
-        let card = PCodeTranscriptEventCard(source: "job", text: "[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
-        #expect(card?.expanded == false)
-        #expect(card?.quiet == false)
-        #expect(card?.target == "j2")
-        #expect(card?.title.contains("failed") == true)
+    @Test func jobCardsNameAnExitCodeWithoutCallingItAFailure() throws {
+        func card(_ text: String) throws -> PCodeTranscriptEventCard {
+            let card = try #require(PCodeTranscriptEventCard(source: "job", text: text))
+            #expect(card.neutral && card.tint == nil && !card.expanded)
+            return card
+        }
+        let passed = try card("[j1] Tests → exit 0 after 1s.")
+        let nonZero = try card("[j2] Watch CI → exit 1 after 5s. Read all of its output with job_output(\"j2\").\nError")
+        #expect(nonZero.title == "Job finished" && nonZero.title == passed.title && nonZero.symbol == passed.symbol)
+        #expect(nonZero.quiet && nonZero.preview == "exit 1 after 5s · Watch CI")
+        #expect(nonZero.spokenOutcome.contains("exit 1"))
+        #expect(try card("[j5] Get logs. Read errors → exit 1 after 2s.").preview == "exit 1 after 2s · Get logs. Read errors")
+
+        let mixed = try card("[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
+        #expect(mixed.quiet && mixed.target == "j2")
+        #expect(mixed.title == "2 jobs finished · 1 non-zero exit")
+
+        let stopped = try card("[j3] Serve → stopped after 5s.")
+        #expect(!stopped.quiet && stopped.title == "Job stopped")
+        // An arrow in the label isn't the outcome.
+        #expect(try card("[j4] echo → exit 1 → exit 0 after 1s.").nonZeroExits == 0)
+    }
+
+    @Test @MainActor func nonZeroExitsRollUpAndAreCounted() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        func job(_ id: String, _ text: String) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), isMainTurnPrompt: false, promptSource: "job")
+        }
+        doc.setItems([job("a", "[j1] Tests → exit 0 after 1s.\n\n[j2] Lint → exit 0 after 1s."),
+                      job("b", "[j3] Build → exit 2 after 5s.")], pinToBottom: true)
+        #expect(doc.items.map(\.id) == ["events-a"])
+        #expect(doc.items.first?.eventCard?.title == "3 jobs finished · 1 non-zero exit")
     }
 
     @Test @MainActor func thinkingCaptionKeepsItsHeightWhenSettled() {
