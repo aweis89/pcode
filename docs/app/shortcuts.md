@@ -18,9 +18,10 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `j` | [Jump to a session](#jump-to-a-session-or-tab) you can see, or a tab in Browser |
 | `⌃` then `n` | New session in the project you're looking at, which the panel names |
 | `⌃` then `p` | New session in another project |
+| `⌃` then `c` | Show or hide Conductor |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
 | `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
-| `⌃` then `g` | Go to the next unread, another session, a Space, Conductor or Settings |
+| `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
 | `⌃` `⌃` | Back to the last session, and again to return |
 
@@ -37,6 +38,9 @@ projects can be pressed again straight away without another tap.
 `⌘;` and the `⌃` button in the title bar open the same panel. In **Settings > Keyboard
 Shortcuts > Quick Keys** you can tap `⌘`, `⌥` or `⇧` instead, change any key, show the
 panel sooner or later, and hide the hints.
+
+While the panel is open, the buttons it can press show their letters too: the four surfaces,
+**New Conversation**, **Conductor** and the sidebar's list.
 
 **Add your own.** Anything you bind with [`/bind`](../keybindings.md) appears under `x`: after
 `/bind f /worktree finish`, `⌃` `x` `f` finishes the current session's worktree.

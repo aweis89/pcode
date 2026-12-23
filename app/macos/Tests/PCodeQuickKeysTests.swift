@@ -48,6 +48,22 @@ struct PCodeQuickKeysTests {
         }
     }
 
+    /// The sidebar puts these on its own rows, which stay up whatever surface has focus.
+    @Test func sidebarLettersWorkOnEverySurface() {
+        let commands: [(String, PCodeQuickCommand)] = [
+            ("j", .quick(.jump)), ("n", .quick(.newSession)), ("c", .app(.toggleConductor)),
+        ]
+        for surface in PCodeSurface.allCases {
+            for (key, command) in commands {
+                guard case .command(let binding) = Map().match(key, surface: surface) else {
+                    Issue.record("\(key) is unbound")
+                    continue
+                }
+                #expect(binding.command == command)
+            }
+        }
+    }
+
     @Test func rebindingRejectsKeysThatWouldHideAnother() throws {
         let store = PCodeQuickKeysStore(defaults: freshDefaults())
         let find = try binding("sessions.f")
