@@ -136,7 +136,7 @@ extension PCodeTranscriptTests {
     // MARK: Where a scrolled-up reader lands
 
     /// The top row on screen goes but a later one stays: that one keeps its place.
-    @Test @MainActor func hidingTheTopRowKeepsTheNextVisibleRowStill() throws {
+    @Test @MainActor func hidingTheTopRowStopsAtTheDocumentTop() throws {
         let fixture = SyncFixture()
         let doc = fixture.doc
         doc.setItems(
@@ -154,7 +154,7 @@ extension PCodeTranscriptTests {
         #expect(abs((try fixture.rowY("answer") - fixture.originY) - expected) < 1)
     }
 
-    @Test @MainActor func hidingTheTopRowKeepsTheNextVisibleRowStillMidTranscript() throws {
+    @Test @MainActor func hidingTheTopRowKeepsTheNextVisibleRowStill() throws {
         let fixture = SyncFixture()
         let doc = fixture.doc
         doc.setItems(
