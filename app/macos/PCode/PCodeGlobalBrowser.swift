@@ -5,49 +5,48 @@ import SwiftUI
 
 /// The pane describes where a tab is being viewed, not who may drive it.
 struct PCodeBrowserScopeMode {
-    let workspace: PCodeWorkspace
+    let browser: PCodeWindowBrowser
     let pane: PCodeSessionPane?
 }
 
 struct PCodeBrowserSidebar: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
-        PCodeBrowserNavigator(workspace: workspace, registry: workspace.browserRegistry, selectedID: store.activeTabID)
+        PCodeBrowserNavigator(browser: browser, registry: browser.registry, selectedID: store.activeTabID)
     }
 }
 
 @MainActor
-extension PCodeWorkspace {
-    func usesBrowserSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
+extension PCodeWindowBrowser {
+    func usesSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
         settings.settings.addressPlacement.usesSidebar(
             sidebarVisible: sidebarVisible && !sessionSearch.isActive,
-            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowser.splitTabIDs.isEmpty,
-            toolbarFits: globalBrowser.toolbarFitsAddress)
+            workspaceSplit: layout.isSplit, browserSplit: !presentation.splitTabIDs.isEmpty,
+            toolbarFits: presentation.toolbarFitsAddress)
     }
 
-    var browserAddressShortcutEnabled: Bool {
-        isGlobalBrowserFullWidth && !showingBoard && !peek.isShowing && !isConductorFocused
-            && !isConductorSplitOverlay && browserPalette == nil
+    var addressShortcutEnabled: Bool {
+        isFullWidth && !peek.isShowing && !host.conductorHasKeyboard() && palette == nil
     }
 }
 
 /// Keep the site and page actions in the sidebar, but edit above the page so long URLs
 /// and the suggestion panel aren't constrained to the width of the tab list.
 struct PCodeBrowserSidebarAddress: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
         PCodeObserved(store.settings) { settings in
-            if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: true) {
+            if browser.usesSidebarAddress(settings, sidebarVisible: true) {
                 PCodeBrowserProfileSurface(source: store.activeTab) {
                     ordinaryAddress
                 } vault: { protectedStore in
                     PCodeBrowserAddressField(tab: protectedStore.activeTab, compactAtRest: true,
-                                             commandLEnabled: { [weak workspace = workspace] in
-                                                 workspace?.browserAddressShortcutEnabled == true
+                                             commandLEnabled: { [weak browser = browser] in
+                                                 browser?.addressShortcutEnabled == true
                                              })
                         .frame(minHeight: 28).padding(.horizontal, 9)
                 }
@@ -60,7 +59,7 @@ struct PCodeBrowserSidebarAddress: View {
             let displayedURL = tab.displayedURLString
             HStack(spacing: 3) {
                 Button {
-                    NotificationCenter.default.post(name: BrowserOmnibox.open, object: workspace)
+                    NotificationCenter.default.post(name: BrowserOmnibox.open, object: browser)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -96,7 +95,7 @@ struct PCodeBrowserSidebarAddress: View {
 
 private struct BrowserOmnibox: View {
     static let open = Notification.Name("PCodeBrowserOpenOmnibox")
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var tab: PCodeBrowserTab
     @State private var editing = false
     @State private var monitor: Any?
@@ -110,10 +109,10 @@ private struct BrowserOmnibox: View {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         PCodeBrowserAddressField(
-                            tab: tab, workspace: workspace,
-                            askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
+                            tab: tab, browser: browser,
+                            askAgent: { tab, prompt in browser.askAgent(tabIDs: [tab.id], prompt: prompt) },
                             onFocusChange: { if !$0 { editing = false } },
-                            commandLEnabled: { [weak workspace] in workspace?.browserAddressShortcutEnabled == true },
+                            commandLEnabled: { [weak browser] in browser?.addressShortcutEnabled == true },
                             focusOnAppear: true)
                     }
                     .padding(14)
@@ -124,11 +123,11 @@ private struct BrowserOmnibox: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: Self.open)) { note in
-                if note.object as AnyObject? === workspace { editing = true }
+                if note.object as AnyObject? === browser { editing = true }
             }
             .onChange(of: tab.id) { _, _ in openIfFocusRequested() }
             .onChange(of: tab.addressFocusRequest) { _, _ in openIfFocusRequested() }
-            .onChange(of: workspace.browserAddressShortcutEnabled) { _, enabled in
+            .onChange(of: browser.addressShortcutEnabled) { _, enabled in
                 if enabled { openIfFocusRequested() }
             }
             .onAppear {
@@ -136,8 +135,8 @@ private struct BrowserOmnibox: View {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                     let handled = MainActor.assumeIsolated {
                         guard !editing, PCodeBrowserAddressField.Coordinator.isCommandL(event),
-                              let window = workspace.window, event.windowNumber == window.windowNumber,
-                              window.attachedSheet == nil, workspace.browserAddressShortcutEnabled else { return false }
+                              let window = browser.window, event.windowNumber == window.windowNumber,
+                              window.attachedSheet == nil, browser.addressShortcutEnabled else { return false }
                         editing = true
                         return true
                     }
@@ -163,8 +162,8 @@ private struct BrowserOmnibox: View {
             stopSheetObserver()
             return
         }
-        guard workspace.browserAddressShortcutEnabled else { return }
-        if let window = workspace.window, window.attachedSheet != nil {
+        guard browser.addressShortcutEnabled else { return }
+        if let window = browser.window, window.attachedSheet != nil {
             observeSheetEnd(on: window)
             return
         }
@@ -285,35 +284,34 @@ struct PCodeGlobalBrowserView: View {
     @State private var paneWidth: CGFloat = 0
 
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     @ObservedObject var store: PCodeInspectorBrowserStore
+    /// Swiping over the inline tab list switches the window's spaces.
+    let swipe: PCodeSwipeMarker
 
     private var colorScheme: ColorScheme {
         NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private var escapeEnabled: Bool {
-        !workspace.peek.isShowing
-            && !workspace.showingQuickAddTask
-            && workspace.editingTask == nil
-            && !workspace.showingDirectoryPicker
+        !browser.peek.isShowing && !browser.host.hasSheet()
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            if (!sidebar.visible || workspace.spaceLayout.visible.contains(.sessions))
-                && (!workspace.spaceLayout.isSplit || paneWidth > 700) {
-                PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: Self.inlineSidebarWidth)
-                    .background(PCodeSwipeMarker.workspace(workspace))
+            if (!sidebar.visible || browser.layout.visible.contains(.sessions))
+                && (!browser.layout.isSplit || paneWidth > 700) {
+                PCodeBrowserSidebar(browser: browser, store: store).frame(width: Self.inlineSidebarWidth)
+                    .background(swipe)
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);
             // these controls serve the split header.
-            PCodeGlobalBrowserContent(workspace: workspace, store: store, toolbarInTitleBar: !workspace.spaceLayout.isSplit) {
+            PCodeGlobalBrowserContent(browser: browser, store: store, toolbarInTitleBar: !browser.layout.isSplit) {
                 HStack(spacing: 4) {
                     Button {
-                        workspace.popOutGlobalBrowser()
+                        browser.popOut()
                     } label: {
                         Image(systemName: "macwindow")
                             .font(.system(size: 11, weight: .medium))
@@ -326,7 +324,7 @@ struct PCodeGlobalBrowserView: View {
                     .accessibilityLabel("Pop out Browser")
 
                     Button {
-                        workspace.dismissGlobalBrowser()
+                        browser.dismiss()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -343,9 +341,9 @@ struct PCodeGlobalBrowserView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         .overlay {
             PCodeObserved(store.settings) { settings in
-                if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebar.visible) {
+                if browser.usesSidebarAddress(settings, sidebarVisible: sidebar.visible) {
                     PCodeBrowserProfileSurface(source: store.activeTab) {
-                        BrowserOmnibox(workspace: workspace, tab: store.activeTab)
+                        BrowserOmnibox(browser: browser, tab: store.activeTab)
                     } vault: { _ in EmptyView() }
                 }
             }
@@ -353,7 +351,7 @@ struct PCodeGlobalBrowserView: View {
         .background(surfaceColors.background)
         .background(
             PCodeInspectorEscapeMonitor(enabled: escapeEnabled, allowInWebView: false) {
-                workspace.dismissGlobalBrowser()
+                browser.dismiss()
             }
         )
         .environment(\.colorScheme, colorScheme)
@@ -401,7 +399,7 @@ struct PCodeGlobalBrowserTitleContent: View {
 /// Root SwiftUI view hosted inside the popped-out Browser `NSWindow`.
 private struct PCodeGlobalBrowserWindowView: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @AppStorage("browser.followActiveSession") private var followsSession =
@@ -412,17 +410,17 @@ private struct PCodeGlobalBrowserWindowView: View {
     }
 
     var body: some View {
-        let store = workspace.displayedBrowserStore
+        let store = browser.displayedStore
         HStack(spacing: 0) {
-            PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
+            PCodeBrowserSidebar(browser: browser, store: store).frame(width: 224)
             Divider()
-            PCodeGlobalBrowserContent(workspace: workspace, store: store) {
+            PCodeGlobalBrowserContent(browser: browser, store: store) {
                 Toggle(isOn: $followsSession) {
                     Label("Follow active session", systemImage: "scope").labelStyle(.iconOnly)
                 }
                 .toggleStyle(.button)
                 .help("Follow active session")
-                Button { workspace.dockGlobalBrowser() } label: {
+                Button { browser.dock() } label: {
                     Image(systemName: "dock.rectangle").frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
@@ -430,17 +428,17 @@ private struct PCodeGlobalBrowserWindowView: View {
                 .accessibilityLabel("Dock in main window")
             }
         }
-        .onChange(of: followsSession ? workspace.selectedPane?.id : nil) { _, id in
-            if let id, workspace.globalBrowser.isPoppedOut { workspace.revealBrowserSession(id) }
+        .onChange(of: followsSession ? browser.selectedPane?.id : nil) { _, id in
+            if let id, browser.presentation.isPoppedOut { browser.revealSession(id) }
         }
-        .background(Button("") { workspace.showBrowserPalette(.tabs) }
+        .background(Button("") { browser.showPalette(.tabs) }
             .pcodeShortcut(.findBrowserTab, store: shortcuts).hidden())
         .sheet(item: Binding(
-            get: { workspace.browserPalette.flatMap { $0.poppedOut ? $0 : nil } },
-            set: { if $0 == nil { workspace.browserPalette = nil } }
+            get: { browser.palette.flatMap { $0.poppedOut ? $0 : nil } },
+            set: { if $0 == nil { browser.palette = nil } }
         )) { request in
-            PCodeBrowserPaletteView(workspace: workspace, registry: workspace.browserRegistry, pane: nil,
-                                    mode: request.mode) { workspace.browserPalette = nil }
+            PCodeBrowserPaletteView(browser: browser, registry: browser.registry, pane: nil,
+                                    mode: request.mode) { browser.palette = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surfaceColors.background)
@@ -448,7 +446,7 @@ private struct PCodeGlobalBrowserWindowView: View {
     }
 }
 
-/// Detached macOS window hosting `workspace.globalBrowserStore` so the user can browse beside
+/// Detached macOS window hosting `browser.globalStore` so the user can browse beside
 /// Pcode or on another display without tying the browser to any project or session.
 @MainActor
 final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDelegate {
@@ -459,7 +457,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     private var didNotifyClose = false
 
     init(
-        workspace: PCodeWorkspace,
+        browser: PCodeWindowBrowser,
         store: PCodeInspectorBrowserStore,
         ghostty: Ghostty.App,
         onClose: @escaping () -> Void
@@ -480,7 +478,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         window.isReleasedWhenClosed = false
         window.title = Self.windowTitle(for: store)
 
-        let rootView = PCodeGlobalBrowserWindowView(workspace: workspace)
+        let rootView = PCodeGlobalBrowserWindowView(browser: browser)
             .frame(minWidth: 680, minHeight: 360)
             .pcodeGhostty(ghostty)
         let hosting = NSHostingController(rootView: rootView)
@@ -500,16 +498,16 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         window.delegate = self
         // The Browser's shortcuts (⇧⌘T, ⇧⌘C, ⌘1–9, ⌘F, page zoom), as in the main window.
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak workspace] event in
-            guard let self, let workspace, event.window === self.window else { return event }
-            return MainActor.assumeIsolated { workspace.handleBrowserShortcut(event) } ? nil : event
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak browser] event in
+            guard let self, let browser, event.window === self.window else { return event }
+            return MainActor.assumeIsolated { browser.handleShortcut(event) } ? nil : event
         }
 
-        titleSub = workspace.browserRegistry.$entries
+        titleSub = browser.registry.$entries
             .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak workspace] _ in
-                guard let self, let workspace, let window = self.window else { return }
-                let nextTitle = Self.windowTitle(for: workspace.displayedBrowserStore)
+            .sink { [weak self, weak browser] _ in
+                guard let self, let browser, let window = self.window else { return }
+                let nextTitle = Self.windowTitle(for: browser.displayedStore)
                 if window.title != nextTitle {
                     window.title = nextTitle
                 }
@@ -613,36 +611,36 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
 
     @objc private func showBrowserHistory(_ sender: Any?) {
         MainActor.assumeIsolated {
-            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
-            PCodeBrowserHistoryWindow.show(workspace: workspace)
+            guard let browser = PCodeWorkspaceController.existing?.workspace.browser else { return }
+            PCodeBrowserHistoryWindow.show(browser: browser)
         }
     }
 
     @objc private func findBrowserTab(_ sender: Any?) {
         MainActor.assumeIsolated {
-            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
-            workspace.window?.makeKeyAndOrderFront(nil)
-            workspace.showBrowserPalette(.tabs)
+            guard let browser = PCodeWorkspaceController.existing?.workspace.browser else { return }
+            browser.window?.makeKeyAndOrderFront(nil)
+            browser.showPalette(.tabs)
         }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         MainActor.assumeIsolated {
-            guard let workspace = PCodeWorkspaceController.existing?.workspace else {
+            guard let browser = PCodeWorkspaceController.existing?.workspace.browser else {
                 menuItem.state = .off
                 return false
             }
             if menuItem.action == #selector(findBrowserTab(_:)) || menuItem.action == #selector(showBrowserHistory(_:)) {
                 return true
             }
-            menuItem.state = (workspace.showingGlobalBrowser || workspace.globalBrowser.isPoppedOut) ? .on : .off
+            menuItem.state = (browser.isFocused || browser.presentation.isPoppedOut) ? .on : .off
             return true
         }
     }
 
     @objc private func toggleGlobalBrowser(_ sender: Any?) {
         MainActor.assumeIsolated {
-            PCodeWorkspaceController.existing?.workspace.toggleGlobalBrowser()
+            PCodeWorkspaceController.existing?.workspace.browser.toggle()
         }
     }
 }

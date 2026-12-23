@@ -7,7 +7,7 @@ import WebKit
 // Small Browser interactions: keyboard shortcuts, reopening closed tabs, find in page,
 // per-site zoom, dragging a tab to a page edge to split, the copy toast and the downloads
 // popover. Each acts only while the Browser is what the user is in
-// (`PCodeWorkspace.browserKeyTab`), so the composer and terminals keep their keys.
+// (`PCodeWindowBrowser.keyTab`), so the composer and terminals keep their keys.
 
 // MARK: - Shortcuts
 
@@ -95,97 +95,98 @@ enum PCodeBrowserKeyFocus {
 }
 
 @MainActor
-extension PCodeWorkspace {
+extension PCodeWindowBrowser {
+    /// The board, Peek, a sheet or the Conductor has the window's keyboard.
+    private var isCovered: Bool {
+        layout.focused == .board || peek.isShowing || host.hasSheet() || host.conductorHasKeyboard()
+    }
+
     /// The tab the Browser's shortcuts act on, or nil when the Browser isn't what `window`
     /// shows with the keyboard: a sheet, the board, Peek, the Conductor or a text input
     /// outside the page keeps the key.
-    func browserKeyTab(in window: NSWindow?) -> PCodeBrowserTab? {
+    func keyTab(in window: NSWindow?) -> PCodeBrowserTab? {
         // The ⌘T palette has the keyboard while it's open, in either window.
-        guard let window, window.attachedSheet == nil, browserPalette == nil else { return nil }
+        guard let window, window.attachedSheet == nil, palette == nil else { return nil }
         if window === self.window {
-            guard isGlobalBrowserFullWidth, !showingBoard, !peek.isShowing, !showingQuickAddTask,
-                  !showingDirectoryPicker, editingTask == nil,
-                  !isConductorFocused, !isConductorSplitOverlay else { return nil }
-        } else if !globalBrowser.isPoppedOut || !(window.windowController is PCodeGlobalBrowserWindowController) {
+            guard isFullWidth, !isCovered else { return nil }
+        } else if !presentation.isPoppedOut || !(window.windowController is PCodeGlobalBrowserWindowController) {
             return nil
         }
         guard PCodeBrowserKeyFocus.allows(window.firstResponder) else { return nil }
-        if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) {
+        if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedStore.activeTab) {
             return vault.activeTab.isClosed ? nil : vault.activeTab
         }
-        let tab = displayedBrowserStore.activeTab
+        let tab = displayedStore.activeTab
         return tab.isClosed ? nil : tab
     }
 
     /// The tab that `⌘P` / `File > Print Page…` should print, or `nil` when a browser tab does
     /// not have focus (so `⌘P` continues to open the Quick File Picker in workspaces).
-    func printableBrowserTab(in window: NSWindow?) -> PCodeBrowserTab? {
-        guard let window, window.attachedSheet == nil, browserPalette == nil else { return nil }
+    func printableTab(in window: NSWindow?) -> PCodeBrowserTab? {
+        guard let window, window.attachedSheet == nil, palette == nil else { return nil }
         if window === self.window {
-            guard !showingBoard, !peek.isShowing, !showingQuickAddTask,
-                  !showingDirectoryPicker, editingTask == nil,
-                  !isConductorFocused, !isConductorSplitOverlay else { return nil }
+            guard !isCovered else { return nil }
             if let focused = PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) {
                 return focused
             }
-            return browserKeyTab(in: window)
+            return keyTab(in: window)
         }
-        if globalBrowser.isPoppedOut, window.windowController is PCodeGlobalBrowserWindowController {
+        if presentation.isPoppedOut, window.windowController is PCodeGlobalBrowserWindowController {
             if let focused = PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) {
                 return focused
             }
-            return browserKeyTab(in: window)
+            return keyTab(in: window)
         }
         return nil
     }
 
     /// Handles a Browser shortcut; false leaves the event to the rest of the app.
-    func handleBrowserShortcut(_ event: NSEvent) -> Bool {
+    func handleShortcut(_ event: NSEvent) -> Bool {
         if #available(macOS 15.4, *), event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-           let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab), let window = event.window, window.attachedSheet == nil,
+           let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedStore.activeTab), let window = event.window, window.attachedSheet == nil,
            PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) === vault.activeTab
-            || browserKeyTab(in: window) === vault.activeTab {
+            || keyTab(in: window) === vault.activeTab {
             if event.charactersIgnoringModifiers == "t" {
                 vault.newTab().requestAddressFocus()
                 return true
             }
             if event.charactersIgnoringModifiers == "w" {
-                if vault.tabs.count == 1 { PCodeBitwardenBrowser.shared.end(sourceID: displayedBrowserStore.activeTab.id) }
+                if vault.tabs.count == 1 { PCodeBitwardenBrowser.shared.end(sourceID: displayedStore.activeTab.id) }
                 else { vault.closeTab(vault.activeTabID) }
                 return true
             }
         }
         guard let shortcut = PCodeBrowserShortcut.match(event) else { return false }
         if shortcut == .print {
-            guard let tab = printableBrowserTab(in: event.window) else { return false }
+            guard let tab = printableTab(in: event.window) else { return false }
             // Outside full-width/popped-out Browser, let ⌘P fall through to Quick File Picker
             // when the inspector browser tab is blank.
-            let isDedicatedBrowser = isGlobalBrowserFullWidth
-                || (globalBrowser.isPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
+            let isDedicatedBrowser = isFullWidth
+                || (presentation.isPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
             if !tab.canPrint, !isDedicatedBrowser { return false }
             guard !tab.settings.isBitwardenIsolated else { return true }
             if !tab.printPage() { NSSound.beep() }
             return true
         }
-        guard let tab = browserKeyTab(in: event.window) else { return false }
+        guard let tab = keyTab(in: event.window) else { return false }
         switch shortcut {
         case .reopenClosedTab:
             guard !tab.settings.isBitwardenIsolated else { return true }
-            if !reopenClosedBrowserTab() { NSSound.beep() }
+            if !reopenClosedTab() { NSSound.beep() }
         case .copyURL:
-            copyBrowserURL(of: tab)
+            copyURL(of: tab)
         case .selectTab(let digit):
-            if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) {
+            if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedStore.activeTab) {
                 if let index = PCodeBrowserWindowController.tabIndex(forDigit: digit, count: vault.tabs.count) {
                     vault.selectTab(vault.tabs[index].id)
                 }
                 return true
             }
-            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows(in: activeSpace)) else {
+            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: registry.sidebarRows(in: activeSpace)) else {
                 NSSound.beep()
                 return true
             }
-            showBrowserTab(id)
+            showTab(id)
         case .find:
             tab.showFind()
         case .print:
@@ -198,25 +199,25 @@ extension PCodeWorkspace {
 
     /// Reopens the most recently closed tab in its profile and folder.
     @discardableResult
-    func reopenClosedBrowserTab(id: UUID? = nil, in space: UUID? = nil) -> Bool {
-        let settings = globalBrowserStore.settings
-        let target = browserRegistry.resolvedSpaceID(space ?? activeSpaceID)
-        while let closed = browserRegistry.popClosedTab(id: id, in: target) {
+    func reopenClosedTab(id: UUID? = nil, in space: UUID? = nil) -> Bool {
+        let settings = globalStore.settings
+        let target = registry.resolvedSpaceID(space ?? activeSpaceID)
+        while let closed = registry.popClosedTab(id: id, in: target) {
             guard let url = URL(string: closed.url),
                   let profile = settings.profile(id: closed.profileID)?.id else { continue }
-            let destination = browserRegistry.globalStore(for: closed.spaceID ?? target)
+            let destination = registry.globalStore(for: closed.spaceID ?? target)
             let tab = destination.newTab(url: url, profileID: profile)
-            browserRegistry.move(tab.id, toFolder: closed.folder)
-            if let customTitle = closed.customTitle { browserRegistry.rename(tab.id, to: customTitle) }
-            if closed.pinned { browserRegistry.setPinned([tab.id], true) }
-            showRestoredBrowserTab(tab)
+            registry.move(tab.id, toFolder: closed.folder)
+            if let customTitle = closed.customTitle { registry.rename(tab.id, to: customTitle) }
+            if closed.pinned { registry.setPinned([tab.id], true) }
+            showRestoredTab(tab)
             return true
         }
         return false
     }
 
     /// URL copied by `⇧⌘C` for `tab`, or nil when isolated/blank.
-    static func copyableBrowserURL(of tab: PCodeBrowserTab) -> String? {
+    static func copyableURL(of tab: PCodeBrowserTab) -> String? {
         guard !tab.settings.isBitwardenIsolated else { return nil }
         let string: String
         if tab.navigationError != nil {
@@ -229,8 +230,8 @@ extension PCodeWorkspace {
         return string
     }
 
-    func copyBrowserURL(of tab: PCodeBrowserTab) {
-        guard let string = Self.copyableBrowserURL(of: tab) else {
+    func copyURL(of tab: PCodeBrowserTab) {
+        guard let string = Self.copyableURL(of: tab) else {
             NSSound.beep()
             return
         }

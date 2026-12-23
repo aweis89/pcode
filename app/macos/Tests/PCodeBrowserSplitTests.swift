@@ -303,7 +303,7 @@ struct PCodeBrowserSplitTests {
         #expect(!tabA.hasWebView && tabA.isUnloaded)
         #expect(!tabC.hasWebView && tabC.isUnloaded)
 
-        // Mirrors `focusBrowserSplitTab(tabC)` followed by `syncSplitToWorkspace()`.
+        // Mirrors `focusSplitTab(tabC)` followed by `syncSplitToWorkspace()`.
         registry.selectTab(tabC.id, in: global)
         browserFocusStore = nil
         registry.globalBrowserVisibilityDidChange()

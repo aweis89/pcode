@@ -92,7 +92,7 @@ struct PCodeBrowserActivityFeed: Equatable {
 /// so the user can inspect, pause, stop, or clean up tabs without reopening the assistant.
 @MainActor
 struct PCodeBrowserAgentActivityView: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var registry: PCodeBrowserRegistry
     @ObservedObject var assistant: PCodeBrowserAssistant
     let selectedID: UUID?
@@ -129,7 +129,7 @@ struct PCodeBrowserAgentActivityView: View {
                                     expanded: isExpanded(entry),
                                     toggleExpand: { toggleExpand(entry) },
                                     openAssistant: { open(entry) },
-                                    openTab: { workspace.showBrowserTab($0) },
+                                    openTab: { browser.showTab($0) },
                                     pause: { assistant.pause() },
                                     resume: { assistant.resume() },
                                     stop: { assistant.cancel() },
@@ -210,7 +210,7 @@ struct PCodeBrowserAgentActivityView: View {
             if let waiting = entry.tabs.first(where: { tab in
                 registry.entries.first(where: { $0.id == tab.id })?.tab.isLocallyPausedOrWaiting == true
             }) ?? entry.tabs.first {
-                workspace.showBrowserTab(waiting.id)
+                browser.showTab(waiting.id)
             }
         }
         assistant.isPresented = true
@@ -219,7 +219,7 @@ struct PCodeBrowserAgentActivityView: View {
     private func closeTabs(for entry: PCodeBrowserActivityFeed.Entry) {
         let ids = entry.closableTabIDs
         guard !ids.isEmpty else { return }
-        workspace.closeBrowserTabs(ids)
+        browser.closeTabs(ids)
         if !entry.isActive {
             dismissedIDs.insert(entry.id)
         }

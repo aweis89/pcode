@@ -122,7 +122,7 @@ enum PCodeBrowserTitleBarLayout {
 /// to the browser viewport, a focus-expanding address field with inline page accessories, and
 /// a focused trailing cluster separated from window-level controls. Empty stretches stay draggable.
 struct PCodeBrowserTitleBarChrome: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
@@ -149,13 +149,13 @@ struct PCodeBrowserTitleBarChrome: View {
 
     private func chrome(_ target: PCodeInspectorBrowserStore, tab: PCodeBrowserTab) -> some View {
         PCodeBrowserTitleBarTabChrome(
-            workspace: workspace, store: target, tab: tab, settings: store.settings,
+            browser: browser, store: target, tab: tab, settings: store.settings,
             sidebarVisible: sidebarVisible, pane: pane)
     }
 }
 
 private struct PCodeBrowserTitleBarTabChrome: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var settings: PCodeBrowserSettingsStore
@@ -167,7 +167,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     @State private var addressHovered = false
 
     private var addressInSidebar: Bool {
-        pane == nil && workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebarVisible)
+        pane == nil && browser.usesSidebarAddress(settings, sidebarVisible: sidebarVisible)
     }
 
     private var compactBar: Bool {
@@ -176,7 +176,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     }
 
     private var ownerPane: PCodeSessionPane? {
-        workspace.panes.first { $0.browserStore === store }
+        browser.panes.first { $0.browserStore === store }
     }
 
     private var isConnectedOrBusy: Bool {
@@ -239,8 +239,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         .animation(.easeOut(duration: 0.15), value: addressFocused)
         .background {
             // New Tab lives in the browser sidebar; keep ⌘T opening the palette here.
-            if pane == nil || workspace.displayedBrowserStore.activeTab === pane?.tab {
-                Button("") { workspace.showBrowserPalette() }
+            if pane == nil || browser.displayedStore.activeTab === pane?.tab {
+                Button("") { browser.showPalette() }
                     .keyboardShortcut("t", modifiers: .command)
                     .hidden()
                     .accessibilityHidden(true)
@@ -257,11 +257,11 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         }
         if inline.contains(.split) {
             PCodeBrowserSplitMenu(
-                registry: workspace.browserRegistry,
+                registry: browser.registry,
                 excluding: tab.id,
                 titleBarSized: true
             ) { id in
-                PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
+                PCodeBrowserSplitRequest.post(browser: browser, tabID: id)
             }
         }
         if inline.contains(.viewport) {
@@ -276,12 +276,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private var addressField: some View {
         HStack(spacing: 3) {
             PCodeBrowserAddressField(
-                tab: tab, workspace: store.settings.isBitwardenIsolated ? nil : workspace,
-                askAgent: store.settings.isBitwardenIsolated ? nil : { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
+                tab: tab, browser: store.settings.isBitwardenIsolated ? nil : browser,
+                askAgent: store.settings.isBitwardenIsolated ? nil : { tab, prompt in browser.askAgent(tabIDs: [tab.id], prompt: prompt) },
                 onFocusChange: { addressFocused = $0 },
-                commandLEnabled: { [weak workspace = workspace, sourceID = pane?.tab.id] in
-                    guard let workspace, workspace.browserAddressShortcutEnabled else { return false }
-                    return sourceID == nil || workspace.displayedBrowserStore.activeTabID == sourceID
+                commandLEnabled: { [weak browser = browser, sourceID = pane?.tab.id] in
+                    guard let browser, browser.addressShortcutEnabled else { return false }
+                    return sourceID == nil || browser.displayedStore.activeTabID == sourceID
                 }
             )
             if !addressFocused && !compactBar {
@@ -332,12 +332,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private func agentSplitControl(compact: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
         return HStack(spacing: 0) {
-            BrowserPointButton(workspace: workspace, tab: tab, grouped: true)
+            BrowserPointButton(browser: browser, tab: tab, grouped: true)
             Rectangle()
                 .fill(Color.accentColor.opacity(0.22))
                 .frame(width: 1, height: 13)
                 .accessibilityHidden(true)
-            PCodeBrowserAssistantToggle(workspace: workspace, compact: compact, grouped: true)
+            PCodeBrowserAssistantToggle(browser: browser, compact: compact, grouped: true)
         }
         .fixedSize()
         .background(Color.accentColor.opacity(0.12))
@@ -348,7 +348,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 .allowsHitTesting(false)
         )
         .overlay(alignment: .topTrailing) {
-            PCodeObserved(workspace.browserAssistant) { assistant in
+            PCodeObserved(browser.assistant) { assistant in
                 if let status = assistant.activityStatus, !assistant.isPresented {
                     Circle()
                         .fill(assistant.pendingApproval != nil ? Color.orange : status == "Paused" ? Color.yellow : Color.green)
@@ -368,7 +368,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             symbol: "person.circle", text: profile.name,
             maxWidth: PCodeBrowserTitleBarLayout.profileMaxWidth
         ) {
-            PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+            PCodeBrowserProfileActions(browser: browser, store: store, tab: tab)
         }
         .pcodeTitleBarMenuChrome(
             dimAtRest: false,
@@ -379,7 +379,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     }
 
     private var connectionMenu: some View {
-        let ownerTitle = ownerPane.map { workspace.displayTitle(for: $0) }
+        let ownerTitle = ownerPane.map { browser.host.sessionTitle($0) }
         let paused = tab.isWaitingForHuman || tab.isPausedByUser
         let driving = tab.isAgentDriving
         let fg: Color = paused ? .orange : (driving ? .accentColor : .primary)
@@ -410,7 +410,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             } else if driving {
                 Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
             }
-            PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
+            PCodeBrowserConnectionActions(browser: browser, store: store, tab: tab)
         }
         .pcodeTitleBarMenuChrome(
             accented: paused || driving,
@@ -457,7 +457,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             if compactBar {
                 Button(action: tab.goBack) { Label("Back", systemImage: "chevron.left") }
                     .disabled(!tab.canGoBack)
-                Button { workspace.browserAssistant.isPresented.toggle() } label: {
+                Button { browser.assistant.isPresented.toggle() } label: {
                     Label("Toggle Browser Assistant", systemImage: "sparkles")
                 }
             }
@@ -467,12 +467,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
             Button {
                 if let pane { pane.newTab() }
-                else { workspace.newContextualBrowserTab(beside: nil) }
+                else { browser.newContextualTab(beside: nil) }
             } label: {
                 Label("New Tab", systemImage: "plus")
             }
             Menu("Profile: \(store.profile(for: tab).name)") {
-                PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+                PCodeBrowserProfileActions(browser: browser, store: store, tab: tab)
             }
             Menu(isConnectedOrBusy ? "Connection" : "Connect to Session") {
                 if tab.isWaitingForHuman || tab.isPausedByUser {
@@ -485,12 +485,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 } else if tab.isAgentDriving {
                     Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
                 }
-                PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
+                PCodeBrowserConnectionActions(browser: browser, store: store, tab: tab)
             }
             if pane == nil && !inline.contains(.split) {
                 Menu("Split View") {
-                    PCodeBrowserSplitTabChoices(registry: workspace.browserRegistry, excluding: [tab.id]) { id in
-                        PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
+                    PCodeBrowserSplitTabChoices(registry: browser.registry, excluding: [tab.id]) { id in
+                        PCodeBrowserSplitRequest.post(browser: browser, tabID: id)
                     }
                 }
             }
@@ -498,21 +498,21 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             PCodeBrowserPageMenuItems(store: store, tab: tab, asksAgent: true, includeFill: store.activeTab === tab)
             Divider()
             Menu("Workspace History") {
-                Button(PCodeShortcutAction.navigateBack.help("Back")) { workspace.navigateBack() }.disabled(!workspace.canNavigateBack)
-                Button(PCodeShortcutAction.navigateForward.help("Forward")) { workspace.navigateForward() }.disabled(!workspace.canNavigateForward)
+                Button(PCodeShortcutAction.navigateBack.help("Back")) { browser.host.navigate(.back) }.disabled(!browser.host.canNavigate(.back))
+                Button(PCodeShortcutAction.navigateForward.help("Forward")) { browser.host.navigate(.forward) }.disabled(!browser.host.canNavigate(.forward))
             }
             if pane == nil {
-                Button { workspace.popOutGlobalBrowser() } label: {
+                Button { browser.popOut() } label: {
                     Label("Pop Out into Separate Window", systemImage: "macwindow")
                 }
             }
-            if workspace.canMoveBrowserTabToNewWindow(tab.id) {
-                Button { workspace.openBrowserWindow(movingTab: tab.id) } label: {
+            if browser.canMoveTabToNewWindow(tab.id) {
+                Button { browser.openWindow(movingTab: tab.id) } label: {
                     Label("Move Tab to New Window", systemImage: "macwindow.badge.plus")
                 }
             }
             if pane == nil {
-                Button { workspace.dismissGlobalBrowser() } label: {
+                Button { browser.dismiss() } label: {
                     Label("Close Browser", systemImage: "xmark")
                 }
             }

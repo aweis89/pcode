@@ -5,11 +5,11 @@ import Combine
 /// store has focus, and what its split view mounts. The tabs themselves are app-wide
 /// (`PCodeBrowserRegistry`); this is only the window's view of them.
 ///
-/// The workspace forwards these changes as its own, so views observing the workspace
-/// still update. Changes to anything that decides whether the global store is on screen
-/// call `visibilityInputsChanged`, which the workspace hands to the registry.
+/// `PCodeWindowBrowser` owns it and forwards these changes as its own. Changes to anything
+/// that decides whether the global store is on screen call `visibilityInputsChanged`, which
+/// tells the registry.
 final class PCodeGlobalBrowserPresentation: ObservableObject {
-    /// When true, `PCodeWorkspace.globalBrowserStore` is hosted in its own detached macOS window.
+    /// When true, `PCodeWindowBrowser.globalStore` is hosted in its own detached macOS window.
     @Published var isPoppedOut = false {
         didSet { if oldValue != isPoppedOut { visibilityInputsChanged() } }
     }
@@ -27,7 +27,7 @@ final class PCodeGlobalBrowserPresentation: ObservableObject {
     @MainActor lazy var split = PCodeBrowserSplit()
     /// The detached window while popped out.
     var windowController: PCodeGlobalBrowserWindowController?
-    /// Set by the workspace.
+    /// Set by `PCodeWindowBrowser`.
     var visibilityInputsChanged: () -> Void = {}
 
     var splitTabIDs: Set<UUID> { splitState.tabIDs }

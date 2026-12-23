@@ -420,7 +420,7 @@ extension PCodeWorkspace {
         case .moveSplitRight:
             return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
         case .conversationTree, .quickOpenFile:
-            return selectedPane != nil && !showingDirectoryPicker && !isGlobalBrowserFullWidth
+            return selectedPane != nil && !showingDirectoryPicker && !browser.isFullWidth
         case .insertFile, .dictate:
             return selectedPane != nil && selectedPane?.activeAgentsUI.selectedAgentID == nil
                 && !PCodeDictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
@@ -488,9 +488,9 @@ extension PCodeWorkspace {
             if canPerform(action) { arrangeSessionColumns(action) }
         case .focusRightSpace: focusPane(1)
         case .toggleBoard: toggleBoard()
-        case .toggleGlobalBrowser: toggleGlobalBrowser()
-        case .findBrowserTab: showBrowserPalette(.tabs)
-        case .browserHistory: PCodeBrowserHistoryWindow.show(workspace: self)
+        case .toggleGlobalBrowser: browser.toggle()
+        case .findBrowserTab: browser.showPalette(.tabs)
+        case .browserHistory: PCodeBrowserHistoryWindow.show(browser: browser)
         case .toggleConductor: toggleConductor()
         case .usage: toggleUsagePopover()
         case .nextUnread: selectUnread(forward: true)
@@ -543,7 +543,7 @@ extension PCodeWorkspace {
                 }
             }
         }
-        browserRegistry.sync(workspace: self)
+        browserRegistry.sync(browser)
         let commands = PCodeCommandPalette.Command.all.filter {
             switch $0 {
             case .shortcut(let action): return canPerform(action)
@@ -590,7 +590,7 @@ extension PCodeWorkspace {
             guard let task = resources.taskBoard.tasksByProject[projectPath]?.first(where: { $0.id == id }) else { return }
             editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
         case .switchToTab(let id, let beside):
-            showBrowserTab(id, beside: beside ? selectedPane : nil)
+            browser.showTab(id, beside: beside ? selectedPane : nil)
         case .run(.shortcut(let shortcut)):
             performShortcut(shortcut)
         case .run(.newSession):

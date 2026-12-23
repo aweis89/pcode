@@ -29,7 +29,7 @@ struct PCodeWebLinks {
         // the session or handing the link to the agent in the selected pane.
         let profile = PCodeBrowserSettingsStore.shared.profileForLink(
             projectPath: projectPath, spaceProfileID: destination.activeSpace.profileID)
-        return destination.openExternalWebLink(url, profileID: profile.id, activate: disposition != .background) != nil
+        return destination.browser.openExternalWebLink(url, profileID: profile.id, activate: disposition != .background) != nil
     }
 
     @MainActor
@@ -214,8 +214,8 @@ extension PCodeWorkspace {
     func linkLayoutContext(for pane: PCodeSessionPane) -> PCodeLinkLayoutContext {
         let inspector = pane.inspectorState
         return PCodeLinkLayoutContext(
-            browserVisible: spaceLayout.visible.contains(.browser) || globalBrowser.isPoppedOut,
-            browserPoppedOut: globalBrowser.isPoppedOut,
+            browserVisible: spaceLayout.visible.contains(.browser) || browser.presentation.isPoppedOut,
+            browserPoppedOut: browser.presentation.isPoppedOut,
             sessionsVisible: spaceLayout.visible.contains(.sessions),
             inspectorShowsBrowser: selectedPane === pane && inspector.isOpen && inspector.activeTab == .browser,
             narrow: (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth,
@@ -240,7 +240,7 @@ extension PCodeWorkspace {
             return true
         case .inspector:
             // The Browser can't keep this session's web view while the inspector shows it.
-            if displayedBrowserStore === pane.browserStore { globalBrowser.focusStore = nil }
+            if browser.displayedStore === pane.browserStore { browser.presentation.focusStore = nil }
             openBrowser(for: pane)
             return true
         case .visibleBrowser:
@@ -265,19 +265,19 @@ extension PCodeWorkspace {
     func promoteInspectorTab(_ id: UUID, from pane: PCodeSessionPane) {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }) else { return }
         var next = spaceLayout
-        if !globalBrowser.isPoppedOut, !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
+        if !browser.presentation.isPoppedOut, !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
         pane.inspectorState.isOpen = false
         showInBrowser(id, of: entry.store)
         spaceLayout = next
     }
 
     /// Points the Browser at `id` and brings it on screen, leaving the layout and the keyboard
-    /// to the caller. Unlike `showBrowserTab`, works for a tab the registry hasn't listed yet.
+    /// to the caller. Unlike `browser.showTab`, works for a tab the registry hasn't listed yet.
     private func showInBrowser(_ id: UUID, of store: PCodeInspectorBrowserStore) {
         store.selectTab(id)
-        globalBrowser.focusStore = store === globalBrowserStore ? nil : store
+        browser.presentation.focusStore = store === browser.globalStore ? nil : store
         browserRegistry.touch(id)
-        revealGlobalBrowserInPlace()
+        browser.revealInPlace()
     }
 
     /// A session's inspector can't show the tab the Browser is about to, so don't leave it

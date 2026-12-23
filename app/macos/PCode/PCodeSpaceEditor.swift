@@ -83,7 +83,7 @@ struct PCodeSpaceEditor: View {
             }
             Picker("Profile for new browser tabs", selection: $draft.space.profileID) {
                 Text("Same as the Current Tab").tag(UUID?.none)
-                ForEach(workspace.globalBrowserStore.settings.profiles) { profile in
+                ForEach(workspace.browser.globalStore.settings.profiles) { profile in
                     Text(profile.name).tag(Optional(profile.id))
                 }
             }

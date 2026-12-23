@@ -172,8 +172,8 @@ extension PCodeWorkspace {
             }
         }
         MainActor.assumeIsolated {
-            reconcileGlobalBrowserSplit()
-            if let path = globalBrowser.focusStore?.projectPath, !includesProject(path) { globalBrowser.focusStore = nil }
+            browser.reconcileSplit()
+            if let path = browser.presentation.focusStore?.projectPath, !includesProject(path) { browser.presentation.focusStore = nil }
             if sessionSearch.isActive { endSessionSearch() }
         }
         syncOcclusion()
@@ -207,8 +207,8 @@ extension PCodeWorkspace {
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
-                workspace.globalBrowser.focusStore === pane.browserStore
-                    || workspace.globalBrowser.splitStoreIDs.contains(pane.browserStore.storeID)
+                workspace.browser.presentation.focusStore === pane.browserStore
+                    || workspace.browser.presentation.splitStoreIDs.contains(pane.browserStore.storeID)
                     || workspace.peek.target?.paneID == pane.id
             } ?? self
         }
@@ -286,8 +286,8 @@ extension PCodeWorkspace {
         state.sortMode = sidebarSortMode.rawValue
         state.navigation = navigator.history
         MainActor.assumeIsolated {
-            state.browserTab = globalBrowser.focusStore?.activeTabID
-            if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowser.split.snapshot }
+            state.browserTab = browser.presentation.focusStore?.activeTabID
+            if state.layout.visible.contains(.browser) { state.browserSplit = browser.presentation.split.snapshot }
         }
         resources.spacePresentations[id] = state
     }
@@ -300,8 +300,8 @@ extension PCodeWorkspace {
             endSessionSearch()
             peek.dismiss(restoreFocus: false)
             releaseConductor()
-            if globalBrowser.isPoppedOut { dockGlobalBrowser() }
-            browserPalette = nil
+            if browser.presentation.isPoppedOut { browser.dock() }
+            browser.palette = nil
             commandPalette = nil
         }
         navigator.supersede()
@@ -315,7 +315,7 @@ extension PCodeWorkspace {
         // browser and shell before another window can present their Space.
         spaceLayout = PCodeSpaceLayout()
         // Clear connected focus only once hidden: nil means display the standalone page.
-        globalBrowser.focusStore = nil
+        browser.presentation.focusStore = nil
         linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
@@ -363,13 +363,13 @@ extension PCodeWorkspace {
             if !PCodeTaskBoardVisibility.shared.enabled { layout.remove(.board) }
             spaceLayout = layout
             spaceFraction = min(0.95, max(0.05, state.fraction))
-            applyBrowserSpaceSelection()
+            browser.applySpaceSelection()
             if layout.visible.contains(.browser), let split = state.browserSplit,
-               let focused = globalBrowser.split.restore(split, isAvailable: { browserSplitTab($0) != nil }) {
-                focusBrowserSplitTab(focused)
-                syncGlobalBrowserSplit()
+               let focused = browser.presentation.split.restore(split, isAvailable: { browser.splitTab($0) != nil }) {
+                browser.focusSplitTab(focused)
+                browser.syncSplit()
             } else if let tab = state.browserTab {
-                focusBrowserSplitTab(tab)
+                browser.focusSplitTab(tab)
             }
             waitingForSceneRestore = !hasRestored || resources.restoring
             if !waitingForSceneRestore { restoreSpacePanes(saved) }

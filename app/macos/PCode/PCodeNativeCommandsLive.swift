@@ -264,7 +264,7 @@ extension PCodeNativeCommands {
                 return toast(PCodeBrowserSharePicker.noPaneMessage)
             }
             MainActor.assumeIsolated {
-                workspace.presentBrowserSharePicker(for: pane, present: present, toast: toast)
+                workspace.browser.presentSharePicker(for: pane, present: present, toast: toast)
             }
         }
     }
