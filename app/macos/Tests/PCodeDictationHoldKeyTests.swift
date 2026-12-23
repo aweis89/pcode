@@ -121,6 +121,19 @@ struct PCodeDictationHoldKeyTests {
         #expect(hold.flagsChanged(keyCode: 59, rawFlags: 0, at: 5.3) == .none)
     }
 
+    /// ⌃→ never reaches the app, only the time of the last key press does.
+    @Test func keysMacOSTakesStillMakeAShortcut() {
+        var hold = PCodeHoldKeyTracker(key: .quickKeys)
+        _ = hold.flagsChanged(keyCode: 59, rawFlags: NSEvent.ModifierFlags.control.rawValue | 0x1, at: 1)
+        #expect(!hold.isShortcut(keyDownAt: 1.2))
+        _ = hold.tick(at: 1.4)
+        #expect(!hold.isShortcut(keyDownAt: 0.5))  // typed before the hold
+        #expect(hold.isShortcut(keyDownAt: 1.6))
+        #expect(!hold.isShortcut(keyDownAt: 3))  // typing while talking
+        #expect(hold.otherInput(at: 1.6) == .cancel)
+        #expect(!hold.isShortcut(keyDownAt: 1.6))
+    }
+
     @Test func quickKeysKeyFollowsTheTrigger() {
         var command = PCodeHoldKeyTracker(key: .quickKeys, trigger: .command)
         #expect(command.flagsChanged(keyCode: 59, rawFlags: NSEvent.ModifierFlags.control.rawValue | 0x1, at: 0) == .none)

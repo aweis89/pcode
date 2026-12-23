@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import CoreGraphics
 import SwiftUI
+import WebKit
 
 /// A modifier held by itself to talk (Settings › Speech).
 enum PCodeDictationHoldKey: String, CaseIterable, Identifiable {
@@ -176,6 +177,13 @@ struct PCodeHoldKeyTracker: Equatable {
         return .cancel
     }
 
+    /// Whether a key that went down at `time` makes this hold a shortcut after all. For keys
+    /// macOS takes before the app sees them (⌃→ switches desktops).
+    func isShortcut(keyDownAt time: TimeInterval) -> Bool {
+        guard engaged, let engagedAt else { return false }
+        return time > engagedAt && time - engagedAt < key.chordGrace
+    }
+
     mutating func tick(at time: TimeInterval) -> Output {
         guard let pressedAt, !spoiled, !engaged, time - pressedAt >= key.threshold - 0.001 else { return .none }
         engaged = true
@@ -237,6 +245,11 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     private var started = false
     /// The running dictation began with the hold key, so letting go finishes it.
     private var startedByHold = false
+    /// Runs while the key is down. Menus and other apps swallow the release, so the events
+    /// alone could leave the microphone on.
+    private var watch: Timer?
+    /// What had the keyboard before a hold moved it to the composer.
+    private weak var focusBefore: NSResponder?
 
     func start() {
         guard !started, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
@@ -259,11 +272,58 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 
     private func lostKeyboard() {
         guard tap == nil else { return }
+        letGo()
+    }
+
+    /// The hold is over, however it was noticed.
+    private func letGo() {
+        checkForShortcut()
         tracker.reset()
-        if startedByHold {
-            startedByHold = false
-            PCodeDictation.shared.finish()
+        stopWatch()
+        end(cancelling: false)
+    }
+
+    /// Drops the recording if a key was pressed just after it began.
+    private func checkForShortcut() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if tracker.isShortcut(keyDownAt: now - since), tracker.otherInput(at: now - since) == .cancel {
+            end(cancelling: true)
         }
+    }
+
+    private func end(cancelling: Bool) {
+        guard startedByHold else { return }
+        startedByHold = false
+        guard cancelling else { return PCodeDictation.shared.finish() }
+        PCodeDictation.shared.cancel()
+        // Before the shortcut is delivered: a slow ⌘C copies what was selected.
+        if let view = focusBefore as? NSView, let window = view.window, window.firstResponder !== view {
+            window.makeFirstResponder(view)
+        }
+    }
+
+    private func updateWatch() {
+        guard tracker.pressedAt != nil else { return stopWatch() }
+        guard watch == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let monitor = PCodeDictationHoldKeyMonitor.shared
+                let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
+                if monitor.tracker.modifier?.isDown(in: flags) == true {
+                    monitor.checkForShortcut()
+                } else {
+                    monitor.letGo()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watch = timer
+    }
+
+    private func stopWatch() {
+        watch?.invalidate()
+        watch = nil
     }
 
     /// Show macOS's Input Monitoring prompt. macOS only prompts once, so later requests open
@@ -291,7 +351,10 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     private func apply() {
         let key = prefs.holdKey
         let wanted = PCodeHoldKeyTracker(key: key, trigger: quickKeys.trigger)
-        if tracker.key != key || tracker.modifier != wanted.modifier { tracker = wanted }
+        if tracker.key != key || tracker.modifier != wanted.modifier {
+            letGo()
+            tracker = wanted
+        }
         accessGranted = CGPreflightListenEventAccess()
         if wanted.modifier == nil {
             removeLocalMonitor()
@@ -367,6 +430,8 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         default:
             guard !NSApp.isActive else { return }
+            // Still coasting after a flick, as in `localInput`.
+            if type == .scrollWheel, event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0 { return }
             let now = ProcessInfo.processInfo.systemUptime
             let output = type == .flagsChanged
                 ? tracker.flagsChanged(
@@ -378,6 +443,7 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     }
 
     private func handle(_ output: PCodeHoldKeyTracker.Output, global: Bool) {
+        updateWatch()
         switch output {
         case .arm:
             let key = tracker.key
@@ -401,13 +467,9 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
                 }
             }
         case .release:
-            guard startedByHold else { return }
-            startedByHold = false
-            PCodeDictation.shared.finish()
+            end(cancelling: false)
         case .cancel:
-            guard startedByHold else { return }
-            startedByHold = false
-            PCodeDictation.shared.cancel()
+            end(cancelling: true)
         case .none, .engage:
             break
         }
@@ -431,7 +493,10 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
             return
         }
+        // Without access the start would open System Settings, too much for a key held this often.
+        if tracker.key == .quickKeys, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return }
         startedByHold = true
+        focusBefore = global ? nil : NSApp.keyWindow?.firstResponder
         if !global, let composer = Self.focusedComposer() {
             dictation.start(composer)
         } else {
@@ -444,7 +509,13 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     static func canShareQuickKey(responder: NSResponder?, window: NSWindow?, workspace: PCodeWorkspace?) -> Bool {
         if let editor = responder as? PCodeComposerTextView { return editor.dictationTarget != nil }
         guard let workspace, let window, workspace.window === window else { return false }
-        return workspace.quickSurface == .sessions && !(responder is NSText)
+        var view = responder as? NSView
+        while let current = view {
+            // A field being edited, or a page in the inspector's browser.
+            if current is NSText || current is WKWebView { return false }
+            view = current.superview
+        }
+        return workspace.quickSurface == .sessions
     }
 
     /// A worker editor (possibly Alongside) must never fall through to Main's saved draft.
