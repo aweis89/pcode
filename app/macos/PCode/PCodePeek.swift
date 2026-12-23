@@ -333,7 +333,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     /// A running call that already has its final duration: it finished, and is only still
     /// drawn as running so its running look lasts long enough to register
-    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`). Its clock shows that
+    /// (`PCodeCardHolds.minimumRunningLookSeconds`). Its clock shows that
     /// duration rather than counting on past it.
     var isClockFrozen: Bool { isRunning && elapsedSeconds != nil }
 

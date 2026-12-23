@@ -2391,7 +2391,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.toolStarted(
             callID: "w1", parentCallID: "", name: "wait_for_job",
@@ -2754,7 +2754,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Run tests", isSide: false, runID: "r1"), reveal: true)
@@ -2912,7 +2912,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Cancelled turn settles any still-running tool call as failed and not running.
@@ -3796,7 +3796,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -3865,7 +3865,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -3902,9 +3902,9 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.4
-        doc.foldQuietSeconds = 2
-        doc.heldCardRecheckSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.4
+        doc.cardHolds.foldQuietSeconds = 2
+        doc.cardHolds.heldCardRecheckSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func start() {
             reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
@@ -4101,8 +4101,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 3.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 3.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -4143,7 +4143,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Seed an already-running tool via setItems (simulating switching into a live session).
@@ -4177,8 +4177,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 3.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 3.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -4335,7 +4335,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "r1"), reveal: false)
@@ -4399,7 +4399,7 @@ struct PCodeTranscriptTests {
         let liveDoc = scrollView.transcriptDocumentView
         liveDoc.foldsFinishedWork = false
         liveDoc.groupTools = true
-        liveDoc.minimumLiveCardSeconds = 0
+        liveDoc.cardHolds.minimumLiveCardSeconds = 0
         let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
         liveReducer.apply(.turnStarted(prompt: "Run", isSide: false, runID: "r2"), reveal: false)
         liveReducer.apply(.toolStarted(callID: "ld1", parentCallID: "", name: "delegate_task", detail: "work", command: "", purpose: ""), reveal: false)
@@ -4522,7 +4522,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "r1"), reveal: false)
@@ -4594,7 +4594,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
@@ -4640,7 +4640,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Parallel", isSide: false, runID: "r1"), reveal: false)
@@ -6115,8 +6115,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         func tuckLayers() -> [CALayer] {
@@ -6734,8 +6734,8 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Long hold ensures only the synchronous flush (not the timer) can fold t1/t3.
-        doc.minimumLiveCardSeconds = 10
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 10
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -6778,8 +6778,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Overflow the 300pt viewport, then open 6 running tools while pinned at bottom.
@@ -6831,8 +6831,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -8370,9 +8370,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.35
-        doc.minimumLiveCardSeconds = 0.35
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0.35
+        doc.cardHolds.minimumLiveCardSeconds = 0.35
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Check file", isSide: false, runID: "r1"), reveal: false)
@@ -8413,9 +8413,9 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.45
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.45
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -8448,10 +8448,10 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         // Longer than `foldQuietSeconds`, so only the batch deadline can cut a card short.
-        doc.minimumLiveCardSeconds = 2.5
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 2.5
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func call(_ id: String) {
             reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", purpose: ""), reveal: true)
@@ -8473,7 +8473,7 @@ struct PCodeTranscriptTests {
 
         // It folds by itself once it has had its time.
         try await waitForMainCondition { !doc.items.map(\.id).contains("call-t2") }
-        #expect(CACurrentMediaTime() - lateSettledAt >= doc.foldQuietSeconds - 0.1)
+        #expect(CACurrentMediaTime() - lateSettledAt >= doc.cardHolds.foldQuietSeconds - 0.1)
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
     }
 
@@ -8493,9 +8493,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.35
-        doc.minimumLiveCardSeconds = 1.5
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0.35
+        doc.cardHolds.minimumLiveCardSeconds = 1.5
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
@@ -8541,8 +8541,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0.25
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Edit file", isSide: false, runID: "r1"), reveal: false)
@@ -8588,7 +8588,7 @@ struct PCodeTranscriptTests {
         }
 
         // Failed edit (no EditCompleted): adopted preview becomes a plain failed tool row.
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         reducer.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+bad", kind: "edit"), reveal: true)
         reducer.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "e2"), reveal: true)
         reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
@@ -8671,9 +8671,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 5.0
-        doc.minimumLiveCardSeconds = 5.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 5.0
+        doc.cardHolds.minimumLiveCardSeconds = 5.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Quick check", isSide: false, runID: "r1"), reveal: false)
@@ -8711,8 +8711,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0.25
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // 1) Adopted edit preview fails via ToolSummary while minimumRunningLookSeconds > 0:
@@ -8774,9 +8774,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 5.0
-        doc.minimumLiveCardSeconds = 5.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 5.0
+        doc.cardHolds.minimumLiveCardSeconds = 5.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // 1) A non-live settle (`reveal: false`) bypasses an existing deferred settle immediately.

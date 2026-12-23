@@ -2509,7 +2509,7 @@ struct PCodeInspectorTabsTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = false
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "test", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(

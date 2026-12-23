@@ -15,7 +15,7 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = false
         doc.demoteNotes = false
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
 
@@ -892,8 +892,8 @@ extension PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
@@ -1360,8 +1360,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.25
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.25
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         for n in 0..<10 {
@@ -1414,8 +1414,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
@@ -1475,8 +1475,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.autoExpand = [.edits]
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         for n in 0..<8 {
@@ -1581,8 +1581,8 @@ extension PCodeTranscriptTests {
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         for n in 0..<8 {
@@ -1698,8 +1698,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.15
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         for n in 0..<8 {
@@ -2109,8 +2109,8 @@ extension PCodeTranscriptTests {
         let (scrollView, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scrollView) {} }
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 5
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 5
+        doc.cardHolds.foldQuietSeconds = 2
         let lines = (1...6).map { "step \($0)" }.joined(separator: "\n")
         func command(running: Bool) -> PCodeTranscriptItem {
             PCodeTranscriptItem(id: "call-cmd", payload: .tool(PCodePeekToolCall(
@@ -2129,7 +2129,7 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         let before = try #require(Self.screenY("answer", doc, scrollView))
 
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         doc.upsertItem(command(running: false), reveal: true)
         doc.layoutSubtreeIfNeeded()
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= before - 0.5)

@@ -31,7 +31,7 @@ extension PCodeTranscriptTests {
             doc.groupTools = true
             doc.demoteNotes = false
             doc.autoExpand = []
-            doc.minimumLiveCardSeconds = 0
+            doc.cardHolds.minimumLiveCardSeconds = 0
             doc.setShowThinking(true, animate: false)
         }
 

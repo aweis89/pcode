@@ -82,8 +82,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.15
         return (window, scrollView, doc)
     }
 

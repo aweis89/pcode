@@ -261,7 +261,7 @@ import Testing
         doc.demoteNotes = false
         doc.foldsFinishedWork = true
         doc.foldsSections = sections
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         return (scroll, doc)
     }
 

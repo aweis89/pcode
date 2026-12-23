@@ -16,7 +16,7 @@ extension PCodeTranscriptTests {
         doc.groupTools = true
         doc.demoteNotes = false
         doc.autoExpand = []
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         return (scrollView, doc)
     }
 
@@ -53,8 +53,8 @@ extension PCodeTranscriptTests {
     @Test @MainActor func aCardKeptAboveAVisibleAnswerFoldsOnceTheAnswerHasScrolledAway() async throws {
         let (scrollView, doc) = Self.foldingDoc()
         defer { withExtendedLifetime(scrollView) {} }
-        doc.minimumLiveCardSeconds = 0.05
-        doc.heldCardRecheckSeconds = 0.05
+        doc.cardHolds.minimumLiveCardSeconds = 0.05
+        doc.cardHolds.heldCardRecheckSeconds = 0.05
         doc.setItems(
             [Self.foldingCall("a"), Self.foldingCall("b", running: true)]
                 + (0..<60).map { Self.foldingProse("answer-\($0)") },
@@ -76,7 +76,7 @@ extension PCodeTranscriptTests {
         let (scrollView, doc) = Self.foldingDoc()
         var window = Self.foldingWindow(scrollView)
         defer { window.contentView = nil }
-        doc.minimumLiveCardSeconds = 0.15
+        doc.cardHolds.minimumLiveCardSeconds = 0.15
         doc.setItems([Self.foldingCall("a"), Self.foldingCall("b", running: true)], pinToBottom: true)
         doc.upsertItem(Self.foldingCall("b"), reveal: true)
         window.contentView = nil
@@ -91,10 +91,10 @@ extension PCodeTranscriptTests {
     @Test @MainActor func leavingTheWindowEndsEveryRunningLook() async throws {
         let (scrollView, doc) = Self.foldingDoc()
         let window = Self.foldingWindow(scrollView)
-        doc.minimumRunningLookSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0.2
         // The card then waits to fold like any other: keep that out of the way.
-        doc.minimumLiveCardSeconds = 5
-        doc.foldQuietSeconds = 5
+        doc.cardHolds.minimumLiveCardSeconds = 5
+        doc.cardHolds.foldQuietSeconds = 5
         doc.setItems([Self.foldingCall("a")], pinToBottom: true)
         doc.upsertItem(Self.foldingCall("b", running: true), reveal: true)
         doc.upsertItem(Self.foldingCall("b"), reveal: true)
@@ -111,14 +111,14 @@ extension PCodeTranscriptTests {
         let (scrollView, doc) = Self.foldingDoc()
         let window = Self.foldingWindow(scrollView)
         defer { window.contentView = nil }
-        doc.minimumRunningLookSeconds = 0.2
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         doc.setItems(
             [Self.foldingCall("a"), Self.foldingCall("b", running: true), Self.foldingCall("c", running: true)],
             pinToBottom: true)
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         doc.upsertItem(Self.foldingCall("b"), reveal: true)
-        doc.minimumRunningLookSeconds = 0.2
+        doc.cardHolds.minimumRunningLookSeconds = 0.2
         doc.upsertItem(Self.foldingCall("c"), reveal: true)
         #expect(doc.items.map(\.id) == ["call-a", "call-b", "call-c"])
 
@@ -133,7 +133,7 @@ extension PCodeTranscriptTests {
     @Test @MainActor func whatTheReaderOpenedOutlivesNewRowsButNotAReload() throws {
         let (scrollView, doc) = Self.foldingDoc()
         defer { withExtendedLifetime(scrollView) {} }
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let job = PCodeTranscriptItem(
             id: "job", payload: .prompt(label: "", text: "Job j1 finished (exit 0)\nAll good", isSide: false),
             spacingAfter: 10, promptSource: "job")

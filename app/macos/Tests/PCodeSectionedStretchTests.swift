@@ -278,8 +278,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         doc.setItems(
             Self.stripedStretch(tail: [
                 Self.sectionJob("j3", purpose: "Watch CI", running: true),
@@ -316,8 +316,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
 
         func screenY(_ id: String) -> CGFloat? {
             guard let idx = doc.indexOfItem(id: id), doc.layoutEngine.entries.indices.contains(idx) else { return nil }
@@ -521,8 +521,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.15
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         for n in 0..<6 {
@@ -583,8 +583,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
 
         // Stretch ends with `d2` carrying turn-end spacing (22pt); `j3` starts mid-stretch
         // with raw spacing 5pt and moves to the end of the tail, inheriting 22pt.

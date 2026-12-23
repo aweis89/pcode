@@ -12,7 +12,7 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         doc.holdsAtAnswers = true
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
 

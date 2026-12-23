@@ -44,7 +44,7 @@ extension PCodeTranscriptTests {
         doc.demoteNotes = false
         doc.showThinking = true
         doc.autoExpand = [.edits]
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
     }
 
@@ -192,8 +192,8 @@ extension PCodeTranscriptTests {
         let (scrollView, doc) = Self.activityDoc()
         defer { withExtendedLifetime(scrollView) {} }
         let shipped = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: doc.theme)
-        doc.minimumLiveCardSeconds = shipped.minimumLiveCardSeconds
-        #expect(shipped.foldQuietSeconds + shipped.minimumRunningLookSeconds <= 1)
+        doc.cardHolds.minimumLiveCardSeconds = shipped.cardHolds.minimumLiveCardSeconds
+        #expect(shipped.cardHolds.foldQuietSeconds + shipped.cardHolds.minimumRunningLookSeconds <= 1)
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func start(_ id: String) {
             reducer.apply(.toolStarted(
