@@ -205,7 +205,7 @@ struct PCodeConversationTreeTests {
         reducer.apply(.thinkingDelta(String(repeating: "\nMore", count: 40)), reveal: true)
         view.isContentVisible = true
         view.refreshPaneActiveState()
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         #expect(doc.currentVisibleTurnID() == "first")
         #expect(pane.treeStore.visibleTurnID == "second")
         await drainMainQueue()

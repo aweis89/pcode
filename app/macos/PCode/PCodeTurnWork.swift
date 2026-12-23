@@ -65,7 +65,7 @@ extension PCodeToolGrouper.Projection {
     /// These stay outside the fold: warnings and errors, messages the user sent mid-turn with
     /// the reply to each, and an answer a short last word only signs off (`fullerReply`).
     /// `itemized` turns are left alone: the document holds them while folding would take rows
-    /// from under the reader (`projectRawItemsHoldingFolds`).
+    /// from under the reader (`PCodeTranscriptFolding`).
     func foldingFinishedTurns(
         itemized: Set<String>, expanded: Set<String>, elapsed: [String: Double]
     ) -> Self {

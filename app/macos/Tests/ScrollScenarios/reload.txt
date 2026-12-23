@@ -1,0 +1,12 @@
+history: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | c1832 h1832 y1412 turn:t5
+from the top: y=0 h=1472 c=1472 slack=0 up turn=t1/t1 | p1@16+41 h1@69+48 n1-b0@125+25 a1@158+24 b1@182+24 m1-b0@214+46 m1-b1@268+46 m1-b2@322+46 p2@376+41 | c1472 y1052 h1472 y0 turn:t1
+reload: y=1772 h=2192 c=2192 slack=0 pinned turn=t6/t6 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 | pill+ pill- c32 h420 c2192 h2192 y1772 turn:t6
+ask: y=1772 h=2245 c=2245 slack=0 pinned gliding link turn=t5/t5 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 stream-turn-1-prompt@404+41 | c2245 glide+ h2245 turn:t5
+say: y=1772 h=2356 c=2356 slack=0 pinned gliding link turn=t5/t5 | m5-b2@-10+46 p6@44+41 h6@97+48 n6-b0@153+25 a6@186+24 b6@210+24 m6-b0@242+46 m6-b1@296+46 m6-b2@350+46 stream-turn-1-prompt@404+41 | c2282 h2282 c2319 h2319 c2356 h2356
+frames 4: y=1775.5 h=2356 c=2356 slack=0 pinned gliding link turn=t5/t5 | m5-b2@-13.5+46 p6@40.5+41 h6@93.5+48 n6-b0@149.5+25 a6@182.5+24 b6@206.5+24 m6-b0@238.5+46 m6-b1@292.5+46 m6-b2@346.5+46 stream-turn-1-prompt@400.5+41 | y1772.5 y1773 y1774 y1775.5
+replaced mid-glide: y=828 h=1248 c=1248 slack=0 pinned turn=t4/t4 | m3-b1@-8+46 m3-b2@46+46 p4@100+41 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | glide- c1248 y828 h1248 turn:t4
+frames 4: y=828 h=1248 c=1248 slack=0 pinned turn=t4/t4 | m3-b1@-8+46 m3-b2@46+46 p4@100+41 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | 
+scroll up: y=528 h=1248 c=1248 slack=0 up turn=t2/t2 | m2-b1@-12+46 m2-b2@42+46 p3@96+41 n3-b0@149+25 a3@182+24 b3@206+24 m3-b0@238+46 m3-b1@292+46 m3-b2@346+46 p4@400+41 | pill+ turn:t2 y528
+burst: y=528 h=1532 c=1532 slack=0 up unread link turn=t2/t2 | m2-b1@-12+46 m2-b2@42+46 p3@96+41 n3-b0@149+25 a3@182+24 b3@206+24 m3-b0@238+46 m3-b1@292+46 m3-b2@346+46 p4@400+41 | c1532 h1532
+emptied: y=0 h=420 c=32 slack=0 pinned turn=nil/nil |  | pill- c32 y0 h420
+short: y=0 h=420 c=228 slack=0 pinned turn=t1/t1 | p1@16+41 n1-b0@69+25 a1@102+24 b1@126+24 m1-b0@158+46 | c228 turn:t1

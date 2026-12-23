@@ -23,8 +23,8 @@ enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
 /// line re-wraps. Settled blocks are laid out once at final geometry and then uncovered by
 /// `PCodeRevealQueue`.
 ///
-/// The stream wrapper is copied out of the transcript on every delta. Keep one owner of
-/// the growing string so appending a token doesn't copy all preceding bytes.
+/// Keep one owner of the growing string, so appending a token doesn't copy all preceding
+/// bytes.
 final class PCodeMarkdownSettler {
     private(set) var fullMarkdown = ""
     private(set) var lastParsedBlocks: [PCodeMarkdownBlock] = []
@@ -831,7 +831,7 @@ final class PCodeTranscriptStreamReplayer {
         stop()
         guard let documentView else { return }
         nextStepIndex = 0
-        documentView.streamingSpeedMultiplier = CGFloat(speedMultiplier)
+        documentView.reveals.speedMultiplier = CGFloat(speedMultiplier)
         documentView.setItems([], pinToBottom: true)
         // Fire the first step immediately so replay begins without a blank beat.
         if !stepOnce() {
@@ -842,13 +842,13 @@ final class PCodeTranscriptStreamReplayer {
             guard let self else { return }
             // Keep a comfortable reveal queue depth while pinned at bottom (at most 3 queued
             // items ahead). When the user scrolls up, keep advancing so replay still completes.
-            if self.documentView?.stickyBottom.mode == .pinnedToBottom,
-               (self.documentView?.pendingRevealCount ?? 0) > 3
+            if self.documentView?.following.mode == .pinnedToBottom,
+               (self.documentView?.reveals.pendingCount ?? 0) > 3
             {
                 return
             }
             if !self.stepOnce() {
-                if self.documentView?.stickyBottom.mode == .pinnedToBottom,
+                if self.documentView?.following.mode == .pinnedToBottom,
                    self.documentView?.isStreamingAnimationActive == true
                 {
                     return
@@ -864,7 +864,7 @@ final class PCodeTranscriptStreamReplayer {
     func stop() {
         timer?.invalidate()
         timer = nil
-        documentView?.streamingSpeedMultiplier = 1.0
+        documentView?.reveals.speedMultiplier = 1.0
     }
 
     @discardableResult

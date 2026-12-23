@@ -126,7 +126,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let scrollView = parked?.scrollView ?? PCodeTranscriptScrollView(typography: typography, theme: theme)
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
-        scrollView.transcriptDocumentView.holdsAtAnswers = true
+        scrollView.transcriptDocumentView.following.holdsAtAnswers = true
         syncResultFooter(scrollView.transcriptDocumentView)
         scrollView.followComposerToast(nativePane?.composer.$toast.eraseToAnyPublisher())
         // So a live peek of this pane scrolls this transcript, not another pane's.
@@ -407,7 +407,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             // update, and only for the latest turn of the still-mounted transcript.
             DispatchQueue.main.async { [weak pane, weak scrollView] in
                 guard let pane, let scrollView, pane.shownTranscript === scrollView,
-                      scrollView.transcriptDocumentView.lastNotifiedVisibleTurnID == turnID,
+                      scrollView.transcriptDocumentView.places.shownTurnID == turnID,
                       pane.treeStore.visibleTurnID != turnID else { return }
                 pane.treeStore.visibleTurnID = turnID
             }

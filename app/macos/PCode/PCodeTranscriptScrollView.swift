@@ -319,7 +319,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     override func reflectScrolledClipView(_ clip: NSClipView) {
         super.reflectScrolledClipView(clip)
         guard clip === contentView, scrollerStyle == .overlay,
-              transcriptDocumentView.followsStreamingGrowth,
+              transcriptDocumentView.following.glidesWithGrowth,
               let thumb = verticalScroller, thumb.hitPart == .noPart,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               clip.bounds.height > contentInsets.top + contentInsets.bottom else {
@@ -543,7 +543,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomContentInsetValue, right: 0)
         }
         needsLayout = true
-        if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
+        if transcriptDocumentView.following.followsBottom {
             transcriptDocumentView.repinToBottomForInsetChange()
         } else {
             transcriptDocumentView.wakeRevealIfVisible()
@@ -566,10 +566,10 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             self.transcriptDocumentView.foldsFinishedWork = false
         }
         let revealPrefs = PCodeTranscriptPreferences.shared
-        self.transcriptDocumentView.revealEffect = revealPrefs.revealEffect
-        self.transcriptDocumentView.revealEffectOnBlocks = revealPrefs.revealEffectOnBlocks
-        self.transcriptDocumentView.revealEffectParams = PCodeRevealEffectParams.effective(
-            for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams)
+        self.transcriptDocumentView.reveals.look = .init(
+            effect: revealPrefs.revealEffect,
+            params: .effective(for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams),
+            appliesToBlocks: revealPrefs.revealEffectOnBlocks)
         super.init(frame: .zero)
 
         hasVerticalScroller = true
@@ -585,7 +585,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         textFinder.client = transcriptDocumentView
         textFinder.findBarContainer = self
         textFinder.isIncrementalSearchingEnabled = true
-        transcriptDocumentView.textFinder = textFinder
+        transcriptDocumentView.find.attach(textFinder)
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)
@@ -700,9 +700,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 guard let self, self.followsRevealEffectPreference else { return }
                 let effect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
                 let doc = self.transcriptDocumentView
-                doc.revealEffect = effect
-                doc.revealEffectOnBlocks = onBlocks
-                doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
+                doc.reveals.look = .init(
+                    effect: effect, params: .effective(for: effect, tuned: params), appliesToBlocks: onBlocks)
             }
     }
 
@@ -922,7 +921,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// elsewhere (the composer): typing after selecting moves the keyboard there and
     /// leaves the highlight, which must stay copyable. The composer's own selection wins.
     func copiesSelectionForComposer(firstResponder: NSResponder?) -> Bool {
-        guard transcriptDocumentView.selection.map({ !$0.isEmpty }) ?? false else { return false }
+        guard transcriptDocumentView.textSelection.hasSelectedText else { return false }
         if let view = firstResponder as? NSView, view === self || view.isDescendant(of: self) {
             // The document view copies from its own `keyDown`.
             return false
@@ -981,7 +980,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if clipHeight > 0, abs(clipHeight - lastClipHeight) > 0.5 {
             let heightDelta = lastClipHeight > 0 ? clipHeight - lastClipHeight : nil
             lastClipHeight = clipHeight
-            if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
+            if transcriptDocumentView.following.followsBottom {
                 transcriptDocumentView.repinToBottomForInsetChange()
             } else {
                 // Chrome above the transcript came or went (the active agents strip, the

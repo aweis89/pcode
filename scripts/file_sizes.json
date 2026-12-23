@@ -22,7 +22,7 @@
   "app/macos/PCode/PCodeToolCardView.swift": 1700,
   "app/macos/PCode/PCodeToolGrouping.swift": 2500,
   "app/macos/PCode/PCodeTranscriptMarkdown.swift": 2100,
-  "app/macos/PCode/PCodeTranscriptView.swift": 8600,
+  "app/macos/PCode/PCodeTranscriptView.swift": 6700,
   "app/macos/PCode/PCodeUsageStore.swift": 1900,
   "app/macos/PCode/PCodeWorkspace.swift": 4700,
   "src/pcode/antigravity.py": 3000,

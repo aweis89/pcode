@@ -1,0 +1,17 @@
+history: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | c1472 h1472 y1052 turn:t4
+install: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | 
+small: y=1142 h=1562 c=1562 slack=0 pinned turn=t4/t4 footer=324 | h4@7+48 n4-b0@63+25 a4@96+24 b4@120+24 m4-b0@152+46 m4-b1@206+46 m4-b2@260+46 | c1562 h1562 y1142
+taller: y=1222 h=1642 c=1642 slack=0 pinned turn=t4/t4 footer=244 | n4-b0@-17+25 a4@16+24 b4@40+24 m4-b0@72+46 m4-b1@126+46 m4-b2@180+46 | c1642 h1642 y1222
+shorter: y=1222 h=1642 c=1542 slack=100 pinned turn=t4/t4 footer=244 | n4-b0@-17+25 a4@16+24 b4@40+24 m4-b0@72+46 m4-b1@126+46 m4-b2@180+46 | c1542
+gone: y=1222 h=1642 c=1472 slack=170 pinned turn=t4/t4 | n4-b0@-17+25 a4@16+24 b4@40+24 m4-b0@72+46 m4-b1@126+46 m4-b2@180+46 | c1472
+too tall: y=1454 h=2182 c=2182 slack=0 up turn=t4/t4 footer=12 |  | c2182 h2182 y1762 y1454 pill+
+taller while held: y=1454 h=2282 c=2282 slack=0 up turn=t4/t4 footer=12 |  | c2282 h2282
+jump to its end: y=1862 h=2282 c=2282 slack=0 pinned turn=t4/t4 footer=-396 |  | pill- y1862
+gone: y=1862 h=2282 c=1472 slack=810 pinned turn=t4/t4 |  | c1472
+scroll up: y=1662 h=2082 c=1472 slack=610 pinned turn=t4/t4 |  | h2082 y1662
+lands out of view: y=1454 h=2082 c=1982 slack=100 up turn=t4/t4 footer=12 |  | c1982 y1454
+down: y=1662 h=2082 c=1982 slack=100 pinned turn=t4/t4 footer=-196 |  | y1662
+removed: y=1662 h=2082 c=1472 slack=610 pinned turn=t4/t4 |  | c1472
+turn over: y=1662 h=2221 c=2221 slack=0 pinned gliding link turn=t5/t5 | answer-b2@-37+46 answer-b3@21+46 answer-b4@79+46 answer-b5@137+46 answer-b6@195+46 answer-b7@253+46 answer-b8@311+46 answer-b9@369+46 | c1525 turn:t5 c1583 c1641 c1699 c1757 c1815 c1873 c1931 c1989 c2047 c2105 glide+ h2105 c2163 h2163 c2221 h2221
+installed: y=1931 h=2351 c=2351 slack=0 pinned link turn=t5/t5 footer=284 | answer-b7@-16+46 answer-b8@42+46 answer-b9@100+46 answer-b10@158+46 answer-b11@216+46 | c2351 glide- h2351 y1931
+end: y=1931 h=2367 c=2367 slack=0 pinned gliding link turn=t5/t5 footer=300 | answer-b7@-16+46 answer-b8@42+46 answer-b9@100+46 answer-b10@158+46 answer-b11@216+46 | c2367 glide+ h2367

@@ -82,8 +82,8 @@ extension PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         doc.demoteNotes = false
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.15
         return (window, scrollView, doc)
     }
 
@@ -207,7 +207,7 @@ extension PCodeTranscriptTests {
             // The command files into its section, which stays a list: nothing above the
             // answer got shorter.
             #expect(doc.items.map(\.id) == Self.foldListedIDs + [Self.foldDigestID, "answer"])
-            #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+            #expect(doc.folding.isHoldingCommandSection(Self.foldSectionID))
             #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
             // Neither time nor an unrelated projection folds it while the answer is in view.
             try await Task.sleep(nanoseconds: 200_000_000)
@@ -227,7 +227,7 @@ extension PCodeTranscriptTests {
             try await Task.sleep(nanoseconds: 250_000_000)
             doc.layoutSubtreeIfNeeded()
             #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
-            #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+            #expect(!doc.folding.isHoldingCommandSection(Self.foldSectionID))
             #expect(try #require(Self.foldScreenY("later", doc, scrollView)) >= laterBefore - 0.5)
         }
     }
@@ -312,7 +312,7 @@ extension PCodeTranscriptTests {
 
         finish(4)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSectionFold(id: sectionID))
+        #expect(doc.folding.isHoldingCommandSection(sectionID))
         #expect(doc.items.filter { $0.kind == .tool }.count == 4)
         #expect(try #require(Self.foldScreenY(answerID, doc, scrollView)) >= before - 0.5)
     }
@@ -381,7 +381,7 @@ extension PCodeTranscriptTests {
                 tail: [Self.foldJob("j4", running: true), Self.foldAnswer("later", filler)]),
             pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(doc.following.followsBottom)
         #expect(try #require(Self.foldScreenY("call-j4", doc, scrollView)) < -40)
         let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
 
@@ -390,7 +390,7 @@ extension PCodeTranscriptTests {
         doc.upsertItem(Self.foldJob("j4"), reveal: false)
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "later"])
-        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(!doc.folding.isHoldingCommandSection(Self.foldSectionID))
         let laterAfter = try #require(Self.foldScreenY("later", doc, scrollView))
         #expect(abs(laterAfter - laterBefore) <= 0.5)
     }
@@ -435,12 +435,12 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let answerBefore = try #require(Self.foldScreenY("answer", doc, scrollView))
 
         doc.upsertItem(Self.foldJob("j4"), reveal: false)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(doc.folding.isHoldingCommandSection(Self.foldSectionID))
         #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= answerBefore - 0.5)
 
         // Scroll partway down past the commands (still scrolled up, reading `later`).
@@ -449,13 +449,13 @@ extension PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: pastCommandsY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
 
         try await Task.sleep(nanoseconds: 100_000_000)
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
-        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(!doc.folding.isHoldingCommandSection(Self.foldSectionID))
         let laterAfter = try #require(Self.foldScreenY("later", doc, scrollView))
         #expect(abs(laterAfter - laterBefore) <= 0.5)
     }
@@ -472,7 +472,7 @@ extension PCodeTranscriptTests {
         }
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer"])
-        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(!doc.folding.isHoldingCommandSection(Self.foldSectionID))
 
         // Settling a previously displayed 4th command inside a batch above visible answer holds.
         doc.setItems(
@@ -486,7 +486,7 @@ extension PCodeTranscriptTests {
             doc.upsertItem(Self.foldJob("j4"), reveal: false)
         }
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(doc.folding.isHoldingCommandSection(Self.foldSectionID))
         #expect(doc.items.map(\.id) == Self.foldListedIDs + [Self.foldDigestID, "answer"])
         #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
     }
@@ -514,7 +514,7 @@ extension PCodeTranscriptTests {
             doc.upsertItem(Self.foldRead("r2"), insertAt: initial.count - 1, reveal: false)
         }
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(doc.folding.isHoldingCommandSection(Self.foldSectionID))
         #expect(doc.indexOfItem(id: Self.foldHeadingID) != nil)
         #expect(doc.indexOfItem(id: "call-j1") != nil)
         #expect(doc.indexOfItem(id: "call-j5") != nil)
@@ -535,6 +535,6 @@ extension PCodeTranscriptTests {
         doc.groupTools = true
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer"])
-        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(!doc.folding.isHoldingCommandSection(Self.foldSectionID))
     }
 }

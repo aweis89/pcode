@@ -168,21 +168,21 @@ struct PCodeTranscriptTests {
             for i in 0..<40 {
                 doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n")
             }
-            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(doc.following.mode == .pinnedToBottom)
 
             // Scroll up a few points, as a slow trackpad drag or a smooth mouse wheel would.
             if isLive { doc.handleWillStartLiveScroll() }
             clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - 4))
             doc.handleBoundsDidChange()
             if isLive { doc.handleDidEndLiveScroll() }
-            #expect(doc.stickyBottom.mode == .userScrolledUp)
+            #expect(doc.following.mode == .userScrolledUp)
 
             let readingY = clip.bounds.origin.y
             for i in 0..<10 {
                 doc.appendStreamingDelta("More streamed text \(i).\n\n")
             }
             #expect(abs(clip.bounds.origin.y - readingY) < 0.5)
-            #expect(doc.stickyBottom.mode == .userScrolledUp)
+            #expect(doc.following.mode == .userScrolledUp)
         }
     }
 
@@ -207,9 +207,9 @@ struct PCodeTranscriptTests {
         doc.handleBoundsDidChange()
         clip.setBoundsOrigin(CGPoint(x: 0, y: bottomY + 10))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
     }
 
     @Test func jumpToBottomShowsWhenScrolledAwayWithoutUnread() {
@@ -257,7 +257,7 @@ struct PCodeTranscriptTests {
             let clip = scrollView.contentView
             let reducer = PCodeTranscriptEventReducer(documentView: doc)
             reducer.loadHistory(Self.sampleHistory(turns: 20))
-            #expect(!doc.hasUnreadStreamingContent)
+            #expect(!doc.following.hasUnread)
             #expect(!scrollView.isJumpToBottomVisible)
             let bottomY = clip.bounds.origin.y
             #expect(bottomY > 1000)
@@ -266,7 +266,7 @@ struct PCodeTranscriptTests {
             if isLive { doc.handleWillStartLiveScroll() }
             clip.scroll(to: CGPoint(x: 0, y: bottomY - 20))
             doc.handleBoundsDidChange()
-            #expect(doc.stickyBottom.mode == .userScrolledUp)
+            #expect(doc.following.mode == .userScrolledUp)
             #expect(!scrollView.isJumpToBottomVisible)
 
             // Scrolling to the top of an idle session shows it, mid-gesture included.
@@ -275,7 +275,7 @@ struct PCodeTranscriptTests {
             #expect(scrollView.isJumpToBottomVisible)
             if isLive { doc.handleDidEndLiveScroll() }
             #expect(scrollView.isJumpToBottomVisible)
-            #expect(!doc.hasUnreadStreamingContent)
+            #expect(!doc.following.hasUnread)
 
             // Scrolling back to the bottom hides it. Rows measured on the way changed the
             // document height, so aim at today's bottom rather than the one seen at load.
@@ -288,7 +288,7 @@ struct PCodeTranscriptTests {
             clip.scroll(to: CGPoint(x: 0, y: currentBottomY))
             doc.handleBoundsDidChange()
             if isLive { doc.handleDidEndLiveScroll() }
-            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(doc.following.mode == .pinnedToBottom)
             #expect(!scrollView.isJumpToBottomVisible)
         }
     }
@@ -307,7 +307,7 @@ struct PCodeTranscriptTests {
         // 260pt up from the bottom of a 300pt pane: past the 160pt threshold.
         clip.scroll(to: CGPoint(x: 0, y: bottomY - 260))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(scrollView.isJumpToBottomVisible)
 
         // A taller pane leaves the origin where it was but puts the reader 140pt from the
@@ -1425,7 +1425,7 @@ struct PCodeTranscriptTests {
         #expect(scrollView.transcriptDocumentView.layoutEngine.totalHeight > 120)
 
         scrollView.transcriptDocumentView.selectAll(nil)
-        #expect(scrollView.transcriptDocumentView.selection != nil)
+        #expect(scrollView.transcriptDocumentView.textSelection.selection != nil)
         let copied = scrollView.transcriptDocumentView.selectedPlainText()
         // Contiguous chunks of the same code block join with single newline, not blank line.
         #expect(copied.contains("row_200\nrow_201"))
@@ -1512,7 +1512,7 @@ struct PCodeTranscriptTests {
         #expect(targetRange.location != NSNotFound)
 
         // Simulate user dragging a selection inside settled block 1 and scrolling up
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: proseIdx, utf16Offset: targetRange.location),
             focus: .init(itemIndex: proseIdx, utf16Offset: NSMaxRange(targetRange))))
         #expect(doc.selectedPlainText() == "settled paragraph")
@@ -1524,15 +1524,15 @@ struct PCodeTranscriptTests {
 
         let codeLines = (0..<16).map { "let x\($0) = \($0)" }.joined(separator: "\n")
         doc.appendStreamingDelta("```swift\n\(codeLines)\n```\n\n")
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(doc.following.hasUnread)
         #expect(scrollView.isJumpToBottomVisible)
         // Selection in the settled prose block survives live streaming completely intact!
         #expect(doc.selectedPlainText() == "settled paragraph")
 
         // Clicking Jump to bottom re-pins and hides the pill
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(doc.following.mode == .pinnedToBottom)
+        #expect(!doc.following.hasUnread)
         #expect(!scrollView.isJumpToBottomVisible)
 
         doc.finishStreamingMessage()
@@ -2391,7 +2391,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.toolStarted(
             callID: "w1", parentCallID: "", name: "wait_for_job",
@@ -2577,9 +2577,9 @@ struct PCodeTranscriptTests {
 
         // scrollRangeToVisible unpins sticky-bottom
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.scrollRangeToVisible(flatMatch)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
     }
 
     @Test @MainActor func accessibilityProxiesExposeVisibleRowsAndToggleTool() {
@@ -2635,14 +2635,14 @@ struct PCodeTranscriptTests {
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
 
         // Single-item selection.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 0, utf16Offset: 11)))
         #expect(doc.accessibilitySelectedText() == "world")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 5))
 
         // Cross-item selection.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 1, utf16Offset: 6)))
         // The range length always matches the selected text's UTF-16 length.
@@ -2650,14 +2650,14 @@ struct PCodeTranscriptTests {
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 13))
 
         // A collapsed selection (what mouseDown sets) reads as empty.
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 3),
             focus: .init(itemIndex: 0, utf16Offset: 3)))
         #expect(doc.accessibilitySelectedText() == "")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
 
         // Cleared selection resets back to empty string and zero range.
-        doc.setSelection(nil)
+        doc.textSelection.select(nil)
         #expect(doc.accessibilitySelectedText() == "")
         #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
     }
@@ -2754,7 +2754,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Run tests", isSide: false, runID: "r1"), reveal: true)
@@ -2912,7 +2912,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Cancelled turn settles any still-running tool call as failed and not running.
@@ -2988,7 +2988,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         doc.beginStreamingTurn(prompt: "Explain")
         doc.beginStreamingMessage(id: "msg-1")
@@ -3002,7 +3002,7 @@ struct PCodeTranscriptTests {
         let rendered = doc.plainTextForCopy(at: 1) as NSString
         let range = rendered.range(of: "paragraph with bold")
         #expect(range.location != NSNotFound)
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 1, utf16Offset: range.location),
             focus: .init(itemIndex: 1, utf16Offset: NSMaxRange(range))))
         doc.keyDown(with: commandKey("c", keyCode: 8))
@@ -3027,7 +3027,7 @@ struct PCodeTranscriptTests {
         doc.foldsSections = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = "Intro **paragraph**.\n\n```swift\nlet x = 42\n```\n\n- one\n- two\n"
         doc.beginStreamingTurn(prompt: "Explain")
@@ -3241,7 +3241,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = """
         Here's what you can send:
@@ -3344,7 +3344,7 @@ struct PCodeTranscriptTests {
         doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        doc.pasteboard = pasteboard
+        doc.textSelection.pasteboard = pasteboard
 
         let markdown = "Only **paragraph**.\n"
         doc.beginStreamingTurn(prompt: "Explain")
@@ -3796,7 +3796,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -3865,7 +3865,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -3902,9 +3902,9 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.4
-        doc.foldQuietSeconds = 2
-        doc.heldCardRecheckSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.4
+        doc.cardHolds.foldQuietSeconds = 2
+        doc.cardHolds.heldCardRecheckSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func start() {
             reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
@@ -4101,8 +4101,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 3.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 3.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -4143,7 +4143,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0.2
+        doc.cardHolds.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Seed an already-running tool via setItems (simulating switching into a live session).
@@ -4177,8 +4177,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 3.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 3.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         doc.autoExpand = []
@@ -4335,7 +4335,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "r1"), reveal: false)
@@ -4399,7 +4399,7 @@ struct PCodeTranscriptTests {
         let liveDoc = scrollView.transcriptDocumentView
         liveDoc.foldsFinishedWork = false
         liveDoc.groupTools = true
-        liveDoc.minimumLiveCardSeconds = 0
+        liveDoc.cardHolds.minimumLiveCardSeconds = 0
         let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
         liveReducer.apply(.turnStarted(prompt: "Run", isSide: false, runID: "r2"), reveal: false)
         liveReducer.apply(.toolStarted(callID: "ld1", parentCallID: "", name: "delegate_task", detail: "work", command: "", purpose: ""), reveal: false)
@@ -4522,7 +4522,7 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "r1"), reveal: false)
@@ -4594,7 +4594,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
@@ -4623,7 +4623,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected prose item")
             return
         }
-        doc.setSelection(PCodeTranscriptSelection(
+        doc.textSelection.select(PCodeTranscriptSelection(
             anchor: .init(itemIndex: proseIdxBefore, utf16Offset: 0),
             focus: .init(itemIndex: proseIdxBefore, utf16Offset: 5)))
         #expect(doc.selectedPlainText() == "Final")
@@ -4640,7 +4640,7 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Instant settles here are about folding, not the minimum time on screen.
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Parallel", isSide: false, runID: "r1"), reveal: false)
@@ -4727,7 +4727,7 @@ struct PCodeTranscriptTests {
         #expect(batched.rawItems.map(\.id) == stepped.rawItems.map(\.id))
         #expect(batched.layoutEngine.entries.count == batched.items.count)
         #expect(!batched.items.contains { $0.id == "stale" })
-        #expect(batched.stickyBottom.mode == .pinnedToBottom)
+        #expect(batched.following.mode == .pinnedToBottom)
     }
 
     @Test @MainActor func hostHistoryNotifyDecodesJournalRecords() {
@@ -4952,7 +4952,7 @@ struct PCodeTranscriptTests {
             checkedSteps += 1
         }
         #expect(checkedSteps > 10)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
     }
 
     @Test @MainActor func backgroundMeasuringSettlesEveryRowWithoutMovingTheViewport() {
@@ -5086,11 +5086,11 @@ struct PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: thinkingTopY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.prepareContent(in: doc.visibleRect)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         doc.showThinking = false
         // Must stay scrolled up (not yanked to bottom) and keep the surviving neighbor visible.
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let visible = doc.visibleRect
         #expect(!doc.subviews.filter { $0.frame.intersects(visible) }.isEmpty)
         let survivingIdx = doc.items.firstIndex { $0.id == nextSurvivingID }!
@@ -5138,17 +5138,17 @@ struct PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: 200))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.prepareContent(in: doc.visibleRect)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         // Resizing a wide window must not yank a scrolled-up reader to the bottom.
         scrollView.frame.size.width = 1040
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(scrollView.contentView.bounds.origin.y < 400)
 
         // Changing prompt style while scrolled up must also keep the reader near the top.
         doc.promptStyle = doc.promptStyle.next
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(scrollView.contentView.bounds.origin.y < 400)
     }
 
@@ -5167,7 +5167,7 @@ struct PCodeTranscriptTests {
         var jumpToBottomVisible = false
         doc.onJumpToBottomVisibilityChanged = { jumpToBottomVisible = $0 }
         doc.setPaneActive(false)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
 
         // Expanding thinking while paused away is a presentation change, not new streaming content.
         doc.showThinking = true
@@ -5217,7 +5217,7 @@ struct PCodeTranscriptTests {
         doc.prepareContent(in: doc.visibleRect)
 
         doc.showThinking = false
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let visible = doc.visibleRect
         #expect(!doc.subviews.filter { $0.frame.intersects(visible) }.isEmpty)
         let followingIdx = doc.items.firstIndex { $0.id == followingID }!
@@ -5498,36 +5498,36 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         let clip = scrollView.contentView
-        doc.resumingDwellDuration = 0.05
+        doc.following.dwellDuration = 0.05
 
         doc.beginStreamingTurn(prompt: "Start streaming")
         doc.beginStreamingMessage(id: "msg-pause")
         for i in 0..<25 {
             doc.appendStreamingDelta("Initial paragraph \(i) filling the viewport.\n\n")
         }
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
 
         // Leave pane: viewport freezes in place while new content appends below the fold.
         doc.setPaneActive(false)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         let frozenY = clip.bounds.origin.y
         for i in 0..<20 {
             doc.appendStreamingDelta("Background paragraph \(i) arriving while unfocused.\n\n")
         }
         #expect(abs(clip.bounds.origin.y - frozenY) < 0.5)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         #expect(scrollView.isJumpToBottomVisible)
 
         // Return to pane: enters `.resumingDwell`, keeps viewport frozen and pill visible.
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         #expect(abs(clip.bounds.origin.y - frozenY) < 0.5)
         #expect(scrollView.isJumpToBottomVisible)
 
         // Wait for dwell timer to fire -> resumes `.pinnedToBottom` and hides pill.
         RunLoop.main.run(until: Date().addingTimeInterval(0.12))
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
         #expect(clip.bounds.origin.y > frozenY)
     }
@@ -5538,7 +5538,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.resumingDwellDuration = 0.05
+        doc.following.dwellDuration = 0.05
 
         doc.beginStreamingTurn(prompt: "Stream")
         doc.beginStreamingMessage(id: "msg-dwell")
@@ -5552,24 +5552,24 @@ struct PCodeTranscriptTests {
             doc.appendStreamingDelta("Away chunk \(i).\n\n")
         }
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         doc.handleWillStartLiveScroll()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         doc.handleDidEndLiveScroll()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         // 2. Clicking "Jump to bottom" skips dwell immediately.
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.setPaneActive(false)
         for i in 0..<15 {
             doc.appendStreamingDelta("Second away chunk \(i).\n\n")
         }
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
 
         // 3. Submitting a new prompt in an active dwelling pane skips dwell immediately.
@@ -5578,9 +5578,9 @@ struct PCodeTranscriptTests {
             doc.appendStreamingDelta("Third away chunk \(i).\n\n")
         }
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
         doc.beginStreamingTurn(prompt: "Follow-up prompt", forcePin: false)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
     }
 
@@ -5597,33 +5597,33 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .typed
-        doc.resumingDwellDuration = 5.0
+        doc.reveals.paceMode = .typed
+        doc.following.dwellDuration = 5.0
 
         doc.beginStreamingTurn(prompt: "Typed reveal test")
         doc.beginStreamingMessage(id: "msg-reveal")
         for i in 0..<20 {
             doc.appendStreamingDelta("Visible streaming paragraph \(i).\n\n")
         }
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Leaving completes in-flight reveals so unfocused splits never freeze half-hidden,
         // and new blocks arriving while paused do not enqueue stale reveals.
         doc.setPaneActive(false)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         for i in 0..<15 {
             doc.appendStreamingDelta("Missed paragraph \(i) while away.\n\n")
         }
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
 
         // Returning enters dwell with zero pending reveals (no double-pace), then starts resume glide.
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.following.mode == .resumingDwell)
+        #expect(doc.reveals.pendingCount == 0)
 
         doc.completeResumingDwellIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        #expect(doc.isResumeGlideActive)
+        #expect(doc.following.mode == .pinnedToBottom)
+        #expect(doc.following.isResuming)
         #expect(!scrollView.isJumpToBottomVisible)
         window.contentView = nil
     }
@@ -5650,14 +5650,14 @@ struct PCodeTranscriptTests {
                 doc.upsertItem(item, reveal: false)
             }
         }
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         let distAfterReload = PCodeStickyBottomState.distanceFromBottom(
             clipOriginY: clip.bounds.origin.y,
             documentHeight: doc.frame.height,
             clipHeight: clip.bounds.height)
         #expect(distAfterReload <= 1.0)
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
 
         // 2. Viewport shrink while paused with no new content snaps back cleanly without dwelling.
@@ -5665,7 +5665,7 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 180)
         scrollView.layoutSubtreeIfNeeded()
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
 
         // 3. In-place item growth (e.g. streaming tool output) while paused surfaces the pill.
@@ -5690,10 +5690,10 @@ struct PCodeTranscriptTests {
         clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
         doc.setPaneActive(true)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.setPaneActive(false)
 
         // 5. ScrollView observer wiring (`isPaneActiveProvider` + `viewDidHide`/`viewDidUnhide` + window attach).
@@ -5704,11 +5704,11 @@ struct PCodeTranscriptTests {
         providerActive = false
         scrollView.viewDidHide()
         #expect(!doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         providerActive = true
         scrollView.viewDidUnhide()
         #expect(doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
 
         // 6. Clamping smooth glide downward on legacy wheel scroll never rubber-bands.
         var glide = PCodeSmoothScrollGlide()
@@ -5781,7 +5781,7 @@ struct PCodeTranscriptTests {
         for step in 1...4 {
             revision += 1
             doc.upsertItem(Self.toolItem(0, lines: step * 6, running: true, revision: revision), reveal: false)
-            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(doc.following.mode == .pinnedToBottom)
             #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
             #expect(!scrollView.isJumpToBottomVisible)
         }
@@ -5789,7 +5789,7 @@ struct PCodeTranscriptTests {
         // An overlay covering the text pauses it: the viewport freezes and the pill shows.
         scrollView.pausePolicy = .coverage(covered: true)
         #expect(!doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         let frozenY = clip.bounds.origin.y
         revision += 1
         doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: revision), reveal: false)
@@ -5799,13 +5799,13 @@ struct PCodeTranscriptTests {
         // Uncovering resumes (after the usual dwell, since content arrived while covered).
         scrollView.pausePolicy = .coverage(covered: false)
         #expect(doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.following.mode == .resumingDwell)
 
         // Side panes keep the focus rule: focus elsewhere pauses them.
         doc.scrollToBottomAndPin()
         scrollView.pausePolicy = .focus
         #expect(!doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
     }
 
     @Test @MainActor func jumpToBottomStaysPutWhilePausedAsBottomToolRowsChange() {
@@ -5833,7 +5833,7 @@ struct PCodeTranscriptTests {
             doc.upsertItem(Self.toolItem(index, lines: 15, running: false, revision: revision), reveal: false)
             samples.append(scrollView.isJumpToBottomVisible)
         }
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         guard let firstShown = samples.firstIndex(of: true) else {
             Issue.record("the pill never showed while paused")
             return
@@ -5846,7 +5846,7 @@ struct PCodeTranscriptTests {
         doc.onUserScrolledToEnd = { scrolledToEndCalls += 1 }
         scrollView.jumpToBottomButton.performClick(nil)
         #expect(scrolledToEndCalls == 1)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
         for step in 1...4 {
             revision += 1
@@ -5857,7 +5857,7 @@ struct PCodeTranscriptTests {
         // A later cover pauses it again.
         doc.setPaneActive(true)
         doc.setPaneActive(false)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
     }
 
     @Test @MainActor func rePinnedInactivePanePausesAgainWhenHiddenOrCovered() {
@@ -5891,39 +5891,39 @@ struct PCodeTranscriptTests {
         scrollView.pausePolicy = .focus
         scrollView.refreshPaneActiveState()
         #expect(!doc.isPaneActive)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
 
         // New content arrives below the fold while unfocused; clicking the pill re-pins.
         doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
         #expect(scrollView.isJumpToBottomVisible)
         scrollView.jumpToBottomButton.performClick(nil)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(!doc.isPaneActive)
 
         // Focus churn while still on screen and uncovered leaves the reader's re-pin alone.
         scrollView.refreshPaneActiveState()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
 
         // Smooth glide starts the display link when content grows while reader-pinned.
         doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: 2), reveal: false)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
 
         // Going off screen (window minimized/occluded or view hidden) must pause it and stop
         // the display link even though `isPaneActive` was already false.
         onScreen = false
         scrollView.refreshPaneActiveState()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         #expect(!doc.isDisplayLinkRunningForTesting)
 
         // Same when a sheet opens over a reader-pinned unfocused pane.
         onScreen = true
         scrollView.refreshPaneActiveState()
         scrollView.jumpToBottomButton.performClick(nil)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         doc.upsertItem(Self.toolItem(2, lines: 30, running: true, revision: 3), reveal: false)
         hasAttachedSheet = true
         scrollView.refreshPaneActiveState()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         #expect(!doc.isDisplayLinkRunningForTesting)
     }
 
@@ -5947,14 +5947,14 @@ struct PCodeTranscriptTests {
         PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
         doc.setPaneActive(false)
         doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
 
         let bottomY = PCodeStickyBottomState.bottomOriginY(
             documentHeight: doc.frame.height,
             clipHeight: clip.bounds.height)
         clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
     }
 
     @Test @MainActor func evaluatePaneActivityChecksHiddenAndResponderHierarchy() {
@@ -6115,8 +6115,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         func tuckLayers() -> [CALayer] {
@@ -6184,7 +6184,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         // Fill well past the 500pt viewport so scrolling to .zero pushes the table below the fold.
@@ -6237,7 +6237,7 @@ struct PCodeTranscriptTests {
         }
         #expect(tableView != nil)
         #expect(maskLead > 0.05 && maskLead < 0.95)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Scroll up just above the table so its yOffset >= visMaxY - 2, then keep it mounted via
         // overscan prepareContent so we verify stepDisplayLink clears the mask on a mounted view.
@@ -6277,7 +6277,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         let filler = (0..<12).map { idx in
@@ -6302,7 +6302,7 @@ struct PCodeTranscriptTests {
         doc.prepareContent(in: CGRect(x: 0, y: 0, width: 760, height: 1400))
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         #expect(!doc.isDisplayLinkRunningForTesting)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Growing the window height while unpinned brings the already-mounted overscan row into
         // visibleRect; layout() must wake the paused display link via wakeRevealIfVisible().
@@ -6326,7 +6326,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
         let filler = (0..<25).map { idx in
             PCodeTranscriptItem(
@@ -6355,13 +6355,13 @@ struct PCodeTranscriptTests {
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 100))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         for _ in 0..<5 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0) }
-        #expect(doc.revealProgressForTesting(itemID: tableID) == 0)
+        #expect(doc.reveals.progress(of: tableID) == 0)
 
         // Table top now 60pt above the dock's top edge: the reader can see it, so it reveals.
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 260))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
-        #expect((doc.revealProgressForTesting(itemID: tableID) ?? .infinity) > 0)
+        #expect((doc.reveals.progress(of: tableID) ?? .infinity) > 0)
         window.contentView = nil
     }
 
@@ -6386,7 +6386,7 @@ struct PCodeTranscriptTests {
         defer { window.contentView = nil }
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = paceMode
+        doc.reveals.paceMode = paceMode
         doc.setPaneActive(true)
         doc.beginStreamingTurn(prompt: "Stream one tall block")
         doc.beginStreamingMessage(id: "msg-tall")
@@ -6398,10 +6398,10 @@ struct PCodeTranscriptTests {
         var samples = 0
         var heldFrames = 0
         var lastProgress: CGFloat = -1
-        for _ in 0..<3000 where doc.pendingRevealCount > 0 {
+        for _ in 0..<3000 where doc.reveals.pendingCount > 0 {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
             guard let idx = doc.items.firstIndex(where: { $0.kind == kind }),
-                  let progress = doc.revealProgressForTesting(itemID: doc.items[idx].id)
+                  let progress = doc.reveals.progress(of: doc.items[idx].id)
             else { continue }
             if progress > 0, progress == lastProgress { heldFrames += 1 }
             lastProgress = progress
@@ -6415,7 +6415,7 @@ struct PCodeTranscriptTests {
             overshoot = max(overshoot, bottom - fold)
             samples += 1
         }
-        return (overshoot, samples, heldFrames, doc.pendingRevealCount == 0)
+        return (overshoot, samples, heldFrames, doc.reveals.pendingCount == 0)
     }
 
     /// A tall paragraph's ink sweep outruns the scroll glide; it must wait at the fold rather
@@ -6478,7 +6478,7 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
 
         let doc = scrollView.transcriptDocumentView
-        doc.paceMode = .rows
+        doc.reveals.paceMode = .rows
         doc.setPaneActive(true)
 
         let tableMD = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\n"
@@ -6489,11 +6489,11 @@ struct PCodeTranscriptTests {
 
         let tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
         #expect(tableView?.layer?.mask != nil)
-        #expect(doc.pendingRevealCount > 0)
+        #expect(doc.reveals.pendingCount > 0)
 
         // Detaching from the window must clear in-flight masks and stop the display link.
         window.contentView = nil
-        #expect(doc.pendingRevealCount == 0)
+        #expect(doc.reveals.pendingCount == 0)
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(tableView?.layer?.mask == nil)
     }
@@ -6734,8 +6734,8 @@ struct PCodeTranscriptTests {
         doc.foldsFinishedWork = false
         doc.groupTools = true
         // Long hold ensures only the synchronous flush (not the timer) can fold t1/t3.
-        doc.minimumLiveCardSeconds = 10
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 10
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -6778,8 +6778,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Overflow the 300pt viewport, then open 6 running tools while pinned at bottom.
@@ -6813,14 +6813,14 @@ struct PCodeTranscriptTests {
             clipHeight: scrollView.contentView.bounds.height,
             topInset: scrollView.contentInsets.top,
             bottomInset: scrollView.contentInsets.bottom)
-        #expect(rawFrameDist > doc.stickyBottom.bottomThreshold)
+        #expect(!doc.following.isNearBottom(rawFrameDist))
         #expect(doc.contentDistanceFromBottom(in: scrollView) <= 0)
 
         // When scrolled/inset past the slack by 80pt, contentDistanceFromBottom reports ~80pt (not 80 + slack).
         scrollView.contentInsets.bottom = slack + 80
         let contentDist = doc.contentDistanceFromBottom(in: scrollView)
         #expect(abs(contentDist - 80) < 1.0)
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!doc.following.hasUnread)
     }
 
     @Test @MainActor func revealItemAutoExpandsCollapsedToolGroupAndScrollsToCall() {
@@ -6831,8 +6831,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumLiveCardSeconds = 0
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -6854,7 +6854,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected call-t2 to be expanded and indexed after revealItem")
             return
         }
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         let entry = doc.layoutEngine.entries[revealedIdx]
         let itemRect = CGRect(x: 0, y: entry.yOffset, width: 720, height: max(1, entry.height))
         #expect(scrollView.documentVisibleRect.intersects(itemRect))
@@ -7217,7 +7217,7 @@ struct PCodeTranscriptTests {
         try sendMouse(.leftMouseDragged, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
         try sendMouse(.leftMouseUp, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
         #expect(doc.isItemExpanded(id: "call-1"))
-        #expect(doc.selection == nil)
+        #expect(doc.textSelection.selection == nil)
     }
 
     @Test @MainActor func headerDragSelectsTextWithoutToggling() throws {
@@ -7231,7 +7231,7 @@ struct PCodeTranscriptTests {
         try sendMouse(.leftMouseDragged, at: end, to: button, in: window)
         try sendMouse(.leftMouseUp, at: end, to: button, in: window)
         #expect(!doc.isItemExpanded(id: "call-1"))
-        let selection = try #require(doc.selection)
+        let selection = try #require(doc.textSelection.selection)
         #expect(!selection.isEmpty)
     }
 
@@ -7898,7 +7898,7 @@ struct PCodeTranscriptTests {
 
         #expect(abs(doc.frame.width - 420) <= 1)
         #expect(doc.subviews.count == items.count)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         window.contentView = nil
     }
 
@@ -8370,9 +8370,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.35
-        doc.minimumLiveCardSeconds = 0.35
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0.35
+        doc.cardHolds.minimumLiveCardSeconds = 0.35
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Check file", isSide: false, runID: "r1"), reveal: false)
@@ -8413,9 +8413,9 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.45
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0.45
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
@@ -8448,10 +8448,10 @@ struct PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         // Longer than `foldQuietSeconds`, so only the batch deadline can cut a card short.
-        doc.minimumLiveCardSeconds = 2.5
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumLiveCardSeconds = 2.5
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         func call(_ id: String) {
             reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", purpose: ""), reveal: true)
@@ -8473,7 +8473,7 @@ struct PCodeTranscriptTests {
 
         // It folds by itself once it has had its time.
         try await waitForMainCondition { !doc.items.map(\.id).contains("call-t2") }
-        #expect(CACurrentMediaTime() - lateSettledAt >= doc.foldQuietSeconds - 0.1)
+        #expect(CACurrentMediaTime() - lateSettledAt >= doc.cardHolds.foldQuietSeconds - 0.1)
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
     }
 
@@ -8493,9 +8493,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.35
-        doc.minimumLiveCardSeconds = 1.5
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 0.35
+        doc.cardHolds.minimumLiveCardSeconds = 1.5
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
@@ -8541,8 +8541,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0.25
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Edit file", isSide: false, runID: "r1"), reveal: false)
@@ -8588,7 +8588,7 @@ struct PCodeTranscriptTests {
         }
 
         // Failed edit (no EditCompleted): adopted preview becomes a plain failed tool row.
-        doc.minimumRunningLookSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0
         reducer.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+bad", kind: "edit"), reveal: true)
         reducer.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "e2"), reveal: true)
         reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
@@ -8671,9 +8671,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 5.0
-        doc.minimumLiveCardSeconds = 5.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 5.0
+        doc.cardHolds.minimumLiveCardSeconds = 5.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Quick check", isSide: false, runID: "r1"), reveal: false)
@@ -8711,8 +8711,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumRunningLookSeconds = 0.25
+        doc.cardHolds.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // 1) Adopted edit preview fails via ToolSummary while minimumRunningLookSeconds > 0:
@@ -8774,9 +8774,9 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 5.0
-        doc.minimumLiveCardSeconds = 5.0
-        doc.foldQuietSeconds = 2
+        doc.cardHolds.minimumRunningLookSeconds = 5.0
+        doc.cardHolds.minimumLiveCardSeconds = 5.0
+        doc.cardHolds.foldQuietSeconds = 2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // 1) A non-live settle (`reveal: false`) bypasses an existing deferred settle immediately.
@@ -9040,10 +9040,10 @@ extension PCodeTranscriptTests {
         reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
         Self.failLive(reducer, "Example credentials expired.")
         let notes = { doc.items.filter { $0.kind == .note } }
-        #expect(notes().map(\.spacingAfter) == [PCodeTranscriptDocumentView.turnEndSpacing])
+        #expect(notes().map(\.spacingAfter) == [PCodeLiveTurn.endSpacing])
         reducer.apply(.note("Signing in to Example in the browser."), reveal: false)
         reducer.apply(.note("Signed in to Example."), reveal: false)
-        #expect(notes().map(\.spacingAfter) == [6, 4, PCodeTranscriptDocumentView.turnEndSpacing])
+        #expect(notes().map(\.spacingAfter) == [6, 4, PCodeLiveTurn.endSpacing])
 
         reducer.apply(.turnStarted(prompt: "Something else", isSide: false, runID: "r2"), reveal: false)
         reducer.apply(.message(markdown: "Done."), reveal: false)
@@ -9376,27 +9376,27 @@ extension PCodeTranscriptTests {
         doc.handleWillStartLiveScroll()
         clip.scroll(to: CGPoint(x: 0, y: bottomY + 12))
         doc.handleBoundsDidChange()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         clip.scroll(to: CGPoint(x: 0, y: bottomY - 120))
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
 
         // 2. Even with `boundsDidChange` notifications suppressed (simulating responsive
         // scrolling calling `prepareContent(in:)` before `boundsDidChange`), scrolling up
         // reconciles the clip-origin delta and unpins instead of mounting as pinned.
         doc.scrollToBottomAndPin()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         let pinnedBottom = clip.bounds.origin.y
         let wasPosting = clip.postsBoundsChangedNotifications
         clip.postsBoundsChangedNotifications = false
         clip.scroll(to: CGPoint(x: 0, y: pinnedBottom - 360))
         doc.prepareContent(in: doc.visibleRect)
         clip.postsBoundsChangedNotifications = wasPosting
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         #expect(clip.bounds.origin.y < pinnedBottom - 200)
 
-        // 3. Even if `stickyBottom` is still `.pinnedToBottom` while positioned far above bottom,
+        // 3. Even if the view is still `.pinnedToBottom` while positioned far above bottom,
         // `measureOffscreenRows` defensively unpins instead of yanking back to the bottom.
         doc.scrollToBottomAndPin()
         scrollView.frame.size.width = 520
@@ -9407,20 +9407,20 @@ extension PCodeTranscriptTests {
             clip.scroll(to: CGPoint(x: 0, y: max(0, rewrappedBottom - 600)))
             scrollView.reflectScrolledClipView(clip)
         }
-        // `withInsetAdjustmentSuppressed` leaves `stickyBottom.mode == .pinnedToBottom`.
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        // `withInsetAdjustmentSuppressed` leaves `following.mode == .pinnedToBottom`.
+        #expect(doc.following.mode == .pinnedToBottom)
         let scrolledUpY = clip.bounds.origin.y
         let anchorIdx = doc.layoutEngine.visibleRange(in: clip.bounds).lowerBound
         let anchorID = doc.items[anchorIdx].id
         let anchorScreenY = doc.layoutEngine.entries[anchorIdx].yOffset - scrolledUpY
         _ = doc.measureOffscreenRows(budget: 10)
-        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.following.mode == .userScrolledUp)
         // No snap-back: the rows on screen stay where they were. The clip origin itself may
         // move by however much the rows measured above the viewport differ from their
         // estimates (that shift is what keeps the visible rows still), so it is not the measure.
         let anchorAfter = doc.indexOfItem(id: anchorID).map { doc.layoutEngine.entries[$0].yOffset - clip.bounds.origin.y }
         #expect(anchorAfter.map { abs($0 - anchorScreenY) < 1 } == true)
-        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+        #expect(!doc.following.isNearBottom(doc.contentDistanceFromBottom(in: scrollView)))
     }
 
     @Test @MainActor func localPromptEchoSwapCoalescesWithoutBlankingOrCurtainReveal() {
@@ -9457,8 +9457,8 @@ extension PCodeTranscriptTests {
         #expect(controller.hasItems)
         #expect(doc.items.count == 1)
         #expect(!doc.items[0].id.hasPrefix(PCodeLocalPrompt.idPrefix))
-        #expect(doc.revealProgressForTesting(itemID: doc.items[0].id) == nil)
-        #expect(!doc.hasActiveReveal)
+        #expect(doc.reveals.progress(of: doc.items[0].id) == nil)
+        #expect(!doc.reveals.isActive)
     }
 
     @Test @MainActor func showsJumpToBottomHidesAndClearsUnreadWhenContentFits() {
@@ -9481,8 +9481,8 @@ extension PCodeTranscriptTests {
         doc.beginStreamingMessage(id: "msg-fit")
         doc.unpinFromBottom()
         doc.appendStreamingDelta("Short answer that fits comfortably inside the viewport.\n\n")
-        #expect(doc.contentDistanceFromBottom(in: scrollView) <= doc.stickyBottom.unpinThreshold)
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+        #expect(!doc.following.hasUnread)
         #expect(!scrollView.isJumpToBottomVisible)
     }
 
@@ -9504,23 +9504,23 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
         doc.setPaneActive(false)
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
 
         doc.beginStreamingTurn(prompt: "Short question")
         doc.beginStreamingMessage(id: "msg-paused-fit")
         let reply = (1...6).map { "Paragraph \($0) of a concise reply." }.joined(separator: "\n\n") + "\n\n"
         doc.appendStreamingDelta(reply)
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pausedAway)
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(doc.following.mode == .pausedAway)
+        #expect(doc.following.hasUnread)
         #expect(scrollView.isJumpToBottomVisible)
 
         // Composer shrinks after submit so the entire 1-turn conversation fits on screen.
         scrollView.bottomContentInset = 60
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.following.mode == .pausedAway)
         #expect(doc.layoutEngine.totalHeight <= 440)
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!doc.following.hasUnread)
         #expect(!scrollView.isJumpToBottomVisible)
     }
 
@@ -9534,7 +9534,7 @@ extension PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.loadHistory(Self.sampleHistory(turns: 25))
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
 
         // Shrink vertically (as happens when composer grows, trust banner opens, or window
@@ -9542,13 +9542,13 @@ extension PCodeTranscriptTests {
         // clip is temporarily above the new bottom until `layoutVirtualizedContent()` repins.
         scrollView.frame.size.height = 220
         #expect(scrollView.needsLayout)
-        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+        #expect(!doc.following.isNearBottom(doc.contentDistanceFromBottom(in: scrollView)))
 
         _ = doc.measureOffscreenRows(budget: 10)
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
 
         scrollView.layoutSubtreeIfNeeded()
-        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.following.mode == .pinnedToBottom)
         #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
     }
 }

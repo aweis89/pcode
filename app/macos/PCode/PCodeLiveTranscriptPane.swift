@@ -338,7 +338,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         }
         self.attachedSessionID = normalizedSession
         self.attachedHostID = normalizedHost
-        documentView.paceMode = paceMode
+        documentView.reveals.paceMode = paceMode
         resetSessionState(sessionID: normalizedSession ?? "")
         if wasAttachedToPrevious {
             onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: "", team: nil))
@@ -708,7 +708,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 self.waitingAfterStop = false
                 self.connectionState = .connected
                 self.paceMode = welcome.pacedScrollback
-                documentView.paceMode = welcome.pacedScrollback
+                documentView.reveals.paceMode = welcome.pacedScrollback
                 self.hostHistoryDrawn = true
                 let thinking = PCodeThinkingVisibility.isShown(optionalMode: welcome.showThinking)
                 if !welcome.hostID.isEmpty {

@@ -58,7 +58,7 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         frameMeter.onReport = { [weak self] text in self?.frameStats = text }
         frameMeter.shouldStayActive = { [weak self] in
             guard let self else { return false }
-            return self.isStreaming || self.activeDocs.contains(where: \.hasActiveReveal)
+            return self.isStreaming || self.activeDocs.contains(where: \.reveals.isActive)
         }
         // Push tunables into every pane as they change.
         Publishers.CombineLatest($params, $revealSpeed)
@@ -103,11 +103,11 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
     func register(_ scrollView: PCodeTranscriptScrollView, for effect: PCodeRevealEffect) {
         let doc = scrollView.transcriptDocumentView
         panes[effect] = PaneEntry(scrollView: scrollView, doc: doc)
-        doc.paceMode = .typed
-        doc.revealEffectOnBlocks = true
-        doc.revealEffect = effect
-        doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
-        doc.streamingSpeedMultiplier = CGFloat(revealSpeed)
+        doc.reveals.paceMode = .typed
+        doc.reveals.look.appliesToBlocks = true
+        doc.reveals.look.effect = effect
+        doc.reveals.look.params = PCodeRevealEffectParams.effective(for: effect, tuned: params)
+        doc.reveals.speedMultiplier = CGFloat(revealSpeed)
     }
 
     func unregister(_ doc: PCodeTranscriptDocumentView) {
@@ -124,8 +124,8 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         // Like Settings, the "Feather (current)" pane keeps the shipped values.
         for (effect, entry) in panes {
             guard let doc = entry.doc else { continue }
-            doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
-            doc.streamingSpeedMultiplier = CGFloat(speed)
+            doc.reveals.look.params = PCodeRevealEffectParams.effective(for: effect, tuned: params)
+            doc.reveals.speedMultiplier = CGFloat(speed)
         }
     }
 

@@ -1,0 +1,41 @@
+empty: y=0 h=420 c=32 slack=0 pinned turn=nil/nil |  | 
+ask: y=0 h=420 c=85 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 | turn:t1
+first words: y=0 h=420 c=122 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+25 | 
+frames 4: y=0 h=420 c=122 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+25 | 
+say 0: y=0 h=420 c=143 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 | 
+frames 5: y=0 h=420 c=143 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 | 
+say 1: y=0 h=420 c=201 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 | 
+frames 5: y=0 h=420 c=201 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 | 
+say 2: y=0 h=420 c=259 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 | 
+frames 5: y=0 h=420 c=259 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 | 
+say 3: y=0 h=420 c=317 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 | 
+frames 5: y=0 h=420 c=317 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 | 
+run: y=0 h=420 c=349 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 | 
+frames 10: y=0 h=420 c=349 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 | 
+ran: y=0 h=420 c=349 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 | 
+run 0: y=0 h=420 c=373 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 c0@325+24 | 
+frames 6: y=0 h=420 c=373 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 c0@325+24 | 
+run 1: y=0 h=420 c=397 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 c0@325+24 c1@349+24 | 
+frames 6: y=0 h=420 c=397 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 c0@325+24 c1@349+24 | 
+run 2: y=0 h=421 c=421 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@16+41 m-b0@69+46 m-b1@127+46 m-b2@185+46 m-b3@243+46 a@301+24 c0@325+24 c1@349+24 c2@373+24 | c421 glide+ h421
+frames 6: y=1 h=421 c=421 slack=0 pinned link turn=t1/t1 | stream-turn-1-prompt@15+41 m-b0@68+46 m-b1@126+46 m-b2@184+46 m-b3@242+46 a@300+24 c0@324+24 c1@348+24 c2@372+24 | y0.5 y1 glide-
+run 3: y=1 h=445 c=445 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@15+41 m-b0@68+46 m-b1@126+46 m-b2@184+46 m-b3@242+46 a@300+24 c0@324+24 c1@348+24 c2@372+24 c3@396+24 | c445 glide+ h445
+frames 6: y=2.5 h=445 c=445 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@13.5+41 m-b0@66.5+46 m-b1@124.5+46 m-b2@182.5+46 m-b3@240.5+46 a@298.5+24 c0@322.5+24 c1@346.5+24 c2@370.5+24 c3@394.5+24 | y1.5 y2 y2.5
+run 4: y=2.5 h=469 c=469 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@13.5+41 m-b0@66.5+46 m-b1@124.5+46 m-b2@182.5+46 m-b3@240.5+46 a@298.5+24 c0@322.5+24 c1@346.5+24 c2@370.5+24 c3@394.5+24 c4@418.5+24 | c469 h469
+frames 6: y=7 h=469 c=469 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@9+41 m-b0@62+46 m-b1@120+46 m-b2@178+46 m-b3@236+46 a@294+24 c0@318+24 c1@342+24 c2@366+24 c3@390+24 c4@414+24 | y3 y3.5 y4 y5 y6 y7
+run 5: y=7 h=493 c=493 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@9+41 m-b0@62+46 m-b1@120+46 m-b2@178+46 m-b3@236+46 a@294+24 c0@318+24 c1@342+24 c2@366+24 c3@390+24 c4@414+24 | c493 h493
+frames 6: y=14 h=493 c=493 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@2+41 m-b0@55+46 m-b1@113+46 m-b2@171+46 m-b3@229+46 a@287+24 c0@311+24 c1@335+24 c2@359+24 c3@383+24 c4@407+24 | y8 y9 y10 y11.5 y13 y14
+run 6: y=14 h=517 c=517 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@2+41 m-b0@55+46 m-b1@113+46 m-b2@171+46 m-b3@229+46 a@287+24 c0@311+24 c1@335+24 c2@359+24 c3@383+24 c4@407+24 | c517 h517
+frames 6: y=24.5 h=517 c=517 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@-8.5+41 m-b0@44.5+46 m-b1@102.5+46 m-b2@160.5+46 m-b3@218.5+46 a@276.5+24 c0@300.5+24 c1@324.5+24 c2@348.5+24 c3@372.5+24 c4@396.5+24 | y16 y17.5 y19 y21 y23 y24.5
+run 7: y=24.5 h=541 c=541 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@-8.5+41 m-b0@44.5+46 m-b1@102.5+46 m-b2@160.5+46 m-b3@218.5+46 a@276.5+24 c0@300.5+24 c1@324.5+24 c2@348.5+24 c3@372.5+24 c4@396.5+24 | c541 h541
+frames 6: y=38 h=541 c=541 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@-22+41 m-b0@31+46 m-b1@89+46 m-b2@147+46 m-b3@205+46 a@263+24 c0@287+24 c1@311+24 c2@335+24 c3@359+24 c4@383+24 c5@407+24 | y26.5 y29 y31 y33 y35.5 y38
+two commands: y=38 h=788 c=788 slack=0 pinned gliding link turn=t1/t1 | stream-turn-1-prompt@-22+41 m-b0@31+46 m-b1@89+46 m-b2@147+46 m-b3@205+46 a@263+24 c0@287+24 c1@311+24 c2@335+24 c3@359+24 c4@383+24 c5@407+24 | c565 h565 c788 h788
+frames 20: y=110 h=788 c=788 slack=0 pinned gliding link turn=t1/t1 | m-b0@-41+46 m-b1@17+46 m-b2@75+46 m-b3@133+46 a@191+24 c0@215+24 c1@239+24 c2@263+24 c3@287+24 c4@311+24 c5@335+24 c6@359+24 c7@383+24 d1@407+24 | y40.5...y110(20 #09c3d8)
+answer: y=110 h=862 c=862 slack=0 pinned gliding link turn=t1/t1 | m-b0@-41+46 m-b1@17+46 m-b2@75+46 m-b3@133+46 a@191+24 c0@215+24 c1@239+24 c2@263+24 c3@287+24 c4@311+24 c5@335+24 c6@359+24 c7@383+24 d1@407+24 | c825 h825 c862 h862
+frames 20: y=189.5 h=862 c=862 slack=0 pinned gliding link turn=t1/t1 | m-b2@-4.5+46 m-b3@53.5+46 a@111.5+24 c0@135.5+24 c1@159.5+24 c2@183.5+24 c3@207.5+24 c4@231.5+24 c5@255.5+24 c6@279.5+24 c7@303.5+24 d1@327.5+24 d2@359.5+215 | y114...y189.5(20 #d0c7a0)
+fence: y=189.5 h=980 c=980 slack=0 pinned gliding link turn=t1/t1 | m-b2@-4.5+46 m-b3@53.5+46 a@111.5+24 c0@135.5+24 c1@159.5+24 c2@183.5+24 c3@207.5+24 c4@231.5+24 c5@255.5+24 c6@279.5+24 c7@303.5+24 d1@327.5+24 d2@359.5+215 | c980 h980
+frames 200: y=560 h=980 c=980 slack=0 pinned turn=t1/t1 | d2@-11+215 answer-b0@212+25 answer-b1@249+25 answer-b2@286+108 | y193.5...y560(114 #360f7f) glide-
+end: y=560 h=1033 c=1033 slack=0 pinned gliding link turn=t1/t1 | d2@-11+215 answer-b0@212+25 answer-b1@249+25 answer-b2@286+108 answer-b3@404+25 | c1017 glide+ h1017 c1033 h1033
+frames 200: y=613 h=1033 c=1033 slack=0 pinned turn=t1/t1 | d2@-64+215 answer-b0@159+25 answer-b1@196+25 answer-b2@233+108 answer-b3@351+25 | y560.5...y613(27 #277c30) glide-
+next: y=613 h=1086 c=1086 slack=0 pinned gliding link turn=t1/t1 | d2@-64+215 answer-b0@159+25 answer-b1@196+25 answer-b2@233+108 answer-b3@351+25 stream-turn-2-prompt@404+41 | c1086 glide+ h1086
+frames 200: y=666 h=1086 c=1086 slack=0 pinned turn=t2/t1 | d2@-117+215 answer-b0@106+25 answer-b1@143+25 answer-b2@180+108 answer-b3@298+25 stream-turn-2-prompt@351+41 | y613.5...y666(27 #0c750d) glide-

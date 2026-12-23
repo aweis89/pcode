@@ -1,0 +1,222 @@
+history: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 #5bc7b68760e100ea
+ask: y=1052 h=1525 c=1525 slack=0 pinned gliding link turn=t3/t3 #631ec8775264111e
+0/9: y=1052 h=1525 c=1525 slack=0 pinned gliding link turn=t3/t3 #a9ea6e9f00e79fc3
+1/15: y=1072 h=1525 c=1525 slack=0 up link turn=t4/t4 #47489a0ec4f2cdab
+2/5: y=1072 h=1557 c=1557 slack=0 up unread link turn=t4/t4 #a6ce49bb19a06d83
+3/21: y=1072 h=1577 c=1577 slack=0 up unread link turn=t4/t4 #805af27a4c98dab7
+4/7: y=1072 h=1577 c=1577 slack=0 up unread link turn=t4/t4 #54a01570079eb898
+5/27: y=1157 h=1577 c=1577 slack=0 pinned link turn=t5/t5 #11d0d5e218cb9a3d
+6/16: y=1157 h=1577 c=1577 slack=0 pinned link turn=t5/t5 #767ac5380ea7102f
+7/11: y=1157 h=1577 c=1577 slack=0 pinned turn=t5/t5 #715f4976c6d3f563
+8/16: y=1067 h=1577 c=1577 slack=0 up turn=t4/t4 #40f3d8f8d604ea10
+9/15: y=1197 h=1617 c=1617 slack=0 pinned turn=t5/t5 #6b91f896fced4b98
+10/24: y=1101 h=1521 c=1521 slack=0 pinned turn=t5/t5 #fef5e3e6076ed324
+11/18: y=1101 h=1521 c=1521 slack=0 pinned turn=t5/t5 #e6f3ac7f8da8be29
+12/15: y=1101 h=1521 c=1521 slack=0 pinned turn=t5/t5 #8976b9300ddbd20c
+13/8: y=1101 h=1521 c=1521 slack=0 pinned turn=t5/t5 #34880217c4284641
+14/27: y=1101 h=1521 c=1521 slack=0 pinned turn=t5/t5 #8c18efee8ffcb994
+15/5: y=1101 h=1545 c=1545 slack=0 pinned gliding link turn=t4/t5 #57046d9397096d
+16/5: y=1101 h=1569 c=1569 slack=0 pinned gliding link turn=t4/t5 #61817c194b33252e
+17/0: y=1101 h=1764 c=1764 slack=0 pinned gliding link turn=t4/t5 #211aa12e5bb0c0ef
+18/24: y=1440 h=1860 c=1860 slack=0 pinned link turn=t5/t5 #d048359e1537b9b
+19/24: y=1344 h=1764 c=1764 slack=0 pinned link turn=t5/t5 #482c588f9c16b89d
+20/27: y=1344 h=1764 c=1764 slack=0 pinned link turn=t5/t5 #2062d0e2ad7788f7
+21/23: y=1344 h=1764 c=1764 slack=0 pinned link turn=t5/t5 #b7b728dffc284d51
+22/11: y=1344 h=1764 c=1764 slack=0 pinned link turn=t5/t5 #d8d60b4f990ea3bb
+23/7: y=1344 h=1764 c=1740 slack=24 pinned link turn=t5/t5 #3b6afe96fe85000b
+24/14: y=1114 h=1740 c=1740 slack=0 up link turn=t4/t4 #dbb77578c5465dfb
+25/13: y=1114 h=1740 c=1740 slack=0 up turn=t4/t4 #49eea8df312933ae
+26/30: y=1114 h=1840 c=1840 slack=0 up turn=t4/t4 footer=620 #bcd59700c7c66640
+27/5: y=1114 h=1872 c=1872 slack=0 up unread link turn=t4/t4 footer=652 #79b1f4d584b7cae0
+28/33: y=1472 h=1892 c=1892 slack=0 pinned turn=t5/t5 footer=314 #276456977b851d1d
+29/0: y=1472 h=1982 c=1982 slack=0 pinned gliding link turn=t5/t5 footer=404 #a8972cb81bee7b14
+30/4: y=1472 h=2223 c=2223 slack=0 pinned gliding link turn=t5/t5 footer=645 #47c7e69eda35d016
+31/0: y=1472 h=2260 c=2260 slack=0 pinned gliding link turn=t5/t5 footer=682 #3a02ddf1ba2d9325
+32/18: y=1472 h=2260 c=2260 slack=0 pinned gliding link turn=t5/t5 footer=682 #7dfc4b20903278d7
+33/22: y=1790 h=2260 c=2260 slack=0 pinned link turn=t6/t5 footer=364 #3edc6e13a17d32ce
+34/29: y=1790 h=2276 c=2276 slack=0 pinned gliding link turn=t6/t5 footer=380 #b5e61095e6cb9a88
+35/18: y=1790 h=2276 c=2276 slack=0 pinned gliding link turn=t6/t5 footer=380 #180e14c180deb2c5
+36/15: y=1806 h=2276 c=2276 slack=0 pinned link turn=t6/t6 footer=364 #32613ca8bf9bfd0b
+37/20: y=1806 h=2276 c=2276 slack=0 pinned link turn=t6/t6 footer=364 #1e27cce00d65dc54
+38/2: y=1806 h=2366 c=2366 slack=0 pinned gliding link turn=t6/t6 footer=454 #6f7f8cccf8549182
+39/13: y=1896 h=2366 c=2366 slack=0 pinned link turn=t7/t6 footer=364 #3cdd73f493916ea0
+40/12: y=1896 h=2366 c=2366 slack=0 pinned link turn=t7/t6 footer=364 #84126c55f4a391b2
+41/17: y=1896 h=2366 c=2366 slack=0 paused turn=t7/t6 footer=364 #d2db98dd51c11ff8
+42/15: y=1896 h=2366 c=2366 slack=0 pinned turn=t7/t6 footer=364 #243a777ba54bba22
+43/15: y=1896 h=2366 c=2366 slack=0 pinned turn=t7/t6 footer=364 #c8dcd6474a263060
+44/19: y=1896 h=2366 c=2366 slack=0 pinned turn=t7/t6 footer=364 #85aee40ba05e90a
+45/11: y=1896 h=2366 c=2366 slack=0 pinned turn=t7/t6 footer=364 #d77deac7ef0bd588
+46/4: y=1896 h=2661 c=2661 slack=0 pinned gliding link turn=t6/t6 footer=659 #ce2e644731130f24
+47/28: y=1072 h=2661 c=2661 slack=0 up link turn=t4/t4 footer=1483 #c749b12e9f687cf9
+48/20: y=1072 h=2661 c=2661 slack=0 up link turn=t4/t4 footer=1483 #4ba8f3a0f66459da
+49/26: y=844 h=2357 c=2357 slack=0 up link turn=t4/t4 footer=1407 #3df3693cc1d9c955
+50/13: y=844 h=2357 c=2357 slack=0 up turn=t4/t4 footer=1407 #4c17696d5cae4e28
+51/9: y=820 h=2333 c=2333 slack=0 up turn=t4/t4 footer=1407 #4488e82b480742c6
+52/25: y=721 h=1982 c=1982 slack=0 up turn=t4/t4 footer=1155 #f79cfe72db11efe
+53/28: y=992 h=1982 c=1982 slack=0 up turn=t5/t5 footer=884 #146ea5ac2a0a2548
+54/22: y=1132 h=1982 c=1982 slack=0 up turn=t6/t5 footer=744 #b1f3928639678f32
+55/30: y=1132 h=1882 c=1882 slack=0 up turn=t6/t5 #8ff628f4c4d02818
+56/20: y=1132 h=1882 c=1882 slack=0 up turn=t6/t5 #13be24de5876b585
+57/25: y=1467 h=2233 c=2233 slack=0 up turn=t6/t5 #ed2db0f2190ed2dc
+58/22: y=1467 h=2233 c=2233 slack=0 up turn=t6/t5 #4971c66a84ae56b2
+59/2: y=1467 h=2270 c=2270 slack=0 up unread link turn=t6/t5 #58f2372e7f7aef2
+60/19: y=1467 h=2270 c=2270 slack=0 up unread link turn=t6/t5 #d23022df36c9eb41
+61/7: y=1467 h=2270 c=2270 slack=0 up unread link turn=t6/t5 #ddd14040a1fff482
+62/23: y=1467 h=2270 c=2270 slack=0 up unread link turn=t6/t5 #f67b7529b2dd8171
+63/30: y=1467 h=2640 c=2640 slack=0 up unread link turn=t6/t5 footer=797 #d121559e8f0f982e
+64/29: y=1467 h=2656 c=2656 slack=0 up unread link turn=t6/t5 footer=813 #410d7d41104677e8
+65/0: y=2326 h=2883 c=2883 slack=0 pinned gliding link turn=t8/t8 footer=181 #16600ab7e1095148
+66/30: y=2326 h=2883 c=2883 slack=0 pinned gliding link turn=t8/t8 footer=181 #2440ea957d6b77f1
+67/15: y=2346 h=2883 c=2883 slack=0 up link turn=t8/t8 footer=161 #3237185625accc66
+68/9: y=2256 h=2793 c=2793 slack=0 up link turn=t8/t8 footer=161 #1e0572dbdc73a3e8
+69/32: y=278 h=2793 c=2793 slack=0 up link turn=t2/t2 footer=2139 #332b3f4e2e111d70
+70/28: y=1436 h=2793 c=2793 slack=0 up link turn=t6/t6 footer=981 #7bb7fe4fcc5474c3
+71/13: y=1436 h=2793 c=2793 slack=0 up turn=t6/t6 footer=981 #d66045fbbdbe0c88
+72/15: y=1456 h=2793 c=2793 slack=0 up link turn=t6/t6 footer=961 #a4799cd704cfd347
+73/3: y=1456 h=3109 c=3109 slack=0 up unread link turn=t6/t6 footer=1277 #b727be86fce1b43b
+74/28: y=284 h=3109 c=3109 slack=0 up unread link turn=t2/t2 footer=2449 #60f3e7bf54eba93d
+75/15: y=304 h=3109 c=3109 slack=0 up unread link turn=t2/t2 footer=2429 #4541b097f93b2c49
+76/27: y=2779 h=3109 c=3109 slack=0 pinned link turn=t8/t8 footer=-46 #314960e8dee4e1b3
+77/9: y=2779 h=3109 c=3109 slack=0 pinned link turn=t8/t8 footer=-46 #e56820b8bb93ac08
+78/13: y=2779 h=3109 c=3109 slack=0 pinned turn=t8/t8 footer=-46 #5fc73daf9c387cd9
+79/13: y=2779 h=3109 c=3109 slack=0 pinned turn=t8/t8 footer=-46 #ce370749bba3fa4a
+80/11: y=2779 h=3109 c=3109 slack=0 pinned turn=t8/t8 footer=-46 #d53253978c9d8f3
+81/3: y=2779 h=3146 c=3146 slack=0 pinned gliding link turn=t8/t8 footer=-9 #40df2c81fae6499c
+82/23: y=2779 h=3146 c=3146 slack=0 pinned gliding link turn=t8/t8 footer=-9 #62f15d2990647a04
+83/29: y=2779 h=3162 c=3162 slack=0 pinned gliding link turn=t8/t8 footer=7 #beb015aa8a0fca20
+84/6: y=2779 h=3194 c=3194 slack=0 pinned gliding link turn=t8/t8 footer=39 #7eb2cbb7ea3a1cc0
+85/0: y=2779 h=3442 c=3442 slack=0 pinned gliding link turn=t9/t9 footer=287 #679a8008094c8b9b
+86/6: y=2779 h=3474 c=3474 slack=0 pinned gliding link turn=t9/t9 footer=319 #af5387ff2f90e36b
+87/2: y=2779 h=3648 c=3648 slack=0 pinned gliding link turn=t9/t9 footer=493 #bebac3b71b38985d
+88/12: y=2832 h=3648 c=3648 slack=0 pinned gliding link turn=t9/t9 footer=440 #51c3d3c5320208de
+89/1: y=2832 h=3764 c=3764 slack=0 pinned gliding link turn=t9/t9 footer=556 #8c2489eb56b482
+90/19: y=2832 h=3764 c=3764 slack=0 pinned gliding link turn=t9/t9 footer=556 #4db823f150de3f32
+91/28: y=284 h=3764 c=3764 slack=0 up link turn=t2/t2 footer=3104 #a12c97977acc0518
+92/18: y=284 h=3764 c=3764 slack=0 up link turn=t2/t2 footer=3104 #2948d3b02210d7ac
+93/25: y=251 h=2483 c=2483 slack=0 up link turn=t2/t2 footer=1856 #d8729f511849673d
+94/25: y=251 h=2517 c=2517 slack=0 up link turn=t2/t2 footer=1890 #c35365ba6b974127
+95/14: y=231 h=2517 c=2517 slack=0 up link turn=t2/t2 footer=1910 #3f3903e7aae26f2c
+96/33: y=231 h=2517 c=2517 slack=0 up link turn=t2/t2 footer=1910 #94f0b083ccc6d214
+97/25: y=231 h=2483 c=2483 slack=0 up link turn=t2/t2 footer=1876 #f296049498eb2c1c
+98/13: y=231 h=2483 c=2483 slack=0 up turn=t2/t2 footer=1876 #b6a31a18cce2356d
+99/17: y=231 h=2483 c=2483 slack=0 up turn=t2/t2 footer=1876 #5ef4308a6b70f522
+100/28: y=1662 h=2483 c=2483 slack=0 up turn=t9/t9 footer=445 #62c3d1be22a7e5c6
+101/31: y=1662 h=2151 c=2151 slack=0 up turn=t9/t9 phase=445 footer=445 #32f58c2cdc763e56
+102/3: y=1662 h=2267 c=2267 slack=0 up unread turn=t9/t9 phase=561 footer=561 #d7f15312282ff5ec
+103/10: y=1662 h=2267 c=2267 slack=0 up unread turn=t9/t9 phase=561 footer=561 #8920f38f6393c782
+104/18: y=1662 h=2267 c=2267 slack=0 up unread turn=t9/t9 phase=561 footer=561 #b56b24e4e9830354
+105/24: y=2011 h=2616 c=2616 slack=0 up unread turn=t9/t9 phase=561 footer=561 #74cc675e0c826ba9
+106/12: y=2011 h=2616 c=2616 slack=0 up unread turn=t9/t9 phase=561 footer=561 #623a2da8f2a88af8
+107/15: y=2286 h=2616 c=2616 slack=0 pinned turn=t9/t9 phase=286 footer=286 #2213f31319fae568
+108/29: y=2286 h=2632 c=2632 slack=0 pinned gliding link turn=t9/t9 phase=294 footer=302 #193ada113b1f1e8e
+109/22: y=2372 h=2632 c=2632 slack=0 pinned link turn=t9/t9 phase=216 footer=216 #2fca1b85210b5efd
+110/10: y=2372 h=2632 c=2632 slack=0 pinned turn=t9/t9 phase=216 footer=216 #82b12bf4f432207f
+111/21: y=2372 h=2632 c=2632 slack=0 pinned turn=t9/t9 phase=216 footer=216 #587ab1e9928ab3b6
+112/25: y=3151 h=3411 c=3411 slack=0 pinned turn=t9/t9 phase=216 footer=216 #c49097dff0843ab8
+113/21: y=3151 h=3411 c=3411 slack=0 pinned turn=t9/t9 phase=216 footer=216 #637e836e72cea0ab
+114/3: y=3151 h=3859 c=3859 slack=0 pinned gliding link turn=t9/t9 phase=656 footer=664 #2448c7458f7f2ea
+115/18: y=3151 h=3859 c=3859 slack=0 pinned gliding link turn=t9/t9 phase=656 footer=664 #dc0611e20d8593bb
+116/0: y=3151 h=4033 c=4033 slack=0 pinned gliding link turn=t9/t9 phase=830 footer=838 #17915719df2669a
+117/18: y=3151 h=4033 c=4033 slack=0 pinned gliding link turn=t9/t9 phase=830 footer=838 #412cb7ea8132bb26
+118/0: y=3151 h=4070 c=4070 slack=0 pinned gliding link turn=t9/t9 phase=867 footer=875 #444497f7570c3f7a
+119/29: y=3151 h=4086 c=4086 slack=0 pinned gliding link turn=t9/t9 phase=883 footer=891 #df0e69039ef60df0
+120/18: y=3151 h=4086 c=4086 slack=0 pinned gliding link turn=t9/t9 phase=883 footer=891 #3cadb8665e1d8701
+121/2: y=3151 h=4255 c=4255 slack=0 pinned gliding link turn=t9/t9 phase=1052 footer=1060 #49aa812bed54db0f
+122/15: y=3371 h=4255 c=4255 slack=0 up link turn=t10/t10 phase=840 footer=840 #502659623e17ac38
+123/6: y=3371 h=4287 c=4287 slack=0 up unread link turn=t10/t10 phase=872 footer=872 #9bde8fda3f3156b0
+124/21: y=3371 h=4350 c=4350 slack=0 up unread link turn=t10/t10 phase=935 footer=935 #5b2aea8c603ba94e
+125/28: y=3366 h=4434 c=4434 slack=0 up unread link turn=t10/t10 phase=1024 footer=1024 #5b1a5c7efb9ff300
+126/0: y=3366 h=4550 c=4550 slack=0 up unread link turn=t10/t10 phase=1140 footer=1140 #f243ad918abc98aa
+127/1: y=3366 h=5050 c=5050 slack=0 up unread link turn=t10/t10 phase=1640 footer=1640 #2587f49000200219
+128/25: y=3366 h=5050 c=5050 slack=0 up unread link turn=t10/t10 phase=1640 footer=1640 #93a50ac60f288f
+129/23: y=3366 h=5050 c=5050 slack=0 up unread link turn=t10/t10 phase=1640 footer=1640 #91e6ceb5aee4f5b1
+130/29: y=3366 h=5066 c=5066 slack=0 up unread link turn=t10/t10 phase=1656 footer=1656 #c870b0e88db06322
+131/27: y=4806 h=5066 c=5066 slack=0 pinned link turn=t11/t11 phase=216 footer=216 #cf825c1f9ab49687
+132/1: y=4806 h=5235 c=5235 slack=0 pinned gliding link turn=t11/t11 phase=377 footer=385 #5f043f218dbdab0c
+133/2: y=4806 h=5351 c=5351 slack=0 pinned gliding link turn=t11/t11 phase=493 footer=501 #50f1535db026c661
+134/9: y=4806 h=5351 c=5351 slack=0 pinned gliding link turn=t11/t11 phase=493 footer=501 #80fc23b5a1ff881e
+135/19: y=4806 h=5351 c=5351 slack=0 pinned gliding link turn=t11/t11 phase=493 footer=501 #167af2b1a7fb6c2d
+136/7: y=4806 h=5351 c=5351 slack=0 pinned gliding link turn=t11/t11 phase=493 footer=501 #67e66391bc65de22
+137/21: y=5049 h=5309 c=5309 slack=0 pinned link turn=t12/t11 phase=216 footer=216 #a46915be4ad97b84
+138/9: y=5049 h=5309 c=5309 slack=0 pinned link turn=t12/t12 phase=216 footer=216 #5e0d6058a75ac51b
+139/13: y=5049 h=5309 c=5309 slack=0 pinned link turn=t12/t12 phase=216 footer=216 #1aaf9b434b55acd0
+140/13: y=5049 h=5309 c=5309 slack=0 pinned turn=t12/t12 phase=216 footer=216 #ecd33e80c97942ed
+141/26: y=5273 h=5533 c=5533 slack=0 pinned turn=t12/t12 phase=216 footer=216 #b76cb01279142f2c
+142/17: y=5273 h=5533 c=5533 slack=0 paused turn=t12/t12 phase=216 footer=216 #813a9649bde209cc
+143/21: y=5273 h=5533 c=5533 slack=0 paused turn=t12/t12 phase=216 footer=216 #8fc1b44307bdbed8
+144/13: y=5273 h=5533 c=5533 slack=0 paused turn=t12/t12 phase=216 footer=216 #9c91119015ce418
+145/2: y=5273 h=6033 c=6033 slack=0 paused unread turn=t12/t12 phase=716 footer=716 #f4731ec6deb1e80a
+146/28: y=2280 h=6095 c=6095 slack=0 up unread turn=t8/t8 phase=3771 footer=3771 #2f4341c0f59993ee
+147/17: y=2280 h=6095 c=6095 slack=0 up unread turn=t8/t8 phase=3771 footer=3771 #251862ce27300fd2
+148/10: y=2280 h=6095 c=6095 slack=0 up unread turn=t8/t8 phase=3771 footer=3771 #58522118124fafa6
+149/33: y=2479 h=6395 c=6395 slack=0 up unread turn=t8/t8 phase=3872 footer=3872 #fecc8bb756f80a8e
+150/31: y=2479 h=6727 c=6727 slack=0 up unread turn=t8/t8 footer=3872 #bf329dcc2ab1d9cf
+151/9: y=2479 h=6727 c=6727 slack=0 up unread turn=t8/t8 footer=3872 #3fcadd0d52a4d28f
+152/29: y=2479 h=6550 c=6550 slack=0 up unread turn=t8/t8 footer=3695 #43a9a64b73f4c3d0
+153/21: y=2479 h=6550 c=6550 slack=0 up unread turn=t8/t8 footer=3695 #7cde84ce075cbd99
+154/11: y=2479 h=6550 c=6550 slack=0 up unread turn=t8/t8 footer=3695 #a65ea452a1ed886e
+155/30: y=2479 h=6460 c=6460 slack=0 up unread turn=t8/t8 footer=3695 #8b2dec15881a4a42
+156/0: y=2479 h=6550 c=6550 slack=0 up unread turn=t8/t8 footer=3785 #1c54b3105e23728d
+157/23: y=2458 h=6529 c=6529 slack=0 up unread turn=t8/t8 footer=3785 #3d76cb40893dc4e2
+158/13: y=2458 h=6529 c=6529 slack=0 up unread turn=t8/t8 footer=3785 #b0685ce28995f95a
+159/31: y=2458 h=6287 c=6287 slack=0 up unread turn=t8/t8 phase=3785 footer=3785 #43aee9b8face4b26
+160/9: y=2458 h=6287 c=6287 slack=0 up unread turn=t8/t8 phase=3785 footer=3785 #b2c55fcef8af21b9
+161/25: y=2308 h=5532 c=5532 slack=0 up unread turn=t8/t8 phase=3180 footer=3180 #267d4f83e14ea69f
+162/0: y=2308 h=5848 c=5848 slack=0 up unread turn=t8/t8 phase=3496 footer=3496 #60903fa7dd808b51
+163/29: y=2308 h=5864 c=5864 slack=0 up unread turn=t8/t8 phase=3512 footer=3512 #2ceeacc95e7ddd3e
+164/3: y=2308 h=6033 c=6033 slack=0 up unread turn=t8/t8 phase=3681 footer=3681 #bc6493884c3a607d
+165/28: y=5271 h=5928 c=5928 slack=0 up unread turn=t13/t13 phase=613 footer=613 #aee45127ed67d4bf
+166/22: y=5201 h=5928 c=5928 slack=0 up unread turn=t12/t13 phase=683 footer=683 #33b086c0fd48da2e
+167/31: y=5201 h=6170 c=6170 slack=0 up unread turn=t12/t13 footer=683 #abd025ecedc248f6
+168/26: y=4897 h=5866 c=5866 slack=0 up unread turn=t12/t13 footer=683 #200d3e0f637cfadf
+169/3: y=4897 h=6040 c=6040 slack=0 up unread turn=t12/t13 footer=857 #4217ebc7948e4f80
+170/4: y=4897 h=6093 c=6093 slack=0 up unread turn=t12/t13 footer=910 #192adb86536685e3
+171/29: y=4897 h=6113 c=6113 slack=0 up unread turn=t12/t13 footer=930 #c9da3bbc50d0aca6
+172/10: y=4897 h=6113 c=6113 slack=0 up unread turn=t12/t13 footer=930 #a802379404107ce4
+173/4: y=4897 h=6145 c=6145 slack=0 up unread turn=t12/t13 footer=962 #6239d65c2c432ddc
+174/5: y=4897 h=6177 c=6177 slack=0 up unread turn=t12/t13 footer=994 #6c2a0ae6244bed81
+175/20: y=4897 h=6177 c=6177 slack=0 up unread turn=t12/t13 footer=994 #72d9b7f14497c199
+176/23: y=4897 h=6177 c=6177 slack=0 up unread turn=t12/t13 footer=994 #cf1b596b53407641
+177/21: y=4897 h=6198 c=6198 slack=0 up unread turn=t12/t13 footer=1015 #7d36c42b59203ed8
+178/3: y=4897 h=6425 c=6425 slack=0 paused unread turn=t12/t12 footer=1242 #97f256c1426df1a5
+179/5: y=4897 h=6331 c=6331 slack=0 paused unread turn=t12/t12 footer=1148 #1234a5f71a439128
+180/1: y=4897 h=6447 c=6447 slack=0 paused unread turn=t12/t12 footer=1264 #5aa8107edf805a25
+181/10: y=4897 h=6447 c=6447 slack=0 paused unread turn=t12/t12 footer=1264 #6eccca7616522a0e
+182/22: y=4687 h=6740 c=6740 slack=0 paused unread turn=t12/t12 footer=1767 #ae3b39358ec132d2
+183/1: y=4687 h=6914 c=6914 slack=0 paused unread turn=t12/t12 footer=1941 #5b11ad079a1d8c9d
+184/20: y=4687 h=6914 c=6914 slack=0 paused unread turn=t12/t12 footer=1941 #7dc4845e7d07bb11
+185/1: y=4687 h=7088 c=7088 slack=0 paused unread turn=t12/t12 footer=2115 #99b88ea55825c336
+186/1: y=4687 h=7588 c=7588 slack=0 paused unread turn=t12/t12 footer=2615 #288e76c3c6c2b7a4
+187/33: y=6193 h=6733 c=6733 slack=0 paused turn=t15/t15 footer=254 #2ebe0a574c744d12
+188/11: y=6193 h=6733 c=6733 slack=0 paused turn=t15/t15 footer=254 #b9f7d53ee9b8dd13
+189/26: y=6497 h=7037 c=7037 slack=0 paused turn=t15/t15 footer=254 #6b172a0388ac05ab
+190/8: y=6469 h=7009 c=7009 slack=0 paused turn=t15/t15 footer=254 #607b42744d2271b3
+191/16: y=6379 h=7009 c=7009 slack=0 up turn=t15/t15 footer=344 #d2dd780305eeceb9
+192/31: y=6227 h=6767 c=6767 slack=0 up turn=t15/t15 phase=496 footer=496 #c432774759bcec31
+193/8: y=6436 h=6976 c=6976 slack=0 up turn=t15/t15 phase=496 footer=496 #a62b9a0233087f4d
+194/8: y=6219 h=6759 c=6759 slack=0 up turn=t15/t15 phase=496 footer=496 #a5f8d2bdb9167a43
+195/6: y=5293 h=5833 c=5833 slack=0 up turn=t15/t15 phase=496 footer=496 #f8a6fb3660013114
+196/14: y=5133 h=5833 c=5833 slack=0 up turn=t13/t13 phase=656 footer=656 #997e1a09061bf895
+197/24: y=4729 h=5333 c=5333 slack=0 up turn=t13/t13 phase=560 footer=560 #3aec7b2ac298ce5a
+198/0: y=4729 h=5502 c=5502 slack=0 up unread turn=t13/t13 phase=729 footer=729 #a8cb7608612f63f
+199/6: y=4729 h=5729 c=5729 slack=0 up unread turn=t13/t13 phase=956 footer=956 #21aaad74bc9745a0
+200/31: y=4729 h=5971 c=5971 slack=0 up unread turn=t13/t13 footer=956 #ac758aecd36cf82f
+201/25: y=4729 h=5971 c=5971 slack=0 up unread turn=t13/t13 footer=956 #9c1dfac036f9f6ab
+202/4: y=4729 h=6003 c=6003 slack=0 up unread turn=t13/t13 footer=988 #b1109008bec5d9ad
+203/24: y=5279 h=6649 c=6649 slack=0 up unread turn=t13/t13 footer=1084 #ecfa6ea3e95e7e6c
+204/4: y=5279 h=6673 c=6673 slack=0 up unread turn=t13/t13 footer=1108 #c54c38aaf817bf6a
+205/15: y=6099 h=6673 c=6673 slack=0 up unread turn=t16/t16 footer=288 #2e21b0b43ac71b81
+206/7: y=6099 h=6673 c=6673 slack=0 up unread turn=t16/t16 footer=288 #6376525a83a4d1bd
+207/28: y=4397 h=6774 c=6774 slack=0 up unread turn=t12/t12 footer=2091 #7d45eba2e9bd4818
+208/9: y=4397 h=6774 c=6774 slack=0 up unread turn=t12/t12 footer=2091 #c4ebbdebe7f7c80
+209/9: y=4397 h=6774 c=6774 slack=0 up unread turn=t12/t12 footer=2091 #dcb72c89023bf478
+210/29: y=4397 h=6794 c=6794 slack=0 up unread turn=t12/t12 footer=2111 #7fcd37c038a4e146
+211/16: y=4442 h=6794 c=6794 slack=0 up unread turn=t12/t12 footer=2066 #c3c4c52a6ad2adaf
+212/31: y=4442 h=6552 c=6552 slack=0 up unread turn=t12/t12 phase=2066 footer=2066 #eefb0abce3884718
+213/11: y=4442 h=6552 c=6552 slack=0 up unread turn=t12/t12 phase=2066 footer=2066 #ad8f0ae9eba91df2
+214/11: y=4442 h=6552 c=6552 slack=0 up unread turn=t12/t12 phase=2066 footer=2066 #2ab762e545e7355c
+215/7: y=4442 h=6560 c=6560 slack=0 up unread turn=t12/t12 phase=2074 footer=2074 #d316396c56fa6149
+216/32: y=5977 h=6517 c=6517 slack=0 up turn=t16/t16 phase=496 footer=496 #dbef302cf2062430
+217/33: y=6236 h=6776 c=6776 slack=0 up turn=t16/t16 phase=496 footer=496 #b5f225cd1b2c08d3
+218/18: y=6236 h=6776 c=6776 slack=0 up turn=t16/t16 phase=496 footer=496 #aea83caa97f0656d
+219/3: y=6236 h=7145 c=7145 slack=0 pinned gliding link turn=t15/t15 phase=857 footer=865 #a589c4623bdc2df0

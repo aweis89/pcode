@@ -356,20 +356,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var layoutEngine = PCodeTranscriptLayoutEngine() {
         didSet { lastMountedState = nil }
     }
-    private(set) var stickyBottom = PCodeStickyBottomState()
-    private(set) var selection: PCodeTranscriptSelection? {
-        didSet {
-            // A plain click sets a collapsed selection on mouseDown and clears it
-            // on mouseUp; neither changes the selected text, so don't notify.
-            let effective = selection.flatMap { $0.isEmpty ? nil : $0 }
-            let previous = oldValue.flatMap { $0.isEmpty ? nil : $0 }
-            if effective != previous, window != nil {
-                NSAccessibility.post(element: self, notification: .selectedTextChanged)
-            }
-        }
-    }
-    weak var textFinder: NSTextFinder?
-    var cachedSearchIndex: PCodeTranscriptSearchIndex?
+    /// Whether the view follows its end, and where that puts the scroll origin.
+    let following = PCodeScrollFollowing()
+    private(set) lazy var textSelection = PCodeTranscriptSelectionController(view: .init(
+        showSelection: { [weak self] in self?.updateMountedSelectionHighlights() },
+        selectedTextChanged: { [weak self] in
+            guard let self, window != nil else { return }
+            NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        }))
+    let find = PCodeTranscriptFind()
     var accessibilityRowProxies: [String: PCodeTranscriptAccessibilityRowElement] = [:]
     /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
     var onReturnFocusToComposer: (() -> Void)?
@@ -387,7 +382,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Opens a backlog task's detail sheet for a clicked task ID.
     var onOpenTask: ((_ taskID: String) -> Void)?
     var onOpenEvent: ((_ source: String, _ target: String) -> Void)?
-    private var toggledEventIDs: Set<String> = []
     var onInspectAgent: ((_ callID: String) -> Void)?
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
@@ -441,11 +435,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 turnFolds: .all)
         }
     }
-    /// Dimming progress notes already folds them in with the calls around them, and with
-    /// calls or finished work left open the reader has asked to see the work.
-    private var foldsSectionsNow: Bool {
-        foldsSections && foldsFinishedWork && groupTools && !demoteNotes && !isFinding
-    }
     /// The Find bar is up, which keeps finished work unfolded.
     var isFinding = false {
         didSet {
@@ -489,13 +478,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard promptStyle != oldValue else { return }
             appearanceGeneration &+= 1
             clearAttributedCache()
-            if stickyBottom.shouldProgrammaticallyPin {
+            if following.followsBottom {
                 settlingAtTrueBottom {
                     layoutEngine.invalidateAllMeasurements()
                     remountVisibleViews()
                 }
             } else {
-                resetBottomSlack()
+                following.dropSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
@@ -514,8 +503,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
     private var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
-    private var expandedGroupIDs: Set<String> = []
-    private var collapsedGroupIDs: Set<String> = []
+    /// What is open, held open or folded.
+    let folding = PCodeTranscriptFolding()
     var autoExpand = PCodeTranscriptPreferences.shared.autoExpand {
         didSet {
             guard autoExpand != oldValue, groupTools else { return }
@@ -525,33 +514,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 settlePresentationToggle: true, bypassCommandSectionHolds: true)
         }
     }
-    /// `.narration` row IDs the user expanded back into the message's own rows.
-    private var expandedNoteIDs: Set<String> = []
     /// Each row of a demoted message, mapped to the `.narration` row standing in for it.
     private var narrationIDByRawItemID: [String: String] = [:]
-    private var absorbPulseByGroupID: [String: UInt64] = [:]
-    /// When each live tool/diff row started showing as active, so its running look can be
-    /// held for `minimumRunningLookSeconds`.
-    private var activeSinceByRawID: [String: CFTimeInterval] = [:]
-    /// Least time a row keeps its running look (spinner, accent, clock) once it shows it. A
-    /// call that settles sooner is still drawn as running until this is up, and only then
-    /// as settled, so a read that takes 20ms registers as a beat of work instead of a
-    /// one-frame flash of colour. Each row times itself from its own start, so a burst
-    /// settles as a quick cascade and the transcript never trails the turn by more than this.
-    ///
-    /// The gate is `upsertItem`, which every live row passes through, so top-level cards,
-    /// nested calls and the rows of an expanded group all get it without knowing about it.
-    /// It applies to live updates of a transcript on screen: replayed history, and a
-    /// document in no window, settle at once. Prose arriving below cuts it short too: a row
-    /// settling (and folding) above an answer already on screen would pull the answer up.
-    var minimumRunningLookSeconds: CFTimeInterval = 0.6
-    private struct DeferredSettle {
-        var item: PCodeTranscriptItem
-        let token: UInt64
-    }
-    /// Settled rows still drawn as running, with the row each becomes once its time is up.
-    private var deferredSettles: [String: DeferredSettle] = [:]
-    private var nextDeferToken: UInt64 = 0
+    /// How long settled cards keep their running look and their own row before they fold.
+    let cardHolds = PCodeCardHolds()
     /// What a sub-agent row's ticker (or a nested group's one-row window) shows, and since
     /// when: it changes at most once per `minimumTickerSeconds`, skipping calls that
     /// came and went meanwhile, rather than rewriting itself for every call.
@@ -564,59 +530,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
     private var tickerDwellByRowID: [String: TickerDwell] = [:]
     private var tickerRefreshToken: UInt64 = 0
-    /// Settled cards still shown on their own below their group, waiting to fold into it
-    /// together (`holdOpen`), and when each settled.
-    private var heldOpenSince: [String: CFTimeInterval] = [:]
-    private var heldOpenIDs: Set<String> { Set(heldOpenSince.keys) }
-    /// When the first card of the waiting batch was held, which bounds how long it waits.
-    private var heldBatchStartedAt: CFTimeInterval?
-    /// The one fold timer still standing; arming another retires it.
-    private var heldFoldToken: UInt64 = 0
-    private var nextHoldToken: UInt64 = 0
-    /// The longest a settled card waits on its own before folding into its group, and (up to
-    /// `foldQuietSeconds`) how long the run must go quiet first. `0` folds at once.
-    ///
-    /// Cards fold as a batch, in one motion: each settle pushes the fold back to
-    /// `foldQuietSeconds` after it, but never past this long after the batch's first card,
-    /// so a steady stream of calls keeps folding rather than piling up.
-    /// A card that settled less than `foldQuietSeconds` before that deadline sits it out and
-    /// starts the next batch.
-    ///
-    /// Both are short: a call registers through `minimumRunningLookSeconds`, and this wait only
-    /// gathers calls finishing together into one motion.
-    var minimumLiveCardSeconds: CFTimeInterval = 0.6
-    /// How long after its last call settles a run waits before its settled cards fold, and
-    /// the least time any one card stays up (unless other rows land below its run, or the
-    /// turn ends).
-    var foldQuietSeconds: CFTimeInterval = 0.3
-    /// How often to check whether cards kept from folding (open, selected or above visible
-    /// answer text) can fold yet. It repeats while any is kept, so it is slower than a fold.
-    var heldCardRecheckSeconds: CFTimeInterval = 2
-    private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, foldQuietSeconds) }
     private var groupIDByRawItemID: [String: String] = [:]
-    /// Rows kept taller than their content so answer text below never moves up (see
-    /// "Answers never jump upward").
-    private var heldShrinkIDs: Set<String> = []
-    /// `Commands` sections kept as a list though they are over
-    /// `PCodeToolGrouper.sectionListLimit` (see `holdCommandSectionFolds`).
-    private var listedSectionIDs: Set<String> = []
-    /// Settled commands kept below their stretch's rollup rather than joining its folded
-    /// `Commands` section (see `holdCommandSectionFolds`).
-    private var tailHeldCommandIDs: Set<String> = []
-    private var sectionFoldCheckPending = false
-    /// Finished turns kept itemized because folding them would take rows from under the
-    /// reader, and the rows each fold would take (see `projectRawItemsHoldingFolds`).
-    private var itemizedTurnRows: [String: [String]] = [:]
-    /// Sections kept itemized for the same reason, and the rows each fold would take.
-    private var heldSectionRows: [String: [String]] = [:]
-    /// The section a message is about to follow, only while it folds (`closeWorkSection`).
-    private var closingSectionID: String?
-    /// Seconds each turn took, by `PCodeTurnWork.turnID`.
-    private var turnElapsed: [String: Double] = [:]
-    /// Rows the reader just expanded or collapsed: their next height change is theirs.
-    private var userResizedIDs: Set<String> = []
-    /// Diffs the reader opened or closed, as opposed to live edits that opened themselves.
-    private var readerToggledDiffIDs: Set<String> = []
+    /// Rows kept taller than their content so answer text below never moves up.
+    let shrinkHolds = PCodeShrinkHolds()
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
@@ -638,13 +554,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
     private var lastReconciledClipHeight: CGFloat = 0
-    /// Blank space kept below the content so a pinned view never scrolls back up.
-    ///
-    /// When content at the bottom shrinks (a finished tool folding into its group, a new row
-    /// measuring shorter than its estimate), moving the origin up to the new bottom would drag
-    /// the whole scrollback downward on screen, against the direction it streams. Instead the
-    /// document keeps its height and later growth fills the gap before scrolling resumes.
-    private var bottomSlack: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
     private var isReloadingHistory = false
     /// Inside `coalescingProjection(deferringMounts: true)`: rows mount when it ends.
@@ -658,10 +567,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Whole-transcript projections so far. Each one re-groups every row, so tests and
     /// benchmarks count them to catch per-event projection creeping back into a batch.
     private(set) var projectionCount = 0
-    /// Set while `settlingAtTrueBottom` runs: shrinks then leave no slack.
-    private var isSettlingBottom = false
-    /// Content height (without slack) at the last `applyDocumentHeight`, to tell shrink from growth.
-    private var lastAppliedContentHeight: CGFloat = 0
     private var lastMountedRange: Range<Int> = 0..<0
     private var isApplyingDocumentHeight = false
     private var hoveredItemID: String?
@@ -681,54 +586,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
 
-    // Settle-then-reveal streaming state
-    private struct ActiveStreamingMessage {
-        let id: String
-        var settler: PCodeMarkdownSettler
-        var emittedBlockCount: Int
-        var codeGroupCounter: Int
-        var activeCodeGroupID: String? = nil
-        /// What the row for the block still being written shows (`updateStreamingDraft`). The
-        /// row takes the next block's index, so settling that block updates it in place.
-        var draftMarkdown: String? = nil
-        var draftedAt: TimeInterval = 0
-        var isDraftScheduled = false
-    }
-
-    private var activeStream: ActiveStreamingMessage?
-    private var lastTurnAnswer: (messageID: String, lastItemID: String, fullMarkdown: String)?
-    private var revealQueue = PCodeRevealQueue()
-    private var smoothGlide = PCodeSmoothScrollGlide()
-    /// True from a turn's start until it finishes. Reveals and bottom glides are how the model
-    /// is seen writing, so once it is false nothing starts one for content already there:
-    /// played later (on scrolling down, or returning to the pane) they look like the model
-    /// writing its answer again. A side turn ending under a main turn leaves it set.
-    private(set) var isTurnStreaming = false
-    /// The turns `isTurnStreaming` covers: the conversation's own, and a side question open
-    /// on top of it. The reducer draws tool and thinking rows by `upsertItem`, so nothing
-    /// would set the flag again if a side turn's end cleared it mid-turn.
-    private var mainTurnStreaming = false
-    private var sideTurnOpen = false
+    /// The turn and message being written, and the rows they become.
+    let liveTurn = PCodeLiveTurn()
+    /// The rows still typing out, and how fast and in what look they do.
+    let reveals = PCodeTranscriptReveals()
     /// A running command's output is live too, and background jobs outlast their turn.
-    private var followsLiveOutput: Bool { isTurnStreaming || !runningToolIDs.isEmpty }
-    var followsStreamingGrowth: Bool {
-        smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
-    }
+    private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
-    private var streamingTurnCounter: Int = 0
-    /// The last row of a failed turn whose status badge its error note replaced, with the
-    /// spacing it had before taking the turn's closing gap (`upsertNote`).
-    private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
-    /// The gap that closes a turn that ended without an answer.
-    nonisolated static let turnEndSpacing: CGFloat = 22
-    /// What the user had seen when this session was opened unread (`showNewDivider`).
-    private var newDividerPosition: PCodeNewDivider.Position?
-    /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
-    private var newDividerItemID: String?
-    private var newDividerScrollPending = false
-    private var newDividerWantsScroll = false
-    private var preferUnreadAnswer = false
-    private var previousReadingPosition: PCodeTranscriptPosition?
+    /// The turns, the "New" divider and the jumps still waiting to be made.
+    let places = PCodeTranscriptPlaces()
     var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
     private var newDividerView: PCodeNewDividerView?
     /// The guides joining expanded sub-agents to their nested rows (`PCodeNestingGuides`),
@@ -737,16 +603,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var shownNestingGuides: [PCodeNestingGuides.Guide] = []
     /// The `appearanceGeneration` the guides were last coloured for.
     private var nestingGuideAppearance: UInt64?
-    /// Following the bottom stops once the turn's answer reaches the top of the viewport, so
-    /// streaming never scrolls an unread answer out of sight (see "Answer hold"). Off by
-    /// default; live panes and Peek turn it on.
-    var holdsAtAnswers = false
-    /// The answer auto-scroll last stopped at or already passed; each answer holds once.
-    private var answerHoldDoneID: String?
-    /// The answer following is paused at, until the reader scrolls past its top or it folds.
-    private var heldAnswerID: String?
-    /// Set by `revealLatestAnswer` until the viewport has a size to place the answer in.
-    private var answerRevealPending = false
     /// The session search match whose words are marked, until the reader clicks.
     private(set) var searchMark: PCodeSearchMatch? {
         didSet {
@@ -755,11 +611,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             updateSearchMarks()
         }
     }
-    /// The match's row, while its scroll waits for the viewport to have a size.
-    private var pendingMatchRowID: String?
     /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
-    private var streamingMessageCounter: Int = 0
     private var displayLink: CADisplayLink?
     /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
     /// right after when the mounted range moved, so `prepareContent` skips its own pass,
@@ -768,43 +621,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private weak var activityMonitor: PCodeWindowActivityMonitor?
     private var activityToken: UUID?
     private var windowActivity: PCodeWindowActivityState = .active
-    private var isDraggingSelection = false
-    private var dragMoved = false
-    private(set) var previewedLink = false
     private var trackingArea: NSTrackingArea?
 
-    /// Where Copy puts text; tests swap in a private pasteboard.
-    var pasteboard: NSPasteboard = .general
-
-    /// Reveal style matching pcode's `paced_scrollback` preference (`typed`, `rows`, `off`).
-    var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
-    /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
-    var streamingSpeedMultiplier: CGFloat = 1.0
-    /// Shortest time between updates of the block still being written. Tests set 0.
-    var minimumDraftInterval: TimeInterval = 0.05
-    /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
-    /// Standalone views (tests) stay on `.feather`; `PCodeTranscriptScrollView` applies Settings.
-    var revealEffect: PCodeRevealEffect = .feather {
-        didSet {
-            guard revealEffect != oldValue else { return }
-            syncRevealEffectState()
-        }
-    }
-    var revealEffectParams = PCodeRevealEffectParams() {
-        didSet {
-            guard revealEffectParams != oldValue else { return }
-            syncRevealEffectState()
-        }
-    }
-    /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the effect too.
-    var revealEffectOnBlocks = false
-    /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
-    var curtainRevealEffect: PCodeRevealEffect { revealEffectOnBlocks ? revealEffect : .feather }
-    /// True while at least one settled block is still traversing the reveal queue.
-    var hasActiveReveal: Bool { !revealQueue.isEmpty }
-
-    /// True when new streaming content has arrived while the user is scrolled up or away.
-    private(set) var hasUnreadStreamingContent: Bool = false
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
     private(set) var isPaneActive: Bool = true
     /// An unfocused or partially covered pane can still be read. Only an invisible one
@@ -812,15 +630,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var isPaneOnScreen = true
     private var deferredThinkingID: String?
     private var thinkingLayoutWork: DispatchWorkItem?
-    /// Pause duration after returning to a `pausedAway` pane before gently resuming auto-scroll.
-    var resumingDwellDuration: TimeInterval = 0.8
-    private var resumingDwellTimer: Timer?
-    private var lastNotifiedJumpToBottomVisible: Bool = false
     /// Invoked whenever the floating "Jump to bottom" pill visibility should change.
     var onJumpToBottomVisibilityChanged: ((Bool) -> Void)?
     /// Invoked whenever the smooth-scroll conveyor glide starts or settles (drives bottom-edge dissolve).
     var onSmoothGlideActiveChanged: ((Bool) -> Void)?
-    private var lastNotifiedGlideActive: Bool = false
     /// The rows' total height whenever it changes, for an embedder that sizes itself to
     /// its content (an inspector card's transcript) instead of filling a pane.
     var onContentHeightChange: ((CGFloat) -> Void)?
@@ -832,26 +645,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var focusesOnClick = true
     /// Right-click menu and the turn actions on rows, with the callbacks and tree state behind them.
     private(set) lazy var menus = PCodeTranscriptMenus(view: .init(
-        copyText: { [weak self] text in self?.copyToPasteboard(text) },
+        copyText: { [weak self] text in self?.textSelection.copy(text) },
         openLink: { [weak self] url, disposition in self?.openLink(url, disposition: disposition) },
         promptStyle: { [weak self] in self?.promptStyle ?? PCodeTranscriptPreferences.shared.promptStyle },
         setPromptStyle: { [weak self] style in self?.promptStyle = style },
         groupTools: { [weak self] in self?.groupTools ?? PCodeTranscriptPreferences.shared.groupTools },
         setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
-    private(set) var lastNotifiedVisibleTurnID: String?
-    /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
-    private var taggedTurnIndices: [(index: Int, turnID: String)] = []
-    /// Number of items currently queued in the visual reveal queue.
-    var pendingRevealCount: Int { revealQueue.entries.count }
     /// True while either the reveal queue or the 120Hz smooth-scroll conveyor has active work.
     var isStreamingAnimationActive: Bool {
-        !revealQueue.isEmpty || smoothGlide.isActive
+        reveals.isActive || following.isGliding
     }
-    /// True while gently catching up after returning to a paused pane.
-    var isResumeGlideActive: Bool {
-        smoothGlide.isResumeGlide && smoothGlide.isActive
-    }
-
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
@@ -867,6 +670,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         super.init(frame: .zero)
         wantsLayer = true
         autoresizingMask = [.width]
+        reveals.onLookChange = { [weak self] in
+            guard let self else { return }
+            for rowView in mountedViews.values { applyRevealLook(to: rowView.primaryTextView) }
+        }
     }
 
     @available(*, unavailable)
@@ -877,7 +684,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     deinit {
         stopDisplayLink()
         stopLiveRunningTimer()
-        cancelResumingDwellTimer()
     }
 
     /// Route clicks on explicit buttons/scrollers and scroll events on horizontal code/table
@@ -913,21 +719,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             completeAllReveals()
             // Land a glide in flight rather than drop it: nothing steps it while detached, and
             // dropping it left a pinned view short of the bottom until the next growth.
-            if smoothGlide.isActive, stickyBottom.shouldProgrammaticallyPin {
+            if following.isGliding, following.followsBottom {
                 applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
             }
-            resetSmoothGlide()
+            stopGliding()
             stopDisplayLink()
             stopLiveRunningTimer()
-            cancelResumingDwellTimer()
             cancelThinkingLayout()
             widthSettleWorkItem?.cancel()
             widthSettleWorkItem = nil
-            heldFoldToken = 0
+            cardHolds.cancelFoldTimer()
             tickerRefreshToken &+= 1
             flushDeferredSettles()
-            if stickyBottom.mode == .resumingDwell {
-                stickyBottom.didLeavePane()
+            if following.mode == .resumingDwell {
+                following.paneLeft()
                 refreshJumpToBottomVisibility()
             }
         }
@@ -954,9 +759,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 ensureDisplayLinkRunning()
             }
             syncLiveRunningTimer()
-            if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
-                armHeldFoldTimer(after: max(0.05, cardQuietSeconds))
-            }
+            schedule(cardHolds.resumeFoldTimer())
             // Parked rows were let go (`releaseCachesForParking`): mount them again where they
             // were. Heights and scroll origin were kept, so each row remeasures to the height it
             // already has and nothing on screen moves.
@@ -964,14 +767,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // true bottom as `setFrameSize` would have had it still been mounted.
             if isParkedUnmounted {
                 isParkedUnmounted = false
-                if isWidthSettling && stickyBottom.shouldProgrammaticallyPin {
+                if isWidthSettling && following.followsBottom {
                     settlingAtTrueBottom { mountViews(in: pcodeClipViewportRect) }
                 } else {
                     mountViews(in: pcodeClipViewportRect)
                 }
                 // Detaching can discard the last queued tree update. A parked view
                 // resumes without reloading history, so report its viewport again.
-                lastNotifiedVisibleTurnID = nil
+                places.forgetShownTurn()
                 updateVisibleTurnIfNeeded()
             }
             // A width change that left with the view settles now it can mount the overscan band.
@@ -1104,7 +907,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
     /// to peek, and never while a mouse button is down (drag-selecting).
     private func updateRowPeekHover() {
-        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0 else {
+        guard !textSelection.isDragging, NSEvent.pressedMouseButtons == 0 else {
             rowPeek.hoverChanged(to: nil)
             return
         }
@@ -1273,9 +1076,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         showThinking thinking: Bool? = nil,
         pinToBottom: Bool = true
     ) {
-        streamingTurnCounter = max(streamingTurnCounter, prepared.streamingTurnCounter)
-        streamingMessageCounter = max(streamingMessageCounter, prepared.streamingMessageCounter)
-        turnElapsed = prepared.turnElapsed
+        liveTurn.continueNumbering(turns: prepared.streamingTurnCounter, messages: prepared.streamingMessageCounter)
+        folding.turnElapsed = prepared.turnElapsed
         let effectiveThinking = prepared.showThinkingOverride ?? thinking ?? showThinking
         if effectiveThinking != showThinking {
             isReloadingHistory = true
@@ -1299,41 +1101,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         pinToBottom: Bool
     ) {
         rowPeek.cancel()
-        notifySearchContentWillChange()
-        lastTurnAnswer = nil
-        failedTurnTail = nil
-        expandedGroupIDs.removeAll(keepingCapacity: false)
-        collapsedGroupIDs.removeAll(keepingCapacity: false)
-        expandedNoteIDs.removeAll(keepingCapacity: false)
-        toggledEventIDs.removeAll()
-        absorbPulseByGroupID.removeAll(keepingCapacity: false)
-        activeSinceByRawID.removeAll(keepingCapacity: false)
-        heldOpenSince.removeAll(keepingCapacity: false)
-        heldBatchStartedAt = nil
-        heldFoldToken = 0
-        deferredSettles.removeAll(keepingCapacity: false)
+        find.contentWillChange()
+        folding.reset()
+        cardHolds.reset(showing: newItems, at: CACurrentMediaTime())
         tickerDwellByRowID.removeAll(keepingCapacity: false)
         tickerRefreshToken &+= 1
         cancelThinkingLayout()
         deferredThinkingID = nil
-        heldShrinkIDs.removeAll(keepingCapacity: false)
-        listedSectionIDs.removeAll(keepingCapacity: false)
-        tailHeldCommandIDs.removeAll(keepingCapacity: false)
-        itemizedTurnRows.removeAll(keepingCapacity: false)
-        heldSectionRows.removeAll(keepingCapacity: false)
-        userResizedIDs.removeAll(keepingCapacity: false)
-        readerToggledDiffIDs.removeAll(keepingCapacity: false)
-        let loadNow = CACurrentMediaTime()
-        for item in newItems where PCodeToolGrouper.isActive(item) {
-            activeSinceByRawID[item.id] = loadNow
-        }
+        shrinkHolds.rowsReplaced()
         clearActiveFoldGhostLayers()
         // A wholesale replace projects everything itself.
         projectionPending = false
         rawItems = newItems
-        resetBottomSlack()
+        following.dropSlack()
         rebuildRawItemIndexMap()
-        let projection = precomputedProjection.map(projectionInputs.finishing) ?? projectRawItems()
+        let inputs = folding.inputs(in: foldContext)
+        let projection = precomputedProjection.map(inputs.finishing) ?? projectRawItems(inputs)
         var projectedItems = projection.items
         if precomputedProjection == nil {
             Self.normalizeStackedToolSpacings(&projectedItems)
@@ -1342,22 +1125,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
         rebuildItemIndexMap()
-        invalidateSearchIndex()
-        // A wholesale replace is a fresh view of the conversation, not something streaming in:
-        // its answer was not watched arriving, so landing on the bottom never holds on it.
-        heldAnswerID = nil
-        answerHoldDoneID = pinToBottom ? PCodeNarration.latestAnswerStart(in: items)?.messageID : nil
+        find.contentDidChange()
         accessibilityRowProxies.removeAll(keepingCapacity: false)
-        selection = nil
+        textSelection.rowsReplaced()
         hoveredItemID = nil
-        activeStream = nil
-        isTurnStreaming = false
-        mainTurnStreaming = false
-        sideTurnOpen = false
-        revealQueue.reset()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        setHasUnreadStreamingContent(false)
+        liveTurn.rowsReplaced()
+        reveals.rowsReplaced()
+        following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
+        reportGlide()
+        refreshJumpToBottomVisibility()
         clearAttributedCache()
         stopDisplayLink()
         recycleAllMountedViews()
@@ -1369,31 +1145,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             (id: item.id, estimatedHeight: estimator.height(for: item), spacingAfter: item.spacingAfter)
         }
         layoutEngine.reset(items: estimates)
-        answerStartedAt = nil
 
         if pinToBottom {
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+            following.pin(isPaneActive: isPaneActive)
         } else {
-            stickyBottom.unpinForUserAction()
+            following.unpin()
         }
         refreshJumpToBottomVisibility()
 
         let width = max(1, enclosingScrollView?.contentSize.width ?? bounds.width)
         lastContentWidth = width
         if pinToBottom {
-            settlingAtTrueBottom {
-                applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                mountViews(in: pcodeClipViewportRect)
-            }
+            settleAtTrueBottom()
         } else {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: false, allowSmoothGlide: false)
             if let scrollView = enclosingScrollView {
-                let topOrigin = CGPoint(x: 0, y: -scrollView.contentInsets.top)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: topOrigin)
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = topOrigin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: -scrollView.contentInsets.top), in: scrollView)
             }
             mountViews(in: pcodeClipViewportRect)
         }
@@ -1404,7 +1171,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
         syncLiveRunningTimer()
-        lastNotifiedVisibleTurnID = nil
+        places.forgetShownTurn()
         updateVisibleTurnIfNeeded()
     }
 
@@ -1419,8 +1186,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let staging = PCodeTranscriptDocumentView(typography: typography, theme: theme, highlighter: highlighter)
         staging.isReloadingHistory = true
-        staging.streamingTurnCounter = streamingTurnCounter
-        staging.streamingMessageCounter = streamingMessageCounter
+        staging.liveTurn.continueNumbering(turns: liveTurn.turnCount, messages: liveTurn.messageCount)
         staging.showThinking = thinking ?? showThinking
         staging.groupTools = groupTools
         staging.autoExpand = autoExpand
@@ -1429,9 +1195,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         staging.foldsSections = foldsSections
         replay(staging)
 
-        streamingTurnCounter = staging.streamingTurnCounter
-        streamingMessageCounter = staging.streamingMessageCounter
-        turnElapsed = staging.turnElapsed
+        liveTurn.continueNumbering(turns: staging.liveTurn.turnCount, messages: staging.liveTurn.messageCount)
+        folding.turnElapsed = staging.folding.turnElapsed
         isReloadingHistory = true
         setShowThinking(staging.showThinking, animate: false)
         isReloadingHistory = false
@@ -1497,7 +1262,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func rebuildItemIndexMap() {
         itemIndexByID.removeAll(keepingCapacity: true)
-        taggedTurnIndices.removeAll(keepingCapacity: true)
+        places.turnsCleared()
         for (idx, item) in items.enumerated() {
             indexDisplayItem(item, at: idx)
         }
@@ -1506,7 +1271,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func indexDisplayItem(_ item: PCodeTranscriptItem, at index: Int) {
         itemIndexByID[item.id] = index
         if let tid = item.turnID, !tid.isEmpty {
-            taggedTurnIndices.append((index, tid))
+            places.noteTurn(tid, at: index)
         }
     }
 
@@ -1648,7 +1413,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Return whether an existing `.tool`, `.diff`, or `.toolGroup` item is currently expanded by the user.
     func isItemExpanded(id: String) -> Bool {
-        if expandedGroupIDs.contains(id) { return true }
+        if folding.isGroupOpen(id) { return true }
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
             switch rawItems[rawIdx].payload {
             case .tool(_, let isExpanded), .diff(_, let isExpanded):
@@ -1729,7 +1494,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var capturedRows: [(layer: CALayer, drawnFrame: CGRect)] = []
         capturedRows.reserveCapacity(itemIDs.count)
         for itemID in itemIDs {
-            if let lastRawIdx, let idx = rawItemIndexByID[itemID], !areInSameToolRun(idx, lastRawIdx) {
+            if let lastRawIdx, let idx = rawItemIndexByID[itemID], !toolRuns.areInSameRun(idx, lastRawIdx) {
                 continue
             }
             guard let view = mountedViews[itemID], let captured = captureRowBitmapLayer(for: view) else { continue }
@@ -1804,7 +1569,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let index = applyUpsert(item, insertAt: insertAt, reveal: reveal)
         // A tool call after a held answer makes it narration (folded or not): follow again.
-        if heldAnswerID != nil, PCodeNarration.isToolLike(item) {
+        if following.isHoldingAnswer, PCodeNarration.isToolLike(item) {
             flushPendingProjection()
             resumeFollowingIfHeldAnswerBecameNarration()
         }
@@ -1817,43 +1582,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             ?? (groupIDByRawItemID[rawItemID].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
-    /// Hold back a settle that would cut a row's running look short of
-    /// `minimumRunningLookSeconds`, returning the row's display index, or nil when `item`
-    /// should be applied now.
+    /// Hold back a settle that would cut a row's running look short, returning the row's display
+    /// index, or nil when `item` should be applied now.
     private func deferSettleIfTooSoon(_ item: PCodeTranscriptItem, reveal: Bool) -> Int? {
-        let isActive = PCodeToolGrouper.isActive(item)
-        let canDefer = reveal && !isActive && !isReloadingHistory && window != nil && minimumRunningLookSeconds > 0
-        if var waiting = deferredSettles[item.id] {
-            if !canDefer {
-                // Running again, non-live settle (`reveal: false`), detached view, or hold disabled:
-                // drop the deferred entry and apply `item` immediately.
-                deferredSettles.removeValue(forKey: item.id)
-                return nil
+        let rawIdx = rawItemIndexByID[item.id]
+        let timing = cardHolds.deferSettle(
+            item, isLive: reveal && !isReloadingHistory && window != nil,
+            isDrawnRunning: rawIdx.map { PCodeToolGrouper.isActive(rawItems[$0]) } ?? false,
+            at: CACurrentMediaTime())
+        switch timing {
+        case .applyNow:
+            return nil
+        case .keptWaiting:
+            break
+        case .startedWaiting(let timer):
+            if let rawIdx { freezeLiveClock(ofRawItemAt: rawIdx, settlingAs: item) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timer.delay) { [weak self] in
+                guard let self, self.cardHolds.isCurrent(timer) else { return }
+                self.applyDeferredSettle(id: timer.id)
             }
-            // More about the same settled call (its summary after its diff): the newest wins,
-            // on the timer already running.
-            waiting.item = item
-            deferredSettles[item.id] = waiting
-            return displayIndex(ofRawItemID: item.id)
         }
-        guard canDefer,
-              let rawIdx = rawItemIndexByID[item.id],
-              PCodeToolGrouper.isActive(rawItems[rawIdx]),
-              let shownSince = activeSinceByRawID[item.id]
-        else { return nil }
-        let remaining = minimumRunningLookSeconds - (CACurrentMediaTime() - shownSince)
-        guard remaining > 0 else { return nil }
-
-        nextDeferToken &+= 1
-        let token = nextDeferToken
-        let itemID = item.id
-        deferredSettles[itemID] = DeferredSettle(item: item, token: token)
-        freezeLiveClock(ofRawItemAt: rawIdx, settlingAs: item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
-            guard let self, self.deferredSettles[itemID]?.token == token else { return }
-            self.applyDeferredSettle(id: itemID)
-        }
-        return displayIndex(ofRawItemID: itemID)
+        return displayIndex(ofRawItemID: item.id)
     }
 
     /// While a finished call is still drawn as running, its clock shows the time it took
@@ -1877,16 +1626,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func applyDeferredSettle(id: String) {
-        guard let waiting = deferredSettles.removeValue(forKey: id),
-              let rawIdx = rawItemIndexByID[id]
-        else { return }
-        applyUpsert(Self.carryingExpansion(from: rawItems[rawIdx], to: waiting.item), insertAt: nil, reveal: true)
+        let drawn = rawItemIndexByID[id].map { rawItems[$0] }
+        guard let settled = cardHolds.takeDeferredSettle(id, replacing: drawn) else { return }
+        applyUpsert(settled, insertAt: nil, reveal: true)
     }
 
     /// Settle every row still held in its running look, oldest first: the turn is over (or
     /// was cancelled), and nothing should look as if it were still working.
     func flushDeferredSettles() {
-        let waiting = deferredSettles.keys.sorted {
+        let waiting = cardHolds.deferredIDs.sorted {
             (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max)
         }
         for id in waiting {
@@ -1894,123 +1642,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// `settled` as it should open now: the reader may have expanded or collapsed the row
-    /// since the settle was held back.
-    private static func carryingExpansion(
-        from current: PCodeTranscriptItem,
-        to settled: PCodeTranscriptItem
-    ) -> PCodeTranscriptItem {
-        let isExpandedNow: Bool
-        switch current.payload {
-        case .tool(_, let isExpanded), .diff(_, let isExpanded): isExpandedNow = isExpanded
-        default: return settled
-        }
-        switch settled.payload {
-        case .tool(let call, let wasExpanded):
-            let expanded = isExpandedNow && (call.canExpand || call.isDelegate)
-            return expanded == wasExpanded ? settled : settled.withPayload(.tool(call, isExpanded: expanded))
-        case .diff(let diff, let wasExpanded):
-            return isExpandedNow == wasExpanded ? settled : settled.withPayload(.diff(diff, isExpanded: isExpandedNow))
-        default:
-            return settled
-        }
-    }
-
-    /// Whether `rawItems[rawIndex]` is a parent heading nested children (such as a workflow or
-    /// sub-agent), matching `PCodeToolGrouper.memberEnd`.
-    private func rawItemHasNestedChildren(at rawIndex: Int) -> Bool {
-        let parentDepth = rawItems[rawIndex].depth
-        var next = rawIndex + 1
-        while next < rawItems.count {
-            let candidate = rawItems[next]
-            if candidate.kind == .thinking && !showThinking {
-                next += 1
-                continue
-            }
-            return candidate.depth > parentDepth
-        }
-        return false
-    }
-
-    /// Whether `rawItems[idx]` participates in a top-level (`depth == 0`) groupable tool run,
-    /// matching `PCodeToolGrouper.memberEnd`: nested children and parents heading nested children
-    /// split surrounding tool runs rather than joining them.
-    private func isTopLevelGroupRunMember(at idx: Int) -> Bool {
-        let candidate = rawItems[idx]
-        return candidate.depth == 0
-            && PCodeToolGrouper.isGroupable(candidate)
-            && !rawItemHasNestedChildren(at: idx)
-    }
-
-    /// Whether `lhs` and `rhs` belong to the same contiguous top-level groupable tool run.
-    private func areInSameToolRun(_ lhs: Int, _ rhs: Int) -> Bool {
-        let lo = min(lhs, rhs), hi = max(lhs, rhs)
-        guard lo >= 0, hi < rawItems.count else { return false }
-        for idx in lo...hi {
-            let candidate = rawItems[idx]
-            if candidate.kind == .thinking && !showThinking { continue }
-            if isTopLevelGroupRunMember(at: idx) { continue }
-            return false
-        }
-        return true
-    }
-
-    /// Whether another top-level card in the same tool run is still waiting out its
-    /// `minimumRunningLookSeconds` in `deferredSettles` (so a non-tail batch can fold together
-    /// once the last sibling settles).
-    private func hasPendingDeferredSibling(forRawIndex rawIndex: Int) -> Bool {
-        guard !deferredSettles.isEmpty else { return false }
-        for id in deferredSettles.keys {
-            if let idx = rawItemIndexByID[id], idx != rawIndex,
-               isTopLevelGroupRunMember(at: idx),
-               areInSameToolRun(rawIndex, idx)
-            {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func removeHeldOpen(_ id: String) {
-        heldOpenSince.removeValue(forKey: id)
-        if heldOpenIDs.isEmpty {
-            heldBatchStartedAt = nil
-            heldFoldToken = 0
-        }
-    }
-
-    /// Whether nothing but the rest of its own top-level tool run follows the row at `rawIndex`.
-    /// Only there can a settled card wait before folding: with anything else (prose, a delegate,
-    /// or a workflow with nested children) below it, folding later would pull that up the screen
-    /// after the reader has moved on to it.
-    private func isInTailRun(rawIndex: Int?) -> Bool {
-        guard let rawIndex else { return true }
-        for idx in (rawIndex + 1)..<rawItems.count {
-            let candidate = rawItems[idx]
-            if candidate.kind == .thinking && !showThinking { continue }
-            if isTopLevelGroupRunMember(at: idx) { continue }
-            return false
-        }
-        return true
-    }
-
-    /// Keep a just-settled card on its own below its group, to fold with the rest of its
-    /// batch: `foldQuietSeconds` after the run's latest settle, and no later than
-    /// `minimumLiveCardSeconds` after the batch's first.
-    private func holdOpen(_ rawItemID: String, now: CFTimeInterval) {
-        heldOpenSince[rawItemID] = now
-        let batchStart = heldBatchStartedAt ?? now
-        heldBatchStartedAt = batchStart
-        let deadline = min(now + cardQuietSeconds, batchStart + minimumLiveCardSeconds)
-        armHeldFoldTimer(after: max(0, deadline - now))
-    }
-
-    private func armHeldFoldTimer(after delay: CFTimeInterval) {
-        nextHoldToken &+= 1
-        let token = nextHoldToken
-        heldFoldToken = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.heldFoldToken == token else { return }
+    private func schedule(_ timer: PCodeCardHolds.FoldTimer?) {
+        guard let timer else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timer.delay) { [weak self] in
+            guard let self, self.cardHolds.isCurrent(timer) else { return }
             self.foldHeldOpenCards(sparingRecent: true)
         }
     }
@@ -2047,9 +1682,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         let now = CACurrentMediaTime()
         if isActiveAfter && !wasActiveBefore {
-            activeSinceByRawID[item.id] = now
-            // Running again: it no longer waits to fold.
-            removeHeldOpen(item.id)
+            cardHolds.started(item.id, at: now)
         }
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
@@ -2057,13 +1690,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // it folds nowhere, so it has nothing to wait for or animate towards.
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
             && PCodeToolGrouper.isGroupable(item)
-        let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
+        let settlesInExpandedGroup = settlesLive && groupTools && isInOpenGroup(rawIndex: existingRawIdx)
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {
-            activeSinceByRawID.removeValue(forKey: item.id)
-            if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
-                (settlesLive, foldingBatchIDs) = holdOrFoldSettledCard(
-                    item.id, existingRaw: existingRaw, rawIndex: existingRawIdx, now: now)
+            cardHolds.stoppedRunning(item.id)
+            if settlesLive, groupTools, !settlesInExpandedGroup, cardHolds.minimumLiveCardSeconds > 0,
+               let existingRawIdx {
+                let settlement = cardHolds.settled(item.id, rawIndex: existingRawIdx, at: now, in: foldContext)
+                schedule(settlement.timer)
+                (settlesLive, foldingBatchIDs) = (settlement.foldsNow, settlement.batchIDs)
             }
         }
 
@@ -2114,7 +1749,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
         // spacing and whether its nested group shows a live preview line, so any grouped
         // update must re-project instead of taking the direct in-place fast path.
-        let hasRawNestedChildren = groupTools && hasNestedChildren(rawIndex: finalRawIdx)
+        let hasRawNestedChildren = groupTools && toolRuns.hasNestedChildren(at: finalRawIdx)
 
         // Fast path: ungrouped mode, OR non-groupable item appended at tail / updated in place.
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
@@ -2185,221 +1820,45 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return targetIdx
     }
 
-    /// Whether the next row (past hidden thinking) is nested under this one.
-    private func hasNestedChildren(rawIndex: Int) -> Bool {
-        let parentDepth = rawItems[rawIndex].depth
-        var next = rawIndex + 1
-        while next < rawItems.count {
-            let candidate = rawItems[next]
-            if !showThinking && candidate.kind == .thinking {
-                next += 1
-                continue
-            }
-            return candidate.depth > parentDepth
-        }
-        return false
-    }
-
-    /// Decide whether a card that just settled folds now, and which waiting cards fold with it.
-    ///
-    /// Keep settled cards readable below a collapsed group pill, then fold them as a
-    /// batch (`holdOpen`). That only works at the tail: a card with later rows under
-    /// it folds once its run's deferred settles finish (unless the reader is in it),
-    /// so those rows move once and at once.
-    /// When the group is already expanded, the row stays in place at the same depth so
-    /// it settles immediately with no hold, ghost, or pulse; don't ask then.
-    private func holdOrFoldSettledCard(
-        _ id: String, existingRaw: PCodeTranscriptItem?, rawIndex: Int?, now: CFTimeInterval
-    ) -> (foldsNow: Bool, batchIDs: [String]) {
-        let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
-        if isInTailRun(rawIndex: rawIndex) {
-            holdOpen(id, now: now)
-            return (false, [])
-        }
-        guard let rawIndex else {
-            if inUse { holdOpen(id, now: now) }
-            return (!inUse, [])
-        }
-        if hasPendingDeferredSibling(forRawIndex: rawIndex) {
-            // Sibling cards in this run are still finishing their running look: hold
-            // briefly so the whole run folds above the prose in one motion.
-            if inUse {
-                holdOpen(id, now: now)
-            } else {
-                heldOpenSince[id] = now
-                if heldFoldToken == 0 {
-                    armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
-                }
-            }
-            return (false, [])
-        }
-        // No more deferred siblings in this non-tail run: fold any waiting non-in-use
-        // siblings immediately (even if this card itself is `inUse` and stays open).
-        var batchIDs: [String] = []
-        for heldID in Array(heldOpenIDs) {
-            guard let heldIdx = rawItemIndexByID[heldID],
-                  areInSameToolRun(rawIndex, heldIdx),
-                  !isInUse(rawItem: rawItems[heldIdx]),
-                  !foldWouldMoveVisibleAnswer(heldID)
-            else { continue }
-            removeHeldOpen(heldID)
-            batchIDs.append(heldID)
-        }
-        // Folding above answer text on screen would pull it up: wait, as
-        // `foldHeldOpenCards` does, until it has scrolled out of view.
-        let foldsNow = !inUse && !foldWouldMoveVisibleAnswer(id)
-        if !foldsNow {
-            holdOpen(id, now: now)
-        } else if !batchIDs.isEmpty {
-            batchIDs.append(id)
-        }
-        batchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
-        return (foldsNow, batchIDs)
-    }
-
-    /// Which currently expanded group (`tool-group-...` or `work-group-...`), if any, keeps
-    /// `rawItems[rawIndex]` visibly mounted at `depth > 0` when settled, so live settling
-    /// keeps the row in place instead of holding/folding.
-    private func owningExpandedGroupIDForLiveSettle(rawIndex: Int?) -> String? {
-        guard let idx = rawIndex, rawItems.indices.contains(idx), !expandedGroupIDs.isEmpty else {
-            return nil
-        }
-        let item = rawItems[idx]
-        guard PCodeToolGrouper.isGroupable(item) else { return nil }
-        let runDepth = item.depth
-        // Match `PCodeToolGrouper.canGroup(at:)`: a parent heading nested children never joins a group.
-        var next = idx + 1
-        while next < rawItems.count {
-            let candidate = rawItems[next]
-            if !showThinking && candidate.kind == .thinking {
-                next += 1
-                continue
-            }
-            if candidate.depth > runDepth { return nil }
-            break
-        }
-        var firstID = item.id
-        var runMemberIDs: Set<String> = [item.id]
-        var scan = idx - 1
-        while scan >= 0 {
-            let candidate = rawItems[scan]
-            if !showThinking && candidate.kind == .thinking {
-                scan -= 1
-                continue
-            }
-            guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
-            firstID = candidate.id
-            runMemberIDs.insert(candidate.id)
-            scan -= 1
-        }
-        let innerGroupID = "tool-group-\(firstID)"
-        if expandedGroupIDs.contains(innerGroupID) {
-            let hiddenInCollapsedWorkGroup = runDepth == 0
-                && itemIndexByID[innerGroupID] == nil
-                && itemIndexByID[firstID] == nil
-                && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
-            if !hiddenInCollapsedWorkGroup {
-                return innerGroupID
-            }
-        }
-        guard runDepth == 0 else { return nil }
-        func owningExpandedWorkGroupID(forRawID rawID: String) -> String? {
-            if let owner = groupIDByRawItemID[rawID],
-               owner.hasPrefix(PCodeToolGrouper.workGroupIDPrefix),
-               expandedGroupIDs.contains(owner)
-            {
-                return owner
-            }
-            let displayID = groupIDByRawItemID[rawID] ?? narrationIDByRawItemID[rawID] ?? rawID
-            guard let displayIdx = itemIndexByID[displayID],
-                  items.indices.contains(displayIdx),
-                  items[displayIdx].depth > 0
-            else { return nil }
-            var walk = displayIdx - 1
-            while walk >= 0 {
-                if items[walk].depth == 0 {
-                    let id = items[walk].id
-                    return (id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) && expandedGroupIDs.contains(id))
-                        ? id
-                        : nil
-                }
-                walk -= 1
-            }
-            return nil
-        }
-        func runIsInlinedUnderWorkGroup(_ ownerID: String) -> Bool {
-            guard itemIndexByID[innerGroupID] == nil,
-                  let ownerIdx = itemIndexByID[ownerID],
-                  items.indices.contains(ownerIdx),
-                  case .toolGroup(let wg) = items[ownerIdx].payload,
-                  wg.isWorkGroup
-            else { return false }
-            if wg.isExpanded {
-                // Already expanded: `firstID` is inlined iff it is mounted directly at depth 1.
-                guard let firstIdx = itemIndexByID[firstID], items.indices.contains(firstIdx) else {
-                    return false
-                }
-                return items[firstIdx].depth == 1
-            }
-            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): an expanded
-            // work group flattens every inner run, so `firstID`'s run lands at depth 1.
-            guard ownerID.hasPrefix(PCodeToolGrouper.digestIDPrefix) else { return true }
-            // A digest only inlines its run when it has no inner `.toolGroup` steps and no tool
-            // entries outside `runMemberIDs` (otherwise `firstID` + `item` would form a collapsed
-            // inner `tool-group-\(firstID)` inside it).
-            for step in wg.workSteps {
-                switch step {
-                case .toolGroup:
-                    return false
-                case .entry(let entry):
-                    if !runMemberIDs.contains(entry.id) { return false }
-                case .note, .marker:
-                    break
-                }
-            }
-            return true
-        }
-        if let owner = owningExpandedWorkGroupID(forRawID: firstID),
-           firstID == item.id || runIsInlinedUnderWorkGroup(owner)
-        {
-            return owner
-        }
-        if firstID == item.id, scan >= 0, rawItems[scan].depth == runDepth {
-            return owningExpandedWorkGroupID(forRawID: rawItems[scan].id)
-        }
-        return nil
-    }
-
     /// True when `rawItems[rawIndex]` belongs to a groupable run whose owning group is currently
     /// expanded, so settling keeps the row visible in place at `depth + 1` instead of folding.
-    private func isRawItemInExpandedGroup(rawIndex: Int?) -> Bool {
-        owningExpandedGroupIDForLiveSettle(rawIndex: rawIndex) != nil
+    private func isInOpenGroup(rawIndex: Int?) -> Bool {
+        rawIndex.map { folding.groupShowingRow(at: $0, in: foldContext) != nil } ?? false
     }
 
-    private var projectionInputs: PCodeProjectionInputs {
-        PCodeProjectionInputs(
-            groupTools: groupTools,
-            hideThinking: !showThinking,
-            expandedGroupIDs: expandedGroupIDs,
-            absorbPulses: absorbPulseByGroupID,
-            heldOpenIDs: tailHeldCommandIDs.isEmpty ? heldOpenIDs : heldOpenIDs.union(tailHeldCommandIDs),
-            demoteNotes: demoteNotes,
-            expandedNoteIDs: expandedNoteIDs,
-            expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
-            listedSectionIDs: listedSectionIDs,
-            openEventIDs: toggledEventIDs,
-            foldFinishedWork: foldsFinishedWork && !isFinding,
-            itemizedTurnIDs: Set(itemizedTurnRows.keys),
-            turnElapsed: turnElapsed,
-            foldSections: foldsSectionsNow,
-            closedSectionIDs: closingSectionID.map { [$0] } ?? [],
-            heldSectionIDs: Set(heldSectionRows.keys))
+    private var toolRuns: PCodeToolRuns { PCodeToolRuns(rows: rawItems, hidesThinking: !showThinking) }
+
+    private var foldSettings: PCodeFoldContext.Settings {
+        .init(
+            groupTools: groupTools, showThinking: showThinking, demoteNotes: demoteNotes,
+            autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWork, foldsSections: foldsSections,
+            isFinding: isFinding)
     }
 
-    private func projectRawItems() -> PCodeToolGrouper.Projection {
+    /// What folding decides from, as things stand now.
+    private var foldContext: PCodeFoldContext {
+        PCodeFoldContext(
+            settings: foldSettings,
+            runs: toolRuns,
+            rawIndexByID: rawItemIndexByID,
+            rows: items,
+            indexByID: itemIndexByID,
+            entries: layoutEngine.entries,
+            groupIDByRawItemID: groupIDByRawItemID,
+            narrationIDByRawItemID: narrationIDByRawItemID,
+            heldCardIDs: cardHolds.heldIDs,
+            viewport: enclosingScrollView?.contentView.bounds,
+            selectedRows: textSelection.selection.map {
+                min($0.anchor.itemIndex, $0.focus.itemIndex)...max($0.anchor.itemIndex, $0.focus.itemIndex)
+            },
+            followsBottom: following.followsBottom,
+            wouldMoveVisibleAnswer: { [unowned self] in foldWouldMoveVisibleAnswer($0) })
+    }
+
+    private func projectRawItems(_ inputs: PCodeProjectionInputs) -> PCodeToolGrouper.Projection {
         let unchanged = rawItemsNotedMutationCount == rawItemsMutationCount ? rawItemsUnchangedPrefix : 0
         let projection = incrementalProjector.project(
-            rows: rawItems, unchangedPrefixCount: unchanged, inputs: projectionInputs)
+            rows: rawItems, unchangedPrefixCount: unchanged, inputs: inputs)
         // Intersect across *every* pass, including probes, command holds and pulse retries.
         // Spacing depends on the following row, so compare the seam again too.
         matchingDisplayPrefix = min(matchingDisplayPrefix, max(0, incrementalProjector.reusedItemCount - 1))
@@ -2409,269 +1868,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return projection
     }
 
-    // MARK: Folding a `Commands` section
-    //
-    // A `Commands` section over `PCodeToolGrouper.sectionListLimit` folds into one row, and
-    // a command that settles later joins that row. Either takes rows that are on display
-    // off the screen, so it waits while it would pull answer text on screen upward (the
-    // hard rule in "Answers never jump upward") or shut a command the reader has open or
-    // selected:
-    //
-    // - a listed section about to fold stays a list (`listedSectionIDs`), the settling
-    //   command filing into it as it always did;
-    // - a command about to join an already folded section keeps its row below the rollup
-    //   (`tailHeldCommandIDs`), as if still running.
-    //
-    // Every projection passes through `projectRawItemsHoldingCommandSections`, whatever caused it, and
-    // the holds are decided afresh each time from what the projection would do unhindered,
-    // so no path folds rows the reader is looking at and nothing stays held by mistake. A
-    // section that arrives over the limit (history, a catch-up) has nothing on display
-    // and folds.
-
-    /// The commands listed under the heading at `headingIndex`, by ID.
-    private func listedCommandIDs(underHeadingAt headingIndex: Int) -> [String] {
-        var ids: [String] = []
-        var scan = headingIndex + 1
-        while scan < items.count {
-            let row = items[scan]
-            if row.depth > 0 {
-                scan += 1
-                continue
-            }
-            guard case .tool(let call, _) = row.payload, call.isBackgroundJob else { break }
-            ids.append(row.id)
-            scan += 1
-        }
-        return ids
-    }
-
-    /// Whether folding `commandIDs` away, the first row on display being `firstShownID`,
-    /// would take something from the reader.
-    private func commandFoldDisturbsReader(firstShownID: String, commandIDs: [String]) -> Bool {
-        let inUse = commandIDs.contains { id in
-            rawItemIndexByID[id].map { isInUse(rawItem: rawItems[$0]) } ?? false
-        }
-        return inUse || foldWouldMoveVisibleAnswer(firstShownID)
-    }
-
-    /// Project `rawItems`, keeping commands that are on display from folding into a `Commands`
-    /// section row while that would disturb the reader.
-    private func projectRawItemsHoldingCommandSections(
-        bypassCommandSectionHolds: Bool = false
-    ) -> PCodeToolGrouper.Projection {
-        listedSectionIDs.removeAll(keepingCapacity: true)
-        tailHeldCommandIDs.removeAll(keepingCapacity: true)
-        var projection = projectRawItems()
-        guard groupTools, !bypassCommandSectionHolds else { return projection }
-
-        for item in projection.items {
-            guard case .toolGroup(let payload) = item.payload,
-                  payload.isCommandSection, !payload.isExpanded
-            else { continue }
-            let shown = payload.entries.map(\.id).filter { itemIndexByID[$0] != nil }
-            guard !shown.isEmpty else { continue }
-            if let index = itemIndexByID[item.id] {
-                // The reader is collapsing a section they opened: theirs to shut.
-                if case .toolGroup(let displayed) = items[index].payload, displayed.isExpanded { continue }
-                // Already folded: these settled below it and are about to join it.
-                for id in shown where commandFoldDisturbsReader(firstShownID: id, commandIDs: [id]) {
-                    tailHeldCommandIDs.insert(id)
-                }
-            } else {
-                let headingID = PCodeToolGrouper.commandHeadingID(forSectionID: item.id)
-                let firstShownID = itemIndexByID[headingID] != nil ? headingID : shown[0]
-                if commandFoldDisturbsReader(firstShownID: firstShownID, commandIDs: shown) {
-                    listedSectionIDs.insert(item.id)
-                }
-            }
-        }
-        if !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty {
-            projection = projectRawItems()
-        }
-        return projection
-    }
-
-    // MARK: Folding a finished turn's work
-    //
-    // A turn that ends live has its work on display, and folding it takes those rows away. It
-    // waits in `itemizedTurnRows` until none of them is on screen or in use, so nothing the
-    // reader is looking at ever disappears or moves. Only a projection asked to
-    // (`TurnFolds`: the turn just ended, or a later check) lets a turn go: with
-    // nothing else changing, the scroll position makes up for the lost rows exactly. History
-    // has nothing on display and folds as it loads.
-
-    /// Which finished turns on display a projection may fold.
-    private enum TurnFolds {
-        case none, clearOfReader
-        /// A message is about to land below everything: sections may fold in place.
-        case endOfSection
-        /// The reader just asked for folding (the setting).
-        case all
-    }
-
-    /// Whether folding `rowIDs` away would take something the reader can see or is using.
-    private func turnFoldDisturbsReader(_ rowIDs: [String]) -> Bool {
-        let viewport = enclosingScrollView?.contentView.bounds ?? .zero
-        return rowIDs.contains { id in
-            guard let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return false }
-            if isRowInUse(at: index) { return true }
-            let entry = layoutEngine.entries[index]
-            return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > viewport.minY + 0.5
-        }
-    }
-
-    /// Whether the reader opened the row at `index` or has text in it selected.
-    private func isRowInUse(at index: Int) -> Bool {
-        var item = items[index]
-        if expandedGroupIDs.contains(item.id) || expandedNoteIDs.contains(item.id) { return true }
-        // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
-        if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(item.id) {
-            item = item.withPayload(.diff(diff, isExpanded: false))
-        }
-        return isInUse(rawItem: item)
-    }
-
-    /// The rows on display in the turn `turnID` opened that are not among `newIDs`. Read from
-    /// what is shown, since the fold may name a row's group rather than the row (a `Commands`
-    /// section still listed, say).
-    private func displayedRows(ofTurn turnID: String, missingFrom newIDs: Set<String>) -> [String] {
-        guard let start = itemIndexByID[turnID] else { return [] }
-        return items[(start + 1)...]
-            .prefix { !PCodeToolGrouper.Projection.startsSegment($0) }
-            .map(\.id).filter { !newIDs.contains($0) }
-    }
-
-    /// Project `rawItems`, keeping back every fold that would take rows from the reader.
-    private func projectRawItemsHoldingFolds(
-        bypassCommandSectionHolds: Bool, turnFolds: TurnFolds
-    ) -> PCodeToolGrouper.Projection {
-        switch turnFolds {
-        case .none: break
-        case .clearOfReader: heldSectionRows = heldSectionRows.filter { turnFoldDisturbsReader($0.value) }
-        case .endOfSection, .all: heldSectionRows.removeAll()
-        }
-        let projection = projectRawItemsHoldingTurnFolds(
-            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
-        guard foldsSectionsNow, turnFolds != .all else { return projection }
-        let held = sectionFoldsToHold(in: projection, turnFolds: turnFolds)
-        guard !held.isEmpty else { return projection }
-        heldSectionRows.merge(held) { _, new in new }
-        return projectRawItemsHoldingTurnFolds(
-            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
-    }
-
-    /// The sections `projection` newly folds that have to wait, with the rows on display each
-    /// would take.
-    private func sectionFoldsToHold(
-        in projection: PCodeToolGrouper.Projection, turnFolds: TurnFolds
-    ) -> [String: [String]] {
-        var folding: [(id: String, rows: Range<Int>)] = []
-        var newIDs: Set<String>?
-        for item in projection.items {
-            guard case .toolGroup(let payload) = item.payload, payload.section != nil, !payload.isExpanded,
-                  itemIndexByID[item.id] == nil,
-                  let start = itemIndexByID[String(item.id.dropFirst(PCodeWorkSection.idPrefix.count))]
-            else { continue }
-            let surviving = newIDs ?? Set(projection.items.map(\.id))
-            newIDs = surviving
-            let key = PCodeNarration.messageID(for: items[start])
-            var end = start + 1
-            while end < items.count, !surviving.contains(items[end].id),
-                  PCodeNarration.messageID(for: items[end]).map({ $0 == key }) ?? true { end += 1 }
-            folding.append((item.id, start..<end))
-        }
-
-        var held: [String: [String]] = [:]
-        // Last first: a section folds in place only if the text below it goes too.
-        var leaving = IndexSet()
-        for (id, rows) in folding.reversed() {
-            let rowIDs = items[rows].map(\.id)
-            let waits = switch turnFolds {
-            case .clearOfReader: turnFoldDisturbsReader(rowIDs)
-            case .endOfSection: !canFoldInPlace(rows, below: leaving)
-            case .none, .all: true
-            }
-            if waits { held[id] = rowIDs } else { leaving.insert(integersIn: rows) }
-        }
-        return held
-    }
-
-    /// Whether `rows`, at the end of the transcript but for `leaving`, can shrink to a
-    /// headline where they stand: the reader follows the turn and isn't using them, all of
-    /// them are in view, and nothing that stays is below. A tall section waits, since
-    /// folding it would leave much of the window blank until the turn fills it again.
-    private func canFoldInPlace(_ rows: Range<Int>, below leaving: IndexSet) -> Bool {
-        guard let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(rows.upperBound - 1),
-              !rows.contains(where: isRowInUse)
-        else { return false }
-        let viewport = scrollView.contentView.bounds
-        let top = layoutEngine.entries[rows.lowerBound].yOffset
-        if top >= viewport.maxY { return true }
-        let last = layoutEngine.entries[rows.upperBound - 1]
-        guard stickyBottom.shouldProgrammaticallyPin, top >= viewport.minY - 0.5,
-              last.yOffset + last.height - top <= viewport.height / 2
-        else { return false }
-        return (rows.upperBound..<items.count).allSatisfy(leaving.contains)
-    }
+    // MARK: Folding finished work
 
     /// Fold the section a new message is about to follow, and any held above it, into their
     /// headlines. The message isn't there yet, so the rows shrink at the end of the
     /// transcript, where nothing has to move.
     private func closeWorkSection(beforeMessage messageID: String) {
-        guard foldsSectionsNow, !isReloadingHistory else { return }
+        guard foldSettings.foldsSectionsNow, !isReloadingHistory else { return }
         flushPendingProjection()
-        // Look at the rows on display: a report can be drawn in the middle of a message.
-        var scan = items.count - 1
-        while scan >= 0, !PCodeToolGrouper.Projection.startsSegment(items[scan]),
-              PCodeNarration.messageID(for: items[scan]) == nil { scan -= 1 }
-        guard scan >= 0, let key = PCodeNarration.messageID(for: items[scan]), key != messageID,
-              items[(scan + 1)...].contains(where: PCodeNarration.isToolLike)
-        else { return }
-        let firstRowID = items[PCodeNarration.messageStart(key, endingAt: scan, in: items)].id
-        let id = PCodeWorkSection.id(forFirstRowID: firstRowID)
+        guard let section = folding.sectionEnding(beforeMessage: messageID, in: foldContext) else { return }
         // Held sections that are out of view go first, on their own, so that the scroll
         // position can make up for exactly them.
-        if heldSectionRows.values.contains(where: { !turnFoldDisturbsReader($0) }) { foldFinishedTurns() }
-        let rowIDs = itemIndexByID[firstRowID].map { items[$0...].map(\.id) } ?? []
-        let snapshot = captureCollapseSnapshot(forGroupID: id, childIDs: rowIDs)
-        closingSectionID = id
-        syncProjectedItems(revealNewIDs: [], foldSnapshot: snapshot, animateShift: true, turnFolds: .endOfSection)
-        closingSectionID = nil
-    }
-
-    /// True while a section the turn has moved on from is kept itemized (for tests).
-    func isHoldingSection(firstRowID: String) -> Bool {
-        heldSectionRows[PCodeWorkSection.id(forFirstRowID: firstRowID)] != nil
-    }
-
-    private func projectRawItemsHoldingTurnFolds(
-        bypassCommandSectionHolds: Bool, turnFolds: TurnFolds
-    ) -> PCodeToolGrouper.Projection {
-        switch turnFolds {
-        case .none, .endOfSection: break
-        case .clearOfReader: itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value) }
-        case .all: itemizedTurnRows.removeAll()
-        }
-        let projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
-        guard foldsFinishedWork, turnFolds != .all else { return projection }
-        let folding = Set(projection.items.compactMap { item -> String? in
-            guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork,
-                  !payload.isExpanded, itemIndexByID[item.id] == nil, itemIndexByID[work.turnID] != nil
-            else { return nil }
-            return work.turnID
-        })
-        guard !folding.isEmpty else { return projection }
-        let newIDs = Set(projection.items.map(\.id))
-        var holds = false
-        for turnID in folding {
-            let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs)
-            guard turnFolds == .clearOfReader ? turnFoldDisturbsReader(rows) : !rows.isEmpty else { continue }
-            itemizedTurnRows[turnID] = rows
-            holds = true
-        }
-        return holds
-            ? projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
-            : projection
+        if folding.canFoldHeldSection(in: foldContext) { foldFinishedTurns() }
+        let rowIDs = itemIndexByID[section.firstRowID].map { items[$0...].map(\.id) } ?? []
+        let snapshot = captureCollapseSnapshot(forGroupID: section.id, childIDs: rowIDs)
+        syncProjectedItems(
+            revealNewIDs: [], foldSnapshot: snapshot, animateShift: true, turnFolds: .endOfSection(section.id))
     }
 
     /// Fold the finished turns whose work is out of the reader's way.
@@ -2681,77 +1893,36 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, turnFolds: .clearOfReader)
     }
 
-    /// True while a finished turn is kept itemized (for tests).
-    func isHoldingTurnFold(turnID: String) -> Bool { itemizedTurnRows[turnID] != nil }
-
     /// Time the turn being replayed, or the live one now ending.
     func noteTurnElapsed(_ seconds: Double) {
-        if let id = PCodeTurnWork.latestTurnID(in: rawItems) { turnElapsed[id] = seconds }
+        if let id = PCodeTurnWork.latestTurnID(in: rawItems) { folding.turnElapsed[id] = seconds }
     }
 
     private var isSectionFoldCheckDeferred: Bool {
-        stickyBottom.isLiveScrolling || inLiveResize || isWidthSettling
-            || isSettlingBottom || isStreamingAnimationActive
-    }
-
-    private var canFoldHeldTurn: Bool {
-        itemizedTurnRows.values.contains { !turnFoldDisturbsReader($0) }
-            || heldSectionRows.values.contains { !turnFoldDisturbsReader($0) }
+        following.isLiveScrolling || inLiveResize || isWidthSettling
+            || following.isSettling || isStreamingAnimationActive
     }
 
     /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
     /// so look again once this layout pass is over (projecting inside one would re-enter it).
     private func scheduleSectionFoldCheck(after delay: TimeInterval = 0) {
-        guard !sectionFoldCheckPending,
-              !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty || canFoldHeldTurn
-        else { return }
-        sectionFoldCheckPending = true
+        guard folding.wantsCheck(in: foldContext) else { return }
+        folding.checkScheduled()
         let effectiveDelay = (delay > 0 || isSectionFoldCheckDeferred) ? max(delay, 0.15) : 0
         let work: () -> Void = { [weak self] in
             guard let self else { return }
-            self.sectionFoldCheckPending = false
+            self.folding.checkStarted()
             guard !self.isReloadingHistory, self.projectionBatchDepth == 0,
-                  !self.listedSectionIDs.isEmpty || !self.tailHeldCommandIDs.isEmpty || self.canFoldHeldTurn
+                  self.folding.wantsCheck(in: self.foldContext)
             else { return }
             if self.isSectionFoldCheckDeferred {
                 self.scheduleSectionFoldCheck(after: 0.15)
                 return
             }
-            if self.canFoldHeldTurn { self.foldFinishedTurns() }
-            let viewportTop = self.enclosingScrollView?.contentView.bounds.origin.y ?? 0
-            var anyCanFold = false
-            var anyOnScreen = false
-            for sectionID in self.listedSectionIDs {
-                let headingID = PCodeToolGrouper.commandHeadingID(forSectionID: sectionID)
-                guard let headingIndex = self.itemIndexByID[headingID] else {
-                    anyCanFold = true
-                    continue
-                }
-                let commandIDs = self.listedCommandIDs(underHeadingAt: headingIndex)
-                if !self.commandFoldDisturbsReader(firstShownID: headingID, commandIDs: commandIDs) {
-                    anyCanFold = true
-                    let lastID = commandIDs.last ?? headingID
-                    if let idx = self.itemIndexByID[lastID],
-                       self.layoutEngine.entries.indices.contains(idx),
-                       self.layoutEngine.entries[idx].yOffset + self.layoutEngine.entries[idx].height > viewportTop + 0.5
-                    {
-                        anyOnScreen = true
-                    }
-                }
-            }
-            for id in self.tailHeldCommandIDs {
-                if !self.commandFoldDisturbsReader(firstShownID: id, commandIDs: [id]) {
-                    anyCanFold = true
-                    if let idx = self.itemIndexByID[id],
-                       self.layoutEngine.entries.indices.contains(idx),
-                       self.layoutEngine.entries[idx].yOffset + self.layoutEngine.entries[idx].height > viewportTop + 0.5
-                    {
-                        anyOnScreen = true
-                    }
-                }
-            }
-            guard anyCanFold else { return }
-            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: anyOnScreen)
+            if self.folding.canFoldHeldWork(in: self.foldContext) { self.foldFinishedTurns() }
+            let commands = self.folding.heldCommandFolds(in: self.foldContext)
+            guard commands.anyCanFold else { return }
+            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: commands.anyOnScreen)
         }
         if effectiveDelay > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
@@ -2760,83 +1931,32 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// True while a `Commands` section over the limit is kept as a list (for tests).
-    func isHoldingSectionFold(id: String) -> Bool { listedSectionIDs.contains(id) }
-
     /// Fold every held-open card into its group, in one motion: prose is about to stream below
     /// (which must not jump upward seconds later) or the turn ended.
     func flushHeldOpenToolFolds() {
         foldHeldOpenCards(sparingRecent: false)
     }
 
-    /// Fold held-open cards into their group, in one motion. A card the reader has expanded or
-    /// selected text in stays, and is looked at again later, rather than vanishing into the
-    /// pill under them. With `sparingRecent` (the batch's fold timer ran out), so does one
-    /// that settled too recently to have been read.
+    /// Fold the held-open cards that may fold into their group, in one motion.
     private func foldHeldOpenCards(sparingRecent: Bool) {
-        heldFoldToken = 0
-        guard !heldOpenIDs.isEmpty else {
-            heldBatchStartedAt = nil
-            return
-        }
+        guard cardHolds.beginFold() else { return }
         flushPendingProjection()
-        guard groupTools else {
-            heldOpenSince.removeAll(keepingCapacity: false)
-            heldBatchStartedAt = nil
-            return
-        }
-        let now = CACurrentMediaTime()
-        var foldingIDs: [String] = []
-        var sparedSince: [CFTimeInterval] = []
-        for (rawItemID, since) in heldOpenSince {
-            if let rawIdx = rawItemIndexByID[rawItemID],
-               rawItems.indices.contains(rawIdx)
-            {
-                if isRawItemInExpandedGroup(rawIndex: rawIdx) {
-                    heldOpenSince.removeValue(forKey: rawItemID)
-                    continue
-                }
-                if isInUse(rawItem: rawItems[rawIdx]) {
-                    continue
-                }
-                // Folding rows away above answer text on screen would pull it up; the card
-                // waits, and folds on a later check once it has scrolled out of view.
-                if foldWouldMoveVisibleAnswer(rawItemID) {
-                    continue
-                }
-                // Cards settling within a frame or two of each other still fold together. Off
-                // the tail, waiting would only pull up more of what follows.
-                if sparingRecent, now - since < cardQuietSeconds - 0.05, isInTailRun(rawIndex: rawIdx) {
-                    sparedSince.append(since)
-                    continue
-                }
-            }
-            heldOpenSince.removeValue(forKey: rawItemID)
-            foldingIDs.append(rawItemID)
-        }
-        if heldOpenIDs.isEmpty {
-            heldBatchStartedAt = nil
-        } else if let oldest = sparedSince.min(), let newest = sparedSince.max() {
-            // The spared cards are the next batch, on the same terms as any other.
-            heldBatchStartedAt = oldest
-            let deadline = min(newest + cardQuietSeconds, oldest + minimumLiveCardSeconds)
-            armHeldFoldTimer(after: max(0.05, deadline - now))
-        } else if minimumLiveCardSeconds > 0 {
-            // Only cards in use are left: checked again in a while. The next call to settle
-            // starts a batch of its own.
-            heldBatchStartedAt = nil
-            armHeldFoldTimer(after: heldCardRecheckSeconds)
-        } else {
-            heldOpenSince.removeAll(keepingCapacity: false)
-            heldBatchStartedAt = nil
-        }
+        let foldingIDs = takeFoldableCards(sparingRecent: sparingRecent)
         guard !foldingIDs.isEmpty else { return }
-        foldingIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
         syncProjectedItems(
             revealNewIDs: [],
             foldSnapshot: captureFoldSnapshot(forRawItemIDs: foldingIDs),
             pulseForRawItemID: foldingIDs.last,
             animateShift: true)
+    }
+
+    private func takeFoldableCards(sparingRecent: Bool) -> [String] {
+        let context = foldContext
+        let foldable = cardHolds.takeFoldable(
+            sparingRecent: sparingRecent, at: CACurrentMediaTime(), in: context,
+            isInOpenGroup: { folding.groupShowingRow(at: $0, in: context) != nil })
+        schedule(foldable.timer)
+        return foldable.ids
     }
 
     /// Whether the row drawing `rawItemID` (or any row later in the same work stretch that
@@ -2851,7 +1971,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard layoutEngine.entries.indices.contains(rowIdx) else { return false }
             let entry = layoutEngine.entries[rowIdx]
             guard entry.yOffset + entry.height > viewport.minY + 0.5 else { return false }
-            return answerTextVisible(below: rowIdx, viewportTop: viewport.minY, viewportHeight: viewport.height)
+            return PCodeShrinkHolds.answerTextVisible(
+                below: rowIdx, rows: items, entries: layoutEngine.entries,
+                viewportTop: viewport.minY, viewportHeight: viewport.height)
         }
         if rowAboveVisibleAnswer(at: idx) { return true }
         guard (groupTools || demoteNotes), items.indices.contains(idx), items[idx].depth == 0 else { return false }
@@ -2879,26 +2001,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return false
     }
 
-    private func isInUse(rawItem: PCodeTranscriptItem) -> Bool {
-        switch rawItem.payload {
-        case .tool(_, true), .diff(_, true):
-            return true
-        default:
-            break
-        }
-        guard let sel = selection, let index = itemIndexByID[rawItem.id] else { return false }
-        let low = min(sel.anchor.itemIndex, sel.focus.itemIndex)
-        let high = max(sel.anchor.itemIndex, sel.focus.itemIndex)
-        return (low...high).contains(index)
-    }
-
     @discardableResult
     private func upsertDisplayItemDirectly(
         _ item: PCodeTranscriptItem,
         insertAt: Int?,
         reveal: Bool
     ) -> Int {
-        notifySearchContentWillChange()
+        find.contentWillChange()
         if let existingIdx = itemIndexByID[item.id] {
             let existing = items[existingIdx]
             removeAttributedCache(for: item.id)
@@ -2925,7 +2034,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if existing.turnID != item.turnID { rebuildItemIndexMap() }
             syncStackedToolSpacing(around: existingIdx)
-            invalidateSearchIndex()
+            find.contentDidChange()
             // Keep model, search and revision current. Only batch visual updates to
             // an existing streaming thought; first paint and settlement are immediate.
             if item.isStreamingThought, existing.isStreamingThought,
@@ -2945,6 +2054,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let targetIdx = insertAt.map { min(max(0, $0), items.count) } ?? items.count
+        let selectionEndpoints = targetIdx < items.count ? textSelection.endpoints(in: items) : nil
         let estHeight = heightEstimator.height(for: item)
         if targetIdx == items.count {
             items.append(item)
@@ -2956,13 +2066,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             layoutEngine.insert(at: targetIdx, id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         }
         syncStackedToolSpacing(around: targetIdx)
-        invalidateSearchIndex()
+        find.contentDidChange()
+        if let selectionEndpoints { restoreSelection(selectionEndpoints) }
 
         if reveal {
-            enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
+            startRevealIfNeeded(for: item, estimatedHeight: estHeight)
         }
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        if following.mode == .userScrolledUp {
+            noteUnread()
         }
         mountViews(in: pcodeClipViewportRect)
         markUnreadIfOverflowedWhilePaused()
@@ -2986,7 +2097,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isUserToggle: Bool = false,
         bypassCommandSectionHolds: Bool = false,
         inheritSplitWorkGroupOpenState: Bool = false,
-        turnFolds: TurnFolds = .none
+        turnFolds: PCodeTranscriptFolding.TurnFolds = .none
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2997,23 +2108,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()
         }
-        if groupTools && !items.isEmpty && inheritSplitWorkGroupOpenState {
-            openGroupsSplitFromOpenOnes()
-        }
-
-        // First projection to discover target group ID for any absorb pulse.
-        var projection = projectRawItemsHoldingFolds(
-            bypassCommandSectionHolds: bypassCommandSectionHolds, turnFolds: turnFolds)
-        if groupTools && !items.isEmpty && openNewGroupsOverOpenRows(in: projection) {
-            projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
-        }
-        if let pulseRawID = pulseForRawItemID,
-           let targetGroupID = projection.groupIDByRawItemID[pulseRawID],
-           !expandedGroupIDs.contains(targetGroupID)
-        {
-            absorbPulseByGroupID[targetGroupID, default: 0] &+= 1
-            projection = projectRawItems()
-        }
+        let projection = folding.project(
+            in: foldContext, turnFolds: turnFolds, bypassCommandSectionHolds: bypassCommandSectionHolds,
+            inheritSplitWorkGroupOpenState: inheritSplitWorkGroupOpenState, pulsingRow: pulseForRawItemID,
+            run: { projectRawItems($0) })
 
         let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
@@ -3026,25 +2124,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if change.isEmpty { return }
 
         // Bulk presentation toggles (`showThinking`, `groupTools`) are not live streaming folds:
-        // drop `bottomSlack` so hiding rows never leaves the viewport stranded in blank space,
+        // drop the slack so hiding rows never leaves the viewport stranded in blank space,
         // and settle pinned views directly at the true bottom without a multi-screen glide.
-        let wasSettling = isSettlingBottom
-        if settlePresentationToggle {
-            resetBottomSlack()
-            if stickyBottom.shouldProgrammaticallyPin {
-                isSettlingBottom = true
-            }
-        }
-        defer { isSettlingBottom = wasSettling }
+        let settles = settlePresentationToggle && following.followsBottom
+        if settlePresentationToggle { following.dropSlack() }
+        if settles { following.beginSettling() }
+        defer { if settles { following.endSettling() } }
 
         let motionStart = captureMotionStart(rowFrames: animateShift || animateExpandedGroupID != nil)
-        let selectionEndpoints = selectionEndpointsByRowID()
+        let selectionEndpoints = textSelection.endpoints(in: items)
         let anchor = scrolledUpAnchor(
             for: change, newItems: newItems, oldNarrationMap: oldNarrationMap,
             prefersAnswerText: !isUserToggle && !settlePresentationToggle)
         let pinnedTailTop = settlePresentationToggle ? nil : self.pinnedTailTop(ifOffscreen: change)
 
-        notifySearchContentWillChange()
+        find.contentWillChange()
         forgetReplacedRows(change, newItems: newItems)
         if change.isInPlace {
             updateRowsInPlace(change, newItems: newItems)
@@ -3052,14 +2146,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             replaceRows(change, newItems: newItems)
         }
         rebuildItemIndexMap()
-        invalidateSearchIndex()
-        remapSelection(from: selectionEndpoints)
+        find.contentDidChange()
+        restoreSelection(selectionEndpoints)
         compensateScroll(for: change, anchor: anchor, pinnedTailTop: pinnedTailTop)
 
         trackChangedRows(change.newRows, revealNewIDs: revealNewIDs)
         syncLiveRunningTimer()
-        if !revealNewIDs.isEmpty && stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        if !revealNewIDs.isEmpty && following.mode == .userScrolledUp {
+            noteUnread()
         }
 
         mountViews(in: pcodeClipViewportRect)
@@ -3074,96 +2168,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     // MARK: Working out a projection's change
-
-    /// When toggling Thinking on (`false -> true`), a single expanded work group, digest,
-    /// edit/command section, or tool group can split across `.thinking` separators into
-    /// newly-ID'd trailing groups. Inherit open state onto each newly split group's own ID
-    /// (unless the reader previously collapsed it) so visible rows don't vanish, while
-    /// keeping every split group independent for later expand/collapse actions.
-    private func openGroupsSplitFromOpenOnes() {
-        let openRows = PCodeTranscriptOpenRows(in: items)
-        guard !openRows.isEmpty else { return }
-        // Twice: opening a work group brings up the groups inside it.
-        for _ in 0..<2 {
-            let probe = projectRawItems()
-            var inherited = false
-            for projectedItem in probe.items {
-                guard let payload = newClosedGroup(projectedItem), openRows.isAnyInside(payload) else { continue }
-                expandedGroupIDs.insert(projectedItem.id)
-                inherited = true
-            }
-            if !inherited { break }
-        }
-    }
-
-    /// The payload of a collapsed group that is not on display yet and that the reader never
-    /// closed: the only kind that may open on its own.
-    private func newClosedGroup(_ item: PCodeTranscriptItem) -> PCodeToolGroupPayload? {
-        guard case .toolGroup(let payload) = item.payload,
-              !payload.isExpanded, !collapsedGroupIDs.contains(item.id),
-              itemIndexByID[item.id] == nil
-        else { return nil }
-        return payload
-    }
-
-    /// If a brand-new collapsed work group forms while the reader already has one of its
-    /// notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
-    /// instead of shutting what they were reading. Once the work group already existed,
-    /// explicit collapses keep it collapsed. Returns whether any opened.
-    private func openNewGroupsOverOpenRows(in projection: PCodeToolGrouper.Projection) -> Bool {
-        func isRawItemExpanded(_ rawID: String) -> Bool {
-            guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
-                return false
-            }
-            switch rawItems[rawIdx].payload {
-            case .tool(_, true), .diff(_, true): return true
-            default: return false
-            }
-        }
-        /// Open because the reader opened it, not a live edit that opened itself.
-        func isOpenedByReader(_ rawID: String) -> Bool {
-            guard isRawItemExpanded(rawID) else { return false }
-            if case .diff? = item(withID: rawID)?.payload { return readerToggledDiffIDs.contains(rawID) }
-            return true
-        }
-        var opened = false
-        for projectedItem in projection.items {
-            guard let payload = newClosedGroup(projectedItem) else { continue }
-            if payload.isWorkGroup {
-                let hasExpandedChild = payload.workSteps.contains { step in
-                    switch step {
-                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
-                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                    case .entry(let entry):
-                        let isOpen = payload.turnWork == nil && payload.section == nil
-                            ? isRawItemExpanded(entry.id) : isOpenedByReader(entry.id)
-                        return (isOpen && itemIndexByID[entry.id] != nil)
-                            || expandedGroupIDs.contains("tool-group-\(entry.id)")
-                    // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
-                    case .marker: return false
-                    }
-                }
-                if hasExpandedChild {
-                    expandedGroupIDs.insert(projectedItem.id)
-                    opened = true
-                }
-            } else if !payload.isNestedGroup, projectedItem.depth > 0 {
-                // An expanded single-run work group grew a second tool run, materializing
-                // an inner tool group over rows that were already mounted directly at depth 1.
-                let hadVisibleInlinedChild = payload.entries.contains { entry in
-                    guard let oldIdx = itemIndexByID[entry.id], items.indices.contains(oldIdx) else {
-                        return false
-                    }
-                    return items[oldIdx].depth == 1
-                }
-                if hadVisibleInlinedChild {
-                    expandedGroupIDs.insert(projectedItem.id)
-                    opened = true
-                }
-            }
-        }
-        return opened
-    }
 
     /// Compare `newItems` with the rows on display, skipping the prefix already proven to
     /// match (`matchingDisplayPrefix`) and recording how far the next comparison may skip.
@@ -3195,7 +2199,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         oldNarrationMap: [String: String],
         prefersAnswerText: Bool
     ) -> PCodeTranscriptAnchor? {
-        guard !stickyBottom.shouldProgrammaticallyPin,
+        guard !following.followsBottom,
               let scrollView = enclosingScrollView,
               !layoutEngine.entries.isEmpty
         else { return nil }
@@ -3222,26 +2226,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// While pinned to the bottom, a mutation wholly above the viewport shifts every
     /// visible suffix row without moving the viewport origin unless we report the shift
     /// to `applyDocumentHeight` as `pinnedShiftAbove` (otherwise a shrink turns into
-    /// `bottomSlack` and pulls visible answer text upward). This is where that suffix starts.
+    /// bottom slack and pulls visible answer text upward). This is where that suffix starts.
     private func pinnedTailTop(ifOffscreen change: PCodeTranscriptChange) -> CGFloat? {
-        guard stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView else { return nil }
+        guard following.followsBottom, let scrollView = enclosingScrollView else { return nil }
         return change.tailTop(ifAbove: scrollView.contentView.bounds.origin.y, in: layoutEngine.entries)
     }
 
     // MARK: Applying a projection's change
 
-    /// The selection's endpoints by stable item ID, so selection never jumps onto wrong rows
-    /// when items are inserted/removed above it.
-    private func selectionEndpointsByRowID()
-        -> (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
-    {
-        guard let sel = selection,
-              items.indices.contains(sel.anchor.itemIndex),
-              items.indices.contains(sel.focus.itemIndex)
-        else { return nil }
-        return (
-            items[sel.anchor.itemIndex].id, sel.anchor.utf16Offset,
-            items[sel.focus.itemIndex].id, sel.focus.utf16Offset)
+    /// Put the selection back on its text once `items` and `itemIndexByID` have changed.
+    private func restoreSelection(_ endpoints: PCodeTranscriptSelection.Endpoints?) {
+        textSelection.restore(
+            endpoints, rowCount: items.count, rowIndex: { itemIndexByID[$0] }, textLength: copyTextLength(at:))
     }
 
     /// Drop everything cached or mounted for the rows a change replaces. A row that stays in
@@ -3253,7 +2249,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let oldID = items[idx].id
             removeAttributedCache(for: oldID)
             if !newIDs.contains(oldID) {
-                revealQueue.remove(itemID: oldID)
+                reveals.forget(oldID)
                 accessibilityRowProxies.removeValue(forKey: oldID)
                 if let oldView = mountedViews.removeValue(forKey: oldID) {
                     recycle(oldView)
@@ -3373,7 +2369,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     layoutEngine.totalHeight,
                     scrollOriginDelta: 0,
                     pinIfNeeded: true,
-                    allowSmoothGlide: !isSettlingBottom,
+                    allowSmoothGlide: !following.isSettling,
                     pinnedShiftAbove: offscreenShift)
             }
         }
@@ -3388,7 +2384,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 runningToolIDs.remove(it.id)
             }
             if revealNewIDs.contains(it.id) {
-                enqueueRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
+                startRevealIfNeeded(for: it, estimatedHeight: heightEstimator.height(for: it))
             }
         }
     }
@@ -3721,17 +2717,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// preview becoming its call's row) without an instant where it is gone.
     func replaceItem(id oldID: String, with item: PCodeTranscriptItem) {
         flushPendingProjection()
-        if readerToggledDiffIDs.remove(oldID) != nil { readerToggledDiffIDs.insert(item.id) }
+        folding.renameDiff(oldID, to: item.id)
         guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
             upsertItem(item, reveal: false)
             return
         }
         guard groupTools || demoteNotes else {
-            let shownSince = activeSinceByRawID[oldID]
+            let shownSince = cardHolds.runningSince(oldID)
             removeItem(id: oldID)
             upsertItem(item, insertAt: rawIdx, reveal: false)
             if PCodeToolGrouper.isActive(item), let shownSince {
-                activeSinceByRawID[item.id] = shownSince
+                cardHolds.resumeRunning(item.id, since: shownSince)
             }
             return
         }
@@ -3741,12 +2737,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rawItemIndexByID[item.id] = rawIdx
         if isReloadingHistory { return }
         // The row has been showing all along: its running look counts from the old row's start.
-        let shownSince = activeSinceByRawID.removeValue(forKey: oldID)
+        let shownSince = cardHolds.runningSince(oldID)
+        cardHolds.forget(oldID)
         if PCodeToolGrouper.isActive(item) {
-            activeSinceByRawID[item.id] = shownSince ?? CACurrentMediaTime()
+            cardHolds.resumeRunning(item.id, since: shownSince ?? CACurrentMediaTime())
         }
-        removeHeldOpen(oldID)
-        deferredSettles.removeValue(forKey: oldID)
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
     }
 
@@ -3763,9 +2758,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
         if isReloadingHistory { return }
-        activeSinceByRawID.removeValue(forKey: id)
-        removeHeldOpen(id)
-        deferredSettles.removeValue(forKey: id)
+        cardHolds.forget(id)
         if projectionBatchDepth > 0 {
             projectionPending = true
             return
@@ -3775,24 +2768,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         guard let idx = itemIndexByID[id] else { return }
-        notifySearchContentWillChange()
-        revealQueue.remove(itemID: id)
+        find.contentWillChange()
+        reveals.forget(id)
         removeAttributedCache(for: id)
         accessibilityRowProxies.removeValue(forKey: id)
         if let oldView = mountedViews.removeValue(forKey: id) {
             recycle(oldView)
         }
         appliedStates.removeValue(forKey: id)
+        // The row may be about to come back (`replaceItem`), so removing one the selection
+        // starts or ends in only clamps it.
+        let selectionEndpoints = textSelection.endpoints(in: items).flatMap {
+            $0.anchorID == id || $0.focusID == id ? nil : $0
+        }
         items.remove(at: idx)
         rebuildItemIndexMap()
         layoutEngine.remove(at: idx)
         syncStackedToolSpacing(around: idx)
-        invalidateSearchIndex()
-        clampSelectionToCurrentItems()
+        find.contentDidChange()
+        restoreSelection(selectionEndpoints)
         runningToolIDs.remove(id)
         mountViews(in: pcodeClipViewportRect)
         syncLiveRunningTimer()
-        lastNotifiedVisibleTurnID = nil
+        places.forgetShownTurn()
         updateVisibleTurnIfNeeded()
     }
 
@@ -3813,29 +2811,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             flushPendingProjection()
         }
         finishStreamingMessage(reveal: reveal)
-        isTurnStreaming = true
-        if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
-        if !isSide && isMainTurn { startAnswerClock(reveal: reveal) }
-        lastTurnAnswer = nil
-        streamingTurnCounter += 1
-        failedTurnTail = nil
+        let item = liveTurn.begin(
+            prompt: prompt, isSide: isSide, turnID: turnID, isMainTurn: isMainTurn, label: label,
+            promptSource: promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource,
+            startedAt: turnStartTime(reveal: reveal))
         if isMainTurn && !isSide { resumeLivePeekIfHeld() }
-        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
-        let resolvedLabel = !label.isEmpty
-            ? label
-            : (isSide ? "/btw" : PCodeTranscriptItem.promptLabel(forSource: resolvedSource))
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-prompt",
-            payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
-            spacingAfter: 12,
-            turnID: turnID,
-            isMainTurnPrompt: isMainTurn && !isSide,
-            promptSource: resolvedSource)
-        if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
-            cancelResumingDwellTimer()
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-            setHasUnreadStreamingContent(false)
-        }
+        if following.turnStarted(byReader: forcePin, isPaneActive: isPaneActive) { refreshJumpToBottomVisibility() }
         upsertItem(item, reveal: reveal)
     }
 
@@ -3849,25 +2830,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
-        isTurnStreaming = true
-        mainTurnStreaming = true
-        startAnswerClock(reveal: reveal)
-        lastTurnAnswer = nil
-        streamingTurnCounter += 1
-        failedTurnTail = nil
+        let item = liveTurn.beginContinuation(
+            kind: kind, turnID: turnID, startedAt: turnStartTime(reveal: reveal))
         resumeLivePeekIfHeld()
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-continuation",
-            payload: .continuation(kind),
-            spacingAfter: 10,
-            turnID: turnID,
-            isMainTurnPrompt: false)
-        if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
-            cancelResumingDwellTimer()
-            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-            setHasUnreadStreamingContent(false)
-        }
+        if following.turnStarted(byReader: forcePin, isPaneActive: isPaneActive) { refreshJumpToBottomVisibility() }
         upsertItem(item, reveal: reveal)
+    }
+
+    /// When a turn starting now began, for timing it. A turn read back was timed by its journal.
+    private func turnStartTime(reveal: Bool) -> TimeInterval? {
+        reveal && !isReloadingHistory ? CACurrentMediaTime() : nil
     }
 
     /// Append a complete assistant Markdown message in a single parse pass (used for settled
@@ -3877,58 +2849,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
-        let finalItems = Self.streamingItems(from: blocks, messageID: id, copyMarkdown: markdown)
-        guard !finalItems.isEmpty else { return }
+        let rows = PCodeMessageRows.rows(from: blocks, messageID: id, copyMarkdown: markdown)
+        guard let last = rows.last else { return }
+        let answer = PCodeLiveTurn.Answer(messageID: id, lastRowID: last.id, markdown: markdown)
         if isReloadingHistory {
-            for item in finalItems {
-                let rawIdx = rawItems.count
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = rawIdx
-            }
-            if let last = finalItems.last {
-                lastTurnAnswer = (id, last.id, markdown)
-            }
+            for row in rows { appendRawItem(row) }
+            liveTurn.messageFinished(answer)
             return
         }
-        if reveal { isTurnStreaming = true }
+        if reveal { liveTurn.outputArrived() }
         settleRowsAbove(messageID: id)
-        notifySearchContentWillChange()
-        for item in finalItems {
-            let rawIdx = rawItems.count
-            noteRawItemsMutation(from: rawItems.count)
-            rawItems.append(item)
-            rawItemIndexByID[item.id] = rawIdx
-            let estHeight = heightEstimator.height(for: item)
-            let idx = items.count
-            items.append(item)
-            itemIndexByID[item.id] = idx
-            layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
-            if reveal {
-                enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
-            }
-        }
-        if let last = finalItems.last {
-            lastTurnAnswer = (id, last.id, markdown)
-        }
-        invalidateSearchIndex()
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
-        }
-        mountViews(in: pcodeClipViewportRect)
-        markUnreadIfOverflowedWhilePaused()
+        find.contentWillChange()
+        for row in rows { appendStreamedItem(row, reveal: reveal, isOpen: false) }
+        liveTurn.messageFinished(answer)
+        finishStreamedItemsUpdate()
     }
 
     /// Begin streaming a new assistant Markdown message at the tail of the transcript.
     func beginStreamingMessage(id: String) {
         flushPendingProjection()
         finishStreamingMessage()
-        isTurnStreaming = true
-        activeStream = ActiveStreamingMessage(
-            id: id,
-            settler: PCodeMarkdownSettler(),
-            emittedBlockCount: 0,
-            codeGroupCounter: 0)
+        liveTurn.beginMessage(id: id)
     }
 
     /// Append a token delta to the active streaming message. Settled top-level blocks are
@@ -3937,69 +2878,36 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func appendStreamingDelta(_ delta: String, reveal: Bool = true) {
         flushPendingProjection()
         guard !delta.isEmpty else { return }
-        isTurnStreaming = true
-        if activeStream == nil {
-            streamingMessageCounter += 1
-            beginStreamingMessage(id: "stream-msg-\(streamingMessageCounter)")
-        }
-        guard var stream = activeStream else { return }
-        let settled = stream.settler.append(delta)
-        activeStream = stream
+        let message = liveTurn.currentMessage()
+        let settled = message.append(delta)
         if !settled.isEmpty {
-            commitSettledBlocks(settled, reveal: reveal)
+            commitSettledBlocks(settled, of: message, reveal: reveal)
         }
-        if reveal { updateStreamingDraft() }
+        if reveal { updateStreamingDraft(of: message) }
     }
 
-    /// Show what is certain of the block still being written, so a long paragraph or list
-    /// types out as the model writes it instead of appearing once it is finished.
-    private func updateStreamingDraft() {
-        guard paceMode == .typed, isPaneActive, !isReloadingHistory,
-              var stream = activeStream, !stream.isDraftScheduled, !stream.settler.isInsideFence
-        else { return }
-        // Each update lays the whole row out again: space them further apart as it grows. A new
-        // row never waits: callers place rows below the answer as soon as its text is fed.
-        let shownBytes = stream.draftMarkdown?.utf8.count
-        let interval = max(minimumDraftInterval, Double(shownBytes ?? 0) / 40_000)
-        let wait = stream.draftedAt + interval - CACurrentMediaTime()
-        if shownBytes != nil, wait > 0, minimumDraftInterval > 0 {
-            activeStream?.isDraftScheduled = true
-            let messageID = stream.id
-            let blockIndex = stream.emittedBlockCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, let current = self.activeStream,
-                      current.id == messageID, current.emittedBlockCount == blockIndex
-                else { return }
-                self.activeStream?.isDraftScheduled = false
+    /// Show what is certain of the block still being written.
+    private func updateStreamingDraft(of message: PCodeLiveMessage) {
+        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory else { return }
+        switch message.updateDraft(minimumInterval: liveTurn.minimumDraftInterval) {
+        case .unchanged:
+            return
+        case .waiting(let timer):
+            DispatchQueue.main.asyncAfter(deadline: .now() + timer.delay) { [weak self] in
+                guard let self, let message = self.liveTurn.message, message.draftDue(timer) else { return }
                 self.flushPendingProjection()
-                self.updateStreamingDraft()
+                self.updateStreamingDraft(of: message)
             }
             return
-        }
-        // Never take back text already on screen.
-        guard let markdown = PCodeMarkdownDraft.stablePrefix(of: stream.settler.unsettledTail),
-              markdown.utf8.count > (shownBytes ?? 0)
-        else { return }
-        stream.draftedAt = CACurrentMediaTime()
-        let isNew = shownBytes == nil
-        stream.draftMarkdown = markdown
-        activeStream = stream
-        let item = Self.streamingItem(
-            for: .prose(markdown: markdown, referenceDefinitions: ""),
-            messageID: stream.id,
-            blockIndex: stream.emittedBlockCount,
-            copyMarkdown: nil,
-            codeGroupCounter: &stream.codeGroupCounter,
-            activeCodeGroupID: &stream.activeCodeGroupID)
-        if isNew {
+        case .newRow(let row):
             // As in `commitSettledBlocks`: rows above settle before prose lands below them.
-            settleRowsAbove(messageID: stream.id)
-            notifySearchContentWillChange()
-            appendStreamedItem(item, reveal: true, isOpen: true)
-        } else {
-            notifySearchContentWillChange()
-            resumeDraftRevealIfNeeded(for: item)
-            updateStreamedItem(item)
+            settleRowsAbove(messageID: message.id)
+            find.contentWillChange()
+            appendStreamedItem(row, reveal: true, isOpen: true)
+        case .grown(let row):
+            find.contentWillChange()
+            resumeDraftRevealIfNeeded(for: row)
+            updateStreamedItem(row)
             ensureDisplayLinkRunning()
         }
         finishStreamedItemsUpdate()
@@ -4008,14 +2916,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
     /// shown, so what comes next types out without fading anything on screen again.
     private func resumeDraftRevealIfNeeded(for item: PCodeTranscriptItem) {
-        guard revealQueue.state(for: item.id) == nil, isRevealRowInView(item.id),
+        guard reveals.state(of: item.id) == nil, isRevealRowInView(item.id),
               let shown = mountedViews[item.id]?.primaryTextView?.totalInkSweepLength
         else { return }
-        enqueueRevealIfNeeded(
-            for: item,
-            estimatedHeight: 0,
-            isOpen: true,
-            progress: shown + PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
+        startRevealIfNeeded(for: item, estimatedHeight: 0, isOpen: true, alreadyShown: shown)
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
@@ -4024,268 +2928,99 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func finishStreamingMessage(reveal: Bool = true) {
         // Every top-level tool start tries to finish prose. Without a stream this is a
         // no-op: flushing here would re-group the entire transcript per catch-up call.
-        guard var stream = activeStream else { return }
+        guard let message = liveTurn.message else { return }
         flushPendingProjection()
-        let remaining = stream.settler.finish()
-        activeStream = stream
+        let remaining = message.finish()
         if !remaining.isEmpty {
-            commitSettledBlocks(remaining, reveal: reveal)
+            commitSettledBlocks(remaining, of: message, reveal: reveal)
         }
-        // A draft no block claimed is one row too many: reconciled away below.
-        if activeStream?.draftMarkdown != nil {
-            activeStream?.draftMarkdown = nil
-            activeStream?.emittedBlockCount += 1
-        }
-        guard let finalStream = activeStream else { return }
-        // Every prose block of the finished message carries the whole answer's Markdown
-        // for right-click "Copy Answer as Markdown". The visible copy icon is attached
-        // once per turn when `finishStreamingTurn` completes so intermediate narration
-        // before tool calls stays uncluttered.
-        // Also reconcile all emitted blocks (prose, tables, code) against the authoritative
-        // final parse so a finished message can never stay diverged if incremental settling
-        // ever differed from the complete document (e.g. trailing reference definitions).
-        let fullMarkdown = finalStream.settler.fullMarkdown
-        if !fullMarkdown.isEmpty {
-            let finalBlocks = finalStream.settler.lastParsedBlocks
-            let finalItems = Self.streamingItems(
-                from: finalBlocks,
-                messageID: finalStream.id,
-                copyMarkdown: fullMarkdown)
-            let emittedCount = finalStream.emittedBlockCount
-            let commonCount = min(emittedCount, finalItems.count)
-            var mutatedContent = false
-            var mutatedStructure = false
-            func markContentMutation() {
-                if !mutatedContent {
-                    notifySearchContentWillChange()
-                    mutatedContent = true
-                }
-            }
-            func applyUpdate(
-                rawIdx: Int?,
-                displayIdx: Int?,
-                expected: PCodeTranscriptItem,
-                useExpectedSpacing: Bool
-            ) {
-                if let rawIdx {
-                    let cur = rawItems[rawIdx]
-                    noteRawItemsMutation(from: rawIdx)
-                    rawItems[rawIdx] = PCodeTranscriptItem(
-                        id: expected.id,
-                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
-                        revision: cur.revision &+ 1,
-                        depth: cur.depth,
-                        turnID: cur.turnID)
-                }
-                if let displayIdx {
-                    let cur = items[displayIdx]
-                    items[displayIdx] = PCodeTranscriptItem(
-                        id: expected.id,
-                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
-                        revision: cur.revision &+ 1,
-                        depth: cur.depth,
-                        turnID: cur.turnID)
-                }
-            }
-
-            var touchedDemotedRow = false
-            for blockIndex in 0..<commonCount {
-                let expected = finalItems[blockIndex]
-                let itemID = expected.id
-                let rawIdx = rawItemIndexByID[itemID]
-                let idx = itemIndexByID[itemID]
-                guard let existing = idx.map({ items[$0] }) ?? rawIdx.map({ rawItems[$0] }) else { continue }
-
-                switch Self.streamingReconcileDiff(existing: existing, expected: expected) {
-                case .identical:
-                    continue
-                case .proseMetadataOnly:
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
-                case .contentChanged:
-                    markContentMutation()
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    removeAttributedCache(for: itemID)
-                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
-                    if let idx {
-                        layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
-                    }
-                }
-            }
-
-            if finalItems.count < emittedCount {
-                markContentMutation()
-                mutatedStructure = true
-                for blockIndex in (finalItems.count..<emittedCount).reversed() {
-                    let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
-                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
-                    revealQueue.remove(itemID: itemID)
-                    removeAttributedCache(for: itemID)
-                    accessibilityRowProxies.removeValue(forKey: itemID)
-                    if let oldView = mountedViews.removeValue(forKey: itemID) {
-                        recycle(oldView)
-                    }
-                    appliedStates.removeValue(forKey: itemID)
-                    if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
-                        noteRawItemsMutation(from: rawIdx)
-                        rawItems.remove(at: rawIdx)
-                    }
-                    if let idx = items.lastIndex(where: { $0.id == itemID }) {
-                        items.remove(at: idx)
-                        layoutEngine.remove(at: idx)
-                    }
-                }
-            } else if finalItems.count > emittedCount {
-                assertionFailure("finishStreamingMessage expected settler.finish() to emit all remaining blocks")
-            }
-
-            if mutatedStructure {
-                rebuildRawItemIndexMap()
-                rebuildItemIndexMap()
-            }
-            if touchedDemotedRow {
-                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
-            }
-            if mutatedContent {
-                invalidateSearchIndex()
-                clampSelectionToCurrentItems()
-            }
-            if !finalItems.isEmpty {
-                let lastItemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: finalItems.count - 1)
-                lastTurnAnswer = (finalStream.id, lastItemID, fullMarkdown)
-            }
-        }
-        activeStream = nil
+        let finished = message.finalRows()
+        if let finished { reconcileRows(with: finished) }
+        liveTurn.messageFinished(finished?.answer)
         mountViews(in: pcodeClipViewportRect)
     }
 
-    private enum StreamingReconcileDiff {
-        case identical
-        case proseMetadataOnly
-        case contentChanged
-    }
-
-    private static func streamingReconcileDiff(
-        existing: PCodeTranscriptItem,
-        expected: PCodeTranscriptItem
-    ) -> StreamingReconcileDiff {
-        let spacingMatches = abs(existing.spacingAfter - expected.spacingAfter) < 0.001
-        switch (existing.payload, expected.payload) {
-        case (
-            .prose(let m1, let r1, let c1, _, let i1, let q1),
-            .prose(let m2, let r2, let c2, _, let i2, let q2)
-        ):
-            guard m1 == m2 && r1 == r2 && i1 == i2 && spacingMatches else {
-                return .contentChanged
+    /// Bring a finished message's rows (prose, tables, code) in line with the authoritative
+    /// final parse, so it can never stay diverged if incremental settling ever differed from
+    /// the complete document (e.g. trailing reference definitions).
+    private func reconcileRows(with finished: PCodeLiveMessage.Final) {
+        var mutatedContent = false
+        func markContentMutation() {
+            if !mutatedContent {
+                find.contentWillChange()
+                mutatedContent = true
             }
-            return (c1 == c2 && q1 == q2) ? .identical : .proseMetadataOnly
-        case (
-            .codeBlock(let l1, let c1, let f1, let h1, let g1, let i1),
-            .codeBlock(let l2, let c2, let f2, let h2, let g2, let i2)
-        ):
-            return (l1 == l2 && c1 == c2 && f1 == f2 && h1 == h2 && g1 == g2 && i1 == i2 && spacingMatches)
-                ? .identical
-                : .contentChanged
-        case (.table(let t1), .table(let t2)):
-            return (t1 == t2 && spacingMatches) ? .identical : .contentChanged
-        default:
-            return .contentChanged
         }
-    }
-
-    private static func reconciledPayload(
-        expected: PCodeTranscriptItem.Payload,
-        existing: PCodeTranscriptItem.Payload
-    ) -> PCodeTranscriptItem.Payload {
-        if case .prose(let md, let refDefs, let copyMD, _, let indent, let quoteCopy) = expected,
-           case .prose(_, _, _, let existingShowCopy, _, _) = existing
-        {
-            return .prose(
-                markdown: md,
-                referenceDefinitions: refDefs,
-                copyMarkdown: copyMD,
-                showCopyButton: existingShowCopy,
-                indent: indent,
-                quoteCopyText: quoteCopy)
-        }
-        return expected
-    }
-
-    nonisolated private static func streamingItem(
-        for block: PCodeMarkdownBlock,
-        messageID: String,
-        blockIndex: Int,
-        copyMarkdown: String?,
-        codeGroupCounter: inout Int,
-        activeCodeGroupID: inout String?
-    ) -> PCodeTranscriptItem {
-        let itemID = streamingItemID(messageID: messageID, blockIndex: blockIndex)
-        switch block {
-        case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
-            activeCodeGroupID = nil
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .prose(
-                    markdown: proseMD,
-                    referenceDefinitions: refDefs,
-                    copyMarkdown: copyMarkdown,
-                    indent: indent,
-                    quoteCopyText: quoteCopyText),
-                spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block))
-        case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
-            if chunkIdx == 0 {
-                activeCodeGroupID = "\(messageID)-code-\(codeGroupCounter)"
-                codeGroupCounter += 1
+        func applyUpdate(rawIdx: Int?, displayIdx: Int?, expected: PCodeTranscriptItem, useExpectedSpacing: Bool) {
+            func updated(_ current: PCodeTranscriptItem) -> PCodeTranscriptItem {
+                PCodeMessageRows.reconciled(
+                    current, to: expected,
+                    spacingAfter: useExpectedSpacing ? expected.spacingAfter : current.spacingAfter)
             }
-            let isLastChunk = (chunkIdx == totalChunks - 1)
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .codeBlock(
-                    language: lang,
-                    code: code,
-                    fullCopyCode: fullCode,
-                    showHeader: chunkIdx == 0,
-                    groupID: totalChunks > 1 ? activeCodeGroupID : nil,
-                    indent: indent),
-                spacingAfter: isLastChunk ? 10 : 0)
-        case .table(let table):
-            activeCodeGroupID = nil
-            return PCodeTranscriptItem(
-                id: itemID,
-                payload: .table(table),
-                spacingAfter: 10)
-        }
-    }
-
-    nonisolated static func streamingItems(
-        from blocks: [PCodeMarkdownBlock],
-        messageID: String,
-        copyMarkdown: String
-    ) -> [PCodeTranscriptItem] {
-        var result: [PCodeTranscriptItem] = []
-        result.reserveCapacity(blocks.count)
-        var codeGroupCounter = 0
-        var activeCodeGroupID: String? = nil
-        for (blockIndex, block) in blocks.enumerated() {
-            if blockIndex > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
-                let prev = result[result.count - 1]
-                result[result.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
+            if let rawIdx {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = updated(rawItems[rawIdx])
             }
-            result.append(streamingItem(
-                for: block,
-                messageID: messageID,
-                blockIndex: blockIndex,
-                copyMarkdown: copyMarkdown,
-                codeGroupCounter: &codeGroupCounter,
-                activeCodeGroupID: &activeCodeGroupID))
+            if let displayIdx { items[displayIdx] = updated(items[displayIdx]) }
         }
-        return result
-    }
 
-    nonisolated static func streamingItemID(messageID: String, blockIndex: Int) -> String {
-        "\(messageID)-b\(blockIndex)"
+        var touchedDemotedRow = false
+        for expected in finished.rows {
+            let itemID = expected.id
+            let rawIdx = rawItemIndexByID[itemID]
+            let idx = itemIndexByID[itemID]
+            guard let existing = idx.map({ items[$0] }) ?? rawIdx.map({ rawItems[$0] }) else { continue }
+
+            switch PCodeMessageRows.difference(from: existing, to: expected) {
+            case .identical:
+                continue
+            case .proseMetadataOnly:
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
+            case .contentChanged:
+                markContentMutation()
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                removeAttributedCache(for: itemID)
+                applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
+                if let idx {
+                    layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
+                }
+            }
+        }
+
+        if !finished.extraRowIDs.isEmpty {
+            markContentMutation()
+            let selectionEndpoints = textSelection.endpoints(in: items)
+            for itemID in finished.extraRowIDs {
+                if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
+                reveals.forget(itemID)
+                removeAttributedCache(for: itemID)
+                accessibilityRowProxies.removeValue(forKey: itemID)
+                if let oldView = mountedViews.removeValue(forKey: itemID) {
+                    recycle(oldView)
+                }
+                appliedStates.removeValue(forKey: itemID)
+                if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
+                    noteRawItemsMutation(from: rawIdx)
+                    rawItems.remove(at: rawIdx)
+                }
+                if let idx = items.lastIndex(where: { $0.id == itemID }) {
+                    items.remove(at: idx)
+                    layoutEngine.remove(at: idx)
+                }
+            }
+            rebuildRawItemIndexMap()
+            rebuildItemIndexMap()
+            // Before anything projects again, which would look the selection up by its old indexes.
+            restoreSelection(selectionEndpoints)
+        }
+        if touchedDemotedRow {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+        }
+        if mutatedContent {
+            find.contentDidChange()
+            textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
+        }
     }
 
     /// Raise a committed row's `spacingAfter` to at least `spacing` (raw item, visible item
@@ -4308,70 +3043,37 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         closeWorkSection(beforeMessage: messageID)
     }
 
-    private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
-        guard var stream = activeStream, !blocks.isEmpty else { return }
+    private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], of message: PCodeLiveMessage, reveal: Bool) {
         // Rows above settle into their final height before prose lands below them: a row
         // still held in its running look or a held-open fold
         // would otherwise shrink under the answer moments later and pull it upward.
-        settleRowsAbove(messageID: stream.id)
-        var appended: [PCodeTranscriptItem] = []
-        appended.reserveCapacity(blocks.count)
-        // A list with code inside settles as several rows: the words already read in the
-        // draft move into them as they are rather than typing out again.
-        let shownCount = PCodeMarkdownDraft.countShown(of: blocks, draft: stream.draftMarkdown)
-        let draftIndex = stream.draftMarkdown == nil ? nil : stream.emittedBlockCount
-        stream.draftMarkdown = nil
-        stream.isDraftScheduled = false
-        notifySearchContentWillChange()
-
-        for block in blocks {
-            let subIdx = stream.emittedBlockCount
-            stream.emittedBlockCount += 1
-            // Mirrors `flatten`: a heading pulls the previous row of the message further away.
-            // Only rows below that row (the heading itself) move, so settled text never jumps.
-            if subIdx > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
-                if let prev = appended.last {
-                    appended[appended.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
-                } else {
-                    raiseSpacingAfter(
-                        ofItemID: Self.streamingItemID(messageID: stream.id, blockIndex: subIdx - 1), to: before)
-                }
-            }
-
-            let item = Self.streamingItem(
-                for: block,
-                messageID: stream.id,
-                blockIndex: subIdx,
-                copyMarkdown: nil,
-                codeGroupCounter: &stream.codeGroupCounter,
-                activeCodeGroupID: &stream.activeCodeGroupID)
-            if subIdx == draftIndex {
-                settleDraft(as: item, reveal: reveal)
-            } else {
-                appended.append(item)
-            }
-        }
-
-        activeStream = stream
-        for (offset, item) in appended.enumerated() {
-            let wasShown = draftIndex != nil && offset + 1 < shownCount
-            appendStreamedItem(item, reveal: reveal && !wasShown, isOpen: false)
+        settleRowsAbove(messageID: message.id)
+        let settled = message.settle(blocks)
+        find.contentWillChange()
+        if let gap = settled.gapAbove { raiseSpacingAfter(ofItemID: gap.rowID, to: gap.spacing) }
+        if let row = settled.draftedRow { settleDraft(as: row, reveal: reveal) }
+        for (offset, row) in settled.newRows.enumerated() {
+            appendStreamedItem(row, reveal: reveal && offset >= settled.shownCount, isOpen: false)
         }
         finishStreamedItemsUpdate()
     }
 
-    private func appendStreamedItem(_ item: PCodeTranscriptItem, reveal: Bool, isOpen: Bool) {
+    private func appendRawItem(_ item: PCodeTranscriptItem) {
         let rawIdx = rawItems.count
-        noteRawItemsMutation(from: rawItems.count)
+        noteRawItemsMutation(from: rawIdx)
         rawItems.append(item)
         rawItemIndexByID[item.id] = rawIdx
+    }
+
+    private func appendStreamedItem(_ item: PCodeTranscriptItem, reveal: Bool, isOpen: Bool) {
+        appendRawItem(item)
         let estHeight = heightEstimator.height(for: item)
         let idx = items.count
         items.append(item)
         itemIndexByID[item.id] = idx
         layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         if reveal {
-            enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight, isOpen: isOpen)
+            startRevealIfNeeded(for: item, estimatedHeight: estHeight, isOpen: isOpen)
         }
     }
 
@@ -4381,24 +3083,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let kindChanged = itemIndexByID[item.id].map { items[$0].kind != item.kind } ?? false
         updateStreamedItem(item)
         if kindChanged {
-            revealQueue.remove(itemID: item.id)
-            if reveal { enqueueRevealIfNeeded(for: item, estimatedHeight: heightEstimator.height(for: item)) }
+            reveals.forget(item.id)
+            if reveal { startRevealIfNeeded(for: item, estimatedHeight: heightEstimator.height(for: item)) }
         } else {
-            revealQueue.close(itemID: item.id)
+            reveals.textFinished(item.id)
         }
-        if !revealQueue.isEmpty { ensureDisplayLinkRunning() }
+        if reveals.isActive { ensureDisplayLinkRunning() }
     }
 
     /// Replace a streamed row's content in place.
     private func updateStreamedItem(_ item: PCodeTranscriptItem) {
         func updated(_ current: PCodeTranscriptItem) -> PCodeTranscriptItem {
-            PCodeTranscriptItem(
-                id: item.id,
-                payload: item.payload,
-                spacingAfter: item.spacingAfter,
-                revision: current.revision &+ 1,
-                depth: current.depth,
-                turnID: current.turnID)
+            PCodeMessageRows.replacing(current, payload: item.payload, spacingAfter: item.spacingAfter)
         }
         removeAttributedCache(for: item.id)
         if let rawIdx = rawItemIndexByID[item.id] {
@@ -4417,71 +3113,44 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func finishStreamedItemsUpdate() {
-        invalidateSearchIndex()
-        if stickyBottom.mode == .userScrolledUp {
-            setHasUnreadStreamingContent(true)
+        find.contentDidChange()
+        if following.mode == .userScrolledUp {
+            noteUnread()
         }
         mountViews(in: pcodeClipViewportRect)
         markUnreadIfOverflowedWhilePaused()
     }
 
-    private func applyRevealEffect(to textView: PCodeTextKit2BlockView?) {
+    private func applyRevealLook(to textView: PCodeTextKit2BlockView?) {
         guard let textView else { return }
-        if textView.revealEffect != revealEffect { textView.revealEffect = revealEffect }
-        if textView.revealEffectParams != revealEffectParams { textView.revealEffectParams = revealEffectParams }
+        let look = reveals.look
+        if textView.revealEffect != look.effect { textView.revealEffect = look.effect }
+        if textView.revealEffectParams != look.params { textView.revealEffectParams = look.params }
     }
 
-    private func syncRevealEffectState() {
-        revealQueue.updateFeatherMargin(PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
-        for rowView in mountedViews.values {
-            applyRevealEffect(to: rowView.primaryTextView)
-        }
-    }
-
-    private func enqueueRevealIfNeeded(
-        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, progress: CGFloat = 0
+    /// Reveal a row that just arrived, if the reader is there to see it.
+    private func startRevealIfNeeded(
+        for item: PCodeTranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) {
         guard window != nil,
               isPaneActive,
-              paceMode != .off,
-              stickyBottom.mode != .pausedAway,
-              stickyBottom.mode != .resumingDwell
+              following.mode != .pausedAway,
+              following.mode != .resumingDwell
         else { return }
         // With no turn streaming, a row the reader is not following and cannot see would only
         // reveal later, when they scroll to it.
-        guard followsLiveOutput || stickyBottom.mode == .pinnedToBottom || isRevealRowInView(item.id)
+        guard followsLiveOutput || following.mode == .pinnedToBottom || isRevealRowInView(item.id)
         else { return }
-        let style: PCodeRevealQueue.Style
-        switch paceMode {
-        case .off:
-            return
-        case .rows:
-            style = .curtain
-        case .typed:
-            // Ghostty Smooth parity: ink-sweep for prose, curtain for code/tables/tools/diffs/prompts.
-            style = (item.kind == .prose) ? .inkSweep : .curtain
+        if reveals.start(item, estimatedHeight: estimatedHeight, isOpen: isOpen, alreadyShown: alreadyShown) {
+            ensureDisplayLinkRunning()
         }
-        let initialExtent: CGFloat = (style == .inkSweep)
-            ? max(120, CGFloat(item.plainText.count) * 7.5)
-            : max(20, estimatedHeight)
-        revealQueue.enqueue(
-            itemID: item.id,
-            style: style,
-            targetExtent: initialExtent,
-            featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams),
-            isOpen: isOpen,
-            progress: progress)
-        ensureDisplayLinkRunning()
     }
 
     /// Append a tool card to the live stream (settling any preceding open assistant message).
     func appendStreamingToolCall(_ call: PCodePeekToolCall) {
         finishStreamingMessage()
-        isTurnStreaming = true
-        let item = PCodeTranscriptItem(
-            id: "stream-turn-\(streamingTurnCounter)-tool-\(call.id)-\(rawItems.count)",
-            payload: .tool(call, isExpanded: false),
-            spacingAfter: 4)
+        liveTurn.outputArrived()
+        let item = liveTurn.toolRow(for: call, rowCount: rawItems.count)
         upsertItem(item, reveal: true)
     }
 
@@ -4505,31 +3174,24 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// row changes, so nothing above it moves.
     func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
         flushPendingProjection()
+        let isNew = (isReloadingHistory ? rawItemIndexByID : itemIndexByID)[item.id] == nil
+        let lastRow = (isReloadingHistory ? rawItems : items).last
+        guard isNew, let lastRow, let joined = liveTurn.joinFailedTurn(item, below: lastRow.id) else {
+            upsertItem(item, reveal: reveal)
+            return
+        }
         if isReloadingHistory {
-            if let tail = failedTurnTail,
-               rawItems.last?.id == tail.id,
-               rawItemIndexByID[item.id] == nil
-            {
-                let lastIdx = rawItems.count - 1
-                noteRawItemsMutation(from: lastIdx)
-                rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
-                failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
-                upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
-                return
-            }
-            upsertItem(item, reveal: reveal)
-            return
+            setLastRawSpacing(joined.tailSpacing)
+        } else {
+            setSpacingAfter(joined.tailSpacing, ofItemID: lastRow.id)
         }
-        guard let tail = failedTurnTail,
-              items.last?.id == tail.id,
-              itemIndexByID[item.id] == nil
-        else {
-            upsertItem(item, reveal: reveal)
-            return
-        }
-        setSpacingAfter(tail.spacingAfter, ofItemID: tail.id)
-        failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
-        upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
+        upsertItem(joined.note, reveal: reveal)
+    }
+
+    private func setLastRawSpacing(_ spacing: CGFloat) {
+        guard let index = rawItems.indices.last else { return }
+        noteRawItemsMutation(from: index)
+        rawItems[index] = rawItems[index].withSpacingAfter(spacing)
     }
 
     /// Calm the error notes of a failure a later retry got past (an expired sign-in, once
@@ -4558,175 +3220,75 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         // The turn's closing rows still arrive as part of it.
         defer {
-            let wasSide = sideTurnOpen
-            if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
-            isTurnStreaming = mainTurnStreaming
-            if !wasSide {
-                if let answerStartedAt { noteTurnElapsed(CACurrentMediaTime() - answerStartedAt) }
+            let closed = liveTurn.close()
+            if !closed.wasSide {
+                if let startedAt = closed.startedAt { noteTurnElapsed(CACurrentMediaTime() - startedAt) }
                 foldFinishedTurns()
                 positionAnswerRule()
-                answerStartedAt = nil
             }
             if !followsLiveOutput { completeUnseenRevealsUnlessFollowing() }
         }
-        let answer = lastTurnAnswer
-        lastTurnAnswer = nil
-        if isReloadingHistory {
-            if status != .complete {
-                if !suppressStatusBadge {
-                    let item = PCodeTranscriptItem(
-                        id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
-                        payload: .status(status),
-                        spacingAfter: 22)
-                    upsertItem(item, reveal: reveal)
-                } else if let lastRawIdx = rawItems.indices.last {
-                    let last = rawItems[lastRawIdx]
-                    failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = last.withSpacingAfter(Self.turnEndSpacing)
-                }
-            } else {
-                if let answer,
-                   let lastRawIdx = rawItems.indices.last,
-                   rawItems[lastRawIdx].id == answer.lastItemID
-                {
-                    if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
-                       indent.quoteDepth == 0
-                    {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = PCodeTranscriptItem(
-                            id: answer.lastItemID,
-                            payload: .prose(
-                                markdown: md,
-                                referenceDefinitions: refDefs,
-                                copyMarkdown: copyMD ?? answer.fullMarkdown,
-                                showCopyButton: true,
-                                indent: indent,
-                                quoteCopyText: nil),
-                            spacingAfter: 28,
-                            revision: rawItems[lastRawIdx].revision &+ 1,
-                            depth: rawItems[lastRawIdx].depth,
-                            turnID: rawItems[lastRawIdx].turnID)
-                        return
-                    } else {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
-                        let actionsItem = PCodeTranscriptItem(
-                            id: "\(answer.messageID)-actions",
-                            payload: .answerActions(copyMarkdown: answer.fullMarkdown),
-                            spacingAfter: 28)
-                        let rawIdx = rawItems.count
-                        noteRawItemsMutation(from: rawItems.count)
-                        rawItems.append(actionsItem)
-                        rawItemIndexByID[actionsItem.id] = rawIdx
-                        return
-                    }
-                }
-                if let lastRawIdx = rawItems.indices.last {
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
-                }
-            }
+        let ending = liveTurn.ending(
+            status: status, suppressStatusBadge: suppressStatusBadge,
+            lastRow: isReloadingHistory ? rawItems.last : items.last, rowCount: rawItems.count)
+        switch ending {
+        case .nothing:
             return
+        case .badge(let row):
+            upsertItem(row, reveal: reveal)
+        case _ where isReloadingHistory:
+            endReloadedTurn(ending)
+        case .gapBelowError:
+            if let last = items.last { setSpacingAfter(PCodeLiveTurn.endSpacing, ofItemID: last.id) }
+        case .copyButton(let payload):
+            let lastIdx = items.count - 1
+            func withCopyButton(_ row: PCodeTranscriptItem) -> PCodeTranscriptItem {
+                PCodeMessageRows.replacing(row, payload: payload, spacingAfter: PCodeLiveTurn.answerSpacing)
+            }
+            if let rawIdx = rawItemIndexByID[items[lastIdx].id] {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = withCopyButton(rawItems[rawIdx])
+            }
+            items[lastIdx] = withCopyButton(items[lastIdx])
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: PCodeLiveTurn.answerSpacing)
+            mountViews(in: pcodeClipViewportRect)
+        case .copyRow(let row):
+            let lastIdx = items.count - 1
+            if let rawIdx = rawItemIndexByID[items[lastIdx].id] {
+                noteRawItemsMutation(from: rawIdx)
+                rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(4)
+            }
+            items[lastIdx] = items[lastIdx].withSpacingAfter(4)
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 4)
+            find.contentWillChange()
+            appendStreamedItem(row, reveal: reveal, isOpen: false)
+            finishStreamedItemsUpdate()
+        case .gap:
+            let lastIdx = items.count - 1
+            setLastRawSpacing(PCodeLiveTurn.answerSpacing)
+            items[lastIdx] = items[lastIdx].withSpacingAfter(PCodeLiveTurn.answerSpacing)
+            layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: PCodeLiveTurn.answerSpacing)
+            mountViews(in: pcodeClipViewportRect)
         }
-        if status != .complete {
-            if !suppressStatusBadge {
-                let item = PCodeTranscriptItem(
-                    id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
-                    payload: .status(status),
-                    spacingAfter: 22)
-                upsertItem(item, reveal: reveal)
-            } else if let last = items.last {
-                failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
-                setSpacingAfter(Self.turnEndSpacing, ofItemID: last.id)
-            }
-        } else {
-            if let answer,
-               let lastIdx = items.indices.last,
-               items[lastIdx].id == answer.lastItemID
-            {
-                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = items[lastIdx].payload,
-                   indent.quoteDepth == 0
-                {
-                    if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = PCodeTranscriptItem(
-                            id: answer.lastItemID,
-                            payload: .prose(
-                                markdown: md,
-                                referenceDefinitions: refDefs,
-                                copyMarkdown: copyMD ?? answer.fullMarkdown,
-                                showCopyButton: true,
-                                indent: indent,
-                                quoteCopyText: nil),
-                            spacingAfter: 28,
-                            revision: rawItems[lastRawIdx].revision &+ 1,
-                            depth: rawItems[lastRawIdx].depth,
-                            turnID: rawItems[lastRawIdx].turnID)
-                    }
-                    items[lastIdx] = PCodeTranscriptItem(
-                        id: answer.lastItemID,
-                        payload: .prose(
-                            markdown: md,
-                            referenceDefinitions: refDefs,
-                            copyMarkdown: copyMD ?? answer.fullMarkdown,
-                            showCopyButton: true,
-                            indent: indent,
-                            quoteCopyText: nil),
-                        spacingAfter: 28,
-                        revision: items[lastIdx].revision &+ 1,
-                        depth: items[lastIdx].depth,
-                        turnID: items[lastIdx].turnID)
-                    layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 28)
-                    mountViews(in: pcodeClipViewportRect)
-                    return
-                } else {
-                    if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
-                        noteRawItemsMutation(from: lastRawIdx)
-                        rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
-                    }
-                    items[lastIdx] = items[lastIdx].withSpacingAfter(4)
-                    layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 4)
+    }
 
-                    notifySearchContentWillChange()
-                    let actionsItem = PCodeTranscriptItem(
-                        id: "\(answer.messageID)-actions",
-                        payload: .answerActions(copyMarkdown: answer.fullMarkdown),
-                        spacingAfter: 28)
-                    let rawIdx = rawItems.count
-                    noteRawItemsMutation(from: rawItems.count)
-                    rawItems.append(actionsItem)
-                    rawItemIndexByID[actionsItem.id] = rawIdx
-                    let estHeight = heightEstimator.height(for: actionsItem)
-                    let idx = items.count
-                    items.append(actionsItem)
-                    itemIndexByID[actionsItem.id] = idx
-                    layoutEngine.append(
-                        id: actionsItem.id,
-                        height: estHeight,
-                        spacingAfter: actionsItem.spacingAfter,
-                        measured: false)
-                    if reveal {
-                        enqueueRevealIfNeeded(for: actionsItem, estimatedHeight: estHeight)
-                    }
-                    invalidateSearchIndex()
-                    if stickyBottom.mode == .userScrolledUp {
-                        setHasUnreadStreamingContent(true)
-                    }
-                    mountViews(in: pcodeClipViewportRect)
-                    markUnreadIfOverflowedWhilePaused()
-                    return
-                }
-            }
-            if let lastIdx = items.indices.last {
-                if let lastRawIdx = rawItems.indices.last {
-                    noteRawItemsMutation(from: lastRawIdx)
-                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
-                }
-                items[lastIdx] = items[lastIdx].withSpacingAfter(28)
-                layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 28)
-                mountViews(in: pcodeClipViewportRect)
-            }
+    /// `ending` while history replays, when only `rawItems` is current.
+    private func endReloadedTurn(_ ending: PCodeLiveTurn.Ending) {
+        guard let lastIdx = rawItems.indices.last else { return }
+        switch ending {
+        case .nothing, .badge:
+            break
+        case .gapBelowError:
+            setLastRawSpacing(PCodeLiveTurn.endSpacing)
+        case .copyButton(let payload):
+            noteRawItemsMutation(from: lastIdx)
+            rawItems[lastIdx] = PCodeMessageRows.replacing(
+                rawItems[lastIdx], payload: payload, spacingAfter: PCodeLiveTurn.answerSpacing)
+        case .copyRow(let row):
+            setLastRawSpacing(4)
+            appendRawItem(row)
+        case .gap:
+            setLastRawSpacing(PCodeLiveTurn.answerSpacing)
         }
     }
 
@@ -4734,25 +3296,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
     /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
     func scrollToBottomAndPin(byReader: Bool = false) {
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
+        stopGliding()
         // Jumping after the turn ended must not wake reveals that were waiting below the fold.
         if !followsLiveOutput { completeUnseenReveals() }
-        stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
-        setHasUnreadStreamingContent(false)
-        // Asked for the bottom: the answer on screen, or the result's top, must not stop the jump.
-        heldAnswerID = nil
-        holdsAtResultTop = false
-        answerRevealPending = false
-        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID
-        settlingAtTrueBottom {
-            applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-            mountViews(in: pcodeClipViewportRect)
-        }
+        following.jumpToBottom(isPaneActive: byReader || isPaneActive, passing: latestAnswerID)
+        refreshJumpToBottomVisibility()
+        places.dropAnswerLanding()
+        settleAtTrueBottom()
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        if !revealQueue.isEmpty {
+        if reveals.isActive {
             ensureDisplayLinkRunning()
         }
         updateVisibleTurnIfNeeded()
@@ -4760,92 +3314,72 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Answer Hold
 
-    /// Gap kept above a held answer's first line.
-    static let answerHoldTopMargin: CGFloat = 12
+    private var latestAnswerID: String? { PCodeNarration.latestAnswerStart(in: items)?.messageID }
 
     /// Scroll origin that puts the row at `index` just below the top of the viewport.
     private func answerTopOriginY(index: Int, in scrollView: NSScrollView) -> CGFloat {
-        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - Self.answerHoldTopMargin
+        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - PCodeScrollFollowing.answerTopMargin
     }
 
-    /// Highest origin bottom-following may reach before the turn's answer would scroll above
-    /// the viewport, or nil when nothing limits it. An answer whose top is already above the
-    /// viewport has been passed, so it never holds.
-    private func answerHoldLimit(in scrollView: NSScrollView, pinnedShiftAbove: CGFloat = 0) -> (messageID: String, originY: CGFloat)? {
-        guard holdsAtAnswers, (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
+    /// The answer following may have to stop at. A Peek follows past it.
+    private func latestAnswer(in scrollView: NSScrollView) -> PCodeScrollFollowing.Answer? {
+        guard (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
               let answer = PCodeNarration.latestAnswerStart(in: items),
-              answer.messageID != answerHoldDoneID,
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
-        let limit = answerTopOriginY(index: answer.index, in: scrollView)
-        if scrollView.contentView.bounds.origin.y + pinnedShiftAbove > limit + 0.5 {
-            answerHoldDoneID = answer.messageID
-            return nil
-        }
-        return (answer.messageID, limit)
+        return .init(messageID: answer.messageID, originY: answerTopOriginY(index: answer.index, in: scrollView))
     }
 
-    /// Stop following with the answer's top at the top of the viewport. Content still streams
-    /// in below it; the "Jump to bottom" pill says so.
+    /// The view has reached an answer's top: stop following there.
     private func holdAtAnswer(_ messageID: String) {
-        answerHoldDoneID = messageID
-        heldAnswerID = messageID
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
-        setHasUnreadStreamingContent(true)
+        following.hold(at: messageID)
+        reportGlide()
+        refreshJumpToBottomVisibility()
         if !followsLiveOutput { completeUnseenReveals() }
     }
 
-    /// Resume following once a held answer stops being the answer: a tool call after it made
-    /// it narration (folded or not), so the model went back to work below it. Only while the
-    /// view still rests where it held; once the reader scrolls, `releaseAnswerHoldForReader`
-    /// has made it an ordinary scroll-up that re-pins at the bottom.
     private func resumeFollowingIfHeldAnswerBecameNarration() {
-        guard heldAnswerID != nil else { return }
-        guard stickyBottom.mode == .userScrolledUp else {
-            heldAnswerID = nil
-            return
-        }
-        guard !stickyBottom.isLiveScrolling,
-              PCodeNarration.latestAnswerStart(in: items) == nil,
-              let scrollView = enclosingScrollView
+        guard let scrollView = enclosingScrollView,
+              following.resumeFromHeldAnswer(
+                  isPaneActive: isPaneActive, stillAnswers: { PCodeNarration.latestAnswerStart(in: items) != nil })
         else { return }
-        heldAnswerID = nil
-        stickyBottom.pinToBottom(isPaneActive: isPaneActive)
-        guard stickyBottom.mode == .pinnedToBottom else {
+        guard following.mode == .pinnedToBottom else {
             // A background pane stays paused; returning to it dwells, then glides down.
             markUnreadIfOverflowedWhilePaused()
             return
         }
-        setHasUnreadStreamingContent(false)
+        refreshJumpToBottomVisibility()
+        catchUpToBottom(in: scrollView)
+    }
+
+    /// Go to the bottom of a view that follows again: gently while output is arriving, else at
+    /// once, since there is nothing left to follow.
+    private func catchUpToBottom(in scrollView: NSScrollView) {
+        // Trim any stale blank slack below the real content before measuring the catch-up distance
+        // so the resume glide lands on the last line rather than scrolling into empty space.
         trimUnreachedBottomSlack(in: scrollView)
         let dist = distanceFromBottom(in: scrollView)
         guard dist > 0.5 else { return }
         if window != nil, followsLiveOutput {
-            smoothGlide.startResumeGlide(offset: dist)
+            following.glideGently(over: dist)
             ensureDisplayLinkRunning()
-            notifyGlideActiveIfNeeded()
+            reportGlide()
         } else {
-            settlingAtTrueBottom {
-                applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                mountViews(in: pcodeClipViewportRect)
-            }
+            settleAtTrueBottom()
         }
     }
 
-    /// The reader scrolled from a held answer, either way: from here it is an ordinary
-    /// scroll-up, re-pinning once they reach the bottom, so a wheel notch down to keep reading
-    /// never carries them past the rest of the answer. A reveal still waiting is dropped too.
-    private func releaseAnswerHoldForReader() {
-        heldAnswerID = nil
-        pendingMatchRowID = nil
-        answerRevealPending = false
+    /// Put a pinned view at the content's true bottom, without a glide.
+    private func settleAtTrueBottom() {
+        settlingAtTrueBottom {
+            applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     /// An external prompt can arrive while an idle Peek is showing the previous answer.
     private func resumeLivePeekIfHeld() {
-        guard heldAnswerID != nil || answerRevealPending,
+        guard following.isHoldingAnswer || places.isAnswerLandingPending,
               (enclosingScrollView as? PCodeTranscriptScrollView)?.pausePolicy == .peek else { return }
         openPeek(running: true)
     }
@@ -4854,8 +3388,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// An automatic answer hold can resume, but a reader's own scroll or selection wins.
     func openPeek(running: Bool) {
         guard running else { return revealLatestAnswer() }
-        guard stickyBottom.mode != .userScrolledUp || heldAnswerID != nil,
-              !stickyBottom.isLiveScrolling, !isDraggingSelection, selection?.isEmpty != false else { return }
+        guard following.mode != .userScrolledUp || following.isHoldingAnswer,
+              !following.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
         scrollToBottomAndPin()
     }
 
@@ -4867,8 +3401,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// card (a live pane's transcript shown in Peek) measures against its new size. A view the
     /// reader has scrolled away from the bottom is theirs and stays where it is.
     func revealLatestAnswer() {
-        guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
-        answerRevealPending = true
+        guard following.mode == .pinnedToBottom || following.mode == .pausedAway else { return }
+        places.awaitAnswer()
         enclosingScrollView?.needsLayout = true
     }
 
@@ -4877,13 +3411,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        if newDividerScrollPending { scrollToUnreadContentIfReady() }
+        scrollToUnreadContentIfReady()
         scrollToPendingMatch()
-        guard answerRevealPending, let scrollView = enclosingScrollView else { return }
+        guard places.isAnswerLandingPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
-        answerRevealPending = false
-        guard stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .pausedAway else { return }
+        places.dropAnswerLanding()
+        guard following.mode == .pinnedToBottom || following.mode == .pausedAway else { return }
         guard let answer = PCodeNarration.leadingAnswerStart(in: items),
               layoutEngine.entries.indices.contains(answer.index)
         else {
@@ -4902,16 +3436,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             mountViews(in: pcodeClipViewportRect)
         }
         let answerToEnd = layoutEngine.totalHeight - layoutEngine.entries[answer.index].yOffset
-        if answerToEnd + Self.answerHoldTopMargin <= viewport {
+        if answerToEnd + PCodeScrollFollowing.answerTopMargin <= viewport {
             // The whole answer fits: the bottom shows all of it and whatever led up to it.
             // Its top stays on screen there, so it can still hold if it keeps streaming.
             scrollToBottomAndPin()
-            answerHoldDoneID = nil
+            following.holdAgain()
             return
         }
-        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID ?? answer.messageID
-        heldAnswerID = answer.messageID
-        setHasUnreadStreamingContent(true)
+        following.rest(at: answer.messageID, passing: latestAnswerID ?? answer.messageID)
+        refreshJumpToBottomVisibility()
         updateVisibleTurnIfNeeded()
     }
 
@@ -4920,12 +3453,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// How many of the conversation's own prompts the transcript holds (side questions
     /// and prompts still waiting to be sent aside), for remembering what was seen.
     var mainPromptCount: Int {
-        rawItems.reduce(0) { $0 + (Self.isMainPrompt($1) ? 1 : 0) }
-    }
-
-    private static func isMainPrompt(_ item: PCodeTranscriptItem) -> Bool {
-        if case .prompt(_, _, let isSide) = item.payload { return !isSide }
-        return false
+        rawItems.reduce(0) { $0 + (PCodeTranscriptPlaces.isMainPrompt($1) ? 1 : 0) }
     }
 
     /// Show the "New" divider above the first row past `position` (nil removes it), and
@@ -4937,64 +3465,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         preferAnswer: Bool = false, previous: PCodeTranscriptPosition? = nil
     ) {
         onReturnToPreviousVisibilityChanged?(false)
-        preferUnreadAnswer = preferAnswer
-        previousReadingPosition = previous
-        newDividerPosition = position
-        newDividerWantsScroll = scroll && (position != nil || preferAnswer)
-        newDividerScrollPending = newDividerWantsScroll
+        places.opened(seen: position, scroll: scroll, preferAnswer: preferAnswer, previous: previous)
         revealNewDivider()
     }
 
     /// Place the divider for the rows now loaded and, once, scroll to it. `rescroll`
     /// scrolls again after something else (a host's history redraw) moved to the bottom.
     func revealNewDivider(rescroll: Bool = false) {
-        if rescroll, newDividerWantsScroll { newDividerScrollPending = true }
-        newDividerItemID = nil
-        if let position = newDividerPosition,
-           let index = PCodeNewDivider.firstNewIndex(isPrompt: rawItems.map(Self.isMainPrompt), seen: position) {
-            newDividerItemID = rawItems[index].id
-        }
+        places.rowsLoaded(rawItems, rescroll: rescroll)
         positionNewDivider()
         scrollToUnreadContentIfReady()
     }
 
     private func scrollToUnreadContentIfReady() {
-        guard newDividerScrollPending, let scrollView = enclosingScrollView else { return }
+        guard places.isNewLandingPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
         guard viewport > 0, bounds.width > 1 else { return }
-        if preferUnreadAnswer, !isTurnStreaming,
-           let answer = PCodeNarration.leadingAnswerStart(in: items),
-           layoutEngine.entries.indices.contains(answer.index),
-           answer.index >= (newDividerRowIndex() ?? 0) {
-            newDividerScrollPending = false
-            placeAnswer(answer, in: scrollView, viewport: viewport)
+        let landing = places.takeNewLanding(
+            answer: {
+                guard !liveTurn.isStreaming, let answer = PCodeNarration.leadingAnswerStart(in: items),
+                      layoutEngine.entries.indices.contains(answer.index) else { return nil }
+                return answer
+            },
+            dividerRow: newDividerRowIndex(), dividerY: newDividerY(),
+            contentHeight: layoutEngine.totalHeight, viewportHeight: viewport)
+        switch landing {
+        case .answer(let messageID, let index):
+            placeAnswer((messageID, index), in: scrollView, viewport: viewport)
             let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
             onReturnToPreviousVisibilityChanged?((previousReadingY() ?? top) < top - 14)
-            return
+        case .divider:
+            scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
+        case nil:
+            break
         }
-        guard let y = newDividerY() else { return }
-        newDividerScrollPending = false
-        guard PCodeNewDivider.shouldScrollToDivider(
-            dividerY: y, contentHeight: layoutEngine.totalHeight, viewportHeight: viewport) else { return }
-        scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
     }
 
-    // A cold reopen may only have the persisted prompt boundary, not a live viewport.
+    private func rowTop(at index: Int) -> CGFloat? {
+        layoutEngine.entries.indices.contains(index) ? layoutEngine.entries[index].yOffset : nil
+    }
+
     private func previousReadingY() -> CGFloat? {
-        if case .turn(let id, let offset) = previousReadingPosition,
-           let match = taggedTurnIndices.first(where: { $0.turnID == id }),
-           layoutEngine.entries.indices.contains(match.index) {
-            return layoutEngine.entries[match.index].yOffset + offset
-        }
-        return dividerOriginY
+        places.previousTop(dividerY: newDividerY(), rowTop: rowTop(at:))
     }
-
-    private var dividerOriginY: CGFloat? { newDividerY().map { $0 - 14 } }
 
     func returnToPreviousPosition() {
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
         onReturnToPreviousVisibilityChanged?(false)
         if let scrollView = enclosingScrollView { scrollToPreviousOrDivider(in: scrollView, usePrevious: true) }
     }
@@ -5003,7 +3520,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         unpinFromBottom()
         // Twice: mounting replaces estimated heights above the target with measured ones.
         for _ in 0..<2 {
-            guard let target = usePrevious ? previousReadingY() : dividerOriginY else { break }
+            guard let target = usePrevious ? previousReadingY() : newDividerY().map(PCodeTranscriptPlaces.top)
+            else { break }
             scrollClip(toY: target - scrollView.contentInsets.top, in: scrollView)
             mountViews(in: pcodeClipViewportRect)
         }
@@ -5013,7 +3531,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// The displayed row the divider sits above: the first new row, or the group/note it folded into.
     private func newDividerRowIndex() -> Int? {
-        guard let id = newDividerItemID else { return nil }
+        guard let id = places.firstNewRowID else { return nil }
         let index = itemIndexByID[id]
             ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
             ?? narrationIDByRawItemID[id].flatMap { itemIndexByID[$0] }
@@ -5075,12 +3593,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
-    private var answerStartedAt: TimeInterval?
-
-    private func startAnswerClock(reveal: Bool) {
-        guard !isReloadingHistory else { return }
-        answerStartedAt = reveal ? CACurrentMediaTime() : nil
-    }
 
     /// Marks where the latest answer starts when the turn's work is left open above it
     /// (`foldsFinishedWork` off). Folded, the answer already stands alone under the prompt.
@@ -5106,7 +3618,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Drawn in the gap the rows already have, so it never moves one.
     private func positionAnswerRule() {
-        let marksAnswer = !foldsFinishedWork && !isTurnStreaming
+        let marksAnswer = !foldsFinishedWork && !liveTurn.isStreaming
         if marksAnswer, !answerRuleRow.isKnown { answerRuleRow = (true, answerRuleRowID()) }
         guard marksAnswer, let index = answerRuleRow.id.flatMap({ itemIndexByID[$0] }), index > 0,
               layoutEngine.entries.indices.contains(index), index != newDividerRowIndex()
@@ -5157,7 +3669,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A result can finish measuring before the turn change reaches us, or vice versa.
         // Keep measuring it, but only ever show and reserve space for one footer.
         resultFooterView?.isHidden = view != nil
-        holdsAtResultTop = view == nil && resultFooterHeight > 0
+        if view == nil && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
         updateFooterLayout()
     }
 
@@ -5182,9 +3694,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func setResultFooterHeight(_ height: CGFloat) {
         let height = layoutEngine.roundToPixel(max(0, height))
         guard abs(height - resultFooterHeight) > 0.5 else { return }
-        // A result arriving is read from its top: following stops there (`holdAtResultTop`).
-        if resultFooterHeight == 0 && height > 0 { holdsAtResultTop = true }
-        if height == 0 { holdsAtResultTop = false }
+        if resultFooterHeight == 0 && height > 0 { following.resultArrived() }
+        if height == 0 { following.resultLeft() }
         resultFooterHeight = height
         if turnPhaseView == nil { updateFooterLayout() }
     }
@@ -5195,13 +3706,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: false)
+            pinIfNeeded: following.followsBottom, allowSmoothGlide: false)
         holdAtResultTopIfNeeded()
         positionResultFooter()
     }
-
-    /// The result that just landed has not yet been read past its top.
-    private var holdsAtResultTop = false
 
     /// Where the result's top edge sits in the document.
     private var resultFooterTopY: CGFloat {
@@ -5212,18 +3720,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the top of the viewport, as at an answer, instead of being carried to its end. A
     /// result that fits below what is on screen shows whole and nothing stops.
     private func holdAtResultTopIfNeeded() {
-        guard holdsAtResultTop, resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
-        guard stickyBottom.shouldProgrammaticallyPin else {
-            // The reader took over (scrolled, or the answer hold stopped short): theirs now.
-            holdsAtResultTop = false
-            return
-        }
-        let limit = resultFooterTopY - scrollView.contentInsets.top - Self.answerHoldTopMargin
-        guard scrollView.contentView.bounds.origin.y > limit + 0.5 else { return }
-        holdsAtResultTop = false
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
+        guard resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
+        let limit = resultFooterTopY - scrollView.contentInsets.top - PCodeScrollFollowing.answerTopMargin
+        guard following.stopsAtResult(topOriginY: limit, originY: scrollView.contentView.bounds.origin.y)
+        else { return }
+        reportGlide()
         scrollClip(toY: limit, in: scrollView)
         mountViews(in: pcodeClipViewportRect)
         refreshJumpToBottomVisibility()
@@ -5252,7 +3753,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// ever moves down on screen.
     ///
     /// - A shrink above it while following the bottom (a command settling, a section folding)
-    ///   holds the scroll origin with `bottomSlack`; the phase stays at the bottom of that
+    ///   holds the scroll origin with bottom slack; the phase stays at the bottom of that
     ///   slack rather than jumping up into it, and later growth fills the gap above it first.
     /// - Growth while a glide is catching up would push it below the viewport until the glide
     ///   brought it back; it waits at its resting spot instead, as long as that keeps clear
@@ -5264,7 +3765,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///   rest of the turn, which beats bobbing. The reader scrolling or resizing lets it go.
     private func nextTurnPhaseY() -> CGFloat {
         let height = Self.turnPhaseHeight
-        let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
+        let atEnd = layoutEngine.totalHeight + following.bottomSlack - Self.baseBottomPadding - height
         guard let scrollView = enclosingScrollView else {
             turnPhaseScreenFloor = nil
             return atEnd
@@ -5274,7 +3775,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewportBottom = clip.maxY - bottomInset
         let restY = viewportBottom - Self.baseBottomPadding - height
         var y = atEnd
-        if stickyBottom.shouldProgrammaticallyPin {
+        if following.followsBottom {
             let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
             let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
             // Wait where it rests once the glide lands, so landing (or a shrink resetting the
@@ -5282,7 +3783,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             y = min(atEnd, max(restY, clearOfRows))
         }
         // The reader scrolling or resizing (the composer too) moves everything: start afresh.
-        let readerMoved = stickyBottom.mode == .userScrolledUp || stickyBottom.isLiveScrolling
+        let readerMoved = following.mode == .userScrolledUp || following.isLiveScrolling
             || inLiveResize || isWidthSettling
         if readerMoved {
             turnPhaseScreenFloor = nil
@@ -5337,17 +3838,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
-        let clipHeight = scrollView.contentView.bounds.height
-        let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-            documentHeight: max(frame.size.height, layoutEngine.totalHeight),
-            clipHeight: clipHeight,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
-        let minOriginY = -scrollView.contentInsets.top
-        let clampedY = min(max(minOriginY, targetY), maxOriginY)
+        let viewport = PCodeTranscriptViewport(scrollView)
+        let maxOriginY = viewport.bottomOriginY(documentHeight: max(frame.size.height, layoutEngine.totalHeight))
         finishWidthSettling()
+        moveClip(
+            to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: min(max(-viewport.topInset, targetY), maxOriginY)),
+            in: scrollView)
+    }
+
+    /// Scroll without it reading as the reader scrolling.
+    private func moveClip(to origin: CGPoint, in scrollView: NSScrollView) {
         isApplyingDocumentHeight = true
-        scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
+        scrollView.contentView.scroll(to: origin)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         lastClipOriginY = scrollView.contentView.bounds.origin.y
         isApplyingDocumentHeight = false
@@ -5362,12 +3864,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func navigationPosition(snapshotBottom: Bool = false) -> PCodeTranscriptPosition? {
         guard let scrollView = enclosingScrollView else { return nil }
-        if !snapshotBottom && stickyBottom.shouldProgrammaticallyPin { return .bottom }
+        if !snapshotBottom && following.followsBottom { return .bottom }
         guard let id = currentVisibleTurnID(),
-              let match = taggedTurnIndices.first(where: { $0.turnID == id }),
-              layoutEngine.entries.indices.contains(match.index) else { return nil }
+              let turnTop = places.row(ofTurn: id).flatMap(rowTop(at:)) else { return nil }
         let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
-        return .turn(id, offset: top - layoutEngine.entries[match.index].yOffset)
+        return .turn(id, offset: top - turnTop)
     }
 
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
@@ -5376,54 +3877,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func scrollToTurn(_ turnID: String, offset: CGFloat = -12) -> Bool {
         guard !turnID.isEmpty,
               let scrollView = enclosingScrollView,
-              let match = taggedTurnIndices.first(where: { $0.turnID == turnID }),
-              layoutEngine.entries.indices.contains(match.index)
+              let idx = places.row(ofTurn: turnID),
+              layoutEngine.entries.indices.contains(idx)
         else { return false }
 
         // A jump lands on rows the settle window would mount without their overscan band.
         finishWidthSettling()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
         unpinFromBottom()
         // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
-
-        let idx = match.index
-        let scrollToY: (CGFloat) -> Void = { targetY in
-            let clipHeight = scrollView.contentView.bounds.height
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: max(self.frame.size.height, self.layoutEngine.totalHeight),
-                clipHeight: clipHeight,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let minOriginY = -scrollView.contentInsets.top
-            let clampedY = min(max(minOriginY, targetY), maxOriginY)
-            self.isApplyingDocumentHeight = true
-            scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            self.lastClipOriginY = scrollView.contentView.bounds.origin.y
-            self.isApplyingDocumentHeight = false
-        }
+        places.dropNewLanding()
 
         let initialY = layoutEngine.entries[idx].yOffset
-        scrollToY(initialY - scrollView.contentInsets.top + offset)
+        scrollClip(toY: initialY - scrollView.contentInsets.top + offset, in: scrollView)
         mountViews(in: pcodeClipViewportRect)
 
         // Refine after mounting replaces estimated heights with measured heights.
         if layoutEngine.entries.indices.contains(idx) {
             let measuredY = layoutEngine.entries[idx].yOffset
             if abs(measuredY - initialY) > 1 {
-                scrollToY(measuredY - scrollView.contentInsets.top + offset)
+                scrollClip(toY: measuredY - scrollView.contentInsets.top + offset, in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
 
         refreshJumpToBottomVisibility()
-        if lastNotifiedVisibleTurnID != turnID {
-            lastNotifiedVisibleTurnID = turnID
-            onVisibleTurnChanged?(turnID)
-        }
+        if places.show(turn: turnID) { onVisibleTurnChanged?(turnID) }
         return true
     }
 
@@ -5442,11 +3920,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return false
         }
 
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
         unpinFromBottom()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
+        places.dropNewLanding()
 
         expandOwners(ofRow: targetID)
 
@@ -5482,8 +3957,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     depth: rawItems[rawOwnerIdx].depth)
                 syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
                 expansions += 1
-            } else if !expandedGroupIDs.contains(ownerID) {
-                expandedGroupIDs.insert(ownerID)
+            } else if !folding.isGroupOpen(ownerID) {
+                folding.revealGroup(ownerID)
                 syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
                 expansions += 1
             } else {
@@ -5502,13 +3977,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let targetID = rawItems[match.bestRow(in: rawItems[start..<end]) ?? start].id
 
         unpinFromBottom()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
-        answerRevealPending = false
+        places.dropNewLanding()
+        places.dropAnswerLanding()
         expandOwners(ofRow: targetID)
         var shownID = targetID
         if itemIndexByID[targetID] == nil, let noteID = narrationIDByRawItemID[targetID] {
-            expandedNoteIDs.insert(noteID)
+            folding.openNote(noteID)
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             if itemIndexByID[targetID] == nil { shownID = noteID }
         }
@@ -5518,16 +3992,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         searchMark = match
-        pendingMatchRowID = shownID
+        places.awaitMatch(inRow: shownID)
         enclosingScrollView?.needsLayout = true
         scrollToPendingMatch()
         return true
     }
 
     private func scrollToPendingMatch() {
-        guard let rowID = pendingMatchRowID, let match = searchMark, let scrollView = enclosingScrollView,
-              unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1 else { return }
-        pendingMatchRowID = nil
+        guard let match = searchMark, let scrollView = enclosingScrollView,
+              unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1,
+              let rowID = places.takeMatchRow() else { return }
         guard let index = itemIndexByID[rowID] else {
             scrollToTurn(match.turnID)
             return
@@ -5547,7 +4021,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// The display rows whose words `searchMark` marks: the matched turn's.
     private func searchMarkRows() -> Range<Int>? {
-        guard let searchMark, let start = taggedTurnIndices.first(where: { $0.turnID == searchMark.turnID })?.index
+        guard let searchMark, let start = places.row(ofTurn: searchMark.turnID)
         else { return nil }
         let end = items[(start + 1)...].firstIndex(where: PCodeToolGrouper.Projection.startsSegment) ?? items.endIndex
         return start..<end
@@ -5609,30 +4083,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Compute which tagged turn currently owns the visible viewport.
     func currentVisibleTurnID() -> String? {
-        guard let scrollView = enclosingScrollView, !taggedTurnIndices.isEmpty else { return nil }
-        // When pinned/scrolled to the bottom, always highlight the final turn (even if short).
-        if distanceFromBottom(in: scrollView) <= stickyBottom.bottomThreshold {
-            return taggedTurnIndices.last?.turnID
-        }
-        let topInset = scrollView.contentInsets.top
-        let probeY = scrollView.contentView.bounds.origin.y + topInset + 40
-        var candidate: String?
-        for entry in taggedTurnIndices {
-            guard layoutEngine.entries.indices.contains(entry.index) else { continue }
-            if layoutEngine.entries[entry.index].yOffset <= probeY {
-                candidate = entry.turnID
-            } else {
-                break
-            }
-        }
-        return candidate ?? taggedTurnIndices.first?.turnID
+        guard let scrollView = enclosingScrollView else { return nil }
+        return places.turn(
+            isAtBottom: following.isNearBottom(distanceFromBottom(in: scrollView)),
+            probeY: scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top + 40,
+            rowTop: rowTop(at:))
     }
 
     func updateVisibleTurnIfNeeded() {
         let current = currentVisibleTurnID()
-        guard current != lastNotifiedVisibleTurnID else { return }
-        lastNotifiedVisibleTurnID = current
-        onVisibleTurnChanged?(current)
+        if places.show(turn: current) { onVisibleTurnChanged?(current) }
     }
 
     /// An inactive window can show live text without laying out a growing TextKit
@@ -5691,13 +4151,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let changed = isPaneActive
             isPaneActive = false
             guard changed || forcePause else { return }
-            cancelResumingDwellTimer()
-            let wasFollowing = (stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .resumingDwell)
-            stickyBottom.didLeavePane()
+            let wasFollowing = following.paneLeft()
             completeAllReveals()
             stopDisplayLink()
             if wasFollowing {
-                resetSmoothGlide()
+                reportGlide()
                 markUnreadIfOverflowedWhilePaused()
                 refreshJumpToBottomVisibility()
             }
@@ -5706,94 +4164,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isPaneActive else { return }
         isPaneActive = true
 
-        guard stickyBottom.mode == .pausedAway else { return }
+        guard following.mode == .pausedAway else { return }
         completeAllReveals()
-        if isDraggingSelection || stickyBottom.isLiveScrolling || (selection.map { !$0.isEmpty } ?? false) {
+        if textSelection.isDragging || following.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
         let dist = enclosingScrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
-        if !hasUnreadStreamingContent || !followsLiveOutput {
-            // Nothing new arrived while away; any gap from bottom is purely a viewport resize
-            // or rewrap (e.g. opening ⌘J shell or a split), so snap cleanly back without dwelling.
-            // What did arrive in a turn that has since finished is not streaming any more
-            // either: gliding through it would look like the model writing it again, so land
-            // where the glide would have ended (settling still stops at an answer's top).
-            _ = stickyBottom.didReturnToPane(distanceFromBottom: 0)
-            setHasUnreadStreamingContent(false)
-            if dist > 0.5 {
-                settlingAtTrueBottom {
-                    applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                    mountViews(in: pcodeClipViewportRect)
-                }
-            }
-            return
-        }
-        let newMode = stickyBottom.didReturnToPane(distanceFromBottom: dist)
-        switch newMode {
-        case .pinnedToBottom:
-            setHasUnreadStreamingContent(false)
-        case .resumingDwell:
-            setHasUnreadStreamingContent(true)
-            scheduleResumingDwellTimer()
-        case .pausedAway, .userScrolledUp:
+        switch following.paneReturned(distanceFromBottom: dist, isLive: followsLiveOutput) {
+        case .land:
             refreshJumpToBottomVisibility()
+            if dist > 0.5 { settleAtTrueBottom() }
+        case .follow:
+            refreshJumpToBottomVisibility()
+        case .dwell(let timer):
+            refreshJumpToBottomVisibility()
+            schedule(timer)
         }
     }
 
     /// Complete an active return-to-pane dwell immediately and begin a gentle resume glide.
     func completeResumingDwellIfNeeded() {
-        cancelResumingDwellTimer()
-        guard isPaneActive, stickyBottom.mode == .resumingDwell else { return }
-        if isDraggingSelection || stickyBottom.isLiveScrolling || (selection.map { !$0.isEmpty } ?? false) {
+        guard isPaneActive, following.mode == .resumingDwell else { return }
+        if textSelection.isDragging || following.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
-        stickyBottom.didFinishResumingDwell()
-        setHasUnreadStreamingContent(false)
-        guard let scrollView = enclosingScrollView else { return }
-        // Trim any stale blank slack below the real content before measuring the catch-up distance
-        // so the resume glide lands on the last line rather than scrolling into empty space.
-        trimUnreachedBottomSlack(in: scrollView)
-        let dist = distanceFromBottom(in: scrollView)
-        if dist > 0.5 {
-            // A turn that finished during the dwell has nothing left to follow: land at once.
-            if window != nil, followsLiveOutput {
-                smoothGlide.startResumeGlide(offset: dist)
-                ensureDisplayLinkRunning()
-                notifyGlideActiveIfNeeded()
-            } else {
-                settlingAtTrueBottom {
-                    applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-                    mountViews(in: pcodeClipViewportRect)
-                }
-            }
-        }
+        following.dwellOver()
+        refreshJumpToBottomVisibility()
+        if let scrollView = enclosingScrollView { catchUpToBottom(in: scrollView) }
     }
 
-    private func scheduleResumingDwellTimer() {
-        cancelResumingDwellTimer()
-        let duration = max(0, resumingDwellDuration)
-        if duration == 0 {
+    private func schedule(_ dwell: PCodeScrollFollowing.DwellTimer) {
+        guard dwell.delay > 0 else { return completeResumingDwellIfNeeded() }
+        let timer = Timer(timeInterval: dwell.delay, repeats: false) { [weak self] _ in
+            guard let self, following.isDue(dwell) else { return }
             completeResumingDwellIfNeeded()
-            return
-        }
-        let timer = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
-            self?.completeResumingDwellIfNeeded()
         }
         RunLoop.main.add(timer, forMode: .common)
-        resumingDwellTimer = timer
-    }
-
-    private func cancelResumingDwellTimer() {
-        resumingDwellTimer?.invalidate()
-        resumingDwellTimer = nil
     }
 
     private func completeAllReveals() {
-        guard !revealQueue.isEmpty else { return }
-        let updates = revealQueue.completeEntries { _ in true }
-        for update in updates {
+        clearReveals(reveals.finish())
+    }
+
+    /// Leave no mask on rows that show in full.
+    private func clearReveals(_ finished: [PCodeTranscriptReveals.Update]) {
+        for update in finished {
             guard let rowView = mountedViews[update.itemID] else { continue }
             rowView.primaryTextView?.inkSweepFrontier = nil
             rowView.setCurtainRevealProgress(nil)
@@ -5802,46 +4219,42 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Whether any of the row is inside the part of the viewport the reader can see.
     private func isRevealRowInView(_ itemID: String) -> Bool {
-        guard let idx = itemIndexByID[itemID], layoutEngine.entries.indices.contains(idx) else { return true }
+        revealWindow.shows(rowSpan(itemID))
+    }
+
+    private func rowSpan(_ itemID: String) -> PCodeTranscriptReveals.RowSpan? {
+        guard let idx = itemIndexByID[itemID], layoutEngine.entries.indices.contains(idx) else { return nil }
         let entry = layoutEngine.entries[idx]
-        return entry.yOffset < revealVisibleMaxY - 2 && entry.yOffset + entry.height > pcodeClipViewportRect.minY
+        return .init(top: entry.yOffset, bottom: entry.yOffset + entry.height)
     }
 
     /// Finish every queued reveal whose row the reader cannot see, leaving no mask on it.
     private func completeUnseenReveals() {
-        guard !revealQueue.isEmpty else { return }
-        let updates = revealQueue.completeEntriesMatching { !isRevealRowInView($0.itemID) }
-        for update in updates {
-            guard let rowView = mountedViews[update.itemID] else { continue }
-            rowView.primaryTextView?.inkSweepFrontier = nil
-            rowView.setCurtainRevealProgress(nil)
-        }
+        guard reveals.isActive else { return }
+        let window = revealWindow
+        clearReveals(reveals.finish { !window.shows(rowSpan($0)) })
     }
 
     /// A turn just ended. Reveals still queued below a reader who scrolled up (or is held at
     /// the answer's top) would otherwise wait there and play when they scroll down. A view
     /// following the bottom keeps its queue: the glide in flight brings those rows on screen.
     private func completeUnseenRevealsUnlessFollowing() {
-        guard stickyBottom.mode != .pinnedToBottom else { return }
+        guard following.mode != .pinnedToBottom else { return }
         completeUnseenReveals()
     }
 
     private func markUnreadIfOverflowedWhilePaused() {
-        guard stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell,
-              let scrollView = enclosingScrollView
-        else { return }
-        if contentDistanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold {
-            setHasUnreadStreamingContent(true)
-        }
+        guard following.isPaused, let scrollView = enclosingScrollView,
+              !following.isNearBottom(contentDistanceFromBottom(in: scrollView)) else { return }
+        noteUnread()
     }
 
     /// Run `body` (which measures and mounts rows) so a pinned view ends on the content's true
     /// bottom: rows that come out shorter than their estimates leave no blank slack below.
     private func settlingAtTrueBottom(_ body: () -> Void) {
-        resetBottomSlack()
-        let wasSettling = isSettlingBottom
-        isSettlingBottom = true
-        defer { isSettlingBottom = wasSettling }
+        following.dropSlack()
+        following.beginSettling()
+        defer { following.endSettling() }
         body()
     }
 
@@ -5858,29 +4271,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
-        guard stickyBottom.shouldProgrammaticallyPin else { return }
+        guard following.followsBottom else { return }
         applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
         mountViews(in: pcodeClipViewportRect)
     }
 
     /// Explicitly unpin sticky-bottom tracking (e.g. Find jump or programmatic scroll-up).
     func unpinFromBottom() {
-        heldAnswerID = nil
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        stickyBottom.unpinForUserAction()
+        following.readerTookOver()
+        reportGlide()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
     }
 
-    /// Programmatically update the model-owned selection (e.g. Find or tests).
-    func setSelection(_ newSelection: PCodeTranscriptSelection?) {
-        selection = newSelection
-        updateMountedSelectionHighlights()
-    }
-
-    private func setHasUnreadStreamingContent(_ value: Bool) {
-        hasUnreadStreamingContent = value
+    private func noteUnread() {
+        following.noteUnread()
         refreshJumpToBottomVisibility()
     }
 
@@ -5888,36 +4293,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
-        let viewportHeight = unobstructedViewportHeight(in: scrollView)
-        let distance = scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
-        let hasScrollableOverflow = scrollView != nil
-            && layoutEngine.totalHeight > viewportHeight + stickyBottom.unpinThreshold
-        if scrollView != nil,
-           hasUnreadStreamingContent,
-           !hasScrollableOverflow
-               || (stickyBottom.mode != .pausedAway && distance <= stickyBottom.unpinThreshold)
-        {
-            hasUnreadStreamingContent = false
-        }
-        // While running, Latest takes over as soon as the phase scrolls out of view.
-        // A glide can also put it below the viewport, but the reader is still following.
-        let visible: Bool
-        if turnPhaseView != nil {
-            // The phase sits at the end of any slack (`turnPhaseY`), not of the content.
-            let phaseDistance = scrollView.map { distanceFromBottom(in: $0) } ?? 0
-            visible = stickyBottom.mode != .pinnedToBottom
-                && phaseDistance >= Self.baseBottomPadding + Self.turnPhaseHeight
-        } else {
-            visible = stickyBottom.showsJumpToBottom(
-                hasUnread: hasUnreadStreamingContent,
-                distanceFromBottom: distance,
-                viewportHeight: viewportHeight,
-                currentlyVisible: lastNotifiedJumpToBottomVisible,
-                hasScrollableOverflow: hasScrollableOverflow)
-        }
-        guard visible != lastNotifiedJumpToBottomVisible else { return }
-        lastNotifiedJumpToBottomVisible = visible
-        onJumpToBottomVisibilityChanged?(visible)
+        // The phase sits at the end of any slack (`nextTurnPhaseY`), not of the content.
+        let phaseIsBelow = turnPhaseView == nil ? nil : (scrollView.map { distanceFromBottom(in: $0) } ?? 0)
+            >= Self.baseBottomPadding + Self.turnPhaseHeight
+        let change = following.jumpChange(
+            viewport: scrollView.map(PCodeTranscriptViewport.init),
+            contentHeight: layoutEngine.totalHeight,
+            distance: scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0,
+            phaseIsBelow: phaseIsBelow)
+        if let visible = change { onJumpToBottomVisibilityChanged?(visible) }
     }
 
     /// Update typography or theme, invalidating heights while preserving the top-visible scroll anchor.
@@ -5955,7 +4339,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isReloadingHistory else { return }
         let viewport = pcodeClipViewportRect
         let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
-        let targetHeight = max(layoutEngine.totalHeight + bottomSlack, unobstructedH)
+        let targetHeight = following.documentHeight(
+            contentHeight: layoutEngine.totalHeight, unobstructedHeight: unobstructedH)
         let needsHeightSync = abs(bounds.height - targetHeight) > 0.5
         if viewport.isEmpty && !needsHeightSync { return }
         let visibleRange = layoutEngine.visibleRange(in: viewport)
@@ -5978,13 +4363,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             lastContentWidth = newSize.width
             // Rewrapping is a resize, not streaming: let a pinned view settle at the true bottom
             // without yanking a scrolled-up or paused reader away from their position.
-            if stickyBottom.shouldProgrammaticallyPin {
+            if following.followsBottom {
                 settlingAtTrueBottom {
                     layoutEngine.invalidateAllMeasurements()
                     remountVisibleViews()
                 }
             } else {
-                resetBottomSlack()
+                following.dropSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
@@ -6026,34 +4411,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         mountViews(in: pcodeClipViewportRect)
     }
 
-    /// Drop the slack and forget the last content height, so the next pinned apply lands on the
-    /// content's true bottom instead of reading a reload or resize as a streaming shrink.
-    private func resetBottomSlack() {
-        bottomSlack = 0
-        lastAppliedContentHeight = 0
-    }
-
     /// Once the reader scrolls up, trim slack the viewport no longer reaches into, so the
     /// document ends at the content again and scrolling back down re-pins at the last line.
     /// Only blank space below the viewport is removed, so nothing on screen moves.
     private func trimBottomSlackAfterUserScroll(in scrollView: NSScrollView) {
-        guard stickyBottom.mode == .userScrolledUp else { return }
+        guard following.mode == .userScrolledUp else { return }
         trimUnreachedBottomSlack(in: scrollView)
     }
 
-    /// Remove the part of `bottomSlack` below the viewport, leaving what it shows.
     private func trimUnreachedBottomSlack(in scrollView: NSScrollView) {
-        guard bottomSlack > 0 else { return }
-        let clipView = scrollView.contentView
-        let contentHeight = layoutEngine.totalHeight
-        let reachedSlack = max(
-            0, clipView.bounds.origin.y + clipView.bounds.height - scrollView.contentInsets.bottom - contentHeight)
-        guard reachedSlack < bottomSlack - 0.5 else { return }
-        bottomSlack = reachedSlack
-        let targetHeight = max(contentHeight + bottomSlack, unobstructedViewportHeight(in: scrollView))
+        guard let targetHeight = following.trimUnreachedSlack(
+            contentHeight: layoutEngine.totalHeight, viewport: .init(scrollView)) else { return }
         isApplyingDocumentHeight = true
         frame.size = CGSize(width: frame.width, height: targetHeight)
-        lastClipOriginY = clipView.bounds.origin.y
+        lastClipOriginY = scrollView.contentView.bounds.origin.y
         isApplyingDocumentHeight = false
         positionResultFooter()
     }
@@ -6064,11 +4435,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Rows entering at the top must be measured in the overscan band, where the scroll
         // origin can absorb their new height, not across the edge.
         finishWidthSettling()
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
-        stickyBottom.didStartLiveScroll()
+        following.readerStartedScrolling()
+        reportGlide()
+        places.dropNewLanding()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
         lastClipOriginY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
@@ -6076,13 +4445,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func handleDidEndLiveScroll() {
         guard let scrollView = enclosingScrollView else { return }
-        let dist = distanceFromBottom(in: scrollView)
-        stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
-        if stickyBottom.mode == .pinnedToBottom {
-            setHasUnreadStreamingContent(false)
-        } else {
-            refreshJumpToBottomVisibility()
-        }
+        following.readerStoppedScrolling(distanceFromBottom: distanceFromBottom(in: scrollView))
+        refreshJumpToBottomVisibility()
     }
 
     /// Tracks user scroll movement for both live (trackpad) and legacy wheel scrolls.
@@ -6108,44 +4472,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 shouldFinishWidthSettling = true
             }
             let dist = distanceFromBottom(in: scrollView)
-            // dist + delta is the distance before this move. Moving up from past the bottom
-            // (negative distance) is the elastic bounce-back of an overshoot unless the move
-            // lands above `unpinThreshold`; moving up from at or above the bottom always is.
-            let movedUp = delta < 0 && (dist + delta > -0.5 || dist > stickyBottom.unpinThreshold)
-            let wasDwelling = (stickyBottom.mode == .resumingDwell)
-            if stickyBottom.isLiveScrolling {
-                stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
-            } else {
-                // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
-                // clip clamping when the window grows or a bottom shell closes.
-                let canRePin = isPaneActive || NSApp?.currentEvent?.type == .scrollWheel
-                stickyBottom.didLegacyWheelScroll(
-                    distanceFromBottom: dist,
-                    movedUpward: movedUp,
-                    isPaneActive: canRePin)
-                if !movedUp && smoothGlide.isActive {
-                    smoothGlide.clampToRemaining(dist)
-                    notifyGlideActiveIfNeeded()
-                }
-                if stickyBottom.mode == .pinnedToBottom {
-                    setHasUnreadStreamingContent(false)
-                }
-            }
-            if wasDwelling && stickyBottom.mode != .resumingDwell {
-                cancelResumingDwellTimer()
-            }
-            if movedUp && stickyBottom.mode == .userScrolledUp {
-                resetSmoothGlide()
-                if !followsLiveOutput { completeUnseenReveals() }
-            }
+            // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
+            // clip clamping when the window grows or a bottom shell closes.
+            let move = following.moved(
+                by: delta, distanceFromBottom: dist,
+                canPin: isPaneActive || NSApp?.currentEvent?.type == .scrollWheel)
+            if move.changedGlide { reportGlide() }
+            if move.reachedBottom { refreshJumpToBottomVisibility() }
+            if move.leftBottom, !followsLiveOutput { completeUnseenReveals() }
             // The reader's own move, not AppKit clamping the origin through a resize.
-            if stickyBottom.isLiveScrolling
+            if following.isLiveScrolling
                 || NSApp?.currentEvent.map({ Self.settleEndingEventTypes.contains($0.type) }) == true
             {
-                releaseAnswerHoldForReader()
+                following.releaseAnswer()
+                places.dropPendingJumps()
             }
             // Only the user's own scrolling: streaming follows the bottom by itself.
-            if !movedUp, dist <= stickyBottom.bottomThreshold, NSApp.currentEvent?.type == .scrollWheel {
+            if !move.isUp, following.isNearBottom(dist), NSApp.currentEvent?.type == .scrollWheel {
                 onUserScrolledToEnd?()
             }
             lastClipOriginY = originY
@@ -6160,7 +4503,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         mountViewsUnlessCovered(in: pcodeClipViewportRect)
         updateVisibleTurnIfNeeded()
-        if !revealQueue.isEmpty, window != nil {
+        if reveals.isActive, window != nil {
             ensureDisplayLinkRunning()
         }
     }
@@ -6168,12 +4511,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // MARK: - Mounting & Reuse Pool
 
     private func unobstructedViewportHeight(in scrollView: NSScrollView?) -> CGFloat {
-        guard let scrollView else { return 0 }
-        return max(
-            0,
-            scrollView.contentView.bounds.height
-                - scrollView.contentInsets.top
-                - scrollView.contentInsets.bottom)
+        scrollView.map { PCodeTranscriptViewport($0).unobstructedHeight } ?? 0
     }
 
     /// Rows are mounted (and so measured) this far beyond the visible rect on each side.
@@ -6248,18 +4586,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func mountedState(for requestedRect: NSRect) -> MountedState? {
         // Animating rows change on their own between calls; always walk them.
-        guard !items.isEmpty, revealQueue.isEmpty, heldShrinkIDs.isEmpty, !isSettlingBottom,
-              !smoothGlide.isActive, !isReloadingHistory
+        guard !items.isEmpty, !reveals.isActive, shrinkHolds.isEmpty, !following.isSettling,
+              !following.isGliding, !isReloadingHistory
         else { return nil }
         return MountedState(
             range: layoutEngine.visibleRange(in: mountingRect(including: requestedRect)),
             viewport: pcodeClipViewportRect,
             boundsSize: bounds.size,
             appearanceGeneration: appearanceGeneration,
-            selection: selection,
+            selection: textSelection.selection,
             hoveredItemID: hoveredItemID,
-            bottomSlack: bottomSlack,
-            stickyMode: stickyBottom.mode,
+            bottomSlack: following.bottomSlack,
+            stickyMode: following.mode,
             inLiveResize: inLiveResize,
             isWidthSettling: isWidthSettling)
     }
@@ -6381,17 +4719,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil)
                 appliedStates[item.id] = targetState
 
-                let pinned = stickyBottom.shouldProgrammaticallyPin || (isSettlingBottom && heldAnswerID == nil)
+                let pinned = following.followsBottom || following.isSettlingAtBottom
                 let before = layoutEngine.entries[idx]
-                let holdsShrink = shouldHoldShrink(
-                    of: item, at: idx, measured: measured,
+                let holdsShrink = shrinkHolds.holds(
+                    idx, measured: measured, rows: items, entries: layoutEngine.entries,
                     viewportTop: viewportTop + accumulatedScrollDelta, viewportHeight: viewportHeight)
-                userResizedIDs.remove(item.id)
-                if holdsShrink {
-                    heldShrinkIDs.insert(item.id)
-                } else {
-                    heldShrinkIDs.remove(item.id)
-                }
                 let delta = layoutEngine.updateHeight(
                     at: idx,
                     measuredHeight: holdsShrink ? before.height : measured,
@@ -6404,18 +4736,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
                 // Update reveal queue's exact measured extent (horizontal line span for ink-sweep,
                 // or pixel-rounded height for curtain).
-                if let revealState = revealQueue.state(for: item.id) {
+                if let revealState = reveals.state(of: item.id) {
                     switch revealState.style {
                     case .inkSweep:
                         let span = rowView.primaryTextView?.totalInkSweepLength ?? max(120, measured * 4)
-                        revealQueue.updateExtent(for: item.id, targetExtent: span)
+                        reveals.measured(item.id, extent: span)
                     case .curtain:
-                        revealQueue.updateExtent(for: item.id, targetExtent: measured)
+                        reveals.measured(item.id, extent: measured)
                     }
                 }
             } else {
                 let len = rowView.selectableTextLength
-                rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
+                rowView.setSelectedRange(textSelection.selection?.localRange(forItem: idx, utf16Length: len))
             }
 
             rowView.setMarkedTerms(markedRows?.contains(idx) == true ? searchMark?.terms : nil)
@@ -6436,16 +4768,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
 
             // Apply active reveal state (or clear if fully revealed).
-            if let revealState = revealQueue.state(for: item.id) {
+            if let revealState = reveals.state(of: item.id) {
                 switch revealState.style {
                 case .inkSweep:
-                    applyRevealEffect(to: rowView.primaryTextView)
+                    applyRevealLook(to: rowView.primaryTextView)
                     rowView.primaryTextView?.inkSweepFrontier = revealState.frontier
                     rowView.setCurtainRevealProgress(nil)
                 case .curtain:
                     rowView.primaryTextView?.inkSweepFrontier = nil
                     rowView.setCurtainRevealProgress(
-                        revealState.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
+                        revealState.curtainProgress, effect: reveals.look.blockEffect, params: reveals.look.params)
                 }
             } else {
                 rowView.primaryTextView?.inkSweepFrontier = nil
@@ -6454,22 +4786,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
-        let targetHeight = max(layoutEngine.totalHeight + bottomSlack, unobstructedH)
-        let slackNeedsConsume = bottomSlack > 0
-            && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
-            && layoutEngine.totalHeight > lastAppliedContentHeight + 0.5
-        // A settle that stopped at the answer's top stays there: measuring the rows below
-        // it must not carry the view on to the bottom.
-        let settlingPin = isSettlingBottom && heldAnswerID == nil
+        let targetHeight = following.documentHeight(
+            contentHeight: layoutEngine.totalHeight, unobstructedHeight: unobstructedH)
+        let slackNeedsConsume = following.growthFillsSlack(to: layoutEngine.totalHeight)
+        let settlingPin = following.isSettlingAtBottom
         let needsSettlingPin = settlingPin
-            && (smoothGlide.isActive || (enclosingScrollView.map { abs(distanceFromBottom(in: $0)) > 0.5 } ?? false))
+            && (following.isGliding || (enclosingScrollView.map { abs(distanceFromBottom(in: $0)) > 0.5 } ?? false))
         if abs(bounds.height - targetHeight) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || slackNeedsConsume || needsSettlingPin {
-            let pinOnApply = stickyBottom.shouldProgrammaticallyPin || settlingPin
+            let pinOnApply = following.followsBottom || settlingPin
             applyDocumentHeight(
                 layoutEngine.totalHeight,
                 scrollOriginDelta: accumulatedScrollDelta,
                 pinIfNeeded: pinOnApply,
-                allowSmoothGlide: !isSettlingBottom,
+                allowSmoothGlide: !following.isSettling,
                 pinnedShiftAbove: pinnedShiftAbove)
             if pass < 4, layoutEngine.visibleRange(in: mountingRect(including: requestedRect)) != range {
                 mountViews(in: requestedRect, pass: pass + 1)
@@ -6515,8 +4844,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
             // measured by mounting anyway.
-            if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
-                || self.isSettlingBottom || self.smoothGlide.isActive || self.displayLink != nil
+            if self.following.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
+                || self.following.isSettling || self.following.isGliding || self.displayLink != nil
                 || self.enclosingScrollView?.needsLayout == true
                 || self.enclosingScrollView?.contentView.needsLayout == true
             {
@@ -6583,21 +4912,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let visible = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let deadline = Date().addingTimeInterval(budget)
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
-        if stickyBottom.shouldProgrammaticallyPin,
-           !smoothGlide.isActive,
-           !isSettlingBottom,
+        if following.followsBottom,
+           !following.isGliding,
+           !following.isSettling,
            !inLiveResize,
            !isWidthSettling,
            let scrollView = enclosingScrollView,
            !scrollView.needsLayout,
            !scrollView.contentView.needsLayout,
            !hasUnreconciledClipHeight(in: scrollView),
-           distanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold
+           !following.isNearBottom(distanceFromBottom(in: scrollView))
         {
-            stickyBottom.unpinForUserAction()
+            following.unpin()
             refreshJumpToBottomVisibility()
         }
-        let pinned = stickyBottom.shouldProgrammaticallyPin
+        let pinned = following.followsBottom
 
         let lowerLimit = maxDistance.map { max(0, visible.lowerBound - max(0, $0)) } ?? 0
         let upperLimit = maxDistance.map { min(items.count, visible.upperBound + max(0, $0)) } ?? items.count
@@ -6612,8 +4941,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var windowExhausted = true
         // Paused-away slack is consumed by any growth, so growth above the viewport would
         // pull the clip back and move the rows on screen. Leave those rows to mounting then.
-        let skipAbove = bottomSlack > 0
-            && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
+        let skipAbove = following.growthFillsSlack
         attributedCache.isMeasuringOffscreen = true
         while above >= lowerLimit || below < upperLimit {
             if measuredCount > 0 && Date() >= deadline {
@@ -6633,7 +4961,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let item = items[idx]
             guard !layoutEngine.entries[idx].isMeasured else { continue }
             // Mounted and revealing rows are measured by mounting; they still count as pending.
-            if mountedViews[item.id] != nil || revealQueue.state(for: item.id) != nil
+            if mountedViews[item.id] != nil || reveals.state(of: item.id) != nil
                 || (skipAbove && idx < visible.lowerBound)
             {
                 windowExhausted = false
@@ -6698,74 +5026,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return (measuredCount, windowExhausted)
     }
 
-    // MARK: Answers never jump upward
-    //
-    // Hard rule: answer text on screen never moves up because a row above it got shorter
-    // on its own (a tool settling, an opened command's result being shorter than what it
-    // streamed, thinking folding). Pinned to the bottom the view holds its origin on a shrink (it never scrolls backward), so a
-    // visible row shrinking would pull everything below it up. Instead the row keeps its
-    // height, with the difference as space below its content, until it is off screen or no
-    // answer text below it is in view; then it shrinks where nobody sees it, under the usual
-    // scroll compensation. The reader expanding or collapsing a row is exempt.
-
-    /// Row kinds whose height changes on their own (state, not reading) and may be held.
-    private static func mayHoldShrink(_ kind: PCodeTranscriptItem.Kind) -> Bool {
-        switch kind {
-        case .tool, .toolGroup, .diff, .thinking, .status, .note: return true
-        default: return false
-        }
-    }
-
-    /// Whether answer text below row `index` is in the viewport.
-    private func answerTextVisible(below index: Int, viewportTop: CGFloat, viewportHeight: CGFloat) -> Bool {
-        let viewportBottom = viewportTop + viewportHeight
-        var j = index + 1
-        while j < items.count, j < layoutEngine.entries.count {
-            let entry = layoutEngine.entries[j]
-            if entry.yOffset >= viewportBottom { return false }
-            if entry.yOffset + entry.height > viewportTop, items[j].kind.isAnswerText { return true }
-            j += 1
-        }
-        return false
-    }
-
-    /// Whether row `index` stays at its height rather than shrinking to `measured` now.
-    private func shouldHoldShrink(
-        of item: PCodeTranscriptItem, at index: Int, measured: CGFloat,
-        viewportTop: CGFloat, viewportHeight: CGFloat
-    ) -> Bool {
-        guard viewportHeight > 0, layoutEngine.entries.indices.contains(index) else { return false }
-        let before = layoutEngine.entries[index]
-        // A first measurement only corrects an estimate; it was never shown at that height.
-        guard before.isMeasured, measured < before.height - 0.5,
-              (heldShrinkIDs.contains(item.id) || Self.mayHoldShrink(item.kind)), !userResizedIDs.contains(item.id),
-              before.yOffset + before.height > viewportTop + 0.5
-        else { return false }
-        return answerTextVisible(below: index, viewportTop: viewportTop, viewportHeight: viewportHeight)
-    }
-
     /// Let held rows shrink once that can no longer move answer text on screen.
     private func releaseShrinkHolds(viewportTop: CGFloat, viewportHeight: CGFloat) {
-        guard !heldShrinkIDs.isEmpty else { return }
-        for id in heldShrinkIDs {
-            guard let idx = itemIndexByID[id], layoutEngine.entries.indices.contains(idx) else {
-                heldShrinkIDs.remove(id)
-                continue
-            }
-            let entry = layoutEngine.entries[idx]
-            if entry.yOffset + entry.height > viewportTop + 0.5,
-               answerTextVisible(below: idx, viewportTop: viewportTop, viewportHeight: viewportHeight)
-            {
-                continue
-            }
-            heldShrinkIDs.remove(id)
-            appliedStates.removeValue(forKey: id)
-            layoutEngine.markUnmeasured(at: idx)
+        let released = shrinkHolds.release(
+            rows: items, entries: layoutEngine.entries, index: { itemIndexByID[$0] },
+            viewportTop: viewportTop, viewportHeight: viewportHeight)
+        for index in released {
+            appliedStates.removeValue(forKey: items[index].id)
+            layoutEngine.markUnmeasured(at: index)
         }
     }
-
-    /// True while a row is kept taller than its content by the rule above (for tests).
-    func isHoldingShrink(id: String) -> Bool { heldShrinkIDs.contains(id) }
 
     private func measuringView(for kind: PCodeTranscriptItem.Kind) -> any PCodeTranscriptRowHosting {
         if let view = measuringViews[kind] { return view }
@@ -6900,11 +5170,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         width: CGFloat,
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil
     ) -> CGFloat {
+        let selection = textSelection.selection
         switch (rowView, item.payload) {
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             var event = item.eventCard
-            if toggledEventIDs.contains(item.id) { event?.expanded.toggle() }
+            if folding.isEventToggled(item.id) { event?.expanded.toggle() }
             let sideTint = isSide || item.fromSide
             let attr = cachedPromptAttributedString(
                 for: item.id,
@@ -6933,7 +5204,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 })
 
         case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             let attr = cachedProseAttributedString(
                 for: item.id,
                 markdown: markdown,
@@ -6954,7 +5225,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 turnActions: actions)
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             let actions = menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
             return view.configure(
                 copyMarkdown: copyMarkdown,
@@ -7110,14 +5381,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func eventIsExpanded(_ item: PCodeTranscriptItem) -> Bool {
         guard let card = item.eventCard else { return false }
-        return card.expanded != toggledEventIDs.contains(item.id)
+        return card.expanded != folding.isEventToggled(item.id)
     }
 
     func toggleEvent(id: String) {
         guard let index = itemIndexByID[id], let card = items[index].eventCard else { return }
-        if card.expanded == toggledEventIDs.contains(id) { unpinFromBottom() }
-        if !toggledEventIDs.insert(id).inserted { toggledEventIDs.remove(id) }
-        userResizedIDs.insert(id)
+        if card.expanded == folding.isEventToggled(id) { unpinFromBottom() }
+        folding.toggleEvent(id)
+        shrinkHolds.readerResized(id)
         appliedStates.removeValue(forKey: id)
         if card.source == "event_group" {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
@@ -7135,10 +5406,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         if note.isExpanded {
-            expandedNoteIDs.remove(id)
+            folding.closeNote(id)
         } else {
             unpinFromBottom()
-            expandedNoteIDs.insert(id)
+            folding.openNote(id)
         }
         // The note row keeps its ID across states, so it anchors the viewport while the
         // message's own rows mount or unmount below it.
@@ -7160,44 +5431,41 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .toolGroup(let payload) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         let willExpand = !payload.isExpanded
         let collapseSnapshot: FoldSnapshot?
         if willExpand {
             collapseSnapshot = nil
             clearActiveFoldGhostLayers()
             unpinFromBottom()
-            collapsedGroupIDs.remove(id)
-            expandedGroupIDs.insert(id)
+            folding.openGroup(id)
             // Any held-open settled rows that will join this expanded group visibly at
             // `depth > 0` no longer wait to fold; items that would vanish into a collapsed
             // inner group (or belong to another group) keep their hold.
-            for rawItemID in Array(heldOpenIDs)
-                where owningExpandedGroupIDForLiveSettle(rawIndex: rawItemIndexByID[rawItemID]) == id
-            {
-                removeHeldOpen(rawItemID)
+            for rawItemID in cardHolds.heldIDs {
+                guard let rawIdx = rawItemIndexByID[rawItemID],
+                      folding.groupShowingRow(at: rawIdx, in: foldContext) == id
+                else { continue }
+                cardHolds.release(rawItemID)
             }
         } else {
             // A freshly settled call can already be visible inside an auto-opened group.
             // Don't eject it back below the group when the reader closes it mid-hold.
-            if !heldOpenIDs.isEmpty {
-                for entry in payload.entries where heldOpenIDs.contains(entry.id) && !entry.isRunning {
-                    removeHeldOpen(entry.id)
-                }
+            for entry in payload.entries where cardHolds.isHeld(entry.id) && !entry.isRunning {
+                cardHolds.release(entry.id)
             }
             var childIDs: [String] = []
             let parentDepth = items[index].depth
             var scan = index + 1
             while scan < items.count && items[scan].depth > parentDepth {
                 let child = items[scan]
-                if !PCodeToolGrouper.isActive(child) && !heldOpenIDs.contains(child.id) {
+                if !PCodeToolGrouper.isActive(child) && !cardHolds.isHeld(child.id) {
                     childIDs.append(child.id)
                 }
                 scan += 1
             }
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, childIDs: childIDs)
-            expandedGroupIDs.remove(id)
-            collapsedGroupIDs.insert(id)
+            folding.closeGroup(id)
         }
         syncProjectedItems(
             revealNewIDs: [],
@@ -7220,13 +5488,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .tool(let call, let isExpanded) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         // Keep sticky-bottom pinned when expanding a live running command so streaming
         // output stays in view; unpin for historical settled cards.
         if !isExpanded && !call.isRunning {
             unpinFromBottom()
         }
-        notifySearchContentWillChange()
+        find.contentWillChange()
         removeAttributedCache(for: id)
         var rawHasNestedChildren = false
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
@@ -7253,7 +5521,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revision: items[index].revision &+ 1,
                 depth: items[index].depth)
             syncStackedToolSpacing(around: index)
-            invalidateSearchIndex()
+            find.contentDidChange()
             mountViews(in: pcodeClipViewportRect)
             updatedIndex = index
         }
@@ -7269,11 +5537,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = scrollView.contentView.bounds.origin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -7284,12 +5548,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .diff(let payload, let isExpanded) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
-        readerToggledDiffIDs.insert(id)
+        shrinkHolds.readerResized(id)
+        folding.readerToggledDiff(id)
         if !isExpanded {
             unpinFromBottom()
         }
-        notifySearchContentWillChange()
+        find.contentWillChange()
         removeAttributedCache(for: id)
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
             noteRawItemsMutation(from: rawIdx)
@@ -7307,7 +5571,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revision: items[index].revision &+ 1,
             depth: items[index].depth)
         syncStackedToolSpacing(around: index)
-        invalidateSearchIndex()
+        find.contentDidChange()
         mountViews(in: pcodeClipViewportRect)
         // If collapsing a long diff card from its bottom button, unpin and keep its top visible.
         if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(index) {
@@ -7317,11 +5581,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
-                isApplyingDocumentHeight = true
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                lastClipOriginY = scrollView.contentView.bounds.origin.y
-                isApplyingDocumentHeight = false
+                moveClip(to: CGPoint(x: 0, y: targetY), in: scrollView)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -7387,11 +5647,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Atomic height + scroll-origin update wrapped in `CATransaction` (actions disabled):
     /// growing updates frame then origin; shrinking updates origin then frame to avoid clip clamping.
-    /// When `allowSmoothGlide` is true and pinned to bottom on-screen, absorbs downward growth into
-    /// `smoothGlide` so `CADisplayLink` glides `clipView.bounds.origin.y` smoothly at 120Hz.
+    /// `following` says where the origin goes. With `allowSmoothGlide`, a view pinned to the
+    /// bottom on screen glides there over the next display link ticks.
     /// `pinnedShiftAbove` is how much of the height change came from rows wholly above the
-    /// viewport: it moves what is on screen, so the slack follows it instead of absorbing it
-    /// (which left a blank gap under the last row, or nudged the rows on screen).
+    /// viewport (`PCodeScrollFollowing.Change.shiftAbove`).
     private func applyDocumentHeight(
         _ newHeight: CGFloat,
         scrollOriginDelta: CGFloat,
@@ -7408,66 +5667,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         let clipView = scrollView.contentView
+        let viewport = PCodeTranscriptViewport(scrollView)
         let oldHeight = frame.size.height
-        let unobstructedH = unobstructedViewportHeight(in: scrollView)
-        if pinIfNeeded {
-            // Slack that keeps the current origin exactly at the bottom. A shrink resets the
-            // slack to that; growth and viewport changes may only lower it, so the gap fills
-            // before the view scrolls on, and a taller viewport still reveals scrollback.
-            // Settling on a reload's or resize's true bottom keeps no slack from rows measured
-            // on the way: they shrink from estimates, not from content going away.
-            let heightHoldingOrigin = clipView.bounds.origin.y + pinnedShiftAbove
-                + clipView.bounds.height - scrollView.contentInsets.bottom
-            let holdingSlack = max(0, heightHoldingOrigin - newHeight)
-            bottomSlack = newHeight < lastAppliedContentHeight - 0.5 && !isSettlingBottom
-                ? holdingSlack
-                : min(bottomSlack, holdingSlack)
-        } else if bottomSlack > 0 && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell) {
-            let growth = max(0, newHeight - lastAppliedContentHeight)
-            bottomSlack = max(0, bottomSlack - growth)
-        }
-        lastAppliedContentHeight = newHeight
-        let targetHeight = max(newHeight + bottomSlack, unobstructedH)
-        var rawOriginY: CGFloat
-        var heldAnswer: String?
-        if pinIfNeeded {
-            let targetBottomY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: targetHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let prevBottomY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: oldHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let deltaBottom = targetBottomY - prevBottomY
-            let deltaBelow = deltaBottom - pinnedShiftAbove
-            let growthDelta = targetBottomY - (clipView.bounds.origin.y + pinnedShiftAbove)
-            // Only a streaming turn starts a glide; one in flight when it ends still lands.
-            let glides = smoothGlide.isActive || (followsLiveOutput && growthDelta > 0.5)
-            if allowSmoothGlide && window != nil && glides {
-                if deltaBelow > 0.5 {
-                    smoothGlide.addOffset(deltaBelow)
-                    ensureDisplayLinkRunning()
-                } else if deltaBelow < -0.5 {
-                    smoothGlide.absorbShrink(-deltaBelow)
-                }
-                notifyGlideActiveIfNeeded()
-                let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
-                rawOriginY = round((targetBottomY - smoothGlide.remainingOffset) * scale) / scale
-            } else {
-                smoothGlide.reset()
-                notifyGlideActiveIfNeeded()
-                rawOriginY = targetBottomY
-            }
-            if let limit = answerHoldLimit(in: scrollView, pinnedShiftAbove: pinnedShiftAbove), rawOriginY > limit.originY + 0.5 {
-                rawOriginY = limit.originY
-                heldAnswer = limit.messageID
-            }
-        } else {
-            rawOriginY = clipView.bounds.origin.y + scrollOriginDelta
-        }
+        let placement = following.place(
+            .init(
+                contentHeight: newHeight, documentHeight: oldHeight, viewport: viewport,
+                pins: pinIfNeeded, originDelta: scrollOriginDelta, shiftAbove: pinnedShiftAbove,
+                mayGlide: allowSmoothGlide && window != nil, isLive: followsLiveOutput, scale: pixelScale),
+            latestAnswer: { latestAnswer(in: scrollView) })
+        if placement.extendsGlide { ensureDisplayLinkRunning() }
+        if placement.touchesGlide { reportGlide() }
+        let targetHeight = placement.documentHeight
 
         let wasApplyingDocumentHeight = isApplyingDocumentHeight
         isApplyingDocumentHeight = true
@@ -7483,18 +5693,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if targetHeight >= oldHeight {
             frame.size = CGSize(width: clipView.bounds.width, height: targetHeight)
             let clamped = clipView.constrainBoundsRect(
-                CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: rawOriginY), size: clipView.bounds.size))
+                CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: placement.originY), size: clipView.bounds.size))
             if abs(clamped.origin.y - clipView.bounds.origin.y) > 0.25 {
                 clipView.scroll(to: clamped.origin)
                 scrollView.reflectScrolledClipView(clipView)
             }
         } else {
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: targetHeight,
-                clipHeight: clipView.bounds.height,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let clampedY = min(max(-scrollView.contentInsets.top, rawOriginY), maxOriginY)
+            let clampedY = min(
+                max(-viewport.topInset, placement.originY), viewport.bottomOriginY(documentHeight: targetHeight))
             if abs(clampedY - clipView.bounds.origin.y) > 0.25 {
                 clipView.scroll(to: CGPoint(x: clipView.bounds.origin.x, y: clampedY))
                 scrollView.reflectScrolledClipView(clipView)
@@ -7503,30 +5709,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         CATransaction.commit()
         // Unpin at the answer first, so the phase is placed for the state it ends in.
-        if let heldAnswer { holdAtAnswer(heldAnswer) }
+        if let heldAnswer = placement.heldAnswerID { holdAtAnswer(heldAnswer) }
         positionResultFooter()
     }
 
     private func distanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
-        PCodeStickyBottomState.distanceFromBottom(
-            clipOriginY: scrollView.contentView.bounds.origin.y,
-            documentHeight: frame.size.height,
-            clipHeight: scrollView.contentView.bounds.height,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
+        PCodeTranscriptViewport(scrollView).distanceFromBottom(documentHeight: frame.size.height)
     }
 
+    private var pixelScale: CGFloat { max(window?.backingScaleFactor ?? 2.0, 1.0) }
+
     /// Distance from the real content bottom (`layoutEngine.totalHeight`), excluding temporary
-    /// `bottomSlack` padding left behind by a post-fold shrink so empty slack never triggers
+    /// slack left behind by a post-fold shrink so empty slack never triggers
     /// unread / "Jump to bottom" state.
     func contentDistanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
-        let contentHeight = max(layoutEngine.totalHeight, unobstructedViewportHeight(in: scrollView))
-        return PCodeStickyBottomState.distanceFromBottom(
-            clipOriginY: scrollView.contentView.bounds.origin.y,
-            documentHeight: contentHeight,
-            clipHeight: scrollView.contentView.bounds.height,
-            topInset: scrollView.contentInsets.top,
-            bottomInset: scrollView.contentInsets.bottom)
+        let viewport = PCodeTranscriptViewport(scrollView)
+        return viewport.distanceFromBottom(documentHeight: max(layoutEngine.totalHeight, viewport.unobstructedHeight))
     }
 
     // MARK: - DisplayLink Coalesced Streaming
@@ -7562,31 +5760,26 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Wake a paused display link if any queued reveal has entered the current viewport
     /// (e.g. after an unpinned vertical resize, inset change, or height shrink).
     func wakeRevealIfVisible() {
-        guard !revealQueue.isEmpty, displayLink == nil, window != nil, isPaneActive else { return }
+        guard reveals.isActive, displayLink == nil, window != nil, isPaneActive else { return }
         if !followsLiveOutput {
             completeAllReveals()
             return
         }
-        let visMaxY = revealVisibleMaxY
-        let hasVisible = revealQueue.entries.contains { entry in
-            guard let idx = itemIndexByID[entry.itemID],
-                  layoutEngine.entries.indices.contains(idx)
-            else { return true }
-            return layoutEngine.entries[idx].yOffset < visMaxY - 2
-        }
-        if hasVisible {
+        if reveals.hasRow(in: revealWindow, span: { rowSpan($0) }) {
             ensureDisplayLinkRunning()
         }
     }
 
-    /// Bottom edge, in document coordinates, of the viewport the reader can actually see:
-    /// the clip bottom minus `contentInsets.bottom`, because rows scroll on under the composer
+    /// The part of the document the reader can actually see, down to the clip bottom minus
+    /// `contentInsets.bottom`, because rows scroll on under the composer
     /// dock (and any steering bubbles). Gating reveals on the raw clip bottom swept new rows
     /// while they sat hidden under the dock, so they then glided up already drawn.
-    private var revealVisibleMaxY: CGFloat {
-        guard let scrollView = enclosingScrollView else { return pcodeClipViewportRect.maxY }
+    private var revealWindow: PCodeTranscriptReveals.Window {
+        let viewport = pcodeClipViewportRect
+        guard let scrollView = enclosingScrollView else { return .init(top: viewport.minY, bottom: viewport.maxY) }
         let clipView = scrollView.contentView
-        return convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
+        let bottom = convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
+        return .init(top: viewport.minY, bottom: bottom)
     }
 
     /// How far `entry` may reveal while part of its row is still below `visibleMaxY`, in the
@@ -7613,10 +5806,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
 
-    func revealProgressForTesting(itemID: String) -> CGFloat? {
-        revealQueue.entries.first { $0.itemID == itemID }?.progress
-    }
-
     func stepDisplayLinkForTesting(dt: TimeInterval) {
         stepDisplayLink(dt: dt)
     }
@@ -7640,22 +5829,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         CATransaction.begin()
         defer { CATransaction.commit() }
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
-        if smoothGlide.isActive {
-            if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
-                let remaining = smoothGlide.step(dt: dt, speedMultiplier: streamingSpeedMultiplier)
+        if following.isGliding {
+            if following.followsBottom, let scrollView = enclosingScrollView {
                 let clipView = scrollView.contentView
-                let targetBottomY = PCodeStickyBottomState.bottomOriginY(
-                    documentHeight: frame.size.height,
-                    clipHeight: clipView.bounds.height,
-                    topInset: scrollView.contentInsets.top,
-                    bottomInset: scrollView.contentInsets.bottom)
-                let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
-                var desiredY = round((targetBottomY - remaining) * scale) / scale
-                var heldAnswer: String?
-                if let limit = answerHoldLimit(in: scrollView), desiredY > limit.originY + 0.5 {
-                    desiredY = limit.originY
-                    heldAnswer = limit.messageID
-                }
+                let (desiredY, heldAnswer) = following.step(
+                    by: dt, speed: reveals.speedMultiplier, documentHeight: frame.size.height,
+                    viewport: .init(scrollView), scale: pixelScale, latestAnswer: { latestAnswer(in: scrollView) })
                 defer {
                     if let heldAnswer {
                         holdAtAnswer(heldAnswer)
@@ -7664,7 +5843,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 let clamped = clipView.constrainBoundsRect(
                     CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: desiredY), size: clipView.bounds.size))
-                if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / scale) {
+                if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / pixelScale) {
                     isApplyingDocumentHeight = true
                     isGlideScrolling = true
                     CATransaction.begin()
@@ -7684,111 +5863,38 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                 }
             } else {
-                smoothGlide.reset()
+                following.stopGliding()
             }
         }
-        notifyGlideActiveIfNeeded()
+        reportGlide()
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).
-        var revealMadeProgress = false
-        let viewport = pcodeClipViewportRect
-        let visMinY = viewport.minY
-        let visMaxY = revealVisibleMaxY
-        if !revealQueue.isEmpty {
-            // Fast-forward items that are already completely above the viewport (e.g. after Jump to bottom).
-            let skippedAbove = revealQueue.completeEntries { [weak self] itemID in
-                guard let self,
-                      let idx = self.itemIndexByID[itemID],
-                      self.layoutEngine.entries.indices.contains(idx)
-                else { return true }
-                let entry = self.layoutEngine.entries[idx]
-                return entry.yOffset + entry.height <= visMinY
-            }
-            for update in skippedAbove {
-                guard let rowView = mountedViews[update.itemID] else { continue }
-                rowView.primaryTextView?.inkSweepFrontier = nil
-                rowView.setCurtainRevealProgress(nil)
-            }
-
-            let updates = revealQueue.step(
-                dt: dt,
-                speedMultiplier: streamingSpeedMultiplier,
-                isVisible: { [weak self] itemID in
-                    guard let self,
-                          let idx = self.itemIndexByID[itemID],
-                          self.layoutEngine.entries.indices.contains(idx)
-                    else { return true }
-                    return self.layoutEngine.entries[idx].yOffset < visMaxY - 2
-                },
-                maxProgress: { [weak self] entry in
-                    self?.revealProgressCap(for: entry, visibleMaxY: visMaxY)
-                })
-            revealMadeProgress = !updates.isEmpty
-            for update in updates {
-                guard let rowView = mountedViews[update.itemID] else { continue }
-                switch update.style {
-                case .inkSweep:
-                    applyRevealEffect(to: rowView.primaryTextView)
-                    rowView.primaryTextView?.inkSweepFrontier = update.frontier
-                case .curtain:
-                    rowView.setCurtainRevealProgress(
-                        update.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
-                }
+        let window = revealWindow
+        let frame = reveals.advance(
+            by: dt, in: window, span: { rowSpan($0) },
+            cap: { revealProgressCap(for: $0, visibleMaxY: window.bottom) })
+        clearReveals(frame.passed)
+        for update in frame.updates {
+            guard let rowView = mountedViews[update.itemID] else { continue }
+            switch update.style {
+            case .inkSweep:
+                applyRevealLook(to: rowView.primaryTextView)
+                rowView.primaryTextView?.inkSweepFrontier = update.frontier
+            case .curtain:
+                rowView.setCurtainRevealProgress(
+                    update.curtainProgress, effect: reveals.look.blockEffect, params: reveals.look.params)
             }
         }
 
         // Pause the display link when idle OR when scrolled up with only offscreen reveals queued
         // (avoids spinning at 120Hz while scrolled up; resumes on scroll/Jump to bottom).
-        if !smoothGlide.isActive && (revealQueue.isEmpty || !revealMadeProgress) {
-            if !revealQueue.isEmpty {
-                // Never leave an already-visible or partially-revealed row stranded with a mask
-                // when the display link pauses.
-                var visibleStallDetails: [String] = []
-                let completed = revealQueue.completeEntriesMatching { entry in
-                    // Nothing to reveal until more text arrives, which restarts the link.
-                    if entry.isWaitingForText { return false }
-                    let isPartial = entry.progress > 0
-                    let yOffset: CGFloat?
-                    let kindName: String
-                    if let idx = self.itemIndexByID[entry.itemID],
-                       self.layoutEngine.entries.indices.contains(idx)
-                    {
-                        yOffset = self.layoutEngine.entries[idx].yOffset
-                        kindName = "\(self.items[idx].kind)"
-                    } else {
-                        yOffset = nil
-                        kindName = "missing"
-                    }
-                    let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
-                    if isPartial || isVisible {
-                        // Held at the fold is not a stall: everything on screen is revealed. With
-                        // no glide coming, the rest completes out of sight below the fold.
-                        let heldAtFold = self.revealProgressCap(for: entry, visibleMaxY: visMaxY)
-                            .map { entry.progress >= $0 - 0.01 } ?? false
-                        if isVisible, !heldAtFold {
-                            let yDesc = yOffset.map { String(format: "%.1f", $0) } ?? "nil"
-                            visibleStallDetails.append(
-                                "\(entry.itemID)(\(kindName), \(entry.style), "
-                                + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(yDesc))")
-                        }
-                        return true
-                    }
-                    return false
-                }
-                for update in completed {
-                    guard let rowView = mountedViews[update.itemID] else { continue }
-                    rowView.primaryTextView?.inkSweepFrontier = nil
-                    rowView.setCurtainRevealProgress(nil)
-                }
-                if !visibleStallDetails.isEmpty {
-                    NSLog(
-                        "PCodeTranscript: reveal stalled on display-link pause "
-                        + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
-                        visMaxY,
-                        "\(stickyBottom.mode)",
-                        revealQueue.entries.count,
-                        visibleStallDetails.joined(separator: ", "))
-                }
+        if !following.isGliding && (!reveals.isActive || !frame.madeProgress) {
+            if reveals.isActive {
+                let rest = reveals.rest(
+                    in: window, span: { rowSpan($0) },
+                    cap: { revealProgressCap(for: $0, visibleMaxY: window.bottom) })
+                clearReveals(rest.finished)
+                if !rest.stalled.isEmpty { logStalledReveals(rest.stalled, visibleMaxY: window.bottom) }
                 // What is left is out of sight. Once the turn is over it must not wait there
                 // to sweep in when the reader scrolls to it.
                 if !followsLiveOutput { completeAllReveals() }
@@ -7797,69 +5903,35 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    private func resetSmoothGlide() {
-        smoothGlide.reset()
-        notifyGlideActiveIfNeeded()
+    private func logStalledReveals(_ stalled: [PCodeTranscriptReveals.Entry], visibleMaxY: CGFloat) {
+        let details = stalled.map { entry in
+            let kind = itemIndexByID[entry.itemID].map { "\(items[$0].kind)" } ?? "missing"
+            let top = rowSpan(entry.itemID).map { String(format: "%.1f", $0.top) } ?? "nil"
+            return "\(entry.itemID)(\(kind), \(entry.style), "
+                + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(top))"
+        }
+        NSLog(
+            "PCodeTranscript: reveal stalled on display-link pause "
+            + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
+            visibleMaxY,
+            "\(following.mode)",
+            reveals.pendingCount,
+            details.joined(separator: ", "))
     }
 
-    private func notifyGlideActiveIfNeeded() {
-        let active = smoothGlide.isActive && stickyBottom.mode == .pinnedToBottom
-        guard active != lastNotifiedGlideActive else { return }
-        lastNotifiedGlideActive = active
-        onSmoothGlideActiveChanged?(active)
+    private func stopGliding() {
+        following.stopGliding()
+        reportGlide()
     }
 
-    private func remapSelection(
-        from endpoints: (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
-    ) {
-        guard let endpoints else {
-            clampSelectionToCurrentItems()
-            return
-        }
-        guard let newAnchorIdx = itemIndexByID[endpoints.anchorID],
-              let newFocusIdx = itemIndexByID[endpoints.focusID]
-        else {
-            selection = nil
-            updateMountedSelectionHighlights()
-            return
-        }
-        let anchorMax = (plainTextForCopy(at: newAnchorIdx) as NSString).length
-        let focusMax = (plainTextForCopy(at: newFocusIdx) as NSString).length
-        let remapped = PCodeTranscriptSelection(
-            anchor: .init(itemIndex: newAnchorIdx, utf16Offset: min(max(0, endpoints.anchorOffset), anchorMax)),
-            focus: .init(itemIndex: newFocusIdx, utf16Offset: min(max(0, endpoints.focusOffset), focusMax)))
-        selection = remapped.isEmpty ? nil : remapped
-        updateMountedSelectionHighlights()
-    }
-
-    private func clampSelectionToCurrentItems() {
-        guard var sel = selection else { return }
-        guard !items.isEmpty else {
-            selection = nil
-            return
-        }
-        let maxIdx = items.count - 1
-        if sel.anchor.itemIndex > maxIdx {
-            let maxLen = (plainTextForCopy(at: maxIdx) as NSString).length
-            sel.anchor = .init(itemIndex: maxIdx, utf16Offset: maxLen)
-        } else {
-            let maxLen = (plainTextForCopy(at: sel.anchor.itemIndex) as NSString).length
-            sel.anchor = .init(itemIndex: sel.anchor.itemIndex, utf16Offset: min(max(0, sel.anchor.utf16Offset), maxLen))
-        }
-        if sel.focus.itemIndex > maxIdx {
-            let maxLen = (plainTextForCopy(at: maxIdx) as NSString).length
-            sel.focus = .init(itemIndex: maxIdx, utf16Offset: maxLen)
-        } else {
-            let maxLen = (plainTextForCopy(at: sel.focus.itemIndex) as NSString).length
-            sel.focus = .init(itemIndex: sel.focus.itemIndex, utf16Offset: min(max(0, sel.focus.utf16Offset), maxLen))
-        }
-        selection = sel.isEmpty ? nil : sel
+    private func reportGlide() {
+        if let active = following.glideChange() { onSmoothGlideActiveChanged?(active) }
     }
 
     // MARK: - Model-Owned Cross-Item Selection & Copy
 
     override func pressureChange(with event: NSEvent) {
-        if event.stage == 2 && !previewedLink { quickLook(with: event) }
+        if event.stage == 2 && !textSelection.pressOpenedPreview { quickLook(with: event) }
         else { super.pressureChange(with: event) }
     }
 
@@ -7874,64 +5946,48 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func quickLook(with event: NSEvent) {
-        guard !previewedLink else { return }
+        guard !textSelection.pressOpenedPreview else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let url = previewURL(at: point), PCodeWorkspacePreview.quickLook(url, from: self) {
-            previewedLink = true
-            isDraggingSelection = false
+            textSelection.previewOpened()
         } else {
             super.quickLook(with: event)
         }
     }
 
     override func mouseDown(with event: NSEvent) {
-        previewedLink = false
         rowPeek.cancel()
         searchMark = nil
-        let wasDwelling = (stickyBottom.mode == .resumingDwell)
+        let wasDwelling = following.mode == .resumingDwell
         if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
             unpinFromBottom()
         }
-        let point = convert(event.locationInWindow, from: nil)
-        guard let pos = selectionPosition(at: point) else {
-            selection = nil
-            updateMountedSelectionHighlights()
-            return
-        }
-        isDraggingSelection = true
-        dragMoved = false
-        selection = PCodeTranscriptSelection(anchor: pos, focus: pos)
-        updateMountedSelectionHighlights()
+        textSelection.press(at: selectionPosition(at: convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isDraggingSelection, var current = selection else { return }
-        dragMoved = true
-        if stickyBottom.mode == .resumingDwell || stickyBottom.mode == .pausedAway {
+        guard textSelection.dragMoved() else { return }
+        if following.isPaused {
             unpinFromBottom()
         }
         if autoscroll(with: event) {
             unpinFromBottom()
         }
-        let point = convert(event.locationInWindow, from: nil)
-        if let pos = selectionPosition(at: point) {
-            current.focus = pos
-            selection = current
-            updateMountedSelectionHighlights()
+        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil)) {
+            textSelection.extend(to: position)
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { isDraggingSelection = false }
-        if !dragMoved && !previewedLink {
+        defer { textSelection.release() }
+        if textSelection.pressIsClick {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
                 openLink(url, disposition: PCodeLinkDisposition.forClick(event.modifierFlags))
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
-                selection = nil
-                updateMountedSelectionHighlights()
+                textSelection.select(nil)
                 onReturnFocusToComposer?()
             }
         }
@@ -7943,8 +5999,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Let standard copy/select-all/find shortcuts or Escape (or `q` in the /btw drawer) clear
         // selection; forward ordinary typing back to the docked composer so focus never feels stranded.
         if event.keyCode == 53 || (swallowsQToReturnFocus && mods.isEmpty && event.charactersIgnoringModifiers == "q") {
-            selection = nil
-            updateMountedSelectionHighlights()
+            textSelection.select(nil)
             onReturnFocusToComposer?()
             return
         }
@@ -7976,28 +6031,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) {
-            return selection.map { !$0.isEmpty } ?? false
+            return textSelection.hasSelectedText
         }
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
         }
-        if item.action == #selector(performFindPanelAction(_:)),
-           let finder = textFinder,
-           let action = NSTextFinder.Action(rawValue: item.tag)
-        {
-            return finder.validateAction(action)
+        if item.action == #selector(performFindPanelAction(_:)) {
+            return find.validates(tag: item.tag)
         }
         return false
-    }
-
-    /// Notify `NSTextFinder` BEFORE mutating `items` so its cache never observes stale state.
-    func notifySearchContentWillChange() {
-        textFinder?.noteClientStringWillChange()
-    }
-
-    /// Clear the cached search index AFTER mutating `items`.
-    func invalidateSearchIndex() {
-        cachedSearchIndex = nil
     }
 
     /// Scroll the item at `index` (and optionally `localRange` within it) into the unobstructed
@@ -8014,18 +6056,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let scrollToY: (CGFloat) -> Void = { targetY in
-            let clipHeight = scrollView.contentView.bounds.height
-            let maxOriginY = PCodeStickyBottomState.bottomOriginY(
-                documentHeight: self.frame.size.height,
-                clipHeight: clipHeight,
-                topInset: scrollView.contentInsets.top,
-                bottomInset: scrollView.contentInsets.bottom)
-            let clampedY = min(max(-scrollView.contentInsets.top, targetY), maxOriginY)
-            self.isApplyingDocumentHeight = true
-            scrollView.contentView.scroll(to: CGPoint(x: 0, y: clampedY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            self.lastClipOriginY = scrollView.contentView.bounds.origin.y
-            self.isApplyingDocumentHeight = false
+            let viewport = PCodeTranscriptViewport(scrollView)
+            let maxOriginY = viewport.bottomOriginY(documentHeight: self.frame.size.height)
+            self.moveClip(to: CGPoint(x: 0, y: min(max(-viewport.topInset, targetY), maxOriginY)), in: scrollView)
         }
 
         let unobstructedH = max(1, unobstructedViewportHeight(in: scrollView))
@@ -8103,7 +6136,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             toggleNarrationExpansion(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
-            copyToPasteboard(copyMarkdown)
+            textSelection.copy(copyMarkdown)
             if let actionRow = mountedViews[id] as? PCodeAnswerActionsRowView {
                 actionRow.copyButton.flashCopied()
             }
@@ -8114,7 +6147,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Plain-text string for the current selection (used by `copy(_:)` and unit tests).
     func selectedPlainText() -> String {
-        guard let selection, !selection.isEmpty else { return "" }
+        guard let selection = textSelection.selection, !selection.isEmpty else { return "" }
         return PCodeTranscriptCopyText.text(
             of: selection,
             in: items,
@@ -8131,12 +6164,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     @objc func copy(_ sender: Any?) {
         let copied = selectedPlainText()
         guard !copied.isEmpty else { return }
-        copyToPasteboard(copied)
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        textSelection.copy(copied)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -8175,12 +6203,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func selectAll(_ sender: Any?) {
-        guard let lastIdx = items.indices.last else { return }
-        let lastLen = (plainTextForCopy(at: lastIdx) as NSString).length
-        selection = PCodeTranscriptSelection(
-            anchor: .init(itemIndex: 0, utf16Offset: 0),
-            focus: .init(itemIndex: lastIdx, utf16Offset: lastLen))
-        updateMountedSelectionHighlights()
+        textSelection.selectAll(rowCount: items.count, textLength: copyTextLength(at:))
+    }
+
+    /// UTF-16 length of the row's `plainTextForCopy`.
+    func copyTextLength(at index: Int) -> Int {
+        (plainTextForCopy(at: index) as NSString).length
     }
 
     func plainTextForCopy(at index: Int) -> String {
@@ -8237,7 +6265,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
         }
         let entry = layoutEngine.entries[idx]
-        let len = (plainTextForCopy(at: idx) as NSString).length
+        let len = copyTextLength(at: idx)
         let offset = docPoint.y < entry.yOffset + entry.height * 0.5 ? 0 : len
         return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
     }
@@ -8296,9 +6324,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for (id, rowView) in mountedViews {
             guard let idx = itemIndexByID[id] else { continue }
             let len = rowView.selectableTextLength
-            rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
+            rowView.setSelectedRange(textSelection.selection?.localRange(forItem: idx, utf16Length: len))
         }
-        if selection == nil {
+        if textSelection.selection == nil {
             scheduleSectionFoldCheck()
         }
     }
@@ -8360,7 +6388,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         PCodeTranscriptHeightEstimator(
             width: bounds.width,
             typography: typography,
-            toggledEventIDs: toggledEventIDs,
+            toggledEventIDs: folding.toggledEventIDs,
             siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
     }
 

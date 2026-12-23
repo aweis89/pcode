@@ -648,14 +648,14 @@ struct PCodeBtwDrawerTests {
 
         _ = window.makeFirstResponder(doc)
         doc.selectAll(nil)
-        #expect(doc.selection != nil)
+        #expect(doc.textSelection.selection != nil)
         let qEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil,
             characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12))
         doc.keyDown(with: qEvent)
         #expect(returnedFocus == 1)
-        #expect(doc.selection == nil)
+        #expect(doc.textSelection.selection == nil)
         #expect(spy.forwarded.isEmpty)
 
         // Any other plain character still returns focus and forwards to the composer.

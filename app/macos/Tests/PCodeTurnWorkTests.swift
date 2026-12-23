@@ -261,7 +261,7 @@ import Testing
         doc.demoteNotes = false
         doc.foldsFinishedWork = true
         doc.foldsSections = sections
-        doc.minimumLiveCardSeconds = 0
+        doc.cardHolds.minimumLiveCardSeconds = 0
         return (scroll, doc)
     }
 
@@ -336,7 +336,7 @@ import Testing
         let before = try Self.screenY("answer-b0", doc, scroll)
         doc.appendCompleteMessage(id: "next", markdown: "And then this.")
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+        #expect(doc.folding.isHoldingSection(firstRowID: "answer-b0"))
         #expect(abs(try Self.screenY("answer-b0", doc, scroll) - before) < 1)
         // Back at the end, the next note folds both.
         doc.scrollToBottomAndPin()
@@ -357,7 +357,7 @@ import Testing
         let before = try Self.screenY("next-b0", doc, scroll)
         doc.upsertItem(Self.tool("slow"), reveal: false)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+        #expect(doc.folding.isHoldingSection(firstRowID: "answer-b0"))
         #expect(abs(try Self.screenY("next-b0", doc, scroll) - before) < 1)
     }
 
@@ -374,7 +374,7 @@ import Testing
             let before = try Self.screenY(row.id, doc, scroll)
             doc.appendCompleteMessage(id: "next", markdown: "On it.")
             doc.layoutSubtreeIfNeeded()
-            #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+            #expect(doc.folding.isHoldingSection(firstRowID: "answer-b0"))
             #expect(try Self.screenY(row.id, doc, scroll) == before)
         }
     }
@@ -413,7 +413,7 @@ import Testing
         let before = try Self.screenY("answer-b0", doc, scroll)
         doc.finishStreamingTurn(status: .complete)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingTurnFold(turnID: turnID))
+        #expect(doc.folding.isHoldingTurn(turnID))
         #expect(doc.indexOfItem(id: "note0-b0") != nil)
         #expect(try Self.screenY("answer-b0", doc, scroll) == before)
 
@@ -425,10 +425,10 @@ import Testing
         doc.layoutSubtreeIfNeeded()
         let last = try #require(doc.items.last).id
         let lastY = try Self.screenY(last, doc, scroll)
-        for _ in 0..<40 where doc.isHoldingTurnFold(turnID: turnID) {
+        for _ in 0..<40 where doc.folding.isHoldingTurn(turnID) {
             try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(!doc.isHoldingTurnFold(turnID: turnID))
+        #expect(!doc.folding.isHoldingTurn(turnID))
         #expect(doc.indexOfItem(id: PCodeTurnWork.idPrefix + turnID) != nil)
         #expect(abs(try Self.screenY(last, doc, scroll) - lastY) < 1)
     }
@@ -462,14 +462,14 @@ import Testing
         doc.finishStreamingTurn(status: .complete)
         doc.layoutSubtreeIfNeeded()
         let turnID = try #require(PCodeTurnWork.latestTurnID(in: doc.items))
-        #expect(doc.isHoldingTurnFold(turnID: turnID))
+        #expect(doc.folding.isHoldingTurn(turnID))
         try beforeLeaving(turnID)
         doc.beginStreamingTurn(prompt: "Next")
         doc.appendCompleteMessage(
             id: "next", markdown: (0..<60).map { "Paragraph \($0) of a long reply." }.joined(separator: "\n\n"))
         doc.scrollToBottomAndPin()
         doc.layoutSubtreeIfNeeded()
-        for _ in 0..<20 where doc.isHoldingTurnFold(turnID: turnID) {
+        for _ in 0..<20 where doc.folding.isHoldingTurn(turnID) {
             try await Task.sleep(for: .milliseconds(25))
         }
         return turnID
@@ -488,7 +488,7 @@ import Testing
                 doc.toggleExpansionForAccessibility(id: "call-e")
                 doc.toggleExpansionForAccessibility(id: "call-e")
             }
-            #expect(doc.isHoldingTurnFold(turnID: turnID) == readerOpened)
+            #expect(doc.folding.isHoldingTurn(turnID) == readerOpened)
             let fold = doc.item(withID: PCodeTurnWork.idPrefix + turnID)
             if readerOpened { #expect(fold == nil) } else { #expect(Self.group(fold)?.isExpanded == false) }
         }
@@ -506,7 +506,7 @@ import Testing
             #expect(doc.indexOfItem(id: "call-j2") != nil)
             doc.toggleExpansionForAccessibility(id: "call-j2")
         }
-        #expect(doc.isHoldingTurnFold(turnID: turnID))
+        #expect(doc.folding.isHoldingTurn(turnID))
         #expect(doc.indexOfItem(id: "call-j2") != nil)
     }
 

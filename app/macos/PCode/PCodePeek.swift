@@ -333,7 +333,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     /// A running call that already has its final duration: it finished, and is only still
     /// drawn as running so its running look lasts long enough to register
-    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`). Its clock shows that
+    /// (`PCodeCardHolds.minimumRunningLookSeconds`). Its clock shows that
     /// duration rather than counting on past it.
     var isClockFrozen: Bool { isRunning && elapsedSeconds != nil }
 
@@ -2553,7 +2553,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.focusesOnClick = false
         // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
         doc.offscreenMeasureRadius = 0
-        doc.holdsAtAnswers = true
+        doc.following.holdsAtAnswers = true
         doc.webLinks = context.environment.pcodeWebLinks
         doc.menus.onForkSessionFromTurn = onForkSessionFromTurn
         applyJournal(to: doc)

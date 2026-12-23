@@ -31,7 +31,7 @@ extension PCodeTranscriptTests {
             doc.groupTools = true
             doc.demoteNotes = false
             doc.autoExpand = []
-            doc.minimumLiveCardSeconds = 0
+            doc.cardHolds.minimumLiveCardSeconds = 0
             doc.setShowThinking(true, animate: false)
         }
 
@@ -226,7 +226,7 @@ extension PCodeTranscriptTests {
         fixture.scrollView.layoutSubtreeIfNeeded()
 
         doc.showThinking = false
-        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(doc.following.followsBottom)
         #expect(doc.contentDistanceFromBottom(in: fixture.scrollView) <= 1)
         #expect(doc.frame.height - doc.layoutEngine.totalHeight <= 1)
     }
@@ -239,21 +239,21 @@ extension PCodeTranscriptTests {
         doc.setItems(
             [Self.syncPrompt("p"), Self.syncThinking("t"), Self.syncProse("answer")], pinToBottom: false)
         func select(from anchor: Int, to focus: Int) {
-            doc.setSelection(PCodeTranscriptSelection(
+            doc.textSelection.select(PCodeTranscriptSelection(
                 anchor: .init(itemIndex: anchor, utf16Offset: 0), focus: .init(itemIndex: focus, utf16Offset: 4)))
         }
 
         select(from: 2, to: 2)
         doc.showThinking = false
-        #expect(doc.selection?.anchor.itemIndex == 1)
+        #expect(doc.textSelection.selection?.anchor.itemIndex == 1)
         #expect(doc.selectedPlainText() == "Some")
         doc.showThinking = true
-        #expect(doc.selection?.anchor.itemIndex == 2)
+        #expect(doc.textSelection.selection?.anchor.itemIndex == 2)
         #expect(doc.selectedPlainText() == "Some")
 
         select(from: 1, to: 2)
         doc.showThinking = false
-        #expect(doc.selection == nil)
+        #expect(doc.textSelection.selection == nil)
     }
 
     // MARK: Reveal
@@ -263,13 +263,13 @@ extension PCodeTranscriptTests {
         let fixture = SyncFixture(inWindow: true)
         defer { fixture.window?.contentView = nil }
         let doc = fixture.doc
-        doc.paceMode = .typed
+        doc.reveals.paceMode = .typed
         doc.setPaneActive(true)
         doc.setItems([Self.syncPrompt("p"), Self.syncTool("a", running: true)], pinToBottom: true)
 
         _ = doc.upsertItem(Self.syncTool("b", running: true), reveal: true)
-        #expect(doc.revealProgressForTesting(itemID: "call-b") != nil)
-        #expect(doc.revealProgressForTesting(itemID: "call-a") == nil)
+        #expect(doc.reveals.progress(of: "call-b") != nil)
+        #expect(doc.reveals.progress(of: "call-a") == nil)
     }
 
     @Test @MainActor func aNewProjectedRowMarksAScrolledUpReaderUnread() throws {
@@ -279,12 +279,12 @@ extension PCodeTranscriptTests {
             [Self.syncPrompt("p"), Self.syncProse("before", paragraphs: 60), Self.syncTool("a", running: true)],
             pinToBottom: false)
         try fixture.scroll(toRow: "p")
-        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!doc.following.hasUnread)
         let origin = fixture.originY
 
         _ = doc.upsertItem(Self.syncTool("b", running: true), reveal: true)
         #expect(doc.items.last?.id == "call-b")
-        #expect(doc.hasUnreadStreamingContent)
+        #expect(doc.following.hasUnread)
         #expect(fixture.originY == origin)
     }
 

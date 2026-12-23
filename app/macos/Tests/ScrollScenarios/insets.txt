@@ -1,0 +1,13 @@
+history: y=1052 h=1472 c=1472 slack=0 pinned turn=t4/t4 | m3-b2@-10+46 p4@44+41 h4@97+48 n4-b0@153+25 a4@186+24 b4@210+24 m4-b0@242+46 m4-b1@296+46 m4-b2@350+46 | c1472 h1472 y1052 turn:t4
+dock: y=1172 h=1472 c=1472 slack=0 pinned turn=t4/t4 | h4@-23+48 n4-b0@33+25 a4@66+24 b4@90+24 m4-b0@122+46 m4-b1@176+46 m4-b2@230+46 | y1172
+dock and steering: y=1232 h=1472 c=1472 slack=0 pinned turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 | y1232
+ask: y=1232 h=1525 c=1525 slack=0 pinned gliding link turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 stream-turn-1-prompt@224+41 | c1525 glide+ h1525
+say: y=1232 h=1673 c=1673 slack=0 pinned gliding link turn=t4/t4 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 stream-turn-1-prompt@224+41 m-b0@277+25 m-b1@314+25 m-b2@351+25 m-b3@388+25 | c1562 h1562 c1599 h1599 c1636 h1636 c1673 h1673
+frames 10: y=1246.5 h=1673 c=1673 slack=0 pinned gliding link turn=t4/t4 | a4@-8.5+24 b4@15.5+24 m4-b0@47.5+46 m4-b1@101.5+46 m4-b2@155.5+46 stream-turn-1-prompt@209.5+41 m-b0@262.5+25 m-b1@299.5+25 m-b2@336.5+25 m-b3@373.5+25 | y1232.5...y1246.5(10 #247f9f)
+dock grows mid-glide: y=1493 h=1673 c=1673 slack=0 pinned link turn=t5/t4 | stream-turn-1-prompt@-37+41 m-b0@16+25 m-b1@53+25 m-b2@90+25 m-b3@127+25 | glide- y1493
+frames 200: y=1493 h=1673 c=1673 slack=0 pinned turn=t5/t4 | stream-turn-1-prompt@-37+41 m-b0@16+25 m-b1@53+25 m-b2@90+25 m-b3@127+25 | 
+scroll up: y=1403 h=1673 c=1673 slack=0 up turn=t4/t4 | m4-b2@-1+46 stream-turn-1-prompt@53+41 m-b0@106+25 m-b1@143+25 m-b2@180+25 m-b3@217+25 | y1403
+dock shrinks: y=1393 h=1673 c=1673 slack=0 up turn=t5/t4 | m4-b1@-45+46 m4-b2@9+46 stream-turn-1-prompt@63+41 m-b0@116+25 m-b1@153+25 m-b2@190+25 m-b3@227+25 | y1393
+no steering: y=1333 h=1673 c=1673 slack=0 up turn=t5/t4 | m4-b0@-39+46 m4-b1@15+46 m4-b2@69+46 stream-turn-1-prompt@123+41 m-b0@176+25 m-b1@213+25 m-b2@250+25 m-b3@287+25 | y1333
+strip above: y=1333 h=1673 c=1673 slack=0 up turn=t5/t4 | m4-b0@-39+46 m4-b1@15+46 m4-b2@69+46 stream-turn-1-prompt@123+41 m-b0@176+25 m-b1@213+25 m-b2@250+25 m-b3@287+25 | 
+down: y=1333 h=1673 c=1673 slack=0 pinned turn=t5/t4 | m4-b0@-39+46 m4-b1@15+46 m4-b2@69+46 stream-turn-1-prompt@123+41 m-b0@176+25 m-b1@213+25 m-b2@250+25 m-b3@287+25 | 

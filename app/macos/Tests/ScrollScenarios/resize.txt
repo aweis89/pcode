@@ -1,0 +1,42 @@
+history: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | c1832 h1832 y1412 turn:t5
+pinned narrower: y=1516 h=1936 c=1936 slack=0 pinned turn=t5/t5 | p5@-39+41 h5@14+68 n5-b0@90+25 a5@123+24 b5@147+24 m5-b0@179+67 m5-b1@254+67 m5-b2@329+67 | h1832 c1936 h1936 y1516
+pinned settled: y=1641 h=2061 c=2061 slack=0 pinned turn=t5/t5 | p5@-39+41 h5@14+68 n5-b0@90+25 a5@123+24 b5@147+24 m5-b0@179+67 m5-b1@254+67 m5-b2@329+67 | c2061 h2061 y1641
+pinned wider: y=1537 h=1957 c=1957 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | h2061 c1978 y1558 h1978 c1957 y1537 h1957
+pinned wider again: y=1537 h=1957 c=1957 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | h1957
+pinned settled: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | c1832 y1412 h1832
+pinned shorter: y=1572 h=1832 c=1832 slack=0 pinned turn=t5/t5 | n5-b0@-7+25 a5@26+24 b5@50+24 m5-b0@82+46 m5-b1@136+46 m5-b2@190+46 | y1572
+pinned taller: y=1232 h=1832 c=1832 slack=0 pinned turn=t5/t5 | a4@6+24 b4@30+24 m4-b0@62+46 m4-b1@116+46 m4-b2@170+46 p5@224+41 h5@277+48 n5-b0@333+25 a5@366+24 b5@390+24 m5-b0@422+46 m5-b1@476+46 m5-b2@530+46 | y1232
+pinned both: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | h1832 y1412
+scroll up: y=912 h=1832 c=1832 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+46 m3-b1@76+46 m3-b2@130+46 p4@184+41 h4@237+48 n4-b0@293+25 a4@326+24 b4@350+24 m4-b0@382+46 | pill+ turn:t3 y912
+up narrower: y=912 h=1936 c=1936 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+67 m3-b1@97+67 m3-b2@172+67 p4@247+41 h4@300+68 n4-b0@376+25 a4@409+24 | h1832 c1936 h1936
+up settled: y=1057 h=2206 c=2206 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+67 m3-b1@97+67 m3-b2@172+67 p4@247+41 h4@300+68 n4-b0@376+25 a4@409+24 | c2206 h2206 y1057
+up wider: y=1057 h=2102 c=2102 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+46 m3-b1@76+46 m3-b2@130+46 p4@184+41 h4@237+48 n4-b0@293+25 a4@326+24 b4@350+24 m4-b0@382+46 | h2206 c2123 h2123 c2102 h2102
+up wider again: y=1057 h=2102 c=2102 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+46 m3-b1@76+46 m3-b2@130+46 p4@184+41 h4@237+48 n4-b0@293+25 a4@326+24 b4@350+24 m4-b0@382+46 | h2102
+up settled: y=912 h=1832 c=1832 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+46 m3-b1@76+46 m3-b2@130+46 p4@184+41 h4@237+48 n4-b0@293+25 a4@326+24 b4@350+24 m4-b0@382+46 | c1874 y954 h1874 c1832 y912 h1832
+up shorter: y=1072 h=1832 c=1832 slack=0 up turn=t4/t3 | m3-b2@-30+46 p4@24+41 h4@77+48 n4-b0@133+25 a4@166+24 b4@190+24 m4-b0@222+46 | y1072
+up taller: y=732 h=1832 c=1832 slack=0 up turn=t3/t3 | p3@4+41 h3@57+48 n3-b0@113+25 a3@146+24 b3@170+24 m3-b0@202+46 m3-b1@256+46 m3-b2@310+46 p4@364+41 h4@417+48 n4-b0@473+25 a4@506+24 b4@530+24 m4-b0@562+46 | y732
+up both: y=912 h=1832 c=1832 slack=0 up turn=t3/t3 | b3@-10+24 m3-b0@22+46 m3-b1@76+46 m3-b2@130+46 p4@184+41 h4@237+48 n4-b0@293+25 a4@326+24 b4@350+24 m4-b0@382+46 | h1832 y912
+all of it fits: y=0 h=9000 c=1832 slack=0 pinned turn=t5/t5 | p1@16+41 h1@69+48 n1-b0@125+25 a1@158+24 b1@182+24 m1-b0@214+46 m1-b1@268+46 m1-b2@322+46 p2@376+41 h2@429+48 n2-b0@485+25 a2@518+24 b2@542+24 m2-b0@574+46 m2-b1@628+46 m2-b2@682+46 p3@736+41 h3@789+48 n3-b0@845+25 a3@878+24 b3@902+24 m3-b0@934+46 m3-b1@988+46 m3-b2@1042+46 p4@1096+41 h4@1149+48 n4-b0@1205+25 a4@1238+24 b4@1262+24 m4-b0@1294+46 m4-b1@1348+46 m4-b2@1402+46 p5@1456+41 h5@1509+48 n5-b0@1565+25 a5@1598+24 b5@1622+24 m5-b0@1654+46 m5-b1@1708+46 m5-b2@1762+46 | pill- h9000 turn:t5 y0
+back: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | y1412 h1832
+jump: y=1412 h=1832 c=1832 slack=0 pinned turn=t5/t5 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 | 
+ask: y=1412 h=1885 c=1885 slack=0 pinned gliding link turn=t4/t4 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 stream-turn-1-prompt@404+41 | c1885 glide+ h1885 turn:t4
+open command: y=1412 h=2144 c=2144 slack=0 pinned gliding link turn=t4/t4 | m4-b2@-10+46 p5@44+41 h5@97+48 n5-b0@153+25 a5@186+24 b5@210+24 m5-b0@242+46 m5-b1@296+46 m5-b2@350+46 stream-turn-1-prompt@404+41 | c2144 h2144
+frames 6: y=1421 h=2144 c=2144 slack=0 pinned gliding link turn=t5/t4 | m4-b2@-19+46 p5@35+41 h5@88+48 n5-b0@144+25 a5@177+24 b5@201+24 m5-b0@233+46 m5-b1@287+46 m5-b2@341+46 stream-turn-1-prompt@395+41 | y1412.5 y1413.5 y1415 y1417 y1419 y1421
+streaming narrower: y=1828 h=2248 c=2248 slack=0 pinned link turn=t6/t4 | m5-b1@-58+67 m5-b2@17+67 stream-turn-1-prompt@92+41 a@145+251 | h2144 c2248 glide- h2248 y1828
+streaming settled: y=1870 h=2290 c=2290 slack=0 pinned link turn=t6/t4 | m5-b1@-58+67 m5-b2@17+67 stream-turn-1-prompt@92+41 a@145+251 | c2290 h2290 y1870
+streaming wider: y=1828 h=2248 c=2248 slack=0 pinned link turn=t6/t4 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+251 | h2290 c2248 y1828 h2248
+streaming wider again: y=1828 h=2248 c=2248 slack=0 pinned link turn=t6/t4 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+251 | h2248
+streaming settled: y=1724 h=2144 c=2144 slack=0 pinned link turn=t6/t4 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+251 | c2144 y1724 h2144
+streaming shorter: y=1884 h=2144 c=2144 slack=0 pinned link turn=t6/t4 | a@-15+251 | y1884
+streaming taller: y=1544 h=2144 c=2144 slack=0 pinned link turn=t6/t6 | h5@-35+48 n5-b0@21+25 a5@54+24 b5@78+24 m5-b0@110+46 m5-b1@164+46 m5-b2@218+46 stream-turn-1-prompt@272+41 a@325+251 | turn:t6 y1544
+streaming both: y=1724 h=2144 c=2144 slack=0 pinned link turn=t6/t6 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+251 | h2144 y1724
+shrinks: y=1724 h=2144 c=1982 slack=162 pinned link turn=t6/t6 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+89 | c1982
+leaves: y=1724 h=2144 c=1982 slack=162 paused turn=t6/t6 | m5-b1@-16+46 m5-b2@38+46 stream-turn-1-prompt@92+41 a@145+89 | 
+paused narrower: y=1604 h=2045 c=2045 slack=0 paused turn=t5/t6 | a5@-6+24 b5@18+24 m5-b0@50+67 m5-b1@125+67 m5-b2@200+67 stream-turn-1-prompt@275+41 a@328+89 | h2144 c2024 y1604 h2024 c2045 h2045
+paused settled: y=1770 h=2211 c=2211 slack=0 paused turn=t5/t6 | a5@-6+24 b5@18+24 m5-b0@50+67 m5-b1@125+67 m5-b2@200+67 stream-turn-1-prompt@275+41 a@328+89 | c2211 h2211 y1770
+paused wider: y=1728 h=2148 c=2148 slack=0 paused turn=t6/t6 | n5-b0@3+25 a5@36+24 b5@60+24 m5-b0@92+46 m5-b1@146+46 m5-b2@200+46 stream-turn-1-prompt@254+41 a@307+89 | h2211 c2148 y1728 h2148
+paused wider again: y=1728 h=2148 c=2148 slack=0 paused turn=t6/t6 | n5-b0@3+25 a5@36+24 b5@60+24 m5-b0@92+46 m5-b1@146+46 m5-b2@200+46 stream-turn-1-prompt@254+41 a@307+89 | h2148
+paused settled: y=1562 h=1982 c=1982 slack=0 paused turn=t6/t6 | n5-b0@3+25 a5@36+24 b5@60+24 m5-b0@92+46 m5-b1@146+46 m5-b2@200+46 stream-turn-1-prompt@254+41 a@307+89 | c2024 y1604 h2024 c1982 y1562 h1982
+paused shorter: y=1722 h=1982 c=1982 slack=0 paused turn=t6/t6 | m5-b1@-14+46 m5-b2@40+46 stream-turn-1-prompt@94+41 a@147+89 | y1722
+paused taller: y=1042 h=1982 c=1982 slack=0 paused turn=t3/t6 | m3-b2@0+46 p4@54+41 h4@107+48 n4-b0@163+25 a4@196+24 b4@220+24 m4-b0@252+46 m4-b1@306+46 m4-b2@360+46 p5@414+41 h5@467+48 n5-b0@523+25 a5@556+24 b5@580+24 | y1382 y1042
+paused both: y=1222 h=1982 c=1982 slack=0 paused turn=t4/t6 | n4-b0@-17+25 a4@16+24 b4@40+24 m4-b0@72+46 m4-b1@126+46 m4-b2@180+46 p5@234+41 h5@287+48 n5-b0@343+25 a5@376+24 b5@400+24 | h1982 y1222
