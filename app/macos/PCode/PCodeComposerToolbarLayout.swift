@@ -88,6 +88,10 @@ struct PCodeComposerToolbarLayout: Equatable {
     let sendModeInline: Bool
     let badgeInline: Bool
 
+    /// The provider's logo goes before its name does: decoration mustn't cost a narrow
+    /// row its effort and access controls.
+    var showsLogo: Bool { showsProvider && tier < .narrow }
+
     /// True when anything lives in the overflow menu.
     var showsOverflow: Bool {
         effort == .menu || access == .menu || clear == .menu || !contextInline || !sendModeInline
@@ -130,7 +134,7 @@ struct PCodeComposerToolbarLayout: Equatable {
     /// are its own). `truncated` is its narrowest useful width.
     static func modelWidth(
         _ display: PCodeComposerModelPillDisplay, showsProvider: Bool, showsWorker: Bool,
-        isFallback: Bool, showsChevron: Bool, truncated: Bool = false
+        isFallback: Bool, showsChevron: Bool, showsLogo: Bool = true, truncated: Bool = false
     ) -> CGFloat {
         var parts: [CGFloat] = []
         if isFallback { parts.append(9) }
@@ -138,6 +142,7 @@ struct PCodeComposerToolbarLayout: Equatable {
             parts.append(12)
         }
         if showsProvider, let provider = display.provider {
+            if showsLogo, PCodeProviderLogo(provider: provider) != nil { parts.append(PCodeComposerModelPillLabel.logoSize) }
             parts.append(textWidth(PCodeComposerCompaction.providerLabel(provider), size: 10.5))
             parts.append(1)
         }
@@ -167,7 +172,7 @@ struct PCodeComposerToolbarLayout: Equatable {
             let full = modelWidth(
                 model, showsProvider: layout.showsProvider, showsWorker: layout.showsWorker,
                 isFallback: content.isFallback, showsChevron: content.showsModelChevron,
-                truncated: layout.tier >= .narrow)
+                showsLogo: layout.showsLogo, truncated: layout.tier >= .narrow)
             items.append(layout.tier == .compact ? min(full, compactModelCap) : full)
         }
         if let effort = content.effort, layout.effort != .menu {

@@ -105,6 +105,9 @@ struct PCodeComposerModelPillLabel: View {
     let showsChevron: Bool
     let isDark: Bool
     var aboveEditor = false
+    var showsLogo = true
+
+    static let logoSize: CGFloat = 13
 
     var body: some View {
         HStack(spacing: aboveEditor ? 5 : 3.5) {
@@ -119,6 +122,9 @@ struct PCodeComposerModelPillLabel: View {
                     .foregroundStyle(.secondary.opacity(0.75))
             }
             if let provider = display.provider {
+                if showsLogo, let logo = PCodeProviderLogo(provider: provider) {
+                    PCodeProviderLogoView(logo: logo, size: Self.logoSize)
+                }
                 Text(PCodeComposerCompaction.providerLabel(provider))
                     .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -861,7 +867,7 @@ struct PCodeComposerModelPill: View {
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
-                isDark: isDark, aboveEditor: aboveEditor
+                isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo
             )
             .frame(maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = PCodeNativeSessionPaneContent.modelPillTooltip(

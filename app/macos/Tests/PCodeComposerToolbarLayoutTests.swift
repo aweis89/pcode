@@ -84,6 +84,8 @@ struct PCodeComposerToolbarLayoutTests {
         }
         // With two workers the status pill takes the last of the room at 340pt.
         #expect(tiers == [.minimal, .narrow, .compact])
+        // The provider's logo goes at `narrow`, before any control does.
+        #expect(Layout.preset(.compact).showsLogo && !Layout.preset(.narrow).showsLogo)
         var idle = Self.content(model: Self.single)
         idle.activeAgentCount = 0
         #expect(Layout.make(width: Self.toolbarWidth(paneWidth: 340), content: idle).tier == .narrow)
