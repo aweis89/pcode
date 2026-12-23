@@ -530,19 +530,19 @@ struct PCodeGlobalBrowserTests {
 
         let blank = store.newTab()
         #expect(blank.addressFocusRequest == 0)
-        PCodeWorkspace.configureNewBrowserTab(blank, url: nil)
+        PCodeWindowBrowser.configureNewTab(blank, url: nil)
         #expect(blank.addressFocusRequest == 1)
 
         let withURL = store.newTab()
         let url = try #require(URL(string: "https://example.com/docs"))
-        PCodeWorkspace.configureNewBrowserTab(withURL, url: url)
+        PCodeWindowBrowser.configureNewTab(withURL, url: url)
         #expect(withURL.addressFocusRequest == 0)
         #expect(withURL.addressBarText == url.absoluteString)
 
         let standaloneBlank = PCodeBrowserWindowController.openNewTab(in: store)
         #expect(standaloneBlank.addressFocusRequest == 1)
 
-        let vaultResult = PCodeWorkspace.routeBrowserPalette(.all, poppedOut: false, vault: store)
+        let vaultResult = PCodeWindowBrowser.routePalette(.all, poppedOut: false, vault: store)
         #expect(vaultResult == nil)
         #expect(store.activeTab.addressFocusRequest == 1)
     }

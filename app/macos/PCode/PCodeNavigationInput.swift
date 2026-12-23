@@ -376,7 +376,7 @@ private struct PCodeNavigationInput: NSViewRepresentable {
                                                     boardDirection: workspace.showingBoard ? direction : nil) else { return false }
                 if event.type == .scrollWheel {
                     // Row markers are non-hitting siblings, not ancestors of the hit view.
-                    guard bounds.contains(convert(point, from: nil)), !workspace.isGlobalBrowserFullWidth,
+                    guard bounds.contains(convert(point, from: nil)), !workspace.browser.isFullWidth,
                           PCodeSwipeRegion.region(at: event) == nil else { return false }
                     track(event, direction: direction)
                     return true

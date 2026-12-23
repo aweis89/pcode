@@ -129,14 +129,14 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                 let handled = MainActor.assumeIsolated {
                     // In a split the page can own the keyboard before workspace
                     // focus catches up. Never send its ⌘T to a session inspector.
-                    if self.workspace.handleBrowserShortcut(event) { return true }
-                    if self.workspace.isGlobalBrowserFullWidth {
-                        self.workspace.showBrowserPalette()
+                    if self.workspace.browser.handleShortcut(event) { return true }
+                    if self.workspace.browser.isFullWidth {
+                        self.workspace.browser.showPalette()
                         return true
                     }
                     guard self.workspace.spaceLayout.focused == .sessions, let pane = self.workspace.selectedPane,
                           pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
-                    self.workspace.newContextualBrowserTab(beside: pane)
+                    self.workspace.browser.newContextualTab(beside: pane)
                     return true
                 }
                 if handled { return nil }
@@ -154,7 +154,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             }
             // While the Browser has the keyboard, ⌘+/⌘-/⌘0 zoom the page and the Browser's
             // own shortcuts (⇧⌘T, ⇧⌘C, ⌘1–9, ⌘F) act; anywhere else they pass on.
-            if MainActor.assumeIsolated({ self.workspace.handleBrowserShortcut(event) }) { return nil }
+            if MainActor.assumeIsolated({ self.workspace.browser.handleShortcut(event) }) { return nil }
             guard let action = PCodeFontSizeShortcut.match(event) else { return event }
             switch action {
             case .increase: self.increaseFontSize(self)
@@ -331,9 +331,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         if MainActor.assumeIsolated({ workspace.dismissTopmostPopup() }) {
             return
         }
-        if workspace.showingGlobalBrowser && !workspace.globalBrowser.isPoppedOut {
+        if workspace.showingGlobalBrowser && !workspace.browser.presentation.isPoppedOut {
             MainActor.assumeIsolated {
-                workspace.dismissGlobalBrowser()
+                workspace.browser.dismiss()
             }
             return
         }

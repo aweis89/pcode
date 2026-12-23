@@ -286,15 +286,15 @@ struct PCodeWorkspaceView: View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace, sidebar: sidebar, titles: titles, titleSpan: titleSpan)
                 .sheet(item: Binding(
-                    get: { workspace.browserPalette.flatMap { $0.poppedOut ? nil : $0 } },
-                    set: { if $0 == nil { workspace.browserPalette = nil } }
+                    get: { workspace.browser.palette.flatMap { $0.poppedOut ? nil : $0 } },
+                    set: { if $0 == nil { workspace.browser.palette = nil } }
                 )) { request in
                     PCodeBrowserPaletteView(
-                        workspace: workspace, registry: workspace.browserRegistry, pane: nil, mode: request.mode,
-                        newTabProject: workspace.isGlobalBrowserFullWidth || workspace.showingBoard
-                            ? nil : workspace.browserCurrentProjectPath
+                        browser: workspace.browser, registry: workspace.browserRegistry, pane: nil, mode: request.mode,
+                        newTabProject: workspace.browser.isFullWidth || workspace.showingBoard
+                            ? nil : workspace.browser.currentProjectPath
                     ) {
-                        workspace.browserPalette = nil
+                        workspace.browser.palette = nil
                     }
                 }
                 .background {
@@ -594,7 +594,8 @@ struct PCodeWorkspaceView: View {
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .browser:
-                PCodeGlobalBrowserView(workspace: workspace, sidebar: sidebar, store: workspace.displayedBrowserStore)
+                PCodeGlobalBrowserView(browser: workspace.browser, sidebar: sidebar, store: workspace.browser.displayedStore,
+                                       swipe: .workspace(workspace))
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             }

@@ -438,7 +438,7 @@ private struct PCodeQuickPanelAnchor: NSViewRepresentable {
 /// On a control while the panel is up, so its key is learned where it lives.
 @MainActor
 struct PCodeQuickBadge: View {
-    let workspace: PCodeWorkspace
+    let workspaceID: ObjectIdentifier
     let command: PCodeQuickCommand
     /// What the control's letter does after `w`, if anything.
     var alongside: PCodeQuickCommand?
@@ -446,7 +446,7 @@ struct PCodeQuickBadge: View {
     @ObservedObject private var store = PCodeQuickKeysStore.shared
 
     private var key: String? {
-        guard let state = keys.state, state.visible, keys.workspace === workspace,
+        guard let state = keys.state, state.visible, keys.workspace.map(ObjectIdentifier.init) == workspaceID,
               let wanted = state.path == "w" ? alongside : command else { return nil }
         return store.map.bindings(after: state.path, in: .workspace).first { $0.command == wanted }
             .map { String(store.map.keys(for: $0).suffix(1)) }
@@ -462,11 +462,21 @@ struct PCodeQuickBadge: View {
     }
 }
 
+extension PCodeQuickBadge {
+    init(workspace: PCodeWorkspace, command: PCodeQuickCommand, alongside: PCodeQuickCommand? = nil) {
+        self.init(workspaceID: ObjectIdentifier(workspace), command: command, alongside: alongside)
+    }
+}
+
 extension View {
     /// Put `command`'s key just after this label. It lies over what follows, so nothing moves.
     func quickBadge(_ command: PCodeQuickCommand, in workspace: PCodeWorkspace) -> some View {
+        quickBadge(command, in: ObjectIdentifier(workspace))
+    }
+
+    func quickBadge(_ command: PCodeQuickCommand, in workspaceID: ObjectIdentifier) -> some View {
         overlay(alignment: .trailing) {
-            PCodeQuickBadge(workspace: workspace, command: command)
+            PCodeQuickBadge(workspaceID: workspaceID, command: command)
                 .fixedSize()
                 .alignmentGuide(.trailing) { $0[.leading] - 7 }
         }

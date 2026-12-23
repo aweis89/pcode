@@ -3,7 +3,9 @@ import SwiftUI
 /// Kept separate from Inbox attention and Board projections. This view (and
 /// therefore its task) exists only while Session work is selected.
 struct PCodePastPRSection: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// Review items, archived tasks and hidden folders; `allHistoryChanged` covers the saved sessions.
+    @ObservedObject private var resources: PCodeWorkspace.Resources
     let query: String
     let open: (PCodePastPR) -> Void
 
@@ -17,6 +19,13 @@ struct PCodePastPRSection: View {
         let hidden: Set<String>
         let excluded: Set<String>
         let live: Set<String>
+    }
+
+    init(workspace: PCodeWorkspace, query: String, open: @escaping (PCodePastPR) -> Void) {
+        self.workspace = workspace
+        resources = workspace.resources
+        self.query = query
+        self.open = open
     }
 
     private var inputs: Inputs {

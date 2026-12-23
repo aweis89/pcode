@@ -37,12 +37,12 @@ final class PCodeWorkspace: ObservableObject {
                     let home = owner.includesProject(project) ? owner.activeSpaceID
                         : browserRegistry.spaces.first { $0.includesProject(project) }?.id ?? activeSpaceID
                     let destination = browserRegistry.globalStore(for: home)
-                    pane.browserStore.retireTabs(to: destination, activate: owner.globalBrowser.focusStore === pane.browserStore)
-                    for workspace in presentations where workspace.globalBrowser.focusStore === pane.browserStore {
-                        workspace.globalBrowser.focusStore = nil
+                    pane.browserStore.retireTabs(to: destination, activate: owner.browser.presentation.focusStore === pane.browserStore)
+                    for workspace in presentations where workspace.browser.presentation.focusStore === pane.browserStore {
+                        workspace.browser.presentation.focusStore = nil
                     }
                 }
-                browserRegistry.sync(workspace: self)
+                browserRegistry.sync(browser)
             }
             paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()
@@ -113,10 +113,10 @@ final class PCodeWorkspace: ObservableObject {
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
             if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
-                if !spaceLayout.visible.contains(.browser), !globalBrowser.isPoppedOut {
-                    MainActor.assumeIsolated { clearGlobalBrowserSplit() }
+                if !spaceLayout.visible.contains(.browser), !browser.presentation.isPoppedOut {
+                    MainActor.assumeIsolated { browser.clearSplit() }
                 }
-                notifyGlobalBrowserVisibilityChanged()
+                browser.notifyVisibilityChanged()
             }
         }
     }
@@ -170,27 +170,13 @@ final class PCodeWorkspace: ObservableObject {
     }
     @MainActor var browserRegistry: PCodeBrowserRegistry { resources.browserRegistry }
 
-    var browserCurrentProjectPath: String? {
-        selectedPane.map { projectPath(for: $0) }
-    }
-    /// The Browser's ⌘T palette (⌃⌘G starts it in tab mode), and which window shows it.
-    @Published var browserPalette: PCodeBrowserPaletteRequest?
     /// The app-wide ⌘K palette, while it is up.
     @Published var commandPalette: PCodeCommandPaletteRequest?
     /// The palette's choice, run once its sheet has finished closing.
     var pendingCommandPaletteAction: PCodeCommandPalette.Action?
-    /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
-    @MainActor private lazy var sharedBrowserAssistant = PCodeBrowserAssistant(source: .init(
-        stores: { [weak self] in self?.assistantBrowserStores ?? [] },
-        currentTabID: { [weak self] in self?.presentations.first?.displayedBrowserStore.activeTab.id }
-    ))
-    @MainActor var browserAssistant: PCodeBrowserAssistant { serviceOwner.sharedBrowserAssistant }
-    /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
-    @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
-    var browserWindowTerminateObserver: NSObjectProtocol?
-    /// This window's global Browser presentation (docked or popped out, focus, split).
-    let globalBrowser = PCodeGlobalBrowserPresentation()
-    private var globalBrowserSubscription: AnyCancellable?
+    /// This window's Browser: its presentation, palette and extra windows.
+    private(set) lazy var browser: PCodeWindowBrowser = makeBrowser(sharing: sharedOwner?.browser)
+    private var browserSubscription: AnyCancellable?
     /// This window's Conductor presentation (shown, docked or popped out, scope).
     let conductor = PCodeConductorPresentation()
     private var conductorSubscription: AnyCancellable?
@@ -312,7 +298,6 @@ final class PCodeWorkspace: ObservableObject {
     private var dwellWork: DispatchWorkItem?
     private var badgeSubscription: AnyCancellable?
     private var profileConfigSubscription: AnyCancellable?
-    private var pictureInPictureReturnSubscription: AnyCancellable?
 
     init(ghostty: Ghostty.App, sharing owner: PCodeWorkspace? = nil) {
         sharedOwner = owner?.serviceOwner
@@ -338,11 +323,8 @@ final class PCodeWorkspace: ObservableObject {
         terminals.lastTabClosed = { [weak self] pane, hadFocus in
             self?.lastShellTabClosed(in: pane, hadFocus: hadFocus)
         }
-        globalBrowserSubscription = globalBrowser.objectWillChange.sink { [weak self] _ in
+        browserSubscription = browser.stateWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-        }
-        globalBrowser.visibilityInputsChanged = { [weak self] in
-            self?.notifyGlobalBrowserVisibilityChanged()
         }
         connectSidebarList()
         sidebarList.projectGroupsCache.observe(resources.objectWillChange)
@@ -530,12 +512,7 @@ final class PCodeWorkspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
-        pictureInPictureReturnSubscription = NotificationCenter.default
-            .publisher(for: PCodeBrowserTab.pictureInPictureReturnRequest)
-            .sink { [weak self] note in
-                guard let tab = note.object as? PCodeBrowserTab else { return }
-                MainActor.assumeIsolated { self?.returnFromPictureInPicture(tab) }
-            }
+        browser.observePictureInPicture()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: Ghostty.Notification.ghosttyCloseSurface, object: nil, queue: .main
@@ -1062,7 +1039,7 @@ final class PCodeWorkspace: ObservableObject {
                 event: event)
         }
         defer { if isConductorSplitOverlay { dismissConductor(recordHistory: false) } }
-        if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
+        if browser.isFullWidth { browser.dismiss() }
         let openedPane: PCodeSessionPane?
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             select(pane)
@@ -1878,7 +1855,7 @@ final class PCodeWorkspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, !showingQuickAddTask, !isGlobalBrowserFullWidth,
+        guard !showingDirectoryPicker, !showingQuickAddTask, !browser.isFullWidth,
               let pane = selectedPane,
               PCodeExternalEditor.openDirectory(path: pane.directory)
         else {
@@ -2273,7 +2250,7 @@ final class PCodeWorkspace: ObservableObject {
             composer.openModelPicker()
             return
         }
-        guard !isGlobalBrowserFullWidth else { return }
+        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer {
@@ -2295,7 +2272,7 @@ final class PCodeWorkspace: ObservableObject {
             composer.adjustEffort(direction)
             return
         }
-        guard !isGlobalBrowserFullWidth else { return }
+        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer {
@@ -2324,7 +2301,7 @@ final class PCodeWorkspace: ObservableObject {
             composer.togglePlan()
             return
         }
-        guard !isGlobalBrowserFullWidth else { return }
+        guard !browser.isFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let composer = panes.first(where: { $0.id == paneID })?.composer,
@@ -2423,7 +2400,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Present the Fork Session sheet for the currently selected pane (⌘⇧B / File > Fork Session…).
     @MainActor
     func presentForkSheetForSelectedPane() {
-        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
         guard let target = forkTarget(for: pane) else {
             pane.composer.showToast("Nothing to fork yet: send a message first.")
             return
@@ -4158,8 +4135,8 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleInspector() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
-            MainActor.assumeIsolated { dismissGlobalBrowser() }
+        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
+            MainActor.assumeIsolated { browser.dismiss() }
             return
         }
         guard let pane = selectedPane else { return }
@@ -4186,12 +4163,12 @@ final class PCodeWorkspace: ObservableObject {
         guard !showingDirectoryPicker else { return }
         if selectedPane == nil {
             if tab == .browser {
-                MainActor.assumeIsolated { toggleGlobalBrowser() }
+                MainActor.assumeIsolated { browser.toggle() }
             }
             return
         }
-        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
-            MainActor.assumeIsolated { dismissGlobalBrowser() }
+        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
+            MainActor.assumeIsolated { browser.dismiss() }
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
@@ -4202,7 +4179,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The conversation tree popup (`/tree`, ⌥⌘T) for the selected session.
     func showConversationTree() {
-        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             PCodeConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
@@ -4210,8 +4187,8 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleInspectorExpanded() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
-            MainActor.assumeIsolated { dismissGlobalBrowser() }
+        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
+            MainActor.assumeIsolated { browser.dismiss() }
             return
         }
         guard let pane = selectedPane else { return }
@@ -4222,7 +4199,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openQuickFilePicker() {
-        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             dismissDockedConductorIfNeeded()
             pane.flushDeferredInspectorEvents()
@@ -4238,7 +4215,7 @@ final class PCodeWorkspace: ObservableObject {
             dockTerminal()
             return
         }
-        guard !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
+        guard !browser.isFullWidth, let pane = selectedPane else { return }
         spaceLayout.activate(.sessions)
         terminals.ensureShell(for: pane)
         guard let shell = pane.shell else { return }
@@ -4537,7 +4514,7 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             for workspace in presentations {
                 workspace.saveSpacePresentation()
-                workspace.closeBrowserWindows()
+                workspace.browser.closeWindows()
             }
             browserRegistry.flush()
         }

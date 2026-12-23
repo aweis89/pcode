@@ -688,10 +688,10 @@ final class PCodeOpenURLServer {
         let destination = project.map { workspace.revealProject($0) } ?? workspace
         let profile = explicitProfile ?? settings.profileForLink(
             projectPath: project ?? request.cwd, spaceProfileID: destination.activeSpace.profileID)
-        guard destination.openExternalWebLink(request.url, profileID: profile.id) != nil else {
+        guard destination.browser.openExternalWebLink(request.url, profileID: profile.id) != nil else {
             return Response(ok: false, fallback: true, error: "could not open link")
         }
-        bringToFront(destination, !destination.globalBrowser.isPoppedOut)
+        bringToFront(destination, !destination.browser.presentation.isPoppedOut)
         return Response(ok: true, profile: profile.name, space: destination.activeSpace.name)
     }
 

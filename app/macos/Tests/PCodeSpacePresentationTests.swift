@@ -128,7 +128,7 @@ struct PCodeSpacePresentationTests {
         #expect(second.terminalPane === panes[2])
         #expect(first.otherOwner(of: panes[2]) === second)
         #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
-        #expect(first.globalBrowserStore !== second.globalBrowserStore)
+        #expect(first.browser.globalStore !== second.browser.globalStore)
         #expect(first.switchSpace(two) === second)
         #expect(first.activeSpaceID == one && second.activeSpaceID == two)
 

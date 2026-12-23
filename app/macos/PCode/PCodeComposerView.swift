@@ -1164,9 +1164,20 @@ struct PCodeNativeSessionPaneContent: View {
 
 /// New sessions lead with where the prompt runs, followed by the model and effort.
 struct PCodeDraftProjectControls: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// The saved session's project and worktree: an open session is always in the published slice.
+    @ObservedObject private var history: PCodeHistoryStore
+    /// A profile's own folder is named after it.
+    @ObservedObject private var profiles = PCodeProfileStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+
+    init(workspace: PCodeWorkspace, pane: PCodeSessionPane, session: PCodeComposerSession) {
+        self.workspace = workspace
+        history = workspace.resources.sessionHistory
+        self.pane = pane
+        self.session = session
+    }
 
     private var checkout: String {
         let branch = pane.sessionContext.branch

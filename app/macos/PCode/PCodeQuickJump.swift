@@ -247,7 +247,7 @@ private struct PCodeQuickJumpMarkerView: NSViewRepresentable {
 /// row under it isn't redrawn.
 @MainActor
 private struct PCodeQuickJumpBadge: View {
-    let workspace: PCodeWorkspace
+    let workspaceID: ObjectIdentifier
     let title: () -> String
     let open: () -> Void
     let alongside: () -> Void
@@ -256,7 +256,7 @@ private struct PCodeQuickJumpBadge: View {
     @State private var id = UUID()
 
     var body: some View {
-        if jump.workspaceID == ObjectIdentifier(workspace) {
+        if jump.workspaceID == workspaceID {
             PCodeQuickJumpMarkerView(
                 id: id, round: jump.round, title: title, open: open, alongside: alongside)
                 // Beside the title, clear of the session's age.
@@ -284,9 +284,16 @@ extension View {
         in workspace: PCodeWorkspace, title: @escaping @autoclosure () -> String, clearsAge: Bool = false,
         open: @escaping () -> Void, alongside: @escaping () -> Void
     ) -> some View {
+        quickJump(in: ObjectIdentifier(workspace), title: title(), clearsAge: clearsAge, open: open, alongside: alongside)
+    }
+
+    func quickJump(
+        in workspaceID: ObjectIdentifier, title: @escaping @autoclosure () -> String, clearsAge: Bool = false,
+        open: @escaping () -> Void, alongside: @escaping () -> Void
+    ) -> some View {
         overlay {
             PCodeQuickJumpBadge(
-                workspace: workspace, title: title, open: open, alongside: alongside, trailingInset: clearsAge ? 38 : 6)
+                workspaceID: workspaceID, title: title, open: open, alongside: alongside, trailingInset: clearsAge ? 38 : 6)
         }
     }
 

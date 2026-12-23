@@ -178,9 +178,9 @@ enum PCodeBrowserAddressDisplay {
 /// user didn't type into.
 struct PCodeBrowserAddressField: NSViewRepresentable {
     @ObservedObject var tab: PCodeBrowserTab
-    var workspace: PCodeWorkspace? = nil
+    var browser: PCodeWindowBrowser? = nil
     /// Shift+Return: prefill the browser assistant's prompt with the typed text for this
-    /// tab (for example `workspace.askBrowserAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
+    /// tab (for example `browser.askAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
     /// Shift+Return behaving like Return.
     var askAgent: ((PCodeBrowserTab, String) -> Void)? = nil
     /// Idle, show only the site (see `PCodeBrowserAddressDisplay`); focus shows the full URL.
@@ -211,7 +211,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         context.coordinator.compactAtRest = compactAtRest
         context.coordinator.onFocusChange = onFocusChange
         context.coordinator.commandLEnabled = commandLEnabled
-        context.coordinator.workspace = workspace
+        context.coordinator.browser = browser
         context.coordinator.attach(field, tab: tab)
         if focusOnAppear {
             field.font = .systemFont(ofSize: 15)
@@ -225,7 +225,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
-        context.coordinator.workspace = workspace
+        context.coordinator.browser = browser
         context.coordinator.askAgent = askAgent
         context.coordinator.compactAtRest = compactAtRest
         context.coordinator.onFocusChange = onFocusChange
@@ -358,7 +358,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private(set) weak var tab: PCodeBrowserTab?
-        weak var workspace: PCodeWorkspace?
+        weak var browser: PCodeWindowBrowser?
         private weak var field: NSTextField?
         private var suggestions: PCodeBrowserAddressSuggestions?
         private var panel: SuggestionPanel?
@@ -728,10 +728,10 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 closeDropdown()
                 return
             }
-            let boosts: [String: Double] = workspace.map { workspace in
-                let project = workspace.browserRegistry.entries.first { $0.id == tab.id }?.projectPath
-                    ?? workspace.browserBookmarkProject
-                return workspace.browserRegistry.suggestionBoosts(profileID: tab.historyProfileID, project: project)
+            let boosts: [String: Double] = browser.map { browser in
+                let project = browser.registry.entries.first { $0.id == tab.id }?.projectPath
+                    ?? browser.bookmarkProject
+                return browser.registry.suggestionBoosts(profileID: tab.historyProfileID, project: project)
             } ?? [:]
             let next = tab.addressSuggestions(for: text, boosts: boosts)
             guard !next.rows.isEmpty else {
