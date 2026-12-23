@@ -479,6 +479,7 @@ struct PCodeBtwDrawerTests {
 
         // Text arrives: it streams as settled blocks right after the question, status below.
         asking.answer = "First paragraph.\n\nSecond"
+        asking.activity = "Responding…"
         streamer.sync([asking], docked: false, into: doc)
         #expect(streamer.liveID == "a")
         let ids = doc.rawItems.map(\.id)
@@ -508,6 +509,62 @@ struct PCodeBtwDrawerTests {
         #expect(doc.rawItems.map(\.id) == [
             "btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-b1", "btw-b-prompt", "btw-b-status",
         ])
+    }
+
+    /// The answer's last words used to stay held back and half faded while a tool ran.
+    @MainActor
+    @Test func textBeforeAToolCallFinishesWhileTheToolRuns() throws {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        doc.reveals.paceMode = .typed
+        doc.liveTurn.minimumDraftInterval = 0
+        let streamer = PCodeBtwAnswerStreamer()
+        func prose() -> [String] {
+            doc.rawItems.compactMap {
+                guard case .prose(let markdown, _, _, _, _, _) = $0.payload else { return nil }
+                return markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        var aside = Self.aside("a", status: "running", answer: "", activity: "Thinking…")
+        streamer.sync([aside], docked: false, into: doc)
+        aside.answer = "I'll load the tools and start one."
+        aside.activity = "Responding…"
+        streamer.sync([aside], docked: false, into: doc)
+        #expect(prose() == ["I'll load the tools and start"])
+        #expect(doc.reveals.state(of: "btw-stream-a-b0") != nil)
+
+        aside.activity = "Waiting for model…"
+        streamer.sync([aside], docked: false, into: doc)
+        #expect(prose() == ["I'll load the tools and start one."])
+        for _ in 0..<240 { doc.stepDisplayLinkForTesting(dt: 1.0 / 120) }
+        #expect(doc.reveals.state(of: "btw-stream-a-b0") == nil)
+        #expect(doc.rawItems.last?.id == "btw-a-status")
+
+        // What it says next is a message of its own, above the status row.
+        aside.answer += "\n\n- Started\n- Running now"
+        aside.activity = "Responding…"
+        streamer.sync([aside], docked: false, into: doc)
+        aside.activity = "Run shell · ls"
+        streamer.sync([aside], docked: false, into: doc)
+        #expect(prose() == ["I'll load the tools and start one.", "- Started\n- Running now"])
+        #expect(doc.rawItems.map(\.id) == [
+            "btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-2-b0", "btw-a-status",
+        ])
+
+        // Ending without another word still puts Copy on the answer.
+        aside.activity = ""
+        streamer.sync([aside], docked: false, into: doc)
+        aside.status = "answered"
+        aside.finished = 104
+        streamer.sync([aside], docked: false, into: doc)
+        #expect(doc.rawItems.map(\.id) == ["btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-2-b0"])
+        guard case .prose(_, _, _, let showCopy, _, _) = try #require(doc.rawItems.last).payload else {
+            Issue.record("not prose")
+            return
+        }
+        #expect(showCopy)
     }
 
     @MainActor

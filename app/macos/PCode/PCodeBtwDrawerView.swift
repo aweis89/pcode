@@ -214,6 +214,10 @@ final class PCodeBtwAnswerStreamer {
     private(set) var fed: [String: String] = [:]
     /// The answer streaming now; its message is the document's active stream.
     private(set) var liveID: String?
+    /// The live answer's texts so far: one before each tool call or thought, and one after.
+    private var textCount = 0
+    /// The live answer's latest text is whole; more would be a message of its own.
+    private var isTextFinished = false
 
     static func isStreamRow(_ id: String) -> Bool { id.hasPrefix(messagePrefix) }
 
@@ -271,8 +275,16 @@ final class PCodeBtwAnswerStreamer {
         }
 
         guard begins, let id = liveID, let aside = byID[id] else { return }
-        document.beginStreamingMessage(id: Self.messageID(for: id))
+        textCount = 0
+        beginText(of: id, in: document)
         feed(aside, reveal: reveal, into: document)
+    }
+
+    private func beginText(of id: String, in document: PCodeTranscriptDocumentView) {
+        textCount += 1
+        isTextFinished = false
+        let messageID = Self.messageID(for: id)
+        document.beginStreamingMessage(id: textCount == 1 ? messageID : "\(messageID)-\(textCount)")
     }
 
     /// Hand the live answer its text since the last feed, and settle it once it's done.
@@ -283,13 +295,23 @@ final class PCodeBtwAnswerStreamer {
     ) {
         let id = aside.id
         let delta = String(aside.answer.dropFirst(fed[id]?.count ?? 0))
-        if !delta.isEmpty { document.appendStreamingDelta(delta, reveal: reveal) }
+        if isTextFinished, !delta.allSatisfy(\.isWhitespace) { beginText(of: id, in: document) }
+        if !delta.isEmpty, !isTextFinished { document.appendStreamingDelta(delta, reveal: reveal) }
         fed[id] = aside.answer
         if !aside.isRunning {
+            // Gone (or below the answer again) once the rows sync. Copy goes on the last row,
+            // which has to be the answer's.
+            document.removeItem(id: "btw-\(id)-status")
             // Settles the unfinished tail and puts Copy on the answer like a finished turn.
             document.finishStreamingTurn(status: .complete, reveal: reveal)
             liveID = nil
             return
+        }
+        if aside.hasMovedOnFromText, !isTextFinished {
+            // Nothing else says the text is over: unfinished, its last words would stay
+            // held back and half faded for as long as the tool call takes.
+            document.finishStreamingMessage(reveal: reveal)
+            isTextFinished = true
         }
         keepStatusAfterAnswer(of: id, in: document)
     }

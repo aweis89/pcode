@@ -888,7 +888,10 @@ class AgentRuntime:
 
         def publish() -> None:
             if report is not None:
-                report("\n\n".join([*blocks, partial] if partial else blocks), activity)
+                # Pcode.app takes any other phase to mean the text so far is whole, so
+                # a tool that settles beside unfinished text must not replace this one.
+                phase = "Responding…" if partial else activity
+                report("\n\n".join([*blocks, partial] if partial else blocks), phase)
 
         def quote_delivered() -> None:
             if delivered:
@@ -919,6 +922,9 @@ class AgentRuntime:
                     if event.part.content:
                         blocks.append(event.part.content)
                     partial = ""
+                    if event.next_part_kind is not None:
+                        # Such as a tool call, whose arguments can take a while to arrive.
+                        activity = "Waiting for model…"
                 elif isinstance(event, PartStartEvent) and isinstance(
                     event.part, NativeToolCallPart
                 ):
