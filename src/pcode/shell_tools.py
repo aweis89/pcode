@@ -353,8 +353,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 reason = (
                     "The user sent a message recently and this wait was holding back your "
                     "other results, so the wait ended; the command did not. Finish what the "
-                    "user asked first. If you still need to wait after that, use the same "
-                    "arguments and call no other tool beside it."
+                    f'user asked first. To wait again after that, call wait_for_job("{job.id}") '
+                    "with no other tool beside it"
+                    + (", passing the same until_output." if match is not None else ".")
                 )
             else:
                 reason = f"The wait ended after {format_duration(timeout)}, not the command."

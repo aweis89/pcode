@@ -64,6 +64,10 @@ class HeldResults:
         Result events rather than tool hooks: a call refused for bad arguments
         never reaches the hooks, and a detached delegation is still inside them
         after its receipt went out. Every call is announced before any runs.
+
+        So a file edit called after a wait counts as open though it has not
+        started (edits run alone, in order), and the wait is left to finish:
+        ending it would start the edit under a command that may read the file.
         """
         counted = False
         try:

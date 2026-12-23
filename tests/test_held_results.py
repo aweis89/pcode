@@ -21,6 +21,7 @@ from pcode import held_results
 from pcode.agent import create_coder
 from pcode.held_results import STEPS_AFTER_MESSAGE, HeldResults
 from pcode.live import AgentRuntime
+from pcode.steering import Steering
 
 HELD = "this wait was holding back your other results"
 SLEEPER = f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(60)'"
@@ -93,7 +94,22 @@ def test_a_wait_beside_a_finished_call_ends_early_after_a_message(tmp_path):
 
 def test_a_foreground_command_ends_early_too(tmp_path):
     steps = [[START], [LIST], [LIST, ("shell", {"command": SLEEPER, "timeout": 3})]]
-    assert HELD in run_steps(tmp_path, steps)[2]["shell"]
+    result = run_steps(tmp_path, steps)[2]["shell"]
+    # Named, because calling `shell` again would run the command twice.
+    assert HELD in result and 'To wait again after that, call wait_for_job("j2")' in result
+
+
+def test_a_readiness_wait_is_told_to_keep_its_pattern(tmp_path):
+    ready = ("wait_for_job", {**WAIT[1], "until_output": "ready"})
+    results = run_steps(tmp_path, [[START], [LIST], [LIST, ready]])
+    assert "passing the same until_output" in results[2]["wait_for_job"]
+
+
+def test_an_edit_queued_behind_a_wait_does_not_start_under_the_command(tmp_path):
+    edit = ("write_file", {"path": "a.txt", "content": "a"})
+    results = run_steps(tmp_path, [[START], [LIST], [LIST, WAIT, edit]])
+    assert "The wait ended after" in results[2]["wait_for_job"]
+    assert (tmp_path / "a.txt").exists()
 
 
 def test_without_a_message_the_wait_runs_its_course(tmp_path):
@@ -161,6 +177,33 @@ def test_several_waits_end_together_and_only_when_nothing_else_runs():
         assert held.wait_should_end("wait1") and held.wait_should_end("wait2")
         await stream.aclose()
         assert held.steps_left == STEPS_AFTER_MESSAGE - 1
+
+    asyncio.run(run())
+
+
+def test_closing_a_step_or_starting_a_new_prompt_leaves_nothing_behind(tmp_path):
+    async def run():
+        held = HeldResults()
+        held.message_delivered()
+
+        async def events():
+            yield FunctionToolCallEvent(ToolCallPart("wait", {}, tool_call_id="wait"))
+            yield FunctionToolCallEvent(ToolCallPart("other", {}, tool_call_id="other"))
+
+        steering = Steering(list, held_results=held)
+        stream = steering.wrap_run_event_stream(None, stream=events())
+        await anext(stream)
+        await stream.aclose()
+        assert held == HeldResults(steps_left=STEPS_AFTER_MESSAGE - 1)
+
+        async def model(messages, info):
+            yield "Done."
+
+        runtime = AgentRuntime(Agent(FunctionModel(stream_function=model)))
+        runtime.context.held_results.message_delivered()
+        async for _ in runtime.stream("A new prompt"):
+            pass
+        assert runtime.context.held_results.steps_left == 0
 
     asyncio.run(run())
 

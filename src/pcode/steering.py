@@ -1,5 +1,7 @@
 """Deliver pending steering between model requests; never skip tools."""
 
+from contextlib import aclosing
+
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -115,10 +117,14 @@ class Steering(AbstractCapability):
         return request_context
 
     async def wrap_run_event_stream(self, ctx, *, stream):
-        if self.held_results is not None:
-            stream = self.held_results.watch(stream)
-        async for event in stream:
-            yield event
+        if self.held_results is None:
+            async for event in stream:
+                yield event
+            return
+        # Closed here, not whenever it is collected, so no step's state outlives it.
+        async with aclosing(self.held_results.watch(stream)) as watched:
+            async for event in watched:
+                yield event
 
 
 def _noop() -> None:
