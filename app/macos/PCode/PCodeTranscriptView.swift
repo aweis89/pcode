@@ -2883,7 +2883,39 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !settled.isEmpty {
             commitSettledBlocks(settled, of: message, reveal: reveal)
         }
-        if reveal { updateStreamingDraft(of: message) }
+        if reveal {
+            updateStreamingDraft(of: message)
+            scheduleTextPause()
+        }
+    }
+
+    private func scheduleTextPause() {
+        textPauseTimer?.cancel()
+        let timer = DispatchWorkItem { [weak self] in self?.textPaused() }
+        textPauseTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + PCodeLiveTurn.textPause, execute: timer)
+    }
+
+    /// No text has come for a moment. A model that goes on to call a tool says its text is over
+    /// only once the call starts, which can be seconds later: rather than leave the last word
+    /// out and the ones before it half faded until then, show it all. More text types on from there.
+    func textPaused() {
+        guard reveals.paceMode == .typed, isPaneActive, !isReloadingHistory, let message = liveTurn.message
+        else { return }
+        flushPendingProjection()
+        if let row = message.pausedDraft() { growDraft(to: row) }
+        guard let rowID = message.draftRowID else { return }
+        reveals.textPaused(rowID)
+        if reveals.isActive { ensureDisplayLinkRunning() }
+    }
+
+    private func growDraft(to row: PCodeTranscriptItem) {
+        find.contentWillChange()
+        resumeDraftRevealIfNeeded(for: row)
+        updateStreamedItem(row)
+        reveals.textPaused(row.id, false)
+        ensureDisplayLinkRunning()
+        finishStreamedItemsUpdate()
     }
 
     /// Show what is certain of the block still being written.
@@ -2904,13 +2936,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             settleRowsAbove(messageID: message.id)
             find.contentWillChange()
             appendStreamedItem(row, reveal: true, isOpen: true)
+            finishStreamedItemsUpdate()
         case .grown(let row):
-            find.contentWillChange()
-            resumeDraftRevealIfNeeded(for: row)
-            updateStreamedItem(row)
-            ensureDisplayLinkRunning()
+            growDraft(to: row)
         }
-        finishStreamedItemsUpdate()
     }
 
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
@@ -4580,6 +4609,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// `prepareContent` and `boundsDidChange` for one scroll tick; the second finds this and
     /// skips walking every mounted row again.
     private var lastMountedState: MountedState?
+    private var textPauseTimer: DispatchWorkItem?
     private var isMountedStateResetScheduled = false
     /// Top-level mounts `mountViewsUnlessCovered` ran and skipped (for tests).
     private(set) var coveredMountRequestCounts = (mounted: 0, skipped: 0)
