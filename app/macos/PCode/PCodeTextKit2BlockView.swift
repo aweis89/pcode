@@ -405,6 +405,31 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return lastMeasuredHeight
     }
 
+    /// Right edge of the widest laid-out line, leaving out the whitespace a line wraps on:
+    /// it takes up room in the line's bounds but nobody sees it.
+    var visibleTextMaxX: CGFloat {
+        var maxX: CGFloat = 0
+        textLayoutManager.enumerateTextLayoutFragments(
+            from: textLayoutManager.documentRange.location,
+            options: [.ensuresLayout]
+        ) { fragment in
+            for line in fragment.textLineFragments {
+                let range = line.characterRange
+                let text = line.attributedString.string as NSString
+                let lastVisible = text.rangeOfCharacter(
+                    from: CharacterSet.whitespacesAndNewlines.inverted, options: .backwards, range: range)
+                guard lastVisible.location != NSNotFound else { continue }
+                let end = NSMaxRange(lastVisible)
+                let lineMaxX = end < NSMaxRange(range)
+                    ? line.typographicBounds.minX + line.locationForCharacter(at: end).x
+                    : line.typographicBounds.maxX
+                maxX = max(maxX, fragment.layoutFragmentFrame.minX + lineMaxX)
+            }
+            return true
+        }
+        return maxX
+    }
+
     private func computeLayoutMetrics() -> (
         height: CGFloat,
         inkSweepLength: CGFloat,

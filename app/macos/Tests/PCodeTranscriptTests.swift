@@ -3448,18 +3448,38 @@ struct PCodeTranscriptTests {
         #expect(PCodeTranscriptPreferences(defaults: scratch.defaults).autoExpand.isEmpty)
     }
 
-    @Test func promptStyleDefaultsToBandAndPersists() {
+    @Test func promptStyleDefaultsToRightPillAndPersists() {
         let scratch = PCodeScratchDefaults("prefs")
         defer { scratch.remove() }
         let defaults = scratch.defaults
 
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
-        PCodeTranscriptPreferences(defaults: defaults).promptStyle = .rightPill
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
+        PCodeTranscriptPreferences(defaults: defaults).promptStyle = .band
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
         PCodeTranscriptPreferences(defaults: defaults).promptStyle = .leftWash
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .leftWash)
         defaults.set("bogus", forKey: "PCodeTranscriptPromptStyle")
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
+    }
+
+    @Test(arguments: [
+        "y",
+        "do it",
+        "get astra and neon to give another opinion on this, and if you still think it's a good idea, do it",
+    ])
+    @MainActor func rightPillCentersItsTextAndEndsAtTheColumn(prompt: String) throws {
+        let row = PCodePromptRowView()
+        let height = row.configure(
+            attributedText: NSAttributedString(string: prompt, attributes: [.font: NSFont.systemFont(ofSize: 15)]),
+            isSidePrompt: false, style: .rightPill, width: 600,
+            theme: .make(background: .black, foreground: .white), selectedRange: nil)
+        let pill = try #require(row.layer?.sublayers?.first { $0.cornerRadius > 0 && $0.frame.height == height }).frame
+        let left = row.textView.frame.minX - pill.minX
+        let right = pill.maxX - (row.textView.frame.minX + row.textView.visibleTextMaxX)
+        #expect(abs(left - right) <= 1.5)
+        #expect(left >= 12)
+        #expect(pill.maxX == 600)
+        #expect(pill.width >= pill.height)
     }
 
     @Test @MainActor func promptStylesFrameTheRowDifferently() {

@@ -38,7 +38,7 @@ When you open an unread session after the turn finishes, the transcript shows th
 
 ## Reading a turn
 
-Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Full-Bleed Band** by default, **Left Soft Wash**, **Right Soft Pill**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
+Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Right Soft Pill** by default, **Left Soft Wash**, **Full-Bleed Band**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
 Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Finished jobs (including failed ones, marked in red), scheduled follow-ups, and agent reports start compact; questions and instructions from Conductor or a side thread open with their text visible. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
 

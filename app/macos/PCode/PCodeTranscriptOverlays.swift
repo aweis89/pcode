@@ -145,8 +145,15 @@ private struct PCodePendingPromptBubble: View {
         switch style {
         case .band: band
         case .bar: bar
-        case .rightPill: rounded(cornerRadius: 14, alignment: .trailing)
-        case .leftWash: rounded(cornerRadius: 11, alignment: .leading)
+        case .rightPill:
+            // Shaped like the transcript's pill, so a landing prompt doesn't shift or rewrap.
+            rounded(
+                cornerRadius: PCodePromptRowView.pillCornerRadius,
+                padX: PCodePromptRowView.pillPadX,
+                padY: PCodePromptRowView.pillPadY,
+                maxWidth: PCodePromptRowView.maxPillWidth(rowWidth: columnWidth),
+                alignment: .trailing)
+        case .leftWash: rounded(cornerRadius: 11, padX: 14, padY: 9, maxWidth: 540, alignment: .leading)
         }
     }
 
@@ -227,10 +234,12 @@ private struct PCodePendingPromptBubble: View {
     }
 
     /// The soft pill and wash: a content-hugging rounded surface.
-    private func rounded(cornerRadius: CGFloat, alignment: Alignment) -> some View {
+    private func rounded(
+        cornerRadius: CGFloat, padX: CGFloat, padY: CGFloat, maxWidth: CGFloat, alignment: Alignment
+    ) -> some View {
         content
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.horizontal, padX)
+            .padding(.vertical, padY)
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -244,7 +253,7 @@ private struct PCodePendingPromptBubble: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: 1)
             )
-            .frame(maxWidth: 540, alignment: alignment)
+            .frame(maxWidth: maxWidth, alignment: alignment)
     }
 }
 
