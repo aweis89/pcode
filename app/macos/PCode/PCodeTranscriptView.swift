@@ -2593,7 +2593,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Whether `rows`, at the end of the transcript but for `leaving`, can shrink to a
     /// headline where they stand: the reader follows the turn and isn't using them, all of
-    /// them are in view, and no answer text that stays is below. A tall section waits, since
+    /// them are in view, and nothing that stays is below. A tall section waits, since
     /// folding it would leave much of the window blank until the turn fills it again.
     private func canFoldInPlace(_ rows: Range<Int>, below leaving: IndexSet) -> Bool {
         guard let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(rows.upperBound - 1),
@@ -2606,9 +2606,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard stickyBottom.shouldProgrammaticallyPin, top >= viewport.minY - 0.5,
               last.yOffset + last.height - top <= viewport.height / 2
         else { return false }
-        return !(rows.upperBound..<items.count).contains {
-            Self.isAnswerText(items[$0].kind) && !leaving.contains($0)
-        }
+        return (rows.upperBound..<items.count).allSatisfy(leaving.contains)
     }
 
     /// Fold the section a new message is about to follow, and any held above it, into their
@@ -2616,19 +2614,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// transcript, where nothing has to move.
     private func closeWorkSection(beforeMessage messageID: String) {
         guard foldsSectionsNow, !isReloadingHistory else { return }
-        var scan = rawItems.count - 1
-        while scan >= 0, !PCodeToolGrouper.Projection.startsSegment(rawItems[scan]),
-              PCodeNarration.messageID(for: rawItems[scan]) == nil { scan -= 1 }
-        guard scan >= 0, let key = PCodeNarration.messageID(for: rawItems[scan]), key != messageID,
-              rawItems[(scan + 1)...].contains(where: PCodeNarration.isToolLike)
-        else { return }
-        let first = PCodeNarration.messageStart(key, endingAt: scan, in: rawItems)
-        let id = PCodeWorkSection.id(forFirstRowID: rawItems[first].id)
         flushPendingProjection()
+        // Look at the rows on display: a report can be drawn in the middle of a message.
+        var scan = items.count - 1
+        while scan >= 0, !PCodeToolGrouper.Projection.startsSegment(items[scan]),
+              PCodeNarration.messageID(for: items[scan]) == nil { scan -= 1 }
+        guard scan >= 0, let key = PCodeNarration.messageID(for: items[scan]), key != messageID,
+              items[(scan + 1)...].contains(where: PCodeNarration.isToolLike)
+        else { return }
+        let firstRowID = items[PCodeNarration.messageStart(key, endingAt: scan, in: items)].id
+        let id = PCodeWorkSection.id(forFirstRowID: firstRowID)
         // Held sections that are out of view go first, on their own, so that the scroll
         // position can make up for exactly them.
         if heldSectionRows.values.contains(where: { !turnFoldDisturbsReader($0) }) { foldFinishedTurns() }
-        let rowIDs = itemIndexByID[rawItems[first].id].map { items[$0...].map(\.id) } ?? []
+        let rowIDs = itemIndexByID[firstRowID].map { items[$0...].map(\.id) } ?? []
         let snapshot = captureCollapseSnapshot(forGroupID: id, childIDs: rowIDs)
         closingSectionID = id
         syncProjectedItems(revealNewIDs: [], foldSnapshot: snapshot, animateShift: true, turnFolds: .endOfSection)

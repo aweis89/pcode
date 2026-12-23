@@ -146,6 +146,17 @@ struct PCodeIncrementalProjectionTests {
                 }
             case 55..<57:
                 append(Self.jobNotice("job-\(counter)"))
+                if folds, rng.oneIn(2) {
+                    // A message left unanswered, then a turn a finished job started.
+                    append(PCodeTranscriptItem(
+                        id: "steer-\(counter)", payload: .prompt(label: "", text: "why?", isSide: false),
+                        spacingAfter: 12, isMainTurnPrompt: false))
+                    append(PCodeTranscriptItem(
+                        id: "wake-\(counter)",
+                        payload: .prompt(label: "", text: "[j1] make → exit 0 after 3s", isSide: false),
+                        spacingAfter: 12, isMainTurnPrompt: true, promptSource: "job"))
+                    newMessage()
+                }
             case 57..<75:
                 guard !running.isEmpty else { continue }
                 let id = running.remove(at: rng.int(running.count))

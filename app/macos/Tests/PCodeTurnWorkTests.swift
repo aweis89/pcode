@@ -164,6 +164,13 @@ import Testing
         #expect(folded([Self.prompt("p"), Self.prose("n1", Self.writeUp), Self.tool("a")] + next).isEmpty)
         #expect(folded([Self.prompt("p"), Self.prompt("steer", "Why?", main: false),
                         Self.prose("n1", "Because."), Self.tool("a")] + next).isEmpty)
+        // A turn that a job started doesn't answer what was left unanswered before it.
+        #expect(folded([Self.prompt("p"), Self.tool("x"), Self.prompt("steer", "Why?", main: false),
+                        Self.prompt("wake", "[j1] make → exit 0 after 3s", source: "job"),
+                        Self.prose("n1", "Built."), Self.tool("a")] + next) == ["work-section-n1-b0"])
+        let resolved = PCodeTranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .resolvedError))
+        #expect(Self.projectSections([Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a"), resolved] + next)
+            .items.contains { $0.id == "err" })
         // An agent's report is part of the section it lands in; an error is not.
         let report = Self.prompt("report", "w1\nAll good", source: "worker", main: false)
         let error = PCodeTranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .error))
@@ -352,6 +359,24 @@ import Testing
         doc.layoutSubtreeIfNeeded()
         #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
         #expect(abs(try Self.screenY("next-b0", doc, scroll) - before) < 1)
+    }
+
+    /// The user's own words, and an error, stay where they are when the section above could fold.
+    @Test @MainActor func nothingBelowASectionMovesUp() throws {
+        for row in [Self.prompt("steer", "Also check the docs.", main: false),
+                    PCodeTranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .error))] {
+            let (scroll, doc) = Self.document(sections: true)
+            defer { withExtendedLifetime(scroll) {} }
+            Self.runTurn(doc, notes: 1, answer: "Now this.")
+            doc.upsertItem(Self.tool("a"), reveal: false)
+            doc.upsertItem(row, reveal: false)
+            doc.layoutSubtreeIfNeeded()
+            let before = try Self.screenY(row.id, doc, scroll)
+            doc.appendCompleteMessage(id: "next", markdown: "On it.")
+            doc.layoutSubtreeIfNeeded()
+            #expect(doc.isHoldingSection(firstRowID: "answer-b0"))
+            #expect(try Self.screenY(row.id, doc, scroll) == before)
+        }
     }
 
     @Test @MainActor func finishingATurnNeverUnfoldsItsSections() {

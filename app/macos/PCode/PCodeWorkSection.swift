@@ -37,10 +37,21 @@ struct PCodeWorkSection: Equatable {
         return opening
     }
 
-    /// `line` without its Markdown. Every projection asks, so plain words skip the rules.
+    /// Lines already stripped: every projection asks again for each section of the turn.
+    /// `NSCache` is thread-safe, and history is projected off the main thread.
+    nonisolated(unsafe) private static let plainLines: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 500
+        return cache
+    }()
+
+    /// `line` without its Markdown, or nil when nothing readable is left.
     private static func plainLine(_ line: String) -> String? {
         guard line.first?.isLetter != true || line.contains(where: { "*_`[~".contains($0) }) else { return line }
-        return PCodeTask.plainPreviewLine(line)
+        if let known = plainLines.object(forKey: line as NSString) { return known.length > 0 ? known as String : nil }
+        let plain = PCodeTask.plainPreviewLine(line)
+        plainLines.setObject((plain ?? "") as NSString, forKey: line as NSString)
+        return plain
     }
 }
 
@@ -73,8 +84,10 @@ extension PCodeToolGrouper.Projection {
             guard let key = PCodeNarration.messageID(for: items[start]) else {
                 let item = items[start]
                 if item.depth == 0 {
-                    if case .prompt = item.payload, Self.staysOutOfFolds(item) {
-                        awaitingReply = !Self.startsSegment(item)
+                    if Self.startsSegment(item) {
+                        awaitingReply = false
+                    } else if case .prompt = item.payload, Self.staysOutOfFolds(item) {
+                        awaitingReply = true
                     } else if PCodeNarration.isToolLike(item) {
                         awaitingReply = false
                     }

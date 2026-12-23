@@ -59,7 +59,7 @@ Key files:
 
 - **When.** Just before the next message's first row lands (`settleRowsAbove` → `closeWorkSection`). The section is then the last thing in the transcript, so it shrinks where it stands and the new note appears under it. Folding any later would have to move text the reader can see: don't trigger it from a tool start or in the sync that appends one.
 - **What stays.** Work before the first note, a section with something still running, a reply to a mid-turn message, warnings and errors, and a note over `PCodeWorkSection.noteLimit` or with code or a table in it.
-- **Waiting.** A section that can't fold in place (`canFoldInPlace`: the reader scrolled up, uses a row in it, or it fills more than half the window) stays itemized in `heldSectionRows`. It folds with the next note, or once it is off screen (`scheduleSectionFoldCheck`).
+- **Waiting.** A section that can't fold in place (`canFoldInPlace`: another row stays below it, the reader scrolled up, uses a row in it, or it fills more than half the window) stays itemized in `heldSectionRows`. It folds with the next note, or once it is off screen (`scheduleSectionFoldCheck`).
 - **The end of the turn** adds nothing: "Worked for" takes the section rows along with everything else, and counts the same tools and notes.
 - It is off with **Dim progress notes** (which has its own folding), without **Group tool calls** or **Fold finished work**, and while Find is up.
 

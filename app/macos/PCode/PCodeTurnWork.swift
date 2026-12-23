@@ -148,11 +148,12 @@ extension PCodeToolGrouper.Projection {
         return PCodeToolGrouper.isActive(item) || item.isStreamingThought
     }
 
-    /// Top-level rows no fold ever hides: warnings, errors, and messages the user sent.
+    /// Top-level rows no fold ever hides: warnings, errors (still in place once a retry got
+    /// past them), and messages the user sent.
     static func staysOutOfFolds(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .prompt: return !PCodeNarration.isRoutineEvent(item)
-        case .note(_, .warning), .note(_, .error), .status, .continuation: return true
+        case .note(_, .warning), .note(_, .error), .note(_, .resolvedError), .status, .continuation: return true
         default: return false
         }
     }
