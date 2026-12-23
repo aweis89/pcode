@@ -1176,6 +1176,75 @@ def test_a_restart_that_cannot_reach_its_successor_says_how_to_and_that_works(pl
     play(scenario)
 
 
+def test_a_prompt_typed_as_a_host_refuses_to_restart_itself_goes_to_its_replacement(play):
+    async def scenario(stage):
+        from pcode.remote import TOO_OLD_TO_RESTART
+
+        await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.say("hello")
+        asking = stage._hold()
+
+        async def restart_entry(entry, **options):
+            await asking.wait()
+            return "", TOO_OLD_TO_RESTART
+
+        stage.monkeypatch.setattr("pcode.remote.restart_entry", restart_entry)
+        await stage.type("/restart")
+        await stage.moving(asking)
+        await stage.type("typed during")
+        asking.go()
+        await stage.seen("Restarted on the current pcode (cccc3333)")
+        await stage.seen("Echo: typed during")
+        assert stage.asked() == {A: ["hello"], "cccc3333": ["typed during"]}
+        assert shows(app) == "cccc3333" and flags(app) == set()
+
+    play(scenario)
+
+
+def test_quitting_as_a_host_is_replaced_from_here_leaves_nothing_running(play):
+    async def scenario(stage):
+        from pcode.remote import TOO_OLD_TO_RESTART
+
+        await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.say("hello")
+
+        async def restart_entry(entry, **options):
+            return "", TOO_OLD_TO_RESTART
+
+        stage.monkeypatch.setattr("pcode.remote.restart_entry", restart_entry)
+        hold = stage.hold_step("connect")
+        await stage.type("/restart")
+        await stage.moving(hold)
+        quit_now(app)
+        await stage.left()
+        hold.go()
+        await stage.settled()
+        assert stage.owner() is None and tidies_worktree(app)
+        assert f"Continue with: pcode --continue {stage.saved.info.id}" in stage.shown()
+
+    play(scenario)
+
+
+def test_quitting_after_ctrl_c_in_a_restart_says_the_turn_may_go_on(play):
+    async def scenario(stage):
+        await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.mid_turn()
+        boot = stage.hold_boot()
+        await stage.type("/restart")
+        await stage.moving(boot)
+        await stage.until(lambda: app.runtime.lost)
+        app.cancel()
+        quit_now(app)
+        await stage.left()
+        assert "The turn stops once the new session host is up" in stage.shown()
+        assert "It may continue the turn you cancelled" in stage.shown()
+
+    play(scenario)
+
+
 def test_quitting_between_a_host_and_its_successor_leaves_the_turn_to_the_successor(play):
     async def scenario(stage):
         host = await stage.host(A)
@@ -1648,6 +1717,21 @@ def test_an_app_restart_signal_before_the_host_answers_still_delivers_what_was_t
         await stage.left()
         await stage.until(lambda: stage.asked() == {A: ["typed early"]})
         assert not host.stopped.is_set() and not tidies_worktree(app)
+
+    play(scenario)
+
+
+def test_quitting_before_a_background_session_gets_its_turn_names_its_prompt(play):
+    async def scenario(stage):
+        await stage.host(A)
+        hold = stage.hold_step("connect")
+        app = await stage.open(on=A)
+        await stage.moving(hold)
+        await stage.type("/new look elsewhere")
+        await stage.settled()
+        quit_now(app)
+        await stage.left()
+        assert "Not sent, as this terminal is exiting: look elsewhere" in stage.shown()
 
     play(scenario)
 

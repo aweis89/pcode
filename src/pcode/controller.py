@@ -2418,7 +2418,9 @@ class SessionController:
         if self.turn_running():
             live = self.live_message
             # A `!command`, or Antigravity's own wake-up, has no request to continue.
-            self.handoff_interrupted = self.live_mode not in ("shell", "provider_wake")
+            # Nor is one Ctrl+C is stopping already to be continued.
+            resumable = self.live_mode not in ("shell", "provider_wake")
+            self.handoff_interrupted = resumable and not self.live_task.cancelling()
             # The queue stays: a failed turn would otherwise clear it (`turn_ended`).
             self.interrupt_pending = True
             # As Ctrl+C: a command the turn waits on stops with it, so the
@@ -2461,8 +2463,7 @@ class SessionController:
     def resume_here(self) -> None:
         """A move `settle_for_handoff` prepared did not happen: carry on in this process."""
         self.handoff_idle.set()
-        interrupted, self.handoff_interrupted = self.handoff_interrupted, False
-        if interrupted:
+        if self.handoff_interrupted:
             self.continue_interrupted()
 
     def continue_interrupted(self) -> bool:

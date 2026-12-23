@@ -267,7 +267,7 @@ class SessionConnection:
     def cancel(self) -> None:
         """Ctrl+C: stops the turn and drops what is queued, wherever each is by now.
 
-        Before a first host answers, that is what was typed ahead for it. While
+        Before a first host answers, that is only what was typed ahead for it. While
         the session changes process, it is also the turn the next one is to
         continue: a session here notes that itself (`handoff_interrupted`).
         """
@@ -275,10 +275,10 @@ class SessionConnection:
         if replacing:
             self._cancel_successor = True
             if self.runtime.lost:
-                self.terminal.view.cancelled()  # Said here, with no host left to.
+                self.transcript.warning("The turn stops once the new session host is up.")
         if self._incoming is not None:
             self._incoming.cancel()
-        if replacing or not self._waiting:
+        if self.state is not State.CONNECTING or not self._waiting:
             self.controller.cancel()
         if not self._waiting:
             return
@@ -385,7 +385,8 @@ class SessionConnection:
             self.not_sent([text for _, text, _ in self._waiting], "this terminal is exiting")
             self._waiting.clear()
         if self.state is State.REPLACING:
-            self.exit = Exit.DETACH
+            if self.exit is not Exit.STOP_HOST:  # Else stopped to be replaced from here.
+                self.exit = Exit.DETACH
         elif self.hosted and self.exit in (None, Exit.APP_RESTART) and not self.runtime.lost:
             self.stop_host("")
 
@@ -403,10 +404,13 @@ class SessionConnection:
             how = f"--attach {successor or runtime.id}"
             if not successor and runtime.session_id:
                 how = f"--continue {runtime.session_id}"
-            return (
+            line = (
                 f"Session host {runtime.id} is restarting, and its session keeps running in "
                 f"the background. Reattach: pcode {how}"
             )
+            if self._cancel_successor:
+                line += "\nIt may continue the turn you cancelled: Ctrl+C there stops it."
+            return line
         if runtime.lost:
             return f"The session host {runtime.id} had exited."
         return (
@@ -447,19 +451,19 @@ class SessionConnection:
         self.terminal.redraw()
 
     @contextmanager
-    def replacing_host(self, *, by_itself: bool) -> Iterator[None]:
+    def replacing_host(self) -> Iterator[None]:
         """The host shown is being replaced, until its successor is shown or the body ends.
 
         No "has exited" warning when it goes, and what is typed then waits for
-        the successor. One the host starts `by_itself` comes up even if this
-        terminal exits meanwhile, so the state says so to the end.
+        the successor. That one comes up even if this terminal exits meanwhile,
+        which cancels the body, so then the state stands to the end.
         """
         self._transit = State.REPLACING
         exiting = False
         try:
             yield
         except asyncio.CancelledError:
-            exiting = by_itself
+            exiting = True
             raise
         finally:
             if self._transit is State.REPLACING and not exiting:  # Not replaced.

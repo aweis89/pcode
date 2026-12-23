@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pcode.session_connection import Previous, State
+from pcode.session_connection import Exit, Previous, State
 from pcode.ui import Activity
 
 if TYPE_CHECKING:
@@ -312,6 +312,8 @@ class SessionHosts:
         terminal switches to it.
         """
         connection = self.connection
+        if prompt and connection.lock.locked():
+            await self._wait_for_turn(prompt, fork=fork, task_id=task_id)
         # One with a prompt is not called off: the host is to have it first.
         async with connection.lock if prompt else connection.switching():
             await self._start_host(
@@ -342,6 +344,16 @@ class SessionHosts:
         else:
             # It removes what it made for itself, once any setup under way ends.
             process.terminate()
+
+    async def _wait_for_turn(self, prompt: str, *, fork: bool, task_id: str | None) -> None:
+        """Another change of process is under way; an exit meanwhile must not lose `prompt`."""
+        try:
+            async with self.connection.lock:
+                pass
+        except BaseException as error:
+            if not task_id:
+                self._keep_prompt("/fork" if fork else "/new", prompt, error)
+            raise
 
     async def _start_host(
         self,
@@ -478,20 +490,27 @@ class SessionHosts:
                 "asked to continue its turn in a successor. Wait or cancel, then /restart."
             )
             return
-        if entry is not None and await self._replaced_itself(entry, busy=busy):
-            return
-        # Kept: the new host resumes in the same worktree. Its going is
-        # expected: an app pane must not take it for a stop and exit.
-        with connection.replacing_host(by_itself=False):
+        # One block for both ways: what is typed meanwhile is for whichever host
+        # comes of it, never for the one about to be stopped.
+        with connection.replacing_host():
+            if entry is not None and await self._replaced_itself(entry, busy=busy):
+                return
+            # Kept: the new host resumes in the same worktree.
             runtime.stop(keep_worktree=True)
-            with self.activity.waiting("Stopping the session host"):
-                await wait_for_exit(runtime.pid)
-            if runtime.session_id:
-                await self._start_host(
-                    resume=runtime.session_id, note="Restarted on the current pcode"
-                )
-            else:
-                await self._start_host("")
+            try:
+                with self.activity.waiting("Stopping the session host"):
+                    await wait_for_exit(runtime.pid)
+                if runtime.session_id:
+                    await self._start_host(
+                        resume=runtime.session_id, note="Restarted on the current pcode"
+                    )
+                else:
+                    await self._start_host("")
+            except asyncio.CancelledError:
+                # Exiting with no host in its place: as after `/stop`.
+                if connection.runtime is runtime:
+                    connection.exit = Exit.STOP_HOST
+                raise
 
     async def _replaced_itself(self, entry, *, busy: bool) -> bool:
         """Have the host shown start its own successor, and show that one.
@@ -506,31 +525,30 @@ class SessionHosts:
         connection = self.connection
         replaced, runtime = connection.controller, connection.runtime
         successor = skipped = ""
-        with connection.replacing_host(by_itself=True):
-            try:
-                with self.activity.waiting("Restarting the session host"):
-                    # Idle, an interrupting restart is a plain one.
-                    successor, skipped = await restart_entry(entry, interrupt=True)
-                    if successor:
-                        controller, welcome = await wait_for_host(
-                            successor, connection.terminal.view, self.activity
-                        )
-            except (OSError, HostError, RemoteError) as error:
-                stopped = getattr(replaced, "host_stopped", False)
-                message = f"The session host did not restart: {error}"
+        try:
+            with self.activity.waiting("Restarting the session host"):
+                # Idle, an interrupting restart is a plain one.
+                successor, skipped = await restart_entry(entry, interrupt=True)
                 if successor:
-                    message += f" /attach {successor} shows its successor once it is up."
-                elif stopped and runtime.session_id:
-                    message += f" pcode --continue {runtime.session_id} resumes it."
-                if stopped:
-                    self.activity.busy = False
-                self.transcript.error(message)
-                return True
+                    controller, welcome = await wait_for_host(
+                        successor, connection.terminal.view, self.activity
+                    )
+        except (OSError, HostError, RemoteError) as error:
+            stopped = getattr(replaced, "host_stopped", False)
+            message = f"The session host did not restart: {error}"
             if successor:
-                await connection.adopt_controller(
-                    controller, welcome, f"Restarted on the current pcode ({successor})"
-                )
-                return True
+                message += f" /attach {successor} shows its successor once it is up."
+            elif stopped and runtime.session_id:
+                message += f" pcode --continue {runtime.session_id} resumes it."
+            if stopped:
+                self.activity.busy = False
+            self.transcript.error(message)
+            return True
+        if successor:
+            await connection.adopt_controller(
+                controller, welcome, f"Restarted on the current pcode ({successor})"
+            )
+            return True
         if busy or skipped not in (TOO_OLD_TO_RESTART, NOTHING_TO_RESUME):
             # Busy (a host too old to interrupt): stopping it would lose the turn.
             self.transcript.warning(f"The session host did not restart: {skipped}.")

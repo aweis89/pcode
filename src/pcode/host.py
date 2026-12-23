@@ -2877,6 +2877,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
 
     try:
         if args.resume:
+            if args.fork:
+                # Its terminal may quit, or turn elsewhere, while the copy is made.
+                signal.signal(signal.SIGTERM, defer_stop)
             saved = SavedSession.open(
                 args.resume,
                 args.session_dir,
@@ -3011,6 +3014,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             # Lets go of the session, which a successor is about to open.
             if runtime is not None and hasattr(runtime, "close"):
                 runtime.close()
+            elif saved is not None and stop_during_setup:
+                saved.abandon()  # A copy nobody will use.
             elif saved is not None:
                 saved.close()  # Startup failed before a runtime took it.
         # A stop that came after `restart` must not tidy away the successor's worktree.
