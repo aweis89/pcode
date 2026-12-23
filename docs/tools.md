@@ -161,6 +161,7 @@ Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that ke
 
 - Job exits are delivered before the model's next request (failed notices include the last 2 KB) rather than polled. If the turn already ended with a background job running, its exit **wakes the agent** into a new turn (`pcode config set job_wake off` disables waking).
 - Typing a follow-up while the model waits on a command ends the wait and keeps the job running; Ctrl+C stops the command being waited on. Explicitly backgrounded jobs survive both.
+- For the model's next three tool steps after your message, a wait that is holding back another tool's result moves to the background after five seconds, so a build doesn't delay what you just asked for. Foreground sub-agents do the same. `antigravity:` and `grok:` models manage their own steps, so this doesn't apply to them.
 - Use `/jobs` (Ctrl+W watches a job's tail in the preview, Ctrl+K stops), `/jobs watch ID`, `/jobs unwatch`, `/jobs stop ID`, or `/jobs stop all`. Stopping sends `SIGTERM` to the whole process group, then `SIGKILL` after 2 seconds.
 - Logs (last 128 KiB, capped at 50 finished logs) live in `~/.local/state/pcode/jobs/` even with `--no-save`. Jobs still running when pcode exits are **adopted** by the next pcode launch so `/jobs` can still read and stop them.
 
