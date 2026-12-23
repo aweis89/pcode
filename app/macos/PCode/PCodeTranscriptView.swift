@@ -503,7 +503,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.
-    private(set) var folding = PCodeTranscriptFolding()
+    let folding = PCodeTranscriptFolding()
     var autoExpand = PCodeTranscriptPreferences.shared.autoExpand {
         didSet {
             guard autoExpand != oldValue, groupTools else { return }
@@ -516,7 +516,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Each row of a demoted message, mapped to the `.narration` row standing in for it.
     private var narrationIDByRawItemID: [String: String] = [:]
     /// How long settled cards keep their running look and their own row before they fold.
-    var cardHolds = PCodeCardHolds()
+    let cardHolds = PCodeCardHolds()
     /// What a sub-agent row's ticker (or a nested group's one-row window) shows, and since
     /// when: it changes at most once per `minimumTickerSeconds`, skipping calls that
     /// came and went meanwhile, rather than rewriting itself for every call.

@@ -7,7 +7,7 @@ import Foundation
 ///
 /// Decides from a `PCodeFoldContext` alone. The view runs the projection, and applies and
 /// animates what comes out; how long a single settled card waits is `PCodeCardHolds`.
-struct PCodeTranscriptFolding {
+final class PCodeTranscriptFolding {
     /// Which finished turns and sections on display a projection may fold.
     enum TurnFolds: Equatable {
         case none, clearOfReader
@@ -45,7 +45,7 @@ struct PCodeTranscriptFolding {
     var turnElapsed: [String: Double] = [:]
 
     /// Forget everything about the rows shown so far, the reader's choices included.
-    mutating func reset() {
+    func reset() {
         expandedGroupIDs.removeAll(keepingCapacity: false)
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
@@ -62,34 +62,34 @@ struct PCodeTranscriptFolding {
 
     func isGroupOpen(_ id: String) -> Bool { expandedGroupIDs.contains(id) }
 
-    mutating func openGroup(_ id: String) {
+    func openGroup(_ id: String) {
         collapsedGroupIDs.remove(id)
         expandedGroupIDs.insert(id)
     }
 
-    mutating func closeGroup(_ id: String) {
+    func closeGroup(_ id: String) {
         expandedGroupIDs.remove(id)
         collapsedGroupIDs.insert(id)
     }
 
     /// Open a group to show a row inside it. Unlike `openGroup`, one the reader closed still
     /// counts as closed by them.
-    mutating func revealGroup(_ id: String) { expandedGroupIDs.insert(id) }
+    func revealGroup(_ id: String) { expandedGroupIDs.insert(id) }
 
-    mutating func openNote(_ id: String) { expandedNoteIDs.insert(id) }
+    func openNote(_ id: String) { expandedNoteIDs.insert(id) }
 
-    mutating func closeNote(_ id: String) { expandedNoteIDs.remove(id) }
+    func closeNote(_ id: String) { expandedNoteIDs.remove(id) }
 
     func isEventToggled(_ id: String) -> Bool { toggledEventIDs.contains(id) }
 
-    mutating func toggleEvent(_ id: String) {
+    func toggleEvent(_ id: String) {
         if !toggledEventIDs.insert(id).inserted { toggledEventIDs.remove(id) }
     }
 
-    mutating func readerToggledDiff(_ id: String) { readerToggledDiffIDs.insert(id) }
+    func readerToggledDiff(_ id: String) { readerToggledDiffIDs.insert(id) }
 
     /// The diff's row goes on under another ID.
-    mutating func renameDiff(_ oldID: String, to newID: String) {
+    func renameDiff(_ oldID: String, to newID: String) {
         if readerToggledDiffIDs.remove(oldID) != nil { readerToggledDiffIDs.insert(newID) }
     }
 
@@ -242,7 +242,7 @@ struct PCodeTranscriptFolding {
     ///
     /// `pulsingRow` is a card visibly folding in: the group it lands in pulses. `run` must not
     /// use this value; it is given all it needs.
-    mutating func project(
+    func project(
         in context: PCodeFoldContext, turnFolds: TurnFolds, bypassCommandSectionHolds: Bool,
         inheritSplitWorkGroupOpenState: Bool, pulsingRow: String?,
         run runInputs: (PCodeProjectionInputs) -> PCodeToolGrouper.Projection
@@ -321,7 +321,7 @@ struct PCodeTranscriptFolding {
 
     /// Project, keeping commands that are on display from folding into a `Commands`
     /// section row while that would disturb the reader.
-    private mutating func projectHoldingCommandSections(
+    private func projectHoldingCommandSections(
         in context: PCodeFoldContext, bypassCommandSectionHolds: Bool,
         run: (PCodeProjectionInputs) -> PCodeToolGrouper.Projection
     ) -> PCodeToolGrouper.Projection {
@@ -387,7 +387,7 @@ struct PCodeTranscriptFolding {
     }
 
     /// Project, keeping back every fold that would take rows from the reader.
-    private mutating func projectHoldingFolds(
+    private func projectHoldingFolds(
         in context: PCodeFoldContext, turnFolds: TurnFolds, bypassCommandSectionHolds: Bool,
         run: (PCodeProjectionInputs) -> PCodeToolGrouper.Projection
     ) -> PCodeToolGrouper.Projection {
@@ -461,7 +461,7 @@ struct PCodeTranscriptFolding {
         return (rows.upperBound..<context.rows.count).allSatisfy(leaving.contains)
     }
 
-    private mutating func projectHoldingTurnFolds(
+    private func projectHoldingTurnFolds(
         in context: PCodeFoldContext, turnFolds: TurnFolds, bypassCommandSectionHolds: Bool,
         run: (PCodeProjectionInputs) -> PCodeToolGrouper.Projection
     ) -> PCodeToolGrouper.Projection {
@@ -526,9 +526,9 @@ struct PCodeTranscriptFolding {
         return !(itemizedTurnRows.isEmpty && heldSectionRows.isEmpty) && canFoldHeldWork(in: context())
     }
 
-    mutating func checkScheduled() { isCheckScheduled = true }
+    func checkScheduled() { isCheckScheduled = true }
 
-    mutating func checkStarted() { isCheckScheduled = false }
+    func checkStarted() { isCheckScheduled = false }
 
     /// Whether a held turn or section is out of the reader's way.
     func canFoldHeldWork(in context: PCodeFoldContext) -> Bool {
@@ -589,7 +589,7 @@ struct PCodeTranscriptFolding {
     /// newly-ID'd trailing groups. Inherit open state onto each newly split group's own ID
     /// (unless the reader previously collapsed it) so visible rows don't vanish, while
     /// keeping every split group independent for later expand/collapse actions.
-    private mutating func openGroupsSplitFromOpenOnes(
+    private func openGroupsSplitFromOpenOnes(
         in context: PCodeFoldContext, run: (PCodeProjectionInputs) -> PCodeToolGrouper.Projection
     ) {
         let openRows = PCodeTranscriptOpenRows(in: context.rows)
@@ -624,7 +624,7 @@ struct PCodeTranscriptFolding {
     /// notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
     /// instead of shutting what they were reading. Once the work group already existed,
     /// explicit collapses keep it collapsed. Returns whether any opened.
-    private mutating func openNewGroupsOverOpenRows(
+    private func openNewGroupsOverOpenRows(
         _ projection: PCodeToolGrouper.Projection, in context: PCodeFoldContext
     ) -> Bool {
         let items = context.rows

@@ -5,7 +5,7 @@ import CoreFoundation
 ///
 /// Decides on values and never reads a clock or starts a timer: the caller passes the time
 /// in, and schedules the timers handed back.
-struct PCodeCardHolds {
+final class PCodeCardHolds {
     /// Least time a row keeps its running look (spinner, accent, clock) once it shows it. A
     /// call that settles sooner is still drawn as running until this is up, and only then
     /// as settled, so a read that takes 20ms registers as a beat of work instead of a
@@ -75,13 +75,13 @@ struct PCodeCardHolds {
     // MARK: A row's running look
 
     /// The row started running (again): it no longer waits to fold.
-    mutating func started(_ id: String, at now: CFTimeInterval) {
+    func started(_ id: String, at now: CFTimeInterval) {
         activeSinceByID[id] = now
         release(id)
     }
 
     /// The row is drawn as settled from now on.
-    mutating func stoppedRunning(_ id: String) {
+    func stoppedRunning(_ id: String) {
         activeSinceByID.removeValue(forKey: id)
     }
 
@@ -95,7 +95,7 @@ struct PCodeCardHolds {
     /// Hold back a settle that would cut a row's running look short of
     /// `minimumRunningLookSeconds`. `isLive` is false for replayed rows and for a view in no
     /// window.
-    mutating func deferSettle(
+    func deferSettle(
         _ item: PCodeTranscriptItem, isLive: Bool, isDrawnRunning: Bool, at now: CFTimeInterval
     ) -> SettleTiming {
         let canDefer = isLive && !PCodeToolGrouper.isActive(item) && minimumRunningLookSeconds > 0
@@ -127,7 +127,7 @@ struct PCodeCardHolds {
 
     /// Stop holding a settle back, returning the row to show in place of `drawn` (nil if that
     /// is gone).
-    mutating func takeDeferredSettle(
+    func takeDeferredSettle(
         _ id: String, replacing drawn: PCodeTranscriptItem?
     ) -> PCodeTranscriptItem? {
         guard let waiting = deferredSettles.removeValue(forKey: id), let drawn else { return nil }
@@ -163,7 +163,7 @@ struct PCodeCardHolds {
     func isHeld(_ id: String) -> Bool { heldSince[id] != nil }
 
     /// The card no longer waits to fold.
-    mutating func release(_ id: String) {
+    func release(_ id: String) {
         heldSince.removeValue(forKey: id)
         if heldSince.isEmpty {
             batchStartedAt = nil
@@ -189,7 +189,7 @@ struct PCodeCardHolds {
     /// so those rows move once and at once.
     /// When the group is already expanded, the row stays in place at the same depth so
     /// it settles immediately with no hold, ghost, or pulse; don't ask then.
-    mutating func settled(
+    func settled(
         _ id: String, rawIndex: Int, at now: CFTimeInterval, in context: PCodeFoldContext
     ) -> Settlement {
         if context.runs.isInTail(rawIndex) {
@@ -240,7 +240,7 @@ struct PCodeCardHolds {
     /// Keep a just-settled card on its own below its group, to fold with the rest of its
     /// batch: `foldQuietSeconds` after the run's latest settle, and no later than
     /// `minimumLiveCardSeconds` after the batch's first.
-    private mutating func hold(_ id: String, at now: CFTimeInterval) -> FoldTimer {
+    private func hold(_ id: String, at now: CFTimeInterval) -> FoldTimer {
         heldSince[id] = now
         let batchStart = batchStartedAt ?? now
         batchStartedAt = batchStart
@@ -250,7 +250,7 @@ struct PCodeCardHolds {
 
     // MARK: Folding the waiting cards
 
-    private mutating func armFold(after delay: CFTimeInterval) -> FoldTimer {
+    private func armFold(after delay: CFTimeInterval) -> FoldTimer {
         nextFoldToken &+= 1
         foldToken = nextFoldToken
         return FoldTimer(delay: delay, token: nextFoldToken)
@@ -259,17 +259,17 @@ struct PCodeCardHolds {
     func isCurrent(_ timer: FoldTimer) -> Bool { foldToken == timer.token }
 
     /// Retire the fold timer; the cards keep waiting.
-    mutating func cancelFoldTimer() { foldToken = nil }
+    func cancelFoldTimer() { foldToken = nil }
 
     /// The timer cards left waiting without one need, if any.
-    mutating func resumeFoldTimer() -> FoldTimer? {
+    func resumeFoldTimer() -> FoldTimer? {
         guard !heldSince.isEmpty, foldToken == nil, minimumLiveCardSeconds > 0 else { return nil }
         return armFold(after: max(0.05, cardQuietSeconds))
     }
 
     /// Start folding the waiting cards, retiring their timer. False when none waits; otherwise
     /// bring the rows up to date and `takeFoldable`.
-    mutating func beginFold() -> Bool {
+    func beginFold() -> Bool {
         foldToken = nil
         guard !heldSince.isEmpty else {
             batchStartedAt = nil
@@ -284,7 +284,7 @@ struct PCodeCardHolds {
     /// pill under them. With `sparingRecent` (the batch's fold timer ran out), so does one
     /// that settled too recently to have been read. A card `isInOpenGroup` (by raw index)
     /// already shows where it belongs, so it is let go without folding.
-    mutating func takeFoldable(
+    func takeFoldable(
         sparingRecent: Bool, at now: CFTimeInterval, in context: PCodeFoldContext, isInOpenGroup: (Int) -> Bool
     ) -> (ids: [String], timer: FoldTimer?) {
         guard context.settings.groupTools else {
@@ -333,7 +333,7 @@ struct PCodeCardHolds {
         return (foldingIDs, timer)
     }
 
-    private mutating func releaseAll() {
+    private func releaseAll() {
         heldSince.removeAll(keepingCapacity: false)
         batchStartedAt = nil
     }
@@ -345,7 +345,7 @@ struct PCodeCardHolds {
     // MARK: Rows changing under it
 
     /// The row is gone.
-    mutating func forget(_ id: String) {
+    func forget(_ id: String) {
         stoppedRunning(id)
         release(id)
         deferredSettles.removeValue(forKey: id)
@@ -355,11 +355,11 @@ struct PCodeCardHolds {
     func runningSince(_ id: String) -> CFTimeInterval? { activeSinceByID[id] }
 
     /// The running row takes over a look that began earlier, under another ID.
-    mutating func resumeRunning(_ id: String, since: CFTimeInterval) { activeSinceByID[id] = since }
+    func resumeRunning(_ id: String, since: CFTimeInterval) { activeSinceByID[id] = since }
 
     /// Start over with a transcript that shows `items`. Timers handed out before find nothing
     /// current.
-    mutating func reset(showing items: [PCodeTranscriptItem], at now: CFTimeInterval) {
+    func reset(showing items: [PCodeTranscriptItem], at now: CFTimeInterval) {
         activeSinceByID.removeAll(keepingCapacity: false)
         deferredSettles.removeAll(keepingCapacity: false)
         releaseAll()

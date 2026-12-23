@@ -63,7 +63,7 @@ struct PCodeFoldingDecisionTests {
     // MARK: Cards
 
     @Test func aStreamOfCallsFoldsInBatchesAndSparesTheLatest() throws {
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         let tail = Self.context([Self.call("a"), Self.call("b"), Self.call("c")])
         let firstSettled = holds.settled("call-a", rawIndex: 0, at: 0, in: tail)
         let first = try #require(firstSettled.timer)
@@ -93,7 +93,7 @@ struct PCodeFoldingDecisionTests {
     @Test func aCardTheReaderNeedsWaitsForTheSlowCheck() throws {
         let rows = [Self.call("open", open: true), Self.call("selected"), Self.call("aboveAnswer"), Self.call("free")]
         let context = Self.context(rows, selected: 1...1, movesAnswer: ["call-aboveAnswer"])
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         for (index, row) in rows.enumerated() { _ = holds.settled(row.id, rawIndex: index, at: 0, in: context) }
         let due = holds.takeFoldable(sparingRecent: true, at: 5, in: context, isInOpenGroup: { _ in false })
         #expect(due.ids == ["call-free"])
@@ -107,7 +107,7 @@ struct PCodeFoldingDecisionTests {
 
     @Test func aCardWithRowsBelowFoldsAtOnceUnlessItMayNot() {
         let rows = [Self.call("a"), Self.call("b"), Self.prose("later")]
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         let now = holds.settled("call-b", rawIndex: 1, at: 0, in: Self.context(rows))
         #expect(now.foldsNow && now.batchIDs.isEmpty && now.timer == nil)
         let waits = holds.settled("call-b", rawIndex: 1, at: 0, in: Self.context(rows, movesAnswer: ["call-b"]))
@@ -121,7 +121,7 @@ struct PCodeFoldingDecisionTests {
 
     @Test func aCardWaitsForANeighbourStillInItsRunningLook() {
         let rows = [Self.call("a"), Self.call("b", running: true), Self.prose("later")]
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         holds.started("call-b", at: 0)
         guard case .startedWaiting = holds.deferSettle(Self.call("b"), isLive: true, isDrawnRunning: true, at: 0.1)
         else { Issue.record("expected the settle to wait"); return }
@@ -134,7 +134,7 @@ struct PCodeFoldingDecisionTests {
     }
 
     @Test func aQuickCallKeepsItsRunningLookAndTheNewestResultWins() {
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         holds.started("call-a", at: 10)
         guard case .startedWaiting(let timer) = holds.deferSettle(
             Self.call("a"), isLive: true, isDrawnRunning: true, at: 10.2)
@@ -157,7 +157,7 @@ struct PCodeFoldingDecisionTests {
 
     @Test func timersDieWithTheWindowAndWithTheRows() throws {
         let context = Self.context([Self.call("a")])
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         let settlement = holds.settled("call-a", rawIndex: 0, at: 0, in: context)
         let timer = try #require(settlement.timer)
         let unneeded = holds.resumeFoldTimer()
@@ -182,7 +182,7 @@ struct PCodeFoldingDecisionTests {
     }
 
     @Test func turningGroupingOffLetsEveryCardGo() {
-        var holds = PCodeCardHolds()
+        let holds = PCodeCardHolds()
         let rows = [Self.call("a")]
         _ = holds.settled("call-a", rawIndex: 0, at: 0, in: Self.context(rows))
         let due = holds.takeFoldable(
@@ -197,7 +197,7 @@ struct PCodeFoldingDecisionTests {
     }
 
     private static func fold(
-        _ folding: inout PCodeTranscriptFolding, _ raw: [PCodeTranscriptItem], shown: [PCodeTranscriptItem]? = nil,
+        _ folding: PCodeTranscriptFolding, _ raw: [PCodeTranscriptItem], shown: [PCodeTranscriptItem]? = nil,
         _ turnFolds: PCodeTranscriptFolding.TurnFolds, viewport: CGRect? = nil, pulsing: String? = nil
     ) -> [String] {
         let context = viewport.map { context(raw, shown: shown, viewport: $0) } ?? context(raw, shown: shown)
@@ -208,49 +208,49 @@ struct PCodeFoldingDecisionTests {
     }
 
     @Test func aFinishedTurnWaitsUntilItIsAskedForAndOutOfView() {
-        var folding = PCodeTranscriptFolding()
+        let folding = PCodeTranscriptFolding()
         let rows = Self.turn(Self.call("b"))
         let folded = ["p", "turn-work-p", "answer-b0"]
-        #expect(Self.fold(&folding, rows, shown: [], .none) == folded)
+        #expect(Self.fold(folding, rows, shown: [], .none) == folded)
 
-        #expect(Self.fold(&folding, rows, .none).contains("note-b0"))
+        #expect(Self.fold(folding, rows, .none).contains("note-b0"))
         #expect(folding.isHoldingTurn("p"))
         let onScreen = CGRect(x: 0, y: 150, width: 500, height: 400)
-        #expect(Self.fold(&folding, rows, .clearOfReader, viewport: onScreen).contains("note-b0"))
+        #expect(Self.fold(folding, rows, .clearOfReader, viewport: onScreen).contains("note-b0"))
         #expect(!folding.canFoldHeldWork(in: Self.context(rows, viewport: onScreen)))
         #expect(folding.canFoldHeldWork(in: Self.context(rows)))
-        #expect(Self.fold(&folding, rows, .clearOfReader) == folded)
+        #expect(Self.fold(folding, rows, .clearOfReader) == folded)
         #expect(!folding.isHoldingTurn("p"))
         // The setting folds it wherever it is.
-        #expect(Self.fold(&folding, rows, .all, viewport: onScreen) == folded)
+        #expect(Self.fold(folding, rows, .all, viewport: onScreen) == folded)
     }
 
     @Test func onlyADiffTheReaderOpenedKeepsItsTurnOpen() {
         let rows = Self.turn(Self.diff("b", open: true))
-        var folding = PCodeTranscriptFolding()
-        #expect(!Self.fold(&folding, rows, .clearOfReader).contains("call-b"))
+        let folding = PCodeTranscriptFolding()
+        #expect(!Self.fold(folding, rows, .clearOfReader).contains("call-b"))
 
         folding.readerToggledDiff("preview-b")
         folding.renameDiff("preview-b", to: "call-b")
-        #expect(Self.fold(&folding, rows, .clearOfReader).contains("call-b"))
+        #expect(Self.fold(folding, rows, .clearOfReader).contains("call-b"))
         #expect(folding.isHoldingTurn("p"))
     }
 
     @Test func theReadersOwnChoicesDecideWhatIsOpenUntilAReset() {
         let rows = Self.turn(Self.call("b"))
-        var folding = PCodeTranscriptFolding()
+        let folding = PCodeTranscriptFolding()
         folding.turnElapsed = ["p": 60]
         folding.openGroup("turn-work-p")
         folding.toggleEvent("job")
         #expect(folding.isGroupOpen("turn-work-p") && folding.isEventToggled("job"))
-        #expect(Self.fold(&folding, rows, shown: [], .none).contains("note-b0"))
+        #expect(Self.fold(folding, rows, shown: [], .none).contains("note-b0"))
         folding.closeGroup("turn-work-p")
-        #expect(Self.fold(&folding, rows, shown: [], .none) == ["p", "turn-work-p", "answer-b0"])
+        #expect(Self.fold(folding, rows, shown: [], .none) == ["p", "turn-work-p", "answer-b0"])
         folding.toggleEvent("job")
         #expect(!folding.isEventToggled("job"))
 
         folding.openGroup("turn-work-p")
-        _ = Self.fold(&folding, rows, .none)
+        _ = Self.fold(folding, rows, .none)
         folding.reset()
         #expect(!folding.isGroupOpen("turn-work-p"))
         // The turn's time arrives ahead of its rows, so it stays.
@@ -259,16 +259,16 @@ struct PCodeFoldingDecisionTests {
 
     @Test func onlyAClosedGroupPulsesAsACardFoldsIn() {
         let rows = [Self.call("a"), Self.call("b")]
-        var folding = PCodeTranscriptFolding()
-        #expect(Self.fold(&folding, rows, .none, pulsing: "call-b") == ["tool-group-call-a"])
+        let folding = PCodeTranscriptFolding()
+        #expect(Self.fold(folding, rows, .none, pulsing: "call-b") == ["tool-group-call-a"])
         #expect(folding.inputs(in: Self.context(rows)).absorbPulses == ["tool-group-call-a": 1])
         folding.openGroup("tool-group-call-a")
-        _ = Self.fold(&folding, rows, .none, pulsing: "call-b")
+        _ = Self.fold(folding, rows, .none, pulsing: "call-b")
         #expect(folding.inputs(in: Self.context(rows)).absorbPulses == ["tool-group-call-a": 1])
     }
 
     @Test func checksCostNothingUntilSomethingIsHeldAndNeverStack() {
-        var folding = PCodeTranscriptFolding()
+        let folding = PCodeTranscriptFolding()
         var asked = 0
         func context(_ rows: [PCodeTranscriptItem]) -> PCodeFoldContext {
             asked += 1
@@ -279,7 +279,7 @@ struct PCodeFoldingDecisionTests {
         let wantedWithNothingHeld = folding.wantsCheck(in: context(rows))
         #expect(!wantedWithNothingHeld)
         #expect(asked == 0)
-        _ = Self.fold(&folding, rows, .none)
+        _ = Self.fold(folding, rows, .none)
         #expect(folding.wantsCheck(in: context(rows)))
         folding.checkScheduled()
         #expect(!folding.wantsCheck(in: context(rows)))
