@@ -181,6 +181,7 @@ def test_what_delegate_task_shares_with_delegates_reaches_a_workflow_worker(tmp_
 def test_the_worker_cap_bounds_a_gather(tmp_path):
     save_preferences(worker_concurrency="2")
     active = peak = 0
+    overlapped = asyncio.Event()
 
     async def respond(messages, info):
         nonlocal active, peak
@@ -190,6 +191,10 @@ def test_the_worker_cap_bounds_a_gather(tmp_path):
             return orchestrate(names, messages, f"import asyncio\nawait asyncio.gather({calls})")
         active += 1
         peak = max(peak, active)
+        if active == 2:
+            overlapped.set()
+        # The first waits for a second, however slow the machine; then a third gets its chance.
+        await asyncio.wait_for(overlapped.wait(), 10)
         await asyncio.sleep(0.01)
         active -= 1
         return ModelResponse([TextPart("ok")])
