@@ -2037,19 +2037,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     depth: item.depth)
                 return rawIdx
             }
-            let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
-            if targetIdx == rawItems.count {
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = targetIdx
-            } else {
-                noteRawItemsMutation(from: targetIdx)
-                rawItems.insert(item, at: targetIdx)
-                for idx in targetIdx..<rawItems.count {
-                    rawItemIndexByID[rawItems[idx].id] = idx
-                }
-            }
-            return targetIdx
+            return insertRawItem(item, at: insertAt)
         }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { PCodeToolGrouper.isActive($0) } ?? false
@@ -2072,56 +2060,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {
             activeSinceByRawID.removeValue(forKey: item.id)
-            // Keep settled cards readable below a collapsed group pill, then fold them as a
-            // batch (`holdOpen`). That only works at the tail: a card with later rows under
-            // it folds once its run's deferred settles finish (unless the reader is in it),
-            // so those rows move once and at once.
-            // When the group is already expanded, the row stays in place at the same depth so
-            // it settles immediately with no hold, ghost, or pulse.
             if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
-                let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
-                if isInTailRun(rawIndex: existingRawIdx) {
-                    holdOpen(item.id, now: now)
-                    settlesLive = false
-                } else if let rawIdx = existingRawIdx, hasPendingDeferredSibling(forRawIndex: rawIdx) {
-                    // Sibling cards in this run are still finishing their running look: hold
-                    // briefly so the whole run folds above the prose in one motion.
-                    if inUse {
-                        holdOpen(item.id, now: now)
-                    } else {
-                        heldOpenSince[item.id] = now
-                        if heldFoldToken == 0 {
-                            armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
-                        }
-                    }
-                    settlesLive = false
-                } else if let rawIdx = existingRawIdx {
-                    // No more deferred siblings in this non-tail run: fold any waiting non-in-use
-                    // siblings immediately (even if this card itself is `inUse` and stays open).
-                    for heldID in Array(heldOpenIDs) {
-                        guard let heldIdx = rawItemIndexByID[heldID],
-                              areInSameToolRun(rawIdx, heldIdx),
-                              !isInUse(rawItem: rawItems[heldIdx]),
-                              !foldWouldMoveVisibleAnswer(heldID)
-                        else { continue }
-                        removeHeldOpen(heldID)
-                        foldingBatchIDs.append(heldID)
-                    }
-                    // Folding above answer text on screen would pull it up: wait, as
-                    // `foldHeldOpenCards` does, until it has scrolled out of view.
-                    if inUse || foldWouldMoveVisibleAnswer(item.id) {
-                        holdOpen(item.id, now: now)
-                        settlesLive = false
-                    } else if !foldingBatchIDs.isEmpty {
-                        foldingBatchIDs.append(item.id)
-                    }
-                    if !foldingBatchIDs.isEmpty {
-                        foldingBatchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
-                    }
-                } else if inUse {
-                    holdOpen(item.id, now: now)
-                    settlesLive = false
-                }
+                (settlesLive, foldingBatchIDs) = holdOrFoldSettledCard(
+                    item.id, existingRaw: existingRaw, rawIndex: existingRawIdx, now: now)
             }
         }
 
@@ -2154,22 +2095,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
             finalRawIdx = rawIdx
         } else {
-            let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
-            if targetIdx == rawItems.count {
-                noteRawItemsMutation(from: rawItems.count)
-                rawItems.append(item)
-                rawItemIndexByID[item.id] = targetIdx
-            } else {
-                noteRawItemsMutation(from: targetIdx)
-                rawItems.insert(item, at: targetIdx)
-                // Only rows at or after the insert point move. Nested calls land inside their
-                // parent's window near the tail, so this stays cheap where a full rebuild per
-                // insert made replaying a sub-agent-heavy history quadratic.
-                for idx in targetIdx..<rawItems.count {
-                    rawItemIndexByID[rawItems[idx].id] = idx
-                }
-            }
-            finalRawIdx = targetIdx
+            finalRawIdx = insertRawItem(item, at: insertAt)
         }
 
         // Hidden thinking lives only in `rawItems` until the preference changes.
@@ -2187,20 +2113,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
         // spacing and whether its nested group shows a live preview line, so any grouped
         // update must re-project instead of taking the direct in-place fast path.
-        let hasRawNestedChildren: Bool = {
-            guard groupTools else { return false }
-            let parentDepth = rawItems[finalRawIdx].depth
-            var next = finalRawIdx + 1
-            while next < rawItems.count {
-                let candidate = rawItems[next]
-                if !showThinking && candidate.kind == .thinking {
-                    next += 1
-                    continue
-                }
-                return candidate.depth > parentDepth
-            }
-            return false
-        }()
+        let hasRawNestedChildren = groupTools && hasNestedChildren(rawIndex: finalRawIdx)
 
         // Fast path: ungrouped mode, OR non-groupable item appended at tail / updated in place.
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
@@ -2250,6 +2163,97 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 // A listed row gliding from the running tail into its section.
                 || (reveal && listedRowChangedState && existingRawIdx != nil))
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
+    }
+
+    /// Insert a new row into `rawItems` (at the end without `insertAt`) and return its index.
+    private func insertRawItem(_ item: PCodeTranscriptItem, at insertAt: Int?) -> Int {
+        let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
+        noteRawItemsMutation(from: targetIdx)
+        if targetIdx == rawItems.count {
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = targetIdx
+        } else {
+            rawItems.insert(item, at: targetIdx)
+            // Only rows at or after the insert point move. Nested calls land inside their
+            // parent's window near the tail, so this stays cheap where a full rebuild per
+            // insert made replaying a sub-agent-heavy history quadratic.
+            for idx in targetIdx..<rawItems.count {
+                rawItemIndexByID[rawItems[idx].id] = idx
+            }
+        }
+        return targetIdx
+    }
+
+    /// Whether the next row (past hidden thinking) is nested under this one.
+    private func hasNestedChildren(rawIndex: Int) -> Bool {
+        let parentDepth = rawItems[rawIndex].depth
+        var next = rawIndex + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if !showThinking && candidate.kind == .thinking {
+                next += 1
+                continue
+            }
+            return candidate.depth > parentDepth
+        }
+        return false
+    }
+
+    /// Decide whether a card that just settled folds now, and which waiting cards fold with it.
+    ///
+    /// Keep settled cards readable below a collapsed group pill, then fold them as a
+    /// batch (`holdOpen`). That only works at the tail: a card with later rows under
+    /// it folds once its run's deferred settles finish (unless the reader is in it),
+    /// so those rows move once and at once.
+    /// When the group is already expanded, the row stays in place at the same depth so
+    /// it settles immediately with no hold, ghost, or pulse; don't ask then.
+    private func holdOrFoldSettledCard(
+        _ id: String, existingRaw: PCodeTranscriptItem?, rawIndex: Int?, now: CFTimeInterval
+    ) -> (foldsNow: Bool, batchIDs: [String]) {
+        let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
+        if isInTailRun(rawIndex: rawIndex) {
+            holdOpen(id, now: now)
+            return (false, [])
+        }
+        guard let rawIndex else {
+            if inUse { holdOpen(id, now: now) }
+            return (!inUse, [])
+        }
+        if hasPendingDeferredSibling(forRawIndex: rawIndex) {
+            // Sibling cards in this run are still finishing their running look: hold
+            // briefly so the whole run folds above the prose in one motion.
+            if inUse {
+                holdOpen(id, now: now)
+            } else {
+                heldOpenSince[id] = now
+                if heldFoldToken == 0 {
+                    armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
+                }
+            }
+            return (false, [])
+        }
+        // No more deferred siblings in this non-tail run: fold any waiting non-in-use
+        // siblings immediately (even if this card itself is `inUse` and stays open).
+        var batchIDs: [String] = []
+        for heldID in Array(heldOpenIDs) {
+            guard let heldIdx = rawItemIndexByID[heldID],
+                  areInSameToolRun(rawIndex, heldIdx),
+                  !isInUse(rawItem: rawItems[heldIdx]),
+                  !foldWouldMoveVisibleAnswer(heldID)
+            else { continue }
+            removeHeldOpen(heldID)
+            batchIDs.append(heldID)
+        }
+        // Folding above answer text on screen would pull it up: wait, as
+        // `foldHeldOpenCards` does, until it has scrolled out of view.
+        let foldsNow = !inUse && !foldWouldMoveVisibleAnswer(id)
+        if !foldsNow {
+            holdOpen(id, now: now)
+        } else if !batchIDs.isEmpty {
+            batchIDs.append(id)
+        }
+        batchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
+        return (foldsNow, batchIDs)
     }
 
     /// Which currently expanded group (`tool-group-...` or `work-group-...`), if any, keeps
