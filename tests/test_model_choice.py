@@ -321,7 +321,7 @@ def test_a_model_picked_during_a_failover_wins(session, picked):
         turn = await session.start_failover()
         await session.command(f"/model {picked}")
         session.settled_on(picked)
-        assert load_preferences()["model"] == picked
+        assert load_preferences()["model"] == CLAUDE
         await session.finish(turn)
         session.settled_on(picked)
 
@@ -383,6 +383,9 @@ def test_confirming_an_adopted_backup_makes_it_the_choice(session):
         await session.command(f"/model {CODEX}")
         session.settled_on(CODEX)
         assert session.controller.runtime.agent is agent
+        assert load_preferences()["model"] == CLAUDE
+        # Saving the model in use needs no other name for it.
+        await session.command("/model --save")
         assert load_preferences()["model"] == CODEX
 
     session.run(work)
@@ -483,13 +486,29 @@ def test_resume_during_an_adoption_keeps_the_resumed_sessions_model(session):
 
 def test_effort_is_each_models_own_across_a_switch_and_back(session):
     async def work():
-        await session.command("/effort high")
+        await session.command("/effort high --save")
         await session.command(f"/model {CODEX}")
         assert session.state["effort"] == "default"
-        await session.command("/effort low")
+        await session.command("/effort low --save")
         await session.command(f"/model {CLAUDE}")
         assert session.state["effort"] == "high"
         assert model_efforts() == {CLAUDE: "high", CODEX: "low"}
+
+    session.run(work)
+
+
+def test_a_choice_stays_in_its_session_until_saved(session):
+    async def work():
+        await session.command(f"/model {CODEX}")
+        await session.command("/effort low")
+        assert load_preferences()["model"] == CLAUDE and model_efforts() == {}
+        assert "This session only." in session.output.getvalue()
+        # Saving the model saves the effort picked for it too.
+        await session.command("/model --save")
+        assert load_preferences()["model"] == CODEX and model_efforts() == {CODEX: "low"}
+        # It was for the model left, which a resume must not give it to.
+        await session.command(f"/model {CLAUDE}")
+        assert session.state["effort"] == "default"
 
     session.run(work)
 
@@ -517,11 +536,11 @@ def test_a_tasks_effort_ends_with_a_switch_but_not_with_a_failed_one(tmp_path, m
 
 def test_effort_set_during_a_failover_is_the_backups(session):
     async def work():
-        await session.command("/effort high")
+        await session.command("/effort high --save")
         before = session.controller.runtime.agent.model_settings
         turn = await session.start_failover()
         assert session.state["effort"] == "default"
-        await session.command("/effort low")
+        await session.command("/effort low --save")
         assert session.state["effort"] == "low"
         # The agent is still the first model's, so it is left alone.
         assert session.controller.runtime.agent.model_settings is before
@@ -602,7 +621,6 @@ def test_of_two_racing_switches_the_last_built_wins_everywhere(session, last):
             builds[spec][1].set()
             await picks[spec]
             session.settled_on(spec)
-        assert load_preferences()["model"] == last
 
     session.run(work)
 

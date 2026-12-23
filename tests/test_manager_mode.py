@@ -180,8 +180,8 @@ def test_normal_use_has_no_mode_switch_and_no_memory_injection(api, tmp_path):
     assert not iso.force_isolation
     assert set(api.tools) == {"review_worker"}
 
-    # Legacy manager_worker_model and manager_token_budget stay dormant unless /manager on.
-    save_preferences(manager_worker_model="anthropic:claude-haiku-5", manager_token_budget="100")
+    # The legacy manager_token_budget stays dormant unless /manager on.
+    save_preferences(manager_token_budget="100")
     hub = WorkerHub()
     finished_worker(hub, "c1", tokens=500)
     ctx = context(hub)
@@ -657,23 +657,9 @@ def test_edits_and_bare_briefs_are_left_to_the_models_judgement(api):
         assert call(api, name, args) == args
 
 
-def test_worker_model_is_injected_when_none_was_given(api):
-    api.commands["/manager"]("on")
-    assert "model" not in call(api, "delegate_task", BRIEF)
-    save_preferences(manager_worker_model="anthropic:claude-haiku-5")
-    assert call(api, "delegate_task", BRIEF)["model"] == "anthropic:claude-haiku-5"
-    chosen = {**BRIEF, "model": "openai:gpt-6"}
-    assert call(api, "delegate_task", chosen)["model"] == "openai:gpt-6"
-    reviewer = {**BRIEF, "agent_name": "reviewer"}
-    assert "model" not in call(api, "delegate_task", reviewer)
-
-
 def test_explicit_worker_policy_wins_over_manager_fallbacks(api, tmp_path, monkeypatch):
     api.commands["/manager"]("on")
-    save_preferences(
-        manager_worker_model="anthropic:claude-haiku-5",
-        manager_token_budget="100000",
-    )
+    save_preferences(manager_token_budget="100000")
     session_dir = tmp_path / "saved-session"
     session_dir.mkdir()
     hub = WorkerHub()
@@ -685,61 +671,17 @@ def test_explicit_worker_policy_wins_over_manager_fallbacks(api, tmp_path, monke
     with pytest.raises(ModelRetry, match="manager token budget"):
         call(api, "delegate_task", BRIEF, ctx)
 
-    # Global agents.json token_budget=0 (unlimited) wins; global model="auto" picks no
-    # worker, so the legacy manager_worker_model still fills in.
+    # Global agents.json token_budget=0 (unlimited) wins.
     global_agents = config_dir() / "agents.json"
     global_agents.parent.mkdir(parents=True, exist_ok=True)
-    global_agents.write_text(json.dumps({"model": "auto", "token_budget": 0}))
-    out = call(api, "delegate_task", BRIEF, ctx)
-    assert out["model"] == "anthropic:claude-haiku-5"
+    global_agents.write_text(json.dumps({"token_budget": 0}))
+    assert call(api, "delegate_task", BRIEF, ctx) == BRIEF
 
-    # An explicit global "same" is a choice: workers run on the lead, not the manager model.
-    global_agents.write_text(json.dumps({"model": "same", "token_budget": 0}))
-    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
-
-    # A global worker spec suppresses the legacy manager_worker_model fallback.
     global_agents.write_text(json.dumps({"model": "openai:gpt-5.4", "token_budget": 500_000}))
-    out = call(api, "delegate_task", BRIEF, ctx)
-    assert "model" not in out
+    assert call(api, "delegate_task", BRIEF, ctx) == BRIEF
     api.commands["/manager"]("status")
-    assert "Worker model: openai:gpt-5.4 (from /agents policy)" in api.notes[-1]
+    assert "Worker model: openai:gpt-5.4" in api.notes[-1]
     assert "500,000 (from /agents policy)" in api.notes[-1]
-
-    # So does a pairing for the session's lead model.
-    global_agents.write_text(
-        json.dumps(
-            {"token_budget": 0, "workers": {"claude:claude-fable-5-2": "claude:claude-opus-5-5"}}
-        )
-    )
-    paired_ctx = SimpleNamespace(**{**vars(ctx), "model": "claude:claude-fable-5-2"})
-    assert "model" not in call(api, "delegate_task", BRIEF, paired_ctx)
-    assert call(api, "delegate_task", BRIEF, ctx)["model"] == "anthropic:claude-haiku-5"
-
-    # Session agents.json overrides global; null inherits global (or falls back when global unset).
-    global_agents.unlink()
-    session_agents = session_dir / "agents.json"
-    session_agents.write_text(json.dumps({"model": "openai:gpt-5.4", "token_budget": 500_000}))
-    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
-
-    # Session null with no global falls back to legacy manager_worker_model (respecting budget=0).
-    session_agents.write_text(json.dumps({"model": None, "token_budget": 0}))
-    assert call(api, "delegate_task", BRIEF, ctx)["model"] == "anthropic:claude-haiku-5"
-
-    # allowed_models restricts manager_worker_model when disallowed, permits when allowed.
-    session_agents.write_text(json.dumps({"allowed_models": ["openai:gpt-5.4"], "token_budget": 0}))
-    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
-    session_agents.write_text(
-        json.dumps({"allowed_models": ["anthropic:claude-haiku-5"], "token_budget": 0})
-    )
-    assert call(api, "delegate_task", BRIEF, ctx)["model"] == "anthropic:claude-haiku-5"
-
-    # usage="off" prevents manager fallback injection.
-    session_agents.write_text(json.dumps({"usage": "off", "token_budget": 0}))
-    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
-
-    session_agents.unlink()
-    with pytest.raises(ModelRetry, match="manager token budget"):
-        call(api, "delegate_task", BRIEF, ctx)
 
 
 def test_budget_refuses_new_delegations(api, monkeypatch):

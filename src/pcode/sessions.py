@@ -56,6 +56,8 @@ class SessionInfo(BaseModel):
     # The /advisor choice made in this session ("" for off), restored on resume
     # and by a host; None leaves the resuming process's choice (or the default).
     advisor: str | None = None
+    # The /effort chosen in this session, for `model` only; None follows the level saved for it.
+    effort: str | None = None
     # The model team in use (`Team.as_dict`: name, lead, worker), restored on
     # resume and by a host; None when the session runs on a plain model.
     team: dict[str, str] | None = None

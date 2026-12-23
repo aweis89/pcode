@@ -45,6 +45,7 @@ from pcode.model_commands import ModelCommands
 from pcode.model_completions import ModelCompletions
 from pcode.preferences import (
     EFFORTS,
+    SAVE_FLAG,
     SETTINGS,
     THINKING_MODES,
     apply_effort,
@@ -178,13 +179,16 @@ AGENTS_ACTIONS = {
     "auto": "Let the model delegate when useful (session override)",
     "prefer": "Prefer delegating implementation and exploration (session override)",
     "inherit": "Clear this session's usage override and inherit global settings",
-    "model": "Show or set the worker model: same | inherit | MODEL [--save to pair with this lead]",
-    "status": "Show effective sub-agent policy, pairing, and worker model",
+    "model": "Show or set this session's worker model: same | inherit | MODEL [--save]",
+    "effort": "Show or set this session's worker effort: LEVEL [--save]",
+    "status": "Show effective sub-agent policy and worker model",
 }
 AGENTS_USAGE = (
-    "Usage: /agents [off | auto | prefer | inherit | model [same|inherit|MODEL] [--save] | status]"
+    "Usage: /agents [off | auto | prefer | inherit | model [same|inherit|MODEL] [--save] | "
+    "effort [LEVEL] [--save] | status]"
 )
 AGENTS_MODEL_USAGE = "Usage: /agents model [same | inherit | MODEL] [--save]"
+AGENTS_EFFORT_USAGE = "Usage: /agents effort [default | low | medium | high | xhigh] [--save]"
 
 
 # The fields of `Activity` the session sets. Everything else in it is derived
@@ -351,7 +355,6 @@ FRONTEND_COMMANDS = frozenset(
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
 RECOVERY_COMMANDS = frozenset({"/model", "/login", "/chain", "/team", "/accounts"})
-SAVE_FLAG = "--save"
 ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 
 # One queued command: the queue generation it was sent in, its text, whether
@@ -1053,7 +1056,7 @@ class SessionController:
             Command(
                 "/agents",
                 "Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / "
-                "model [same|auto|inherit|MODEL] / status",
+                "model [same|inherit|MODEL] / effort [LEVEL] / status",
                 self.manage_agents,
                 tuple(AGENTS_ACTIONS),
                 free_arguments=True,
@@ -1072,7 +1075,7 @@ class SessionController:
             Command(
                 "/model",
                 "Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, "
-                "chain:NAME, or team:NAME); keeps the conversation",
+                "chain:NAME, or team:NAME) for this session; --save also starts new ones on it",
                 self.model_commands.select,
                 free_arguments=True,
                 argument_completer=self.model_completions.model_command_completions,
@@ -1115,9 +1118,11 @@ class SessionController:
             ),
             Command(
                 "/effort",
-                "Set reasoning effort or use persistent mode on GPT-6.3 Astra",
+                "Set this session's reasoning effort, or use persistent mode on GPT-6.3 Astra; "
+                "--save also sets it for the model in new sessions",
                 self.effort.set,
                 (*EFFORTS, "persistent"),
+                free_arguments=True,
                 argument_provider=self.effort.arguments,
                 group="Model",
             ),
@@ -1542,12 +1547,6 @@ class SessionController:
     def _policy_session_model(self):
         return getattr(getattr(self.runtime, "agent", None), "model", None) or self.model
 
-    def _lead_spec(self) -> str | None:
-        """The lead model spec pairings are keyed by, or None when it can't be resolved."""
-        return agent_policy.resolve_model_spec(self.model) or agent_policy.resolve_model_spec(
-            self._policy_session_model()
-        )
-
     def _agents_state(self) -> dict:
         """Per-session sub-agent policy snapshot for Pcode.app and hosted terminals."""
         policy = agent_policy.load_policy(self._session_directory_for_policy(create=False))
@@ -1564,8 +1563,7 @@ class SessionController:
             "token_budget": policy.token_budget,
             "allowed_models": list(policy.allowed_models),
             "invalid_allowed_models": policy.invalid_allowed_models,
-            "workers": dict(policy.workers),
-            "pairing": agent_policy.pairing_for(self._lead_spec(), policy=policy),
+            "worker_effort": policy.worker_effort,
             "sources": dict(policy.sources),
             "session_overrides": overrides,
         }
@@ -1582,11 +1580,7 @@ class SessionController:
         parts = [f"{pol.usage}{usage_tag}"]
         if pol.usage != "off":
             model_tag = " (session)" if pol.sources.get("model") == "session" else ""
-            route = (
-                f" -> {eff.model}"
-                if eff.source in ("pairing", "routing_auto") and eff.model
-                else ""
-            )
+            route = f" -> {eff.model}" if eff.source == "routing_auto" and eff.model else ""
             parts.append(f"model: {pol.model}{model_tag}{route}")
             parts.append(
                 "max: unlimited" if pol.max_concurrent == 0 else f"max: {pol.max_concurrent}"
@@ -2175,8 +2169,9 @@ class SessionController:
         if name == "/model" and arg:
             from pcode.models import has_provider
 
-            if len(arg.split()) == 1 and has_provider(arg):
-                return not self._model_matches_login_source(arg)
+            words = [word for word in arg.split() if word != SAVE_FLAG]
+            if len(words) == 1 and has_provider(words[0]):
+                return not self._model_matches_login_source(words[0])
         return False
 
     def command(self, text: str, tag: object = None) -> None:
@@ -3884,30 +3879,70 @@ class SessionController:
         lines.append("Turn one on or off with /extensions on|off NAME. Ask pcode to write one.")
         self.view.note("\n".join(lines))
 
-    def _set_session_agent_policy(self, key: str, value: str | None) -> agent_policy.AgentPolicy:
-        """Write or clear one key in this session's `agents.json`."""
-        directory = self._session_directory_for_policy(create=value is not None)
+    def _set_session_agent_policy(self, **changes: str | None) -> agent_policy.AgentPolicy:
+        """Write (or clear, with None) keys in this session's `agents.json`."""
+        clearing = all(value is None for value in changes.values())
+        directory = self._session_directory_for_policy(create=not clearing)
         if directory is None:
-            if value is None:
+            if clearing:
                 return agent_policy.load_policy(None)
             raise ValueError(
                 "Session sub-agent overrides require a saved session "
                 "(saving is disabled; edit global agents.json instead)."
             )
         try:
-            policy = agent_policy.set_session(directory, key, value)
+            policy = agent_policy.update_session(directory, changes)
         except OSError as error:
             raise ValueError(f"Could not save sub-agent settings: {error}") from error
         self.view.session_changed()
         return policy
 
-    def _show_agents_model(self) -> None:
-        """Show current worker model policy, effective target, and options."""
-        eff = agent_policy.effective_worker_model(
+    def _set_workers(self, *, save: bool, **changes: str) -> agent_policy.AgentPolicy:
+        """Change this session's workers; `save` also makes them the default for new ones."""
+        directory = self._session_directory_for_policy(create=bool(changes))
+        if save and directory is None:
+            # Nothing of this session's is saved, so it follows the default.
+            policy = agent_policy.load_policy(None)
+        elif changes:
+            policy = self._set_session_agent_policy(**changes)
+        else:
+            policy = agent_policy.load_policy(directory)
+        if save:
+            chosen = {key: getattr(policy, key) for key in agent_policy.WORKER_KEYS} | changes
+            try:
+                agent_policy.update_global(chosen)
+            except OSError as error:
+                raise ValueError(f"Could not save the default workers: {error}") from error
+            self.view.session_changed()
+        return policy
+
+    def _effective_worker(self) -> agent_policy.EffectiveWorkerModel:
+        return agent_policy.effective_worker_model(
             self._policy_session_model(),
             directory=self._session_directory_for_policy(create=False),
             team=self.team,
         )
+
+    def _workers_note(self, *, saved: bool) -> None:
+        """Say what new workers run on now, and which sessions that reaches."""
+        eff = self._effective_worker()
+        if eff.source == "off":
+            workers = "off (delegation is off)"
+        else:
+            workers = eff.model or "the session's model"
+            if eff.policy.model != workers:
+                workers += f" ({eff.reason})"
+            if eff.policy.worker_effort != "default":
+                workers += f", {eff.policy.worker_effort} effort"
+            if not eff.allowed:
+                self.view.warning(eff.blocked_reason)
+        from pcode.session_model import scope
+
+        self.view.note(f"Workers: {workers}. {scope(saved)}")
+
+    def _show_agents_model(self) -> None:
+        """Show current worker model policy, effective target, and options."""
+        eff = self._effective_worker()
         pol = eff.policy
         effective = (
             "none (delegation off)"
@@ -3915,22 +3950,20 @@ class SessionController:
             else f"{eff.model or 'session model'} ({eff.reason})"
             + (f" — blocked: {eff.blocked_reason}" if not eff.allowed else "")
         )
-        pairing = agent_policy.pairing_for(self._lead_spec(), policy=pol)
+        default = agent_policy.load_policy(None)
         lines = [
             f"Sub-agent worker model: {pol.model} ({pol.sources.get('model', 'default')})",
-            f"  Pairing for this lead: {pairing or 'none'}",
+            f"  Worker effort: {pol.worker_effort}",
             f"  Effective: {effective}",
+            f"  New sessions: {default.model}",
         ]
         if pol.invalid_allowed_models:
             lines.append("  Allowed models: malformed (delegation blocked until fixed)")
         elif pol.allowed_models:
             lines.append(f"  Allowed models: {', '.join(pol.allowed_models)}")
         same_detail = f" ({self.model})" if self.model else ""
-        global_model = agent_policy.load_policy(None).model
-        lines.append(f"  Options: same{same_detail} | inherit (global: {global_model}) | MODEL")
-        lines.append(
-            "  Add --save to pair MODEL with this lead for every session (same --save unpairs)."
-        )
+        lines.append(f"  Options: same{same_detail} | inherit (global: {default.model}) | MODEL")
+        lines.append(f"  Add {SAVE_FLAG} to use the choice for new sessions too.")
         lines.append(f"  {AGENTS_MODEL_USAGE}")
         self.view.note("\n".join(lines))
 
@@ -3965,13 +3998,13 @@ class SessionController:
                 f"Global config: {agent_policy.global_policy_path()}",
                 f"Session config: {session_cfg}",
                 "Overrides: /agents off|auto|prefer|inherit · "
-                "/agents model same|inherit|MODEL [--save]",
+                "/agents model same|inherit|MODEL [--save] · /agents effort LEVEL [--save]",
             ]
         )
         self.view.note("\n".join(lines))
 
     async def manage_agents(self, argument: str) -> None:
-        """`/agents` policy controls (`off|auto|prefer|inherit`, `model ...`, `status`)."""
+        """`/agents` controls (`off|auto|prefer|inherit`, `model`, `effort`, `status`)."""
         tokens = argument.split()
         action = tokens[0].lower() if tokens else "status"
         if action == "status":
@@ -3982,7 +4015,7 @@ class SessionController:
         if action in agent_policy.USAGE_VALUES:
             if len(tokens) != 1:
                 raise ValueError(AGENTS_USAGE)
-            self._set_session_agent_policy("usage", action)
+            self._set_session_agent_policy(usage=action)
             self.view.note(
                 f"Sub-agents for this session: {action}. "
                 "Use /agents inherit to follow global settings."
@@ -3991,50 +4024,53 @@ class SessionController:
         if action == "inherit":
             if len(tokens) != 1:
                 raise ValueError("Usage: /agents inherit")
-            eff = self._set_session_agent_policy("usage", None)
+            eff = self._set_session_agent_policy(usage=None)
             self.view.note(f"Sub-agents for this session: inherit (effective: {eff.usage}).")
             return
-        if action != "model":
+        if action not in ("model", "effort"):
             raise ValueError(AGENTS_USAGE)
-        save = "--save" in tokens[1:]
-        values = [token for token in tokens[1:] if token != "--save"]
-        if not values and not save:
-            self._show_agents_model()
+        save = SAVE_FLAG in tokens[1:]
+        values = [token for token in tokens[1:] if token != SAVE_FLAG]
+        if len(values) > 1:
+            raise ValueError(AGENTS_MODEL_USAGE if action == "model" else AGENTS_EFFORT_USAGE)
+        if not values:
+            if save:
+                self._set_workers(save=True)
+                self._workers_note(saved=True)
+            else:
+                self._show_agents_model()
             return
-        if len(values) != 1:
-            raise ValueError(AGENTS_MODEL_USAGE)
-        raw, lower = values[0], values[0].lower()
-        if save:
-            await self._save_agents_pairing(raw, lower)
+        if action == "effort":
+            self._set_workers(save=save, worker_effort=values[0])
+            self._workers_note(saved=save)
             return
-        if lower in ("inherit", "auto"):
-            # `auto` was "no choice at this layer", which is just clearing the override.
-            eff = self._set_session_agent_policy("model", None)
-            alias = " (auto now means inherit)" if lower == "auto" else ""
+        # `auto` was "no choice at this layer", which is just clearing the override.
+        if values[0].lower() in ("inherit", "auto"):
+            if save:
+                raise ValueError(f"Use /agents model same|MODEL {SAVE_FLAG} to set the default.")
+            policy = self._set_session_agent_policy(model=None, worker_effort=None)
             self.view.note(
-                f"Sub-agent worker model for this session: inherit{alias} (effective: {eff.model})."
+                f"Workers in this session follow the default for new sessions ({policy.model})."
             )
             return
-        if lower == "same":
-            policy = self._set_session_agent_policy("model", lower)
-            eff = agent_policy.effective_worker_model(
-                self._policy_session_model(), policy=policy, team=self.team
-            )
-            if not eff.allowed and eff.source != "off":
-                self.view.warning(eff.blocked_reason)
-            detail = (
-                " (delegation is off)"
-                if eff.source == "off"
-                else f" ({eff.model}, {eff.reason})"
-                if eff.allowed and eff.model
-                else ""
-            )
-            self.view.note(f"Sub-agent worker model for this session: {lower}{detail}.")
+        spec = values[0].lower() if values[0].lower() == "same" else None
+        spec = spec or self._agents_worker_spec(values[0])
+        # The effort was for the model it was set on.
+        current = agent_policy.load_policy(self._session_directory_for_policy(create=False))
+        effort = current.worker_effort if spec == current.model else "default"
+        self._set_workers(save=save, model=spec, worker_effort=effort)
+        if spec != "same":
+            await self._warn_unknown_worker(spec)
+        self._workers_note(saved=save)
+
+    def _keep_workers(self, before: agent_policy.AgentPolicy) -> None:
+        """After /new, stay on the workers picked here, as the lead and its effort do."""
+        default = agent_policy.load_policy(None)
+        changes = {key: getattr(before, key) for key in agent_policy.WORKER_KEYS}
+        if before.invalid_model or changes == {key: getattr(default, key) for key in changes}:
             return
-        spec = self._agents_worker_spec(raw)
-        self._set_session_agent_policy("model", spec)
-        await self._warn_unknown_worker(spec)
-        self.view.note(f"Sub-agent worker model for this session: {spec}.")
+        with suppress(ValueError):
+            self._set_session_agent_policy(**changes)
 
     def _agents_worker_spec(self, raw: str) -> str:
         """Validate a worker model for `/agents model`; a bare name takes the session provider."""
@@ -4063,50 +4099,8 @@ class SessionController:
             if known and spec not in known:
                 self.view.warning(f"Not in the /model catalog, so check the spelling: {spec}")
 
-    async def _save_agents_pairing(self, raw: str, lower: str) -> None:
-        """`/agents model MODEL|same --save`: pair (or unpair) a worker with this lead."""
-        if self.team is not None:
-            raise ValueError(
-                f"This session runs the team {self.team.spec}; --save pairs a worker with one "
-                "lead model. Switch /model to the lead model first, or edit the team with /team."
-            )
-        lead = self._lead_spec()
-        if lead is None:
-            raise ValueError(
-                "Can't tell which lead model to pair with; pick one with /model first."
-            )
-        if lower in ("inherit", "auto"):
-            raise ValueError(
-                "Use /agents model MODEL --save to pair a worker, or same --save to unpair."
-            )
-        spec = None if lower == "same" else self._agents_worker_spec(raw)
-        try:
-            agent_policy.set_pairing(lead, spec)
-        except OSError as error:
-            raise ValueError(f"Could not save the worker pairing: {error}") from error
-        # A session override would hide the pairing, so drop it.
-        before = agent_policy.load_policy(self._session_directory_for_policy(create=False))
-        had_override = before.sources.get("model") == "session"
-        self._set_session_agent_policy("model", None)
-        cleared = " Cleared this session's worker model override." if had_override else ""
-        eff = agent_policy.effective_worker_model(
-            self._policy_session_model(),
-            directory=self._session_directory_for_policy(create=False),
-            team=self.team,
-        )
-        if spec is None:
-            self.view.note(
-                f"Removed the worker pairing for {lead} "
-                f"(workers now: {eff.model or 'session model'}, {eff.reason}).{cleared}"
-            )
-            return
-        if not eff.allowed:
-            self.view.warning(eff.blocked_reason)
-        await self._warn_unknown_worker(spec)
-        self.view.note(f"Saved pairing: when the lead is {lead}, workers use {spec}.{cleared}")
-
     def agents_completions(self, argument: str):
-        """Tab completions for `/agents model ...` (top-level actions come from arguments)."""
+        """Tab completions for `/agents model` and `/agents effort`."""
         from prompt_toolkit.completion import Completion
 
         from pcode.fallback_chains import CHAIN_PREFIX, list_chains
@@ -4117,17 +4111,23 @@ class SessionController:
             return
         words = argument.split()
         trailing = argument[-1].isspace()
-        if not words or words[0].lower() != "model" or len(words) > (2 if trailing else 3):
+        action = words[0].lower() if words else ""
+        if action not in ("model", "effort") or len(words) > (2 if trailing else 3):
             return
         fragment = "" if trailing else words[-1]
         needle = fragment.casefold()
         if len(words) == (2 if trailing else 3):
-            if "--save".startswith(fragment) and "--save" not in words[1:2]:
+            if SAVE_FLAG.startswith(fragment) and SAVE_FLAG not in words[1:2]:
                 yield Completion(
-                    "--save",
+                    SAVE_FLAG,
                     start_position=-len(fragment),
-                    display_meta="Pair this worker with the current lead model in every session",
+                    display_meta="Also for new sessions",
                 )
+            return
+        if action == "effort":
+            for level in agent_policy.WORKER_EFFORTS:
+                if level.startswith(needle):
+                    yield Completion(level, start_position=-len(fragment))
             return
         for option, meta in (
             ("same", "Use this session's model for workers"),
@@ -4443,6 +4443,8 @@ class SessionController:
         # Off the loop: an /advisor typed while this runs is newer and wins.
         if self._saved_session is not None and not self.advisor.chosen:
             adopt_advisor(self.advisor, self._saved_session.info)
+        if self._saved_session is not None:
+            self.effort.adopt(self._saved_session.info)
         agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         runtime = AgentRuntime(
             create_agent(
@@ -4461,7 +4463,8 @@ class SessionController:
         return runtime
 
     def _record_settings(self, info) -> None:
-        """Copy the session's /advisor and team choices into its manifest (`SessionInfo`)."""
+        """Copy the session's /advisor, /effort and team choices into its manifest."""
+        info.effort = self.effort.recorded
         record_advisor(self.advisor, info)
         info.team = self.team.as_dict() if self.team else None
 
@@ -4472,7 +4475,11 @@ class SessionController:
         session = SavedSession.create(
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
-        if self.rate_limit_fallback_from or self.team:
+        if not self.conductor_mode:
+            # Its own copy, so changing the default later leaves these workers alone.
+            with suppress(OSError, ValueError):
+                agent_policy.snapshot(session.directory)
+        if self.rate_limit_fallback_from or self.team or self.effort.recorded:
             session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
             self._record_settings(session.info)
             with suppress(OSError):
@@ -4755,12 +4762,14 @@ class SessionController:
             raise ValueError("/new PROMPT starts a background session from the terminal.")
         self.names.cancel_naming()
         self.mcp_servers.clear_status()
+        workers = agent_policy.load_policy(self._session_directory_for_policy(create=False))
         self.runtime.reset()
         self.effort.conversation_ended()
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
         self.clear_auth_failure()
         self.session_model.conversation_ended()
+        self._keep_workers(workers)
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
             self.view.note(
@@ -4784,6 +4793,7 @@ class SessionController:
         root = session.directory.parent
         await self.names.stop_naming()
         self.mcp_servers.clear_status()
+        workers = agent_policy.load_policy(session.directory)
         self.runtime.reset()
         self.effort.conversation_ended()
         # Drain after reset so no newly-settled /btw starts recording to the old
@@ -4800,6 +4810,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.clear_auth_failure()
         self.session_model.conversation_ended()
+        self._keep_workers(workers)
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
@@ -5083,9 +5094,10 @@ class SessionController:
                 agent = create_agent(
                     self.model, target, capabilities, subagents, self.advisor, **agent_kwargs
                 )
-                saved.info.model = self.model
+                saved.info.model, saved.info.effort = self.model, None
                 saved.info.rate_limit_fallback_from = None
-            apply_effort(agent, saved.info.model, self.effort.saved(saved.info.model))
+            effort = saved.info.effort or self.effort.saved(saved.info.model)
+            apply_effort(agent, saved.info.model, effort)
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
             await runtime.restore()
@@ -5122,6 +5134,7 @@ class SessionController:
         self.side_questions.restore()
         self.effort.forget()  # a task's effort belongs to the conversation left
         self.session_model.conversation_opened(saved.info, retired=retired is not None)
+        self.effort.adopt(saved.info)
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""

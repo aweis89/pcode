@@ -1470,8 +1470,9 @@ def test_antigravity_can_delegate_to_a_worker_on_another_provider(
     assert schema["properties"]["model"]["description"] == (
         "Optional model to run the sub-agent on, as provider:model, such as: "
         "claude:fable, openai-codex:gpt. A bare model name (no provider:) resolves against "
-        "the session's provider first. Omit it to use the session's current model "
-        "(antigravity:fake-neon). With continue_worker, omitting it keeps the worker's model."
+        "the session's provider first. Pass it only when the user asks for a specific model; "
+        "which one workers use otherwise is the user's setting. With continue_worker, omitting "
+        "it keeps the worker's model."
     )
     assert schema["required"] == ["task"]
 

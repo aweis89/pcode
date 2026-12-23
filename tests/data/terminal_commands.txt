@@ -24,14 +24,14 @@ Inspect: /tree
     Browse the conversation tree and fork from any point
 Inspect: /btw /side [... | <completer>]
     Open or start a side thread beside the conversation (alias /side; $MODEL ... picks models, +EFFORT the effort); bare opens your side threads, where /merge or /summarize brings one into main
-Inspect: /agents [off | auto | prefer | inherit | model | status | ... | <completer> | <descriptions>]
-    Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / model [same|auto|inherit|MODEL] / status
+Inspect: /agents [off | auto | prefer | inherit | model | effort | status | ... | <completer> | <descriptions>]
+    Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / model [same|inherit|MODEL] / effort [LEVEL] / status
 Model: /model [... | <completer>]
-    Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, chain:NAME, or team:NAME); keeps the conversation
+    Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, chain:NAME, or team:NAME) for this session; --save also starts new ones on it
 Model: /chain [list | add | show | remove | backup | ... | <completer> | <descriptions>]
     Manage model fallback chains and rate-limit backups: list / add NAME MODEL1 ... / show NAME / remove NAME / backup [set MODEL1 ... | clear]
-Model: /effort [low | medium | high | xhigh | default | persistent | <provider>]
-    Set reasoning effort or use persistent mode on GPT-6.3 Astra
+Model: /effort [low | medium | high | xhigh | default | persistent | ... | <provider>]
+    Set this session's reasoning effort, or use persistent mode on GPT-6.3 Astra; --save also sets it for the model in new sessions
 Model: /persistent [on | off]
     Toggle persistent reasoning for this session (GPT-6.3 Astra)
 Model: /advisor [... | <completer>]

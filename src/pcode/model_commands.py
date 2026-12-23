@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from pcode.preferences import SAVE_FLAG
+
 if TYPE_CHECKING:
     from pcode.controller import SessionController
 
@@ -37,10 +39,19 @@ class ModelCommands:
         self._suggestions = None
 
     async def select(self, argument: str) -> None:
-        """Pick a model in the terminal, or switch directly when an argument is given."""
-        target = argument.strip()
+        """Pick a model in the terminal, or switch directly when an argument is given.
+
+        It is this session's alone; `--save` also starts new sessions on it, and
+        by itself saves the model in use.
+        """
+        words = argument.split()
+        save = SAVE_FLAG in words
+        target = " ".join(word for word in words if word != SAVE_FLAG)
+        if save and not target:
+            current = self.session_model
+            target = current.team.spec if current.team else current.model or ""
         if target:
-            await self.session_model.switch(target)
+            await self.session_model.switch(target, save=save)
             return
         model = await self.pick(
             self.session_model.team.spec if self.session_model.team else self.session_model.model,

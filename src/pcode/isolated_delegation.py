@@ -460,14 +460,11 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 "type": "string",
                 "description": (
                     "Optional model to run the sub-agent on, as provider:model"
-                    + (
-                        f", such as: {suggested}."
-                        if suggested
-                        else " (any /model name), such as for a second opinion from another model."
-                    )
+                    + (f", such as: {suggested}." if suggested else " (any /model name).")
+                    + " Pass it only when the user asks for a specific model; which one "
+                    "workers use otherwise is the user's setting."
                     + " A bare model name (no provider:) resolves against the session's "
-                    "provider first. Omit it to use the sub-agent's default, the "
-                    "session's model; with continue_worker, omitting it keeps the "
+                    "provider first. With continue_worker, omitting it keeps the "
                     "worker's model."
                 ),
             },
@@ -848,10 +845,10 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         }
 
     def _run_model(self, ctx, sub_agent, *, key, is_self):
-        """Harness's model and settings, with the lead's saved worker effort when one applies.
+        """Harness's model and settings, with the session's worker effort when one applies.
 
-        Only the built-in `worker` on the lead's paired model (or on the lead, for
-        "same as lead") gets it; see `agent_policy.worker_effort`.
+        Only the built-in `worker` on the session's worker model gets it; see
+        `agent_policy.worker_effort`.
         """
         model, settings = super()._run_model(ctx, sub_agent, key=key, is_self=is_self)
         name = sub_agent.name or getattr(sub_agent.agent, "name", None)
@@ -862,7 +859,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
 
         try:
             lead = getattr(ctx, "model", None)
-            effort = agent_policy.worker_effort(lead, key)
+            policy = agent_policy.load_policy(self.hub.session_directory)
+            effort = agent_policy.worker_effort(lead, key, policy=policy)
         except Exception:
             # A worker never fails over an unreadable effort; it runs as it would have.
             logger.debug("Could not read the worker effort", exc_info=True)

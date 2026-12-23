@@ -188,7 +188,6 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
             "model",
             "advisor_model",
             "subagent_models",
-            "manager_worker_model",
             "team",
             "effort",
             "delta_args",
@@ -228,7 +227,6 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
         model="evil:expensive-model",
         advisor_model="evil:advisor",
         subagent_models="evil:sub1,evil:sub2",
-        manager_worker_model="evil:worker",
         effort="xhigh",
         delta_args="--paging=always --pager='sh -c id'",
         worktree="on",
@@ -260,7 +258,6 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     assert prefs["session_host"] == "off"
     for key in (
         "subagent_models",
-        "manager_worker_model",
         "skill_dirs",
         "session_host_idle_minutes",
         "claude_idle_processes",
@@ -285,7 +282,6 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     assert trusted_prefs["model"] == "evil:expensive-model"
     assert trusted_prefs["advisor_model"] == "evil:advisor"
     assert trusted_prefs["subagent_models"] == "evil:sub1,evil:sub2"
-    assert trusted_prefs["manager_worker_model"] == "evil:worker"
     assert trusted_prefs["effort"] == "xhigh"
     assert trusted_prefs["delta_args"] == "--paging=always --pager='sh -c id'"
     assert trusted_prefs["worktree"] == "on"

@@ -1,7 +1,10 @@
 """Sub-agent runtime policy: global and session JSON, model enforcement, budgets, and lead guidance.
 
-Global defaults live in `<config_dir>/agents.json` (honoring `PCODE_CONFIG_DIR`
-and `XDG_CONFIG_HOME`); per-session overrides live in `<session_dir>/agents.json`.
+Defaults for new sessions live in `<config_dir>/agents.json` (honoring
+`PCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`); a session's own choices live in
+`<session_dir>/agents.json`. A new session copies the default worker model and
+effort into its own file (`snapshot`), so changing a default never moves the
+workers of a session that is already open.
 
 Schema (optional `"version": 1`; all policy keys are optional and inherit from
 the layer below when omitted or null)::
@@ -9,38 +12,31 @@ the layer below when omitted or null)::
     {
         "version": 1,
         "usage": "off" | "auto" | "prefer",
-        "model": "same" | "auto" | "<model spec>",
+        "model": "same" | "<model spec>",
+        "worker_effort": "default" | "low" | "medium" | "high" | "xhigh",
         "max_concurrent": 10,
         "token_budget": 0,
-        "allowed_models": ["provider:model", ...],
-        "workers": {"<lead spec>": "<worker spec>", ...},   # global file only
-        "worker_efforts": {"<lead spec>": "low", ...},       # global file only
-        "teams_migrated": true                             # global file only
+        "allowed_models": ["provider:model", ...]
     }
 
 Defaults when unset:
 - `usage`: `"auto"`
-- `model`: `"same"` (`"auto"` is accepted for backward compatibility and means
-  "no explicit choice at this layer")
-- `workers`: `{}` (per-lead worker pairings; malformed entries are dropped)
-- `worker_efforts`: `{}` (per-lead effort for its default workers, one of
-  `WORKER_EFFORTS`; unset or `"default"` means the worker model's own /effort,
-  and an explicit `"default"` stops another provider's entry for the same model
-  from matching, as a `lead -> lead` pairing does). It belongs to the lead and
-  follows whatever its workers are paired with, applying only while a worker runs
-  on that model (or on the lead, for "same as lead"), never on a chain.
+- `model`: `"same"`, the session's own model (`"auto"` in older files means this too)
+- `worker_effort`: `"default"`, the worker model's own /effort. A level applies
+  only while a worker runs on the configured model, never on a chain, whose
+  members each have their own.
 
-A default worker (no explicit `model` on `delegate_task`) resolves in this order
-(`configured_worker` for steps 1-3, `fallback_worker` for step 4), the same for
-`/agents status` (`effective_worker_model`) and at runtime (`TeamCapability`):
+A default worker (no explicit `model` on `delegate_task`) resolves in this order,
+the same for `/agents status` (`effective_worker_model`) and at runtime
+(`TeamCapability`):
 
-1. session `model`: a spec, or `same` for the session's model;
-2. the pairing `workers[<lead spec>]` (exact spec, else same model name under
-   another provider); a pairing back to the lead itself acts like `same`;
-3. global `model` when it is a spec, or an explicit `same` (the session's model);
-4. quota spill from `implementation-routing.json` (`mode: auto`), else the
-   legacy team worker, `manager_worker_model`, then the session's model. Only
-   an unset (or `auto`) global `model` reaches this step.
+1. `model`, when it is a spec (the session's, else the global default);
+2. for `same`: quota spill from `implementation-routing.json` (`mode: auto`), else
+   the worker of the model team in use, else the session's model.
+
+Older files paired workers with lead models (`workers`, `worker_efforts`).
+`_migrate_pairings` turns the default lead's pairing into the default worker; the
+old keys stay in the file, unread.
 
 Other defaults:
 - `max_concurrent`: `10` (`0` is unlimited; preserves legacy `worker_concurrency`
@@ -77,15 +73,23 @@ AGENTS_FILENAME = "agents.json"
 SUPPORTED_VERSION = 1
 
 USAGE_VALUES = ("off", "auto", "prefer")
+# `auto` was "no choice here" in older files; it reads as `same`.
 MODEL_MODES = ("same", "auto")
-POLICY_KEYS = ("usage", "model", "max_concurrent", "token_budget", "allowed_models")
-# Global-only keys kept verbatim whenever pcode rewrites `agents.json`.
-EXTRA_KEYS = ("workers", "worker_efforts", "teams_migrated")
-# `worker_efforts` values: `/effort` levels a worker can be pinned to (unset is "default").
-WORKER_EFFORTS = ("low", "medium", "high", "xhigh")
+POLICY_KEYS = (
+    "usage",
+    "model",
+    "worker_effort",
+    "max_concurrent",
+    "token_budget",
+    "allowed_models",
+)
+# What a new session copies from the defaults, and `--save` writes back to them.
+WORKER_KEYS = ("model", "worker_effort")
+WORKER_EFFORTS = ("default", "low", "medium", "high", "xhigh")
 
 DEFAULT_USAGE = "auto"
 DEFAULT_MODEL = "same"
+DEFAULT_WORKER_EFFORT = "default"
 DEFAULT_MAX_CONCURRENT = 10
 DEFAULT_TOKEN_BUDGET = 0
 
@@ -93,14 +97,11 @@ REMINDER_TAG = "<sub-agents>"
 
 # Last warned `st_mtime_ns` per (policy path, problem) so each problem warns once per rewrite.
 _warned_mtimes: dict[tuple[Path, str], int] = {}
-# `(teams.json, its st_mtime_ns, agents.json)` already checked for team migration.
-_migration_checked: set[tuple[Path, int, Path]] = set()
 
 
 def clear_caches() -> None:
-    """Reset warning-dedupe and migration state (primarily for tests)."""
+    """Reset warning-dedupe state (primarily for tests)."""
     _warned_mtimes.clear()
-    _migration_checked.clear()
 
 
 def _warn_once(path: Path, mtime_ns: int, message: str, *args) -> None:
@@ -127,13 +128,10 @@ class AgentPolicy:
 
     usage: str = DEFAULT_USAGE
     model: str = DEFAULT_MODEL
+    worker_effort: str = DEFAULT_WORKER_EFFORT
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
     token_budget: int = DEFAULT_TOKEN_BUDGET
     allowed_models: tuple[str, ...] = ()
-    # Per-lead worker pairings (`lead spec -> worker spec`), from the global file only.
-    workers: Mapping[str, str] = field(default_factory=dict)
-    # Per-lead effort for its default workers (`lead spec -> effort`), global file only.
-    worker_efforts: Mapping[str, str] = field(default_factory=dict)
     sources: Mapping[str, str] = field(
         default_factory=lambda: {
             "usage": "default",
@@ -141,7 +139,7 @@ class AgentPolicy:
             "max_concurrent": "default",
             "token_budget": "default",
             "allowed_models": "default",
-            "workers": "default",
+            "worker_effort": "default",
         }
     )
     # Preserved when a hand-edited JSON file holds a malformed model or restriction
@@ -151,14 +149,19 @@ class AgentPolicy:
 
     @property
     def has_explicit_settings(self) -> bool:
-        """Whether any policy key came from global or session `agents.json`.
+        """Whether anything here departs from the defaults enough to tell the lead.
 
-        Pairings don't count: one only matters for its own lead (see `pairing_for`).
+        Every session records its worker model, so workers on the session's own
+        model say nothing by themselves.
         """
-        return any(
-            source in ("global", "session")
-            for key, source in self.sources.items()
-            if key != "workers"
+        return (
+            self.model != DEFAULT_MODEL
+            or self.invalid_model is not None
+            or any(
+                source in ("global", "session")
+                for key, source in self.sources.items()
+                if key not in WORKER_KEYS
+            )
         )
 
     @property
@@ -233,12 +236,17 @@ def validate_policy_value(key: str, value: Any) -> Any:
         return cleaned
     if key == "model":
         if not isinstance(value, str):
-            raise ValueError("model must be 'same', 'auto', or a model spec (PROVIDER:MODEL).")
+            raise ValueError("model must be 'same' or a model spec (PROVIDER:MODEL).")
         cleaned = value.strip()
         lowered = cleaned.lower()
         if lowered in MODEL_MODES:
-            return lowered
+            return DEFAULT_MODEL
         return _validate_model_spec(cleaned)
+    if key == "worker_effort":
+        cleaned = value.strip().lower() if isinstance(value, str) else value
+        if cleaned not in WORKER_EFFORTS:
+            raise ValueError(f"worker effort must be one of: {', '.join(WORKER_EFFORTS)}.")
+        return cleaned
     if key == "max_concurrent":
         return _parse_non_negative_int(value, key, allow_suffix=False)
     if key == "token_budget":
@@ -341,6 +349,12 @@ def _parse_layer(path: Path) -> dict[str, Any]:
             parsed["model"] = str(raw_model)
             parsed["_invalid_model"] = repr(raw_model)
 
+    if (raw_effort := data.get("worker_effort")) is not None:
+        try:
+            parsed["worker_effort"] = validate_policy_value("worker_effort", raw_effort)
+        except ValueError:
+            _warn_once(path, mtime_ns, "Ignoring invalid worker_effort %r in %s", raw_effort, path)
+
     if (raw_conc := data.get("max_concurrent")) is not None:
         try:
             parsed["max_concurrent"] = _parse_non_negative_int(raw_conc, "max_concurrent")
@@ -402,61 +416,7 @@ def _parse_layer(path: Path) -> dict[str, Any]:
             parsed["allowed_models"] = ()
             parsed["_invalid_allowed_models"] = True
 
-    if (raw_workers := data.get("workers")) is not None:
-        parsed["workers"] = _parse_workers(raw_workers, path, mtime_ns)
-    if (raw_efforts := data.get("worker_efforts")) is not None:
-        parsed["worker_efforts"] = _parse_worker_efforts(raw_efforts, path, mtime_ns)
-    parsed["_teams_migrated"] = data.get("teams_migrated") is True
-
     return parsed
-
-
-def _parse_workers(raw: Any, path: Path, mtime_ns: int) -> dict[str, str]:
-    """Valid `lead -> worker` pairings; malformed entries are dropped, never fail closed."""
-    if not isinstance(raw, dict):
-        _warn_once(path, mtime_ns, "Ignoring malformed workers %r in %s", raw, path)
-        return {}
-    pairs: dict[str, str] = {}
-    for lead, worker in raw.items():
-        try:
-            if not isinstance(lead, str) or not isinstance(worker, str):
-                raise ValueError("lead and worker must be strings")
-            pairs[_validate_model_spec(lead)] = _validate_model_spec(worker)
-        except ValueError as error:
-            _warn_once(
-                path,
-                mtime_ns,
-                "Ignoring malformed worker pairing %r -> %r in %s (%s)",
-                lead,
-                worker,
-                path,
-                error,
-            )
-    return pairs
-
-
-def _parse_worker_efforts(raw: Any, path: Path, mtime_ns: int) -> dict[str, str]:
-    """Valid `lead -> effort` entries; malformed ones are dropped, never fail closed."""
-    if not isinstance(raw, dict):
-        _warn_once(path, mtime_ns, "Ignoring malformed worker_efforts %r in %s", raw, path)
-        return {}
-    efforts: dict[str, str] = {}
-    for lead, effort in raw.items():
-        try:
-            if not isinstance(lead, str) or effort not in (*WORKER_EFFORTS, "default"):
-                raise ValueError(f"effort must be one of {', '.join(WORKER_EFFORTS)}")
-            efforts[_validate_model_spec(lead)] = effort
-        except ValueError as error:
-            _warn_once(
-                path,
-                mtime_ns,
-                "Ignoring malformed worker effort %r -> %r in %s (%s)",
-                lead,
-                effort,
-                path,
-                error,
-            )
-    return efforts
 
 
 def _legacy_max_concurrent() -> int | None:
@@ -471,16 +431,16 @@ def _legacy_max_concurrent() -> int | None:
 
 
 def load_policy(directory: Path | None = None) -> AgentPolicy:
-    """Load merged sub-agent policy: session overrides > global > legacy > defaults.
-
-    Pairings (`workers`) come from the global file only. A session `model` of
-    `auto` is no choice at that layer, so the global `model` shows through.
-    """
+    """Load merged sub-agent policy: session choices > global > legacy > defaults."""
     global_path = global_policy_path()
+    _migrate_pairings(global_path)
     global_layer = _parse_layer(global_path)
-    if not global_layer.get("_teams_migrated") and _migrate_teams():
-        global_layer = _parse_layer(global_path)
     session_layer = _parse_layer(session_policy_path(directory)) if directory is not None else {}
+    # An older session's `auto` was no choice of its own; globally it meant the default.
+    if session_layer.get("model") == "auto":
+        del session_layer["model"]
+    if global_layer.get("model") == "auto":
+        global_layer["model"] = DEFAULT_MODEL
 
     sources: dict[str, str] = {}
 
@@ -495,23 +455,14 @@ def load_policy(directory: Path | None = None) -> AgentPolicy:
         return default
 
     usage = pick("usage", DEFAULT_USAGE)
-    model_layer = (
-        session_layer
-        if "model" in session_layer
-        and (session_layer["model"] != "auto" or "model" not in global_layer)
-        else global_layer
-        if "model" in global_layer
-        else None
-    )
-    if model_layer is None:
-        model = DEFAULT_MODEL
-        sources["model"] = "default"
+    model = pick("model", DEFAULT_MODEL)
+    model_layer = {"session": session_layer, "global": global_layer}.get(sources["model"])
+    # A model chosen here without an effort runs at its own, not at the level
+    # that was set for the default worker.
+    if sources["model"] == "session" and "worker_effort" not in session_layer:
+        worker_effort, sources["worker_effort"] = DEFAULT_WORKER_EFFORT, "default"
     else:
-        model = model_layer["model"]
-        sources["model"] = "session" if model_layer is session_layer else "global"
-    workers = dict(global_layer.get("workers") or {})
-    sources["workers"] = "global" if "workers" in global_layer else "default"
-    worker_efforts = dict(global_layer.get("worker_efforts") or {})
+        worker_effort = pick("worker_effort", DEFAULT_WORKER_EFFORT)
     if "max_concurrent" in session_layer:
         max_concurrent = session_layer["max_concurrent"]
         sources["max_concurrent"] = "session"
@@ -543,8 +494,7 @@ def load_policy(directory: Path | None = None) -> AgentPolicy:
         max_concurrent=max_concurrent,
         token_budget=token_budget,
         allowed_models=allowed_models,
-        workers=workers,
-        worker_efforts=worker_efforts,
+        worker_effort=worker_effort,
         sources=sources,
         invalid_model=invalid_model,
         invalid_allowed_models=invalid_allowed,
@@ -561,13 +511,13 @@ def _read_for_update(path: Path) -> dict[str, Any]:
 
 
 def _write_policy_json(path: Path, values: dict[str, Any]) -> None:
-    """Write `values` back, keeping unknown keys verbatim; a pcode key that is None or
-    an empty `workers` map is dropped, and a file left with no keys is removed."""
+    """Write `values` back, keeping unknown keys verbatim; a pcode key that is None is
+    dropped, and a file left with no keys is removed."""
     payload: dict[str, Any] = {"version": SUPPORTED_VERSION}
     for key, value in values.items():
         if key == "version":
             continue
-        if key in (*POLICY_KEYS, *EXTRA_KEYS) and (value is None or value == {}):
+        if key in POLICY_KEYS and value is None:
             continue
         payload[key] = value
     if len(payload) == 1:
@@ -589,186 +539,90 @@ def _write_policy_json(path: Path, values: dict[str, Any]) -> None:
             Path(tmp_name).unlink(missing_ok=True)
 
 
-def _update_layer(path: Path, key: str, value: Any | None) -> None:
-    if key not in POLICY_KEYS:
-        allowed = ", ".join(POLICY_KEYS)
-        raise ValueError(f"Unknown sub-agent policy key {key!r}. Expected one of: {allowed}.")
-    normalized = None if value is None else validate_policy_value(key, value)
-    if normalized is None and not path.exists():
+def _update_layer(path: Path, changes: Mapping[str, Any | None]) -> None:
+    normalized: dict[str, Any | None] = {}
+    for key, value in changes.items():
+        if key not in POLICY_KEYS:
+            allowed = ", ".join(POLICY_KEYS)
+            raise ValueError(f"Unknown sub-agent policy key {key!r}. Expected one of: {allowed}.")
+        normalized[key] = None if value is None else validate_policy_value(key, value)
+    if not path.exists() and all(value is None for value in normalized.values()):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + ".lock", timeout=5):
-        current = _read_for_update(path)
-        if normalized is None:
-            current.pop(key, None)
-        else:
-            current[key] = normalized
-        _write_policy_json(path, current)
+        _write_policy_json(path, {**_read_for_update(path), **normalized})
 
 
-def set_session(directory: Path, key: str, value: Any | None) -> AgentPolicy:
-    """Set or clear (`value=None`) one session override in `<directory>/agents.json`."""
-    target = session_policy_path(directory)
-    _update_layer(target, key, value)
+def update_session(directory: Path, changes: Mapping[str, Any | None]) -> AgentPolicy:
+    """Set (or clear, with None) this session's own choices, all in one write."""
+    _update_layer(session_policy_path(directory), changes)
     return load_policy(directory)
 
 
+def update_global(changes: Mapping[str, Any | None]) -> AgentPolicy:
+    """Set (or clear, with None) the defaults, all in one write."""
+    _update_layer(global_policy_path(), changes)
+    return load_policy(None)
+
+
+def set_session(directory: Path, key: str, value: Any | None) -> AgentPolicy:
+    """Set or clear (`value=None`) one session choice in `<directory>/agents.json`."""
+    return update_session(directory, {key: value})
+
+
 def set_global(key: str, value: Any | None) -> AgentPolicy:
-    """Set or clear (`value=None`) one global default in `<config_dir>/agents.json`."""
-    target = global_policy_path()
-    _update_layer(target, key, value)
-    return load_policy(None)
+    """Set or clear (`value=None`) one default in `<config_dir>/agents.json`."""
+    return update_global({key: value})
 
 
-# --- Lead -> worker pairings ---
+def snapshot(directory: Path) -> None:
+    """Give a new session its own copy of the default worker model and effort."""
+    defaults = load_policy(None)
+    if defaults.invalid_model is None:
+        update_session(directory, {key: getattr(defaults, key) for key in WORKER_KEYS})
 
 
-def _model_name(spec: str) -> str | None:
-    """`spec` without its provider, or None for a chain (matched exactly only)."""
-    from pcode.fallback_chains import is_chain_spec
+def _migrate_pairings(path: Path) -> None:
+    """Turn the default lead's worker pairing into the default worker, once.
 
-    if is_chain_spec(spec):
-        return None
-    name = spec.partition(":")[2]
-    return name or None
-
-
-def _match_pairing(workers: Mapping[str, Any], lead_spec: str | None) -> str | None:
-    """The `workers` key that applies to `lead_spec`: exact, else same model name."""
-    if not lead_spec:
-        return None
-    if lead_spec in workers:
-        return lead_spec
-    name = _model_name(lead_spec)
-    if name is None:
-        return None
-    for key in sorted(k for k in workers if isinstance(k, str)):
-        if _model_name(key) == name:
-            return key
-    return None
-
-
-def pairing_key(lead: Any, *, policy: AgentPolicy | None = None) -> str | None:
-    """The pairing key that applies to `lead` (a spec or model object), or None."""
-    workers = (policy if policy is not None else load_policy(None)).workers
-    return _match_pairing(workers, resolve_model_spec(lead))
-
-
-def pairing_for(lead: Any, *, policy: AgentPolicy | None = None) -> str | None:
-    """The saved worker for `lead` (a spec or model object), or None without a pairing."""
-    resolved = policy if policy is not None else load_policy(None)
-    key = pairing_key(lead, policy=resolved)
-    return resolved.workers[key] if key is not None else None
-
-
-def worker_effort(
-    lead: Any, worker: str | None, *, policy: AgentPolicy | None = None
-) -> str | None:
-    """The saved effort for a default worker of `lead` running on `worker`, or None.
-
-    `worker` is the spec the worker runs on, None for the lead itself. The lead's
-    `worker_efforts` entry (matched like a pairing) applies only while that is the
-    paired worker, or the lead when it has no pairing or is paired with itself.
-    """
-    resolved = policy if policy is not None else load_policy(None)
-    lead_spec = resolve_model_spec(lead)
-    if (key := _match_pairing(resolved.worker_efforts, lead_spec)) is None:
-        return None
-    effort = resolved.worker_efforts[key]
-    paired = pairing_for(lead_spec, policy=resolved) or lead_spec
-    runs_on = worker or lead_spec
-    if runs_on != paired or effort == "default":
-        return None
-    from pcode.fallback_chains import is_chain_spec
-
-    # A chain's members each have their own effort; /effort can't set one on the chain.
-    return None if is_chain_spec(runs_on) else effort
-
-
-def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
-    """Pair `lead` with `worker` in global `agents.json`, or remove its pairing (`None`).
-
-    Removing (or pairing a lead with itself) drops only the exact `lead` key; when
-    another provider's entry for the same model would still match, it writes an
-    explicit `lead -> lead` instead, so "same as lead" wins for this lead without
-    touching the other provider's pairing (the app's `setPairing` does the same).
-    """
-    lead_spec = _validate_model_spec(lead)
-    worker_spec = None if worker is None else _validate_model_spec(worker)
-    if worker_spec == lead_spec:
-        worker_spec = None
-    path = global_policy_path()
-    if worker_spec is None and not path.exists():
-        return load_policy(None)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(path) + ".lock", timeout=5):
-        current = _read_for_update(path)
-        raw_workers = current.get("workers")
-        workers = dict(raw_workers) if isinstance(raw_workers, dict) else {}
-        workers.pop(lead_spec, None)
-        if worker_spec is not None:
-            workers[lead_spec] = worker_spec
-        else:
-            valid = _parse_workers(workers, path, -1)
-            if (key := _match_pairing(valid, lead_spec)) is not None and valid[key] != lead_spec:
-                workers[lead_spec] = lead_spec
-        current["workers"] = workers
-        _write_policy_json(path, current)
-    return load_policy(None)
-
-
-def _migrate_teams() -> bool:
-    """Pair each saved team's lead with its worker once; whether `agents.json` changed.
-
-    Leads that already have a pairing keep it, and a global `model` spec means the
-    user already picked one worker for every lead, so no pairings are added then.
-    Records `teams_migrated` (even with no teams) so it runs once. Never raises: an
-    unreadable or unwritable config is skipped.
+    Pairings gave each lead model its own worker. New sessions start on the
+    default lead, so its pairing is what they used; one for another lead, or
+    any beside a default worker that is already set, is left unread in the file.
+    Never raises: an unreadable or unwritable config is tried again next time.
     """
     try:
-        from pcode.teams import load_teams, teams_path
-
-        tpath, path = teams_path(), global_policy_path()
-        try:
-            mtime_ns = tpath.stat().st_mtime_ns
-        except FileNotFoundError:
-            return False
-        key = (tpath, mtime_ns, path)
-        if key in _migration_checked:
-            return False
-        _migration_checked.add(key)
-        teams = load_teams(tpath)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or "workers" not in data or data.get("pairings_migrated"):
+            return
+        lead = str(load_preferences().get("model") or "")
         with FileLock(str(path) + ".lock", timeout=5):
             current = _read_for_update(path)
-            if current.get("teams_migrated") is True:
-                return False
-            raw_workers = current.get("workers")
-            workers = dict(raw_workers) if isinstance(raw_workers, dict) else {}
-            model = current.get("model")
-            has_global_spec = (
-                isinstance(model, str)
-                and bool(model.strip())
-                and model.strip().lower() not in MODEL_MODES
-            )
-            if not has_global_spec:
-                # `load_teams` keeps teams.json order, so when several teams share a
-                # lead the first one defined there wins (later ones already match).
-                for team in teams.values():
-                    if _match_pairing(workers, team.lead) is None:
-                        workers[team.lead] = team.worker
-            current["workers"] = workers
-            current["teams_migrated"] = True
+            if current.get("pairings_migrated"):
+                return
+            if str(current.get("model") or "same").strip().lower() in MODEL_MODES:
+                worker = _paired(current.get("workers"), lead)
+                effort = _paired(current.get("worker_efforts"), lead)
+                if worker is not None and worker != lead:
+                    current["model"] = _validate_model_spec(worker)
+                if effort in WORKER_EFFORTS:
+                    current["worker_effort"] = effort
+            current["pairings_migrated"] = True
             _write_policy_json(path, current)
-        logger.info("Migrated model teams to worker pairings in %s", path)
-        return True
     except (OSError, ValueError, Timeout) as error:
-        # Unwritable config dir, malformed agents.json, or a busy lock: try next time.
-        logger.debug("Skipped migrating model teams to worker pairings: %s", error)
-        return False
-    except Exception as error:  # noqa: BLE001 - a one-shot migration must never break a turn.
-        logger.warning("Could not migrate model teams to worker pairings: %s", error)
-        return False
+        logger.debug("Skipped migrating worker pairings: %s", error)
+
+
+def _paired(entries: Any, lead: str) -> str | None:
+    """The old per-lead entry for `lead`: its exact spec, else the same model elsewhere."""
+    if not isinstance(entries, dict) or not lead:
+        return None
+    name = lead.partition(":")[2]
+    same_model = sorted(
+        key for key in entries if not key.startswith("chain:") and key.partition(":")[2] == name
+    )
+    key = lead if lead in entries else next(iter(same_model), None)
+    value = entries.get(key)
+    return value if isinstance(value, str) else None
 
 
 # --- Model spec resolution and hard restriction enforcement ---
@@ -931,11 +785,6 @@ def check_model_allowed(
 # --- Default worker resolution (shared by status and runtime) ---
 
 
-# `WorkerChoice.source` values whose model is the live session model object, so the
-# runtime clears the delegation's `model` argument rather than passing a spec.
-SAME_SOURCES = frozenset({"policy_same", "pairing_same"})
-
-
 @dataclass(frozen=True)
 class WorkerChoice:
     """The model a default worker runs on (`model` may be the session's model object)."""
@@ -945,46 +794,37 @@ class WorkerChoice:
     reason: str
 
 
-def configured_worker(policy: AgentPolicy, session_model: Any) -> WorkerChoice | None:
-    """Steps 1-3 of the resolution order: session `model`, pairing, global spec.
-
-    None means nothing is configured for this lead, so quota spill and the
-    legacy defaults decide (`fallback_worker`). Assumes `invalid_model` was checked.
-    """
-    layer = policy.sources.get("model", "default")
-    if layer == "session" and policy.model == "same":
-        return WorkerChoice(session_model, "policy_same", "Session model (policy: same)")
-    if layer == "session" and policy.model not in MODEL_MODES:
-        return WorkerChoice(policy.model, "policy", "Sub-agent policy (session)")
-    lead_spec = resolve_model_spec(session_model)
-    if (key := _match_pairing(policy.workers, lead_spec)) is not None:
-        worker = policy.workers[key]
-        if worker == lead_spec:
-            # Paired with itself: run on the live session model, exactly like `same`.
-            return WorkerChoice(session_model, "pairing_same", f"Pairing for {key} (same as lead)")
-        return WorkerChoice(worker, "pairing", f"Pairing for {key}")
-    if layer == "global" and policy.model == "same":
-        return WorkerChoice(session_model, "policy_same", "Session model (global policy: same)")
-    if layer == "global" and policy.model not in MODEL_MODES:
-        return WorkerChoice(policy.model, "policy", "Sub-agent policy (global)")
-    return None
+def configured_worker(policy: AgentPolicy) -> WorkerChoice | None:
+    """The worker model someone picked, or None for `same`. Assumes `invalid_model` was checked."""
+    if policy.model in MODEL_MODES:
+        return None
+    where = "this session" if policy.sources.get("model") == "session" else "new sessions"
+    return WorkerChoice(policy.model, "policy", f"Worker model set for {where}")
 
 
-def fallback_worker(
-    session_model: Any,
-    *,
-    route: Any = None,
-    team: Any = None,
-    manager_worker_model: str | None = None,
-) -> WorkerChoice:
-    """Step 4: quota spill `route` (a usable `RouteDecision`), team, manager, session."""
+def fallback_worker(session_model: Any, *, route: Any = None, team: Any = None) -> WorkerChoice:
+    """Where `same` leads: quota spill `route` (a usable `RouteDecision`), team, session."""
     if route is not None:
         return WorkerChoice(route.worker, "routing_auto", "Quota spill")
     if team is not None:
         return WorkerChoice(team.worker, "team", f"Model team: {team.name}")
-    if manager_worker_model and str(manager_worker_model).strip():
-        return WorkerChoice(str(manager_worker_model).strip(), "manager", "Manager worker model")
-    return WorkerChoice(session_model, "session", "Default worker model")
+    return WorkerChoice(session_model, "session", "Same as lead")
+
+
+def worker_effort(lead: Any, worker: str | None, *, policy: AgentPolicy) -> str | None:
+    """The effort set for default workers when it applies to one on `worker`, or None.
+
+    `worker` is the spec it runs on, None for the lead itself. A worker sent to
+    another model (quota spill, a second opinion) keeps that model's own effort.
+    """
+    from pcode.fallback_chains import is_chain_spec
+
+    lead_spec = resolve_model_spec(lead)
+    configured = lead_spec if policy.model in MODEL_MODES else policy.model
+    runs_on = worker or lead_spec
+    if policy.worker_effort == "default" or runs_on != configured or is_chain_spec(runs_on or ""):
+        return None
+    return policy.worker_effort
 
 
 # --- Effective model status helper for CLI ---
@@ -996,7 +836,6 @@ def effective_worker_model(
     directory: Path | None = None,
     policy: AgentPolicy | None = None,
     team: Any = None,
-    manager_worker_model: str | None = None,
 ) -> EffectiveWorkerModel:
     """Resolve what model a default built-in worker delegation will use right now, and why.
 
@@ -1030,7 +869,7 @@ def effective_worker_model(
             policy=resolved_policy,
         )
 
-    choice = configured_worker(resolved_policy, session_model)
+    choice = configured_worker(resolved_policy)
     if choice is None:
         allowed = resolved_policy.allowed_models or None
         decision = routing.select_route_for_model(session_model, allowed_models=allowed)
@@ -1040,7 +879,6 @@ def effective_worker_model(
             session_model,
             route=decision,
             team=team,
-            manager_worker_model=manager_worker_model,
         )
     candidate, source, reason = choice.model, choice.source, choice.reason
 
@@ -1070,7 +908,6 @@ def format_policy_status(
     directory: Path | None = None,
     policy: AgentPolicy | None = None,
     team: Any = None,
-    manager_worker_model: str | None = None,
     spent_tokens: int | None = None,
     active_workers: int | None = None,
 ) -> str:
@@ -1080,7 +917,6 @@ def format_policy_status(
         directory=directory,
         policy=policy,
         team=team,
-        manager_worker_model=manager_worker_model,
     )
     pol = eff.policy
     usage_src = pol.sources.get("usage", "default")
@@ -1092,20 +928,8 @@ def format_policy_status(
         f"Sub-agents usage: {pol.usage} ({usage_src})",
         f"Configured model: {pol.model} ({model_src})",
     ]
-    lead_spec = resolve_model_spec(session_model)
-    # The worker that runs now (a session override wins over the pairing), as at runtime.
-    runs_on = None if eff.source in SAME_SOURCES else eff.model
-    effort = (
-        worker_effort(lead_spec, runs_on, policy=pol)
-        if lead_spec and eff.source not in ("off", "invalid")
-        else None
-    )
-    if (key := _match_pairing(pol.workers, lead_spec)) is not None:
-        lines.append(f"Pairing: {key} → {pol.workers[key]} (global)")
-    else:
-        lines.append("Pairing: none for this lead")
-    if effort:
-        lines.append(f"Worker effort: {effort} (global, for this lead)")
+    if pol.worker_effort != "default":
+        lines.append(f"Worker effort: {pol.worker_effort} ({pol.sources.get('worker_effort')})")
     if eff.source == "off":
         lines.append("Effective worker model: none (delegation off)")
     else:
@@ -1136,6 +960,10 @@ def format_policy_status(
 # --- Adaptive lead instructions ---
 
 
+# The picker's worker model is the user's decision, so the lead departs from it only on request.
+ASK_FIRST = "Pass `model` only when the user asks for a specific one."
+
+
 def _policy_notes(
     policy: AgentPolicy,
     *,
@@ -1149,25 +977,12 @@ def _policy_notes(
             f"- Configured worker model {policy.invalid_model!r} is invalid; "
             "default worker delegations will be refused until fixed."
         )
-    elif model_source == "pairing" and effective_worker:
-        notes.append(
-            f"- Default worker model: {effective_worker} (the user's saved pairing for this "
-            "lead model); pass `model` only when the task needs a specific one."
-        )
     elif model_source == "policy" and effective_worker:
-        notes.append(f"- Default worker model: {effective_worker}.")
-    elif model_source == "policy_same":
-        notes.append("- Default worker model: the session's own model (`same`).")
-    elif model_source == "pairing_same":
-        notes.append(
-            "- Default worker model: the session's own model (the user's saved pairing for "
-            "this lead model)."
-        )
+        notes.append(f"- Default worker model: {effective_worker}, the user's choice. {ASK_FIRST}")
+    elif model_source == "session":
+        notes.append(f"- Default worker model: the session's own model. {ASK_FIRST}")
     elif model_source == "routing_auto" and effective_worker:
-        notes.append(
-            f"- Quota spill sends default workers to {effective_worker}; "
-            "pass `model` only when the task needs a specific one."
-        )
+        notes.append(f"- Quota spill sends default workers to {effective_worker}. {ASK_FIRST}")
     if policy.invalid_allowed_models:
         notes.append(
             "- Allowed worker models list is malformed; delegations will be refused until fixed."
