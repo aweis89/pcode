@@ -9,6 +9,7 @@ import sys
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
 from pcode.board_git import github_repo
 from pcode.conversation_tree import side_record
@@ -20,6 +21,7 @@ _URL = re.compile(
     r"^https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})$", re.M
 )
 _PUSH = re.compile(r"^[ \t]*(?:\*[ \t]+)?\[new branch\][ \t]+\S+ -> \S+[ \t]*$", re.M)
+_KEYWORDS = frozenset({"if", "then", "else", "do", "{", "!", "time"})
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([\w-]+)\1(?=\s|$)")
 
 
@@ -109,9 +111,7 @@ def _publishes(words: list[str], endpoints: set[str], pushed: bool) -> bool:
     return "/" in helper and (pushed or bool(re.search(r"(?:^|[-_/])pr(?:$|[-_./])", helper)))
 
 
-def _publication(
-    command: str, repo: str, pushed: bool, *, confirmed: bool, first_line: bool, branches: set[str]
-) -> bool:
+def _lexer(command: str) -> shlex.shlex | None:
     # Don't mistake heredoc bodies or quoted prose for commands. Parse only
     # simple command boundaries, including a captured result like pr=$(gh ...).
     lines = iter(command.replace("\\\n", "").splitlines())
@@ -120,12 +120,21 @@ def _publication(
         script.append(line)
         if match := _HEREDOC.search(line):
             if not any(body.lstrip("\t") == match[2] for body in lines):
-                return False
+                return None
     # A stderr merge is not a background job or a separate command.
     source = re.sub(r"(?<!\S)2>&1(?=\s|\||$)", " ", "\n".join(script))
     lexer = shlex.shlex(source, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"
+    return lexer
+
+
+def _publication(
+    command: str, repo: str, pushed: bool, *, confirmed: bool, first_line: bool, branches: set[str]
+) -> bool:
+    lexer = _lexer(command)
+    if lexer is None:
+        return False
     endpoints = {f"repos/{repo.lower()}/pulls"}
     words = []
     published = False
@@ -287,6 +296,71 @@ def _receipt(record: dict, repo: str, branches: set[str] | None = None) -> int |
     ):
         return int(match[2])
     return None
+
+
+class Created(NamedTuple):
+    repo: str
+    number: int
+    # False when the output can't tell a new pull request from the branch's earlier one.
+    confirmed: bool
+
+
+def created(command: str, output: str, exit_code: int | None) -> Created | None:
+    """The pull request a finished command created, in whichever repository.
+
+    Without `_receipt`'s certainty it takes a plain `gh pr create` that succeeded:
+    `2>&1 | tail -1`, the usual form, hides whether the link is to an earlier one.
+    """
+    output = output.replace("\r\n", "\n")
+    links = {(m[1], int(m[2])) for m in _URL.finditer(output)}
+    if len(links) != 1:
+        return None
+    ((repo, number),) = links
+    record = {"kind": "ToolSummary", "name": "shell", "command": command}
+    if _receipt(record | {"result": output, "exit_code": exit_code}, repo):
+        return Created(repo, number, True)
+    if (
+        exit_code != 0
+        or number > 2**31 - 1
+        or f"/{repo}/pull/{number}".lower() in command.lower()
+        or re.search("already exists", output, re.I)
+        or not _tries_to_create(command)
+    ):
+        return None
+    return Created(repo, number, False)
+
+
+def _tries_to_create(command: str) -> bool:
+    """Whether `gh pr create` runs, before anything that looks pull requests up."""
+    lexer = _lexer(command)
+    if lexer is None:
+        return False
+    words: list[str] = []
+    before = ""
+    try:
+        for token in chain(lexer, ["\n"]):
+            if not re.fullmatch(r"[;&|()\n]+", token):
+                words.append(token)
+                continue
+            while words and (words[0] in _KEYWORDS or re.match(r"[A-Za-z_]\w*=", words[0])):
+                del words[0]
+            if words[:2] == ["direnv", "exec"]:
+                words = words[3:]
+            if len(words) > 2 and words[0] in ("sh", "bash") and re.fullmatch(r"-l?c", words[1]):
+                if "gh pr" in words[2]:
+                    return before != "||" and _tries_to_create(words[2])
+            if words[:2] == ["gh", "pr"] and words[2:3] != ["create"]:
+                return False
+            if words[:2] == ["gh", "api"]:
+                return False
+            if words[:3] == ["gh", "pr", "create"]:
+                return before != "||" and _publishes(words, set(), False)
+            if words:
+                before = token.strip("\n()")
+            words = []
+    except ValueError:
+        pass
+    return False
 
 
 def _receipts(path: Path, repo: str) -> dict[int, str]:

@@ -79,7 +79,9 @@ struct PCodeResultCard: View {
             }
             let items = scope == .followUps ? results.followUps : results.trackedWork
             if scope == .work, let work = results.work {
-                sessionWorkSection(work)
+                if work.pullRequest != nil || work.changes != nil || work.canReview { sessionWorkSection(work) }
+                let others = work.otherCreatedPRs
+                if !others.isEmpty { createdPRsSection(others, besideOwn: work.pullRequest != nil) }
             }
             if !items.isEmpty {
                 workItemsSection(items)
@@ -600,6 +602,52 @@ struct PCodeResultCard: View {
         }
     }
 
+    /// The rest of what the session opened: `besideOwn` when the branch's is above already.
+    private func createdPRsSection(_ prs: [PCodeSessionResults.CreatedPR], besideOwn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle(besideOwn ? "Other pull requests" : "Pull requests")
+            card {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(prs) { pr in
+                        if pr.id != prs.first?.id { hairline }
+                        createdPRRow(pr)
+                    }
+                }
+            }
+        }
+    }
+
+    private func createdPRRow(_ pr: PCodeSessionResults.CreatedPR) -> some View {
+        Button { openURL(pr.url) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "arrow.triangle.pull")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: "#\(pr.number)").font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    Text(pr.title).font(.system(size: 12.5)).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    stateChip(pr.state, isDraft: pr.isDraft)
+                }
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let checked = pr.checkedAt.flatMap { Self.relativeTime($0, now: context.date) }
+                    let facts = [
+                        pr.repo, pr.checksLabel, pr.reviewLabel,
+                        pr.isUnavailable ? "Status unavailable" : checked.map { "Checked \($0)" } ?? "",
+                    ]
+                    Text(facts.filter { !$0.isEmpty }.joined(separator: "  ·  "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(pr.url.absoluteString)
+        .accessibilityHint("Opens it on GitHub")
+    }
+
     private func statusChip(_ status: PCodeWorkSnapshot.Status) -> some View {
         chip(status.label, systemImage: status.symbol, tint: status.tint)
     }
@@ -607,13 +655,20 @@ struct PCodeResultCard: View {
     /// GitHub's word on a finished PR; while it is open, where the Board's review of it
     /// stands, if there is one.
     @ViewBuilder private func pullRequestChip(_ pr: PCodeSessionResults.PullRequest) -> some View {
-        switch (pr.state, pr.status) {
-        case (.merged, _): chip("Merged", systemImage: "arrow.triangle.merge", tint: .green)
-        case (.closed, _): chip("Closed", systemImage: "xmark.circle", tint: .red)
-        case (_, let status?): statusChip(status)
-        case (.open, nil) where pr.isDraft: chip("Draft", systemImage: "pencil.circle", tint: .secondary)
-        case (.open, nil): chip("Open", systemImage: "circle.dotted", tint: .green)
-        case (nil, nil): EmptyView()
+        if let status = pr.status, pr.state != .merged, pr.state != .closed {
+            statusChip(status)
+        } else {
+            stateChip(pr.state, isDraft: pr.isDraft)
+        }
+    }
+
+    @ViewBuilder private func stateChip(_ state: PCodeBranchPR.State?, isDraft: Bool) -> some View {
+        switch state {
+        case .merged: chip("Merged", systemImage: "arrow.triangle.merge", tint: .green)
+        case .closed: chip("Closed", systemImage: "xmark.circle", tint: .red)
+        case .open where isDraft: chip("Draft", systemImage: "pencil.circle", tint: .secondary)
+        case .open: chip("Open", systemImage: "circle.dotted", tint: .green)
+        case nil: EmptyView()
         }
     }
 
@@ -746,6 +801,7 @@ struct PCodePaneResultView: View {
             head: watch.head,
             changes: changes,
             mergeState: watch.mergeState,
+            createdPRs: watch.createdPRs,
             commands: commandsStore.commands,
             trackedWork: sessionID.map { resources.taskBoard.trackedWork(for: $0) } ?? [])
     }

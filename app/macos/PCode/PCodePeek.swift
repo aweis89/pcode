@@ -2321,7 +2321,8 @@ struct PCodePeekOverlay: View {
                     } status: { showsWords in
                         if let sessionID = target.sessionID, !sessionID.isEmpty {
                             PCodeClosedWorkStatus(
-                                sessionID: sessionID, directory: target.directory, workspace: workspace,
+                                sessionID: sessionID, directory: target.directory,
+                                project: target.info?.normalizedProjectPath ?? target.directory, workspace: workspace,
                                 showsWords: showsWords, onShow: { peek.engage() })
                         }
                     }

@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from pcode.board_git import _Blocked, _Checks, _Pending
+from pcode.board_git import _Blocked, _Checks, _Pending, github_repo
 from pcode.review_bot import bot_token
 from pcode.review_policy import bot_login, project_policy
 from pcode.review_types import Change, Work
@@ -54,6 +54,9 @@ fragment Results on PullRequestConnection {
 """
 
 
+_RESULTS = " reviewDecision commits(last:1) { nodes { commit { statusCheckRollup { state } } } }"
+
+
 def _select_account(checks: _Checks, policy: dict[str, object]) -> str:
     try:
         login = bot_login(policy)
@@ -72,6 +75,19 @@ def _api(checks: _Checks, *args: str) -> dict[str, Any]:
 
 def history_status(args: list[str]) -> int:
     """Enrich saved links in one trusted checkout. Never confer review eligibility."""
+    return _saved_status(args)
+
+
+def session_pr_status(args: list[str]) -> int:
+    """The same for pull requests a session created, in any repository.
+
+    Asked from the session's own trusted project, whose environment picks the account.
+    Nothing is run in, or read from, a checkout of the other repository.
+    """
+    return _saved_status(args, elsewhere=True)
+
+
+def _saved_status(args: list[str], *, elsewhere: bool = False) -> int:
     if not 3 <= len(args) <= 52:
         return 2
     root, repo, *ids = args
@@ -87,8 +103,8 @@ def history_status(args: list[str]) -> int:
             return 1
         checks = _Checks(project)
         login = _select_account(checks, project_policy(project))
-        origin = checks.github_origin()
-        if origin.lower() != repo.lower():
+        origin = repo if elsewhere else checks.github_origin()
+        if origin.lower() != repo.lower() or github_repo(f"https://github.com/{origin}") != origin:
             return 1
         owner, name = origin.split("/")
         # Query exactly these PRs, including old or closed ones on deleted branches.
@@ -98,7 +114,8 @@ def history_status(args: list[str]) -> int:
             "repository(owner:$owner, name:$name) { "
             f"nameWithOwner {aliases}"
             " } } fragment Saved on PullRequest { number title state isDraft createdAt "
-            "branch: headRefName base: baseRefName }"
+            "branch: headRefName base: baseRefName"
+            f"{_RESULTS if elsewhere else ''} }}"
         )
         data = _api(
             checks, "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"
@@ -109,7 +126,7 @@ def history_status(args: list[str]) -> int:
         if (
             result["nameWithOwner"].lower() != origin.lower()
             or not is_folder_trusted(project)
-            or checks.github_origin() != origin
+            or (not elsewhere and checks.github_origin() != origin)
         ):
             return 1
     except _Blocked, OSError, KeyError, TypeError, ValueError, AttributeError:
@@ -126,8 +143,22 @@ def history_status(args: list[str]) -> int:
             and all(isinstance(row.get(k), str) for k in text_fields)
         ):
             fields = ("number", "state", "isDraft", *text_fields)
-            print(json.dumps({"repo": origin, **{k: row[k] for k in fields}}))
+            found = {"repo": origin, **{k: row[k] for k in fields}}
+            if elsewhere:
+                try:
+                    results = {"checks": _rollup(row), "reviews": row["reviewDecision"] or "NONE"}
+                except KeyError, IndexError, TypeError:
+                    continue
+                found |= results
+            print(json.dumps(found))
     return 0
+
+
+def _rollup(row: dict[str, Any]) -> str:
+    """The state of the last commit's checks."""
+    commits = row["commits"]["nodes"]
+    rollup = commits[0]["commit"]["statusCheckRollup"] if commits else None
+    return str(rollup["state"]) if rollup else "NONE"
 
 
 _BRANCH_QUERY = """
@@ -208,7 +239,6 @@ def branch_status(args: list[str]) -> int:
         row = next((r for r in rows if r["state"] == "OPEN"), rows[0] if rows else None)
         if row is None:
             return 0
-        rollup = row["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
         print(
             json.dumps(
                 {
@@ -219,7 +249,7 @@ def branch_status(args: list[str]) -> int:
                     "isDraft": bool(row["isDraft"]),
                     "branch": branch,
                     "base": str(row["baseRefName"]),
-                    "checks": str(rollup["state"]) if rollup else "NONE",
+                    "checks": _rollup(row),
                     "reviews": str(row["reviewDecision"] or "NONE"),
                 }
             )

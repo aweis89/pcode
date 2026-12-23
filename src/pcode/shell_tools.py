@@ -39,7 +39,7 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
-from pcode import change_events
+from pcode import change_events, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import BotShell
 from pcode.steering import steering_pending
@@ -178,6 +178,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 background=background,
                 purpose=purpose,
                 resource=resource,
+                pulls=session_prs.owner(command),
             )
             job.receipt = receipt
         except ValueError as exc:

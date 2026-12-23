@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pcode import change_events
+from pcode import change_events, session_prs
 
 # Logs of finished jobs are kept so the model can re-read output it already
 # summarized, but not forever: each job owns a directory, and a long session
@@ -135,6 +135,8 @@ class Job:
     holder: str = ""
     submitted_at: float | None = None
     receipt: change_events.CommitReceipt | None = field(default=None, repr=False)
+    # The session directory to save a pull request to, for a command that could create one.
+    pulls: Path | None = None
 
     @property
     def queued(self) -> bool:
@@ -217,6 +219,7 @@ class Job:
             "resource": self.resource,
             "ticket": self.ticket,
             "submitted_at": self.submitted_at,
+            "pulls": str(self.pulls) if self.pulls else "",
         }
 
 
@@ -263,6 +266,7 @@ class JobRegistry:
         purpose: str = "",
         resource: str = "",
         owner_pid: int | None = None,
+        pulls: Path | None = None,
     ) -> Job:
         """Launch a detached job, or bind its lifetime to this process for operations."""
         if owner_pid is not None and owner_pid != os.getpid():
@@ -340,6 +344,7 @@ class JobRegistry:
             background=background,
             purpose=purpose,
             session=self.session,
+            pulls=pulls,
         )
         self.jobs[job.id] = job
         self._save()
@@ -502,6 +507,7 @@ class JobRegistry:
             # This session's own, handed over by a /detach or a host that stopped.
             adopted=not session or session != self.session,
             session=session,
+            pulls=Path(entry["pulls"]) if entry.get("pulls") else None,
         )
         status = self._read_status(job)
         if status is not None:
@@ -547,6 +553,8 @@ class JobRegistry:
             job.ended_at = status.get("ended_at") or time.time()
             if job.receipt is not None:
                 job.receipt.finish(job.exit_code)
+            if job.pulls is not None:
+                session_prs.record_in_background(job)
             finished.append(job)
         if new_ticket:
             self._save()

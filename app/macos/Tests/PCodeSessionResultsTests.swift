@@ -792,6 +792,116 @@ struct PCodeSessionResultsTests {
         #expect(Self.glance((.open, "No checks reported"))?.status?.text == "#412 Open")
     }
 
+    private static func created(_ number: Int, _ repo: String = "o/other", confirmed: Bool = true) -> PCodeCreatedPR {
+        PCodeCreatedPR(
+            repo: repo, number: number, url: URL(string: "https://github.com/\(repo)/pull/\(number)")!,
+            isConfirmed: confirmed, startedAt: Date(timeIntervalSince1970: 1_790_000_000))
+    }
+
+    @Test func createdPullRequestsShowBesideTheStatusAndNeverDecideIt() throws {
+        func work(_ prs: [PCodeCreatedPR], own: PCodeBranchPR? = nil, merge: PCodeMergeState? = nil) -> PCodeSessionResults.Work? {
+            let status = PCodeCreatedPRs.Status(
+                repo: "o/other", number: 1, title: "T", state: .merged, isDraft: false, createdAt: "", checks: "SUCCESS",
+                reviews: "NONE")
+            return PCodeSessionResults.build(
+                tree: PCodeConversationTree(), branchPR: own, mergeState: merge,
+                createdPRs: prs.map { .init($0, status: status) }).work
+        }
+        // On its own it is still worth showing.
+        let alone = try #require(PCodeWorkGlance(work: work([Self.created(1)])))
+        #expect(alone.lines == nil && alone.status == nil)
+        #expect(alone.otherPullRequests == 1 && alone.otherPullRequestsText == nil)
+        #expect(alone.accessibilityLabel == "1 pull request")
+        #expect(PCodeWorkGlance(work: work([Self.created(1), Self.created(2)]))?.otherPullRequestsText == "2")
+
+        // The branch's own is said once, however its link is written.
+        let own = PCodeBranchPR(
+            number: 69, title: "T", url: "https://github.com/O/Repo/pull/69", state: .open, isDraft: false,
+            branch: "topic", base: "dev", checks: "NONE", reviews: "NONE")
+        let both = try #require(work([Self.created(69, "o/repo"), Self.created(69)], own: own))
+        #expect(both.otherCreatedPRs.map(\.repo) == ["o/other"])
+        let glance = try #require(PCodeWorkGlance(work: both))
+        #expect(glance.status?.text == "#69 Open")
+        #expect(glance.otherPullRequestsText == "+1")
+
+        // Uncommitted changes come first, and the mark stays.
+        var dirty = both
+        dirty.changes = .init(fileCount: 1, added: 1, removed: 0, mergeState: .uncommitted(base: "dev"))
+        #expect(PCodeWorkGlance(work: dirty)?.status?.text == "Uncommitted")
+        #expect(PCodeWorkGlance(work: dirty)?.otherPullRequestsText == "2")
+
+        // One merged elsewhere doesn't make these changes merged.
+        var elsewhere = try #require(work([Self.created(1)]))
+        elsewhere.changes = .init(fileCount: 1, added: 1, removed: 0, mergeState: .unmerged(base: "dev"))
+        #expect(PCodeWorkGlance(work: elsewhere)?.status?.text == "Not merged")
+        #expect(elsewhere.pullRequest == nil)
+    }
+
+    @Test func createdPullRequestsAreReadFromTheSession() throws {
+        let sessions = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-prs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sessions) }
+        try FileManager.default.createDirectory(
+            at: sessions.appendingPathComponent("s1"), withIntermediateDirectories: true)
+        #expect(PCodeCreatedPR.load(sessionID: "s1", sessions: sessions).isEmpty)
+        try """
+            {"repo":"o/r","number":8,"confirmed":false,"startedAt":100.5,"endedAt":101}
+            {"repo":"o/r","number":9,"confirmed":true,"startedAt":200,"endedAt":201}
+            {"repo":"O/R","number":8,"confirmed":true,"startedAt":300,"endedAt":301}
+            {"repo":"o/..","number":1,"confirmed":true,"startedAt":1,"endedAt":2}
+            {"repo":"o/r/x?y","number":1,"confirmed":true,"startedAt":1,"endedAt":2}
+            {"repo":"o/r","numb
+            """.write(to: sessions.appendingPathComponent("s1/pull-requests.jsonl"), atomically: true, encoding: .utf8)
+        let found = PCodeCreatedPR.load(sessionID: "s1", sessions: sessions)
+        #expect(found.map(\.number) == [9, 8])
+        #expect(found.last?.isConfirmed == true)
+        #expect(found.last?.startedAt == Date(timeIntervalSince1970: 100.5))
+    }
+
+    @MainActor @Test func createdPullRequestsAreAskedAboutByRepository() async throws {
+        final class Fake: @unchecked Sendable {
+            var status: Int32 = 0
+            var calls: [[String]] = []
+        }
+        let fake = Fake()
+        @Sendable func row(_ repo: String, _ number: Int, _ createdAt: String) -> String {
+            #"{"repo":"\#(repo)","number":\#(number),"title":"T","state":"OPEN","isDraft":false,"createdAt":"\#(createdAt)","checks":"FAILURE","reviews":"NONE"}"#
+        }
+        let store = PCodeCreatedPRs(
+            run: { args, _ in
+                fake.calls.append(args)
+                return (fake.status, [
+                    "direnv: loading", row(args[2], 1, "2020-01-01T00:00:00Z"), row(args[2], 2, "2030-01-01T00:00:00Z"),
+                ].joined(separator: "\n"))
+            },
+            trusted: { $0 == "/p" })
+        let prs = [
+            Self.created(1), Self.created(1, "o/two", confirmed: false), Self.created(2, "o/two", confirmed: false),
+            Self.created(3, "o/two"),
+        ]
+
+        await store.refreshIfDue(prs, project: "/untrusted")
+        #expect(fake.calls.isEmpty)
+        #expect(store.shown(prs, project: "/untrusted").allSatisfy { $0.isUnavailable })
+        #expect(store.shown(prs, project: "/p").allSatisfy { !$0.isUnavailable })
+
+        await store.refreshIfDue(prs, project: "/p")
+        #expect(Set(fake.calls) == [
+            ["--session-pr-status", "/p", "o/other", "1"], ["--session-pr-status", "/p", "o/two", "1", "2", "3"],
+        ])
+        // The unconfirmed one made long before the command was only found by it.
+        let shown = store.shown(prs, project: "/p")
+        #expect(shown.map(\.id) == [prs[0], prs[2], prs[3]].map(\.id))
+        #expect(shown.map(\.isUnavailable) == [false, false, true])
+        #expect(shown.first?.checksLabel == "Checks failed" && shown.first?.reviewLabel == "")
+
+        await store.refreshIfDue(prs, project: "/p")
+        #expect(fake.calls.count == 2)
+        fake.status = 1
+        await store.refreshIfDue(prs, project: "/p", now: Date().addingTimeInterval(61))
+        #expect(fake.calls.count == 4)
+        #expect(store.shown(prs, project: "/p") == shown)
+    }
+
     @Test func theGlanceSaysHowOldAnOpenPullRequestIs() {
         let now = Date()
         func status(_ state: PCodeBranchPR.State, hours: Double) -> PCodeWorkGlance.Status? {
