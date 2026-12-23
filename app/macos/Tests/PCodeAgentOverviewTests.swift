@@ -179,7 +179,7 @@ struct PCodeAgentOverviewTests {
         #expect(state.mode == .collapsed)
     }
 
-    @Test func threadsMountOnlyTheSelectedComposerAndKeepGridFocusAndDraft() async throws {
+    @Test func threadsMountOnlyTheSelectedComposerAndKeepPinAndDraft() async throws {
         let store = PCodeInspectorAgentsStore()
         for id in ["a", "b"] {
             store.apply(delegate(id))
@@ -224,8 +224,17 @@ struct PCodeAgentOverviewTests {
         }
         let team = store.overview.cards(in: store.agents)
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        func grid(target: PCodeOverviewScrollTarget<String>?) -> some View {
-            PCodeOverviewGrid(items: team, scrollTarget: target) { agent in
+        var handledNonces: [UUID] = []
+        func grid(target: PCodeOverviewScrollTarget<String>?, folded: Set<String> = []) -> some View {
+            PCodeOverviewGrid(
+                items: team,
+                foldedIDs: folded,
+                scrollTarget: target,
+                onScrollHandled: { nonce in
+                    handledNonces.append(nonce)
+                    store.overview.consumeScrollRequest(nonce)
+                }
+            ) { agent in
                 PCodeEventTranscriptView(feed: store.streamFeed(for: agent.id), theme: theme)
             }
         }
@@ -250,8 +259,8 @@ struct PCodeAgentOverviewTests {
             return view.subviews.flatMap(transcripts)
         }
         try await layout { transcripts(host).count == 3 && transcripts(host).allSatisfy { $0.bounds.height == PCodeOverviewLayout.minimumRowHeight } }
-        func transcript(_ id: String) -> PCodeEventTranscriptHostView? {
-            transcripts(host).first { $0.driver.feedID == store.streamFeed(for: id).id }
+        func transcript(_ id: String, in root: NSView = host) -> PCodeEventTranscriptHostView? {
+            transcripts(root).first { $0.driver.feedID == store.streamFeed(for: id).id }
         }
         let first = try #require(transcript("a"))
         let third = try #require(transcript("c"))
@@ -261,6 +270,13 @@ struct PCodeAgentOverviewTests {
             // A sliver of the next row is visible even before scrolling. Check the whole card.
             let rect = document.convert(child.bounds, from: child)
             return scroll.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(rect)
+        }
+        func isVisible(_ id: String, in root: NSView) -> Bool {
+            guard let child = transcript(id, in: root),
+                  let outer = child.enclosingScrollView,
+                  let doc = outer.documentView else { return false }
+            let rect = doc.convert(child.bounds, from: child)
+            return outer.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(rect)
         }
         #expect(document.bounds.height > scroll.contentSize.height)
         #expect(visible(first))
@@ -278,15 +294,28 @@ struct PCodeAgentOverviewTests {
         }
         #expect(wheel.gridScrollView(at: overCard(first)) === scroll)
 
-        // A scroll target reveals an off-screen worker while keeping all siblings mounted.
-        host.rootView = grid(target: PCodeOverviewScrollTarget(id: "c"))
-        try await layout { visible(third) }
+        // A scroll target reveals an off-screen worker while keeping all siblings mounted,
+        // and consumes the request so a later remount (e.g. session switch) does not replay it.
+        store.overview.open(callID: "c")
+        let firstTarget = try #require(store.overview.scrollRequest)
+        host.rootView = grid(target: firstTarget)
+        try await layout { visible(third) && store.overview.scrollRequest == nil }
         #expect(transcripts(host).count == 3)
         #expect(transcripts(host).contains { $0 === third })
         #expect(third.bounds.height == PCodeOverviewLayout.minimumRowHeight)
         #expect(visible(third))
+        #expect(handledNonces.contains(firstTarget.nonce))
+        #expect(store.overview.scrollRequest == nil)
+
+        // Remounting after consumption starts at the top instead of replaying the old scroll.
+        let remountHost = NSHostingView(rootView: grid(target: store.overview.scrollRequest))
+        window.contentView = remountHost
+        try await layout { isVisible("a", in: remountHost) }
+        #expect(isVisible("a", in: remountHost))
+        #expect(!isVisible("c", in: remountHost))
 
         // Repeated requests for the same worker scroll back after the reader scrolls away.
+        window.contentView = host
         document.scrollToVisible(document.convert(first.bounds, from: first))
         try await layout { visible(first) && !visible(third) }
         host.rootView = grid(target: PCodeOverviewScrollTarget(id: "c"))
@@ -296,13 +325,19 @@ struct PCodeAgentOverviewTests {
         // A freshly mounted grid opened with a target scrolls to it after first measurement.
         let freshHost = NSHostingView(rootView: grid(target: PCodeOverviewScrollTarget(id: "c")))
         window.contentView = freshHost
+        try await layout { isVisible("c", in: freshHost) }
+        #expect(isVisible("c", in: freshHost))
+
+        // Unfolding a folded card that causes overflow scrolls the newly opened card into view.
+        let unfoldHost = NSHostingView(rootView: grid(target: nil, folded: ["b", "c"]))
+        window.contentView = unfoldHost
+        try await layout { transcripts(unfoldHost).count == 3 && isVisible("a", in: unfoldHost) }
+        unfoldHost.rootView = grid(target: PCodeOverviewScrollTarget(id: "c"), folded: [])
         try await layout {
-            guard let mountedThird = transcripts(freshHost).first(where: { $0.driver.feedID == store.streamFeed(for: "c").id }),
-                  let freshScroll = mountedThird.enclosingScrollView,
-                  let freshDoc = freshScroll.documentView else { return false }
-            let rect = freshDoc.convert(mountedThird.bounds, from: mountedThird)
-            return freshScroll.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(rect)
+            guard let card = transcript("c", in: unfoldHost) else { return false }
+            return card.bounds.height == PCodeOverviewLayout.minimumRowHeight && isVisible("c", in: unfoldHost)
         }
+        #expect(isVisible("c", in: unfoldHost))
     }
 
     @Test func openCardsTileTheViewportEvenly() {
@@ -535,5 +570,57 @@ struct PCodeAgentOverviewTests {
         state.collapse()
         #expect(!state.composerVisibleWhileDocked)
         #expect(!state.userHidComposer)
+    }
+
+    @Test func collapsePlainOpenAndWorkerRemovalClearStalePinsAndScrolls() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "pin-clear")
+        let store = pane.agentsStore
+        let overview = store.overview
+        pane.applyInspectorEvent(.turnStarted(prompt: "Run", isSide: false, runID: "1"))
+        pane.applyInspectorEvent(delegate("active"))
+        pane.applyInspectorEvent(delegate("done"))
+        store.updateWorkerState(callID: "done", status: .completed)
+
+        // Inspecting a finished worker unfolds it; inspecting an active one leaves auto-fold intact.
+        pane.showAgentOverview(callID: "done")
+        #expect(overview.pinnedID == "done")
+        #expect(overview.scrollRequest?.id == "done")
+        #expect(overview.folded(store.agent(for: "done")!) == false)
+
+        pane.showAgentOverview(callID: "active")
+        #expect(overview.pinnedID == "active")
+        #expect(overview.folded(store.agent(for: "active")!) == nil)
+        store.updateWorkerState(callID: "active", status: .completed)
+        #expect(overview.folded(store.agent(for: "active")!) == true)
+
+        // Collapse clears pin and pending scroll so a plain reopen does not replay an old jump.
+        overview.collapse()
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+        overview.open(callID: "done")
+        #expect(overview.scrollRequest?.id == "done")
+        overview.open()
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+
+        // Removing the targeted worker drops its pending scroll request too.
+        overview.open(callID: "ghost")
+        #expect(overview.scrollRequest?.id == "ghost")
+        overview.workersChanged(store.agents)
+        #expect(overview.pinnedID == nil)
+        #expect(overview.scrollRequest == nil)
+
+        // Threads defaults to a waiting worker ahead of any pinned worker.
+        let pinned = PCodeInspectorAgentItem(id: "pinned", role: "Done", status: .completed, createdSequence: 1)
+        let waiting = PCodeInspectorAgentItem(id: "waiting", role: "Ask", status: .waiting,
+                                              pendingQuestion: "Proceed?", createdSequence: 2)
+        #expect(PCodeAgentOverviewState.defaultThreadID(
+            cards: [pinned, waiting], waiting: [waiting], pinnedID: "pinned") == "waiting")
+        #expect(PCodeAgentOverviewState.defaultThreadID(
+            cards: [pinned], waiting: [], pinnedID: "pinned") == "pinned")
     }
 }

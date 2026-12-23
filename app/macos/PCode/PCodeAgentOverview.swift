@@ -15,7 +15,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Per session, not per window: switching sessions should not zoom or dismiss another team.
+/// Per session, not per window: switching sessions should not expand or dismiss another team.
 @MainActor
 final class PCodeAgentOverviewState: ObservableObject {
     enum Mode { case hidden, collapsed, docked, expanded }
@@ -99,6 +99,15 @@ final class PCodeAgentOverviewState: ObservableObject {
             if kept.count != folds.count { folds = kept }
         }
         if let pinnedID, !agents.contains(where: { $0.id == pinnedID }) { self.pinnedID = nil }
+        if let targetID = scrollRequest?.id, !agents.contains(where: { $0.id == targetID }) {
+            scrollRequest = nil
+        }
+    }
+
+    func consumeScrollRequest(_ nonce: UUID) {
+        if scrollRequest?.nonce == nonce {
+            scrollRequest = nil
+        }
     }
 
     func open(callID: String? = nil, unfoldFinished: Bool = false) {
@@ -109,6 +118,7 @@ final class PCodeAgentOverviewState: ObservableObject {
             scrollRequest = PCodeOverviewScrollTarget(id: callID)
         } else {
             pinnedID = nil
+            scrollRequest = nil
         }
         prefersCollapsed = false
         if mode != .expanded {
@@ -120,6 +130,8 @@ final class PCodeAgentOverviewState: ObservableObject {
     func collapse() {
         pendingOpen = false
         prefersCollapsed = true
+        pinnedID = nil
+        scrollRequest = nil
         composerVisibleWhileDocked = false
         userHidComposer = false
         mode = .collapsed
@@ -168,6 +180,16 @@ final class PCodeAgentOverviewState: ObservableObject {
         if !folded {
             scrollRequest = PCodeOverviewScrollTarget(id: id)
         }
+    }
+
+    /// Initial thread selection when switching from Cards to Threads: waiting workers take
+    /// precedence over any pinned card so an unanswered question is never hidden.
+    static func defaultThreadID(
+        cards: [PCodeInspectorAgentItem],
+        waiting: [PCodeInspectorAgentItem],
+        pinnedID: String?
+    ) -> String? {
+        waiting.first?.id ?? pinnedID ?? cards.first?.id
     }
 }
 
@@ -333,7 +355,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 PCodeOverviewGrid(
                     items: cards,
                     foldedIDs: foldedIDs,
-                    scrollTarget: state.scrollRequest
+                    scrollTarget: state.scrollRequest,
+                    onScrollHandled: { state.consumeScrollRequest($0) }
                 ) { agent in
                     let fold = state.folded(agent)
                     PCodeAgentOverviewCard(
@@ -429,14 +452,17 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                     title: state.threadID == nil ? "Threads" : "Cards",
                     systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2"
                 ) {
-                    state.threadID = state.threadID == nil ? state.pinnedID ?? waiting.first?.id ?? cards.first?.id : nil
+                    state.threadID = state.threadID == nil
+                        ? PCodeAgentOverviewState.defaultThreadID(
+                            cards: cards, waiting: waiting, pinnedID: state.pinnedID)
+                        : nil
                 }
                 .help(state.threadID == nil ? "Show worker conversations" : "Return to worker cards")
                 PCodeInspectorIconButton(systemImage: "list.bullet.rectangle", label: "Inspect in Activity") {
                     if expanded { state.toggleExpanded() }
                     pane.inspectorState.activityFilter = .agents
                     let target = state.threadID.flatMap { store.currentConversationAgent($0)?.id }
-                    pane.inspectorState.openAgent(callID: target ?? state.pinnedID)
+                    pane.inspectorState.openAgent(callID: target)
                 }
             }
             PCodeInspectorIconButton(

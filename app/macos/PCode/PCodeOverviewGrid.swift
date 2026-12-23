@@ -20,6 +20,7 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
     /// Folded cards (finished workers) group into compact rows below the open cards.
     var foldedIDs: Set<Item.ID> = []
     var scrollTarget: PCodeOverviewScrollTarget<Item.ID>? = nil
+    var onScrollHandled: ((UUID) -> Void)? = nil
     @ViewBuilder let card: (Item) -> Card
     @State private var position = ScrollPosition()
     @State private var appliedScrollNonce: UUID?
@@ -61,12 +62,13 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
         appliedScrollNonce = target.nonce
         let maxY = max(0, layout.contentSize.height - viewport.height)
         position.scrollTo(y: min(maxY, max(0, layout.frame(at: index).minY)))
+        onScrollHandled?(target.nonce)
     }
 }
 
 /// With rows out of view, every card under the pointer has a scroller of its own, so no
-/// gesture would reach the grid. Vertical scrolling then moves the grid; opening the full
-/// worker transcript, switching to Threads, or expanding the tray lets each card scroll.
+/// gesture would reach the grid. Vertical scrolling then moves the grid until every row fits;
+/// otherwise open the full worker transcript or switch to Threads to scroll inside one worker.
 struct PCodeOverviewScrollRouter: NSViewRepresentable {
     func makeNSView(context: Context) -> RouterView { RouterView() }
     func updateNSView(_ view: RouterView, context: Context) {}
