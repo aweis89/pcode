@@ -9,9 +9,13 @@ import UniformTypeIdentifiers
 final class PCodePickerKeyMonitor: ObservableObject {
     private var monitor: Any?
     var handler: ((NSEvent) -> NSEvent?)?
+    /// Monitors now running, for the debug socket: AppKit runs none for a key it sends a
+    /// window in the background.
+    private(set) static var running = NSHashTable<PCodePickerKeyMonitor>.weakObjects()
 
     func start() {
         stop()
+        Self.running.add(self)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             return self.handle(event)
@@ -26,6 +30,7 @@ final class PCodePickerKeyMonitor: ObservableObject {
     }
 
     func stop() {
+        Self.running.remove(self)
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil

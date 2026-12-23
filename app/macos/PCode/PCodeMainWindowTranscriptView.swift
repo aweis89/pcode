@@ -489,6 +489,8 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     return true
                 case .turn(let id, let offset):
                     return docView.scrollToTurn(id, offset: offset)
+                case .match(let match):
+                    return docView.revealSearchMatch(match)
                 }
             }
             pane.onScrollToTurn = { turnID in

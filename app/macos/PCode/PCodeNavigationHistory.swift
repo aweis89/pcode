@@ -4,6 +4,8 @@ import AppKit
 enum PCodeTranscriptPosition: Equatable {
     case bottom
     case turn(String, offset: CGFloat)
+    /// Where a session search found its query, unfolded and marked.
+    case match(PCodeSearchMatch)
 }
 
 /// A snapshot of a window, with no strong references to panes, views or file contents.

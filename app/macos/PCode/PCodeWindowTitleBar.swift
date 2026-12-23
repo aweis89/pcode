@@ -435,7 +435,10 @@ struct PCodeSpaceSwitcher: View {
         .buttonStyle(PCodeTitleBarButtonStyle(accented: visible,
                                              cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8))
         .overlay(alignment: .topTrailing) {
-            PCodeQuickSurfaceBadge(workspace: workspace, surface: space)
+            PCodeQuickBadge(
+                workspace: workspace, command: .app(space.showAction),
+                // A surface can't open beside itself.
+                alongside: focused ? nil : .app(space.splitAction))
                 .offset(x: compact ? 3 : -3, y: compact ? -3 : 3)
         }
         .overlay(alignment: .bottom) {

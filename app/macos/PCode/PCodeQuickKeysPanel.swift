@@ -435,21 +435,20 @@ private struct PCodeQuickPanelAnchor: NSViewRepresentable {
 
 // MARK: - Around the window
 
-/// On a surface's own button while the panel is up, so its key is learned where it lives.
+/// On a control while the panel is up, so its key is learned where it lives.
 @MainActor
-struct PCodeQuickSurfaceBadge: View {
+struct PCodeQuickBadge: View {
     let workspace: PCodeWorkspace
-    let surface: PCodeSurface
+    let command: PCodeQuickCommand
+    /// What the control's letter does after `w`, if anything.
+    var alongside: PCodeQuickCommand?
     @ObservedObject private var keys = PCodeQuickKeys.shared
     @ObservedObject private var store = PCodeQuickKeysStore.shared
 
     private var key: String? {
-        guard let state = keys.state, state.visible, keys.workspace === workspace else { return nil }
-        let alongside = state.path == "w"
-        // The panel dims this one: a surface can't open beside itself.
-        if alongside, workspace.spaceLayout.focused == surface { return nil }
-        let command = PCodeQuickCommand.app(alongside ? surface.splitAction : surface.showAction)
-        return store.map.bindings(after: state.path, in: .workspace).first { $0.command == command }
+        guard let state = keys.state, state.visible, keys.workspace === workspace,
+              let wanted = state.path == "w" ? alongside : command else { return nil }
+        return store.map.bindings(after: state.path, in: .workspace).first { $0.command == wanted }
             .map { String(store.map.keys(for: $0).suffix(1)) }
     }
 
@@ -457,7 +456,19 @@ struct PCodeQuickSurfaceBadge: View {
         if let key {
             PCodeQuickKeycap(key: key, size: .small, highlighted: true)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
                 .transition(.opacity)
+        }
+    }
+}
+
+extension View {
+    /// Put `command`'s key just after this label. It lies over what follows, so nothing moves.
+    func quickBadge(_ command: PCodeQuickCommand, in workspace: PCodeWorkspace) -> some View {
+        overlay(alignment: .trailing) {
+            PCodeQuickBadge(workspace: workspace, command: command)
+                .fixedSize()
+                .alignmentGuide(.trailing) { $0[.leading] - 7 }
         }
     }
 }

@@ -74,27 +74,70 @@ struct PCodeSessionSearchTests {
             sessionID: "three", title: "", workspace: "/repo", updated: "", turns: [turn])
         let matches = Model.merge(titles: [sessions[0]], hits: [hit], known: sessions)
         let filtered = Model.Rows(titles: matches.titles, tabs: [], content: matches.content)
-        #expect(filtered.targets.map(\.id) == ["one", "three"])
-        #expect(filtered.heading(at: 0, recent: false) == "Sessions")
-        #expect(filtered.heading(at: 1, recent: false) == "In conversations")
+        #expect(filtered.targets.map(\.id) == ["one", "three#t"])
+        #expect(filtered.lines(recent: false).map(\.heading?.title) == ["Sessions", "In conversations"])
+        // A session only its conversation matched is named above its first match.
+        #expect(filtered.lines(recent: false).map(\.caption?.id) == [nil, "three"])
 
         let search = Model()
         search.query = "discount"
         search.moveSelection(by: 1, count: filtered.targets.count)
-        #expect(filtered.targets[search.selection].id == "three")
+        #expect(filtered.targets[search.selection].id == "three#t")
         search.query = ""
         let recent = search.rows(sessions: sessions, tabs: [])
         #expect(recent.targets.map(\.id) == ["one", "two", "three"])
-        #expect(recent.heading(at: 0, recent: true) == "Recent")
-        #expect(recent.heading(at: 2, recent: true) == nil)
+        #expect(recent.lines(recent: true).map(\.heading?.title) == ["Recent", nil, nil])
         #expect(recent.titles.allSatisfy { $0.turns.isEmpty })
         #expect(recent.targets[search.selection].id == "one")
         search.moveSelection(by: 1, count: recent.targets.count)
         #expect(recent.targets[search.selection].id == "two")
     }
 
+    @Test func aSessionListsItsBestMatchesUntilAskedForTheRest() {
+        func row(_ count: Int) -> PCodeSessionSearchRow {
+            PCodeSessionSearchRow(
+                id: "s", title: "S", workspace: "/repo", worktreeName: nil, updatedDate: nil,
+                turns: (0..<count).map { .init(turnID: "t\($0)", time: "", snippet: "") })
+        }
+        let few = Model.Rows(titles: [row(4)], tabs: [], content: [])
+        #expect(few.targets.map(\.id) == ["s", "s#t0", "s#t1", "s#t2", "s#t3"])
+        var many = Model.Rows(titles: [], tabs: [], content: [row(6)])
+        #expect(many.targets.map(\.id) == ["s#t0", "s#t1", "s#t2", "s#more"])
+        many.expandedIDs = ["s"]
+        #expect(many.targets.count == 6)
+    }
+
+    @Test @MainActor func reopeningReturnsToTheMatchThatWasOpened() {
+        func reopened(selecting index: Int, opened: String?) -> String? {
+            let model = Model()
+            let space = UUID()
+            model.begin(projectPath: nil, spaceID: space, projects: nil)
+            model.query = "discount"
+            model.selection = index
+            model.end(targetIDs: ["one", "one#t1", "two#t2"], openedID: opened)
+            model.begin(projectPath: nil, spaceID: space, projects: nil)
+            defer { model.end() }
+            return model.pendingSelectionID
+        }
+        #expect(reopened(selecting: 2, opened: "two") == "two#t2")
+        #expect(reopened(selecting: 0, opened: "two") == "two")
+        #expect(reopened(selecting: 1, opened: nil) == "one#t1")
+        // Its session stands in for a match, or a match for its session.
+        #expect(Model.restoredSelection(pendingID: "two", ids: ["one", "two#t2"]) == 1)
+    }
+
+    @Test @MainActor func rowsSlidingUnderAStillPointerAreNotHovered() {
+        let model = Model()
+        model.noteKey(pointer: NSPoint(x: 5, y: 5))
+        #expect(!model.pointerEntered("one", at: NSPoint(x: 5, y: 5)))
+        #expect(model.pointerEntered("one", at: NSPoint(x: 5, y: 6)))
+        #expect(!model.pointerEntered("one", at: NSPoint(x: 5, y: 7)))
+        #expect(!model.pointerLeft("two"))
+        #expect(model.pointerLeft("one"))
+    }
+
     @Test func highlightingMarksEveryMatchCaseInsensitively() {
-        let text = Model.highlighted("Sidebar and SIDEBAR search", words: ["sidebar", "zzz"])
+        let text = Model.highlighted("Sidebar and SIDEBAR search", terms: .init(query: "sidebar zzz"))
         let marked = text.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
             .map { String(text[$0.range].characters) }
         #expect(marked == ["Sidebar", "SIDEBAR"])

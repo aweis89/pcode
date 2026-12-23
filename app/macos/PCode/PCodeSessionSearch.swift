@@ -9,9 +9,11 @@ struct PCodeHistorySearchHit: Decodable, Equatable, Sendable {
         let turnID: String
         let time: String
         let snippet: String
+        /// Whose words matched (`PCodeSearchMatch.Role`); nil when unknown.
+        var role: String?
 
         enum CodingKeys: String, CodingKey {
-            case turnID = "turn_id", time, snippet
+            case turnID = "turn_id", time, snippet, role
         }
     }
 
@@ -20,9 +22,12 @@ struct PCodeHistorySearchHit: Decodable, Equatable, Sendable {
     let workspace: String
     let updated: String
     let turns: [Turn]
+    /// How many turns matched, which can be more than `turns` holds.
+    var matches: Int?
+    var total: Int { max(matches ?? 0, turns.count) }
 
     enum CodingKeys: String, CodingKey {
-        case sessionID = "session_id", title, workspace, updated, turns
+        case sessionID = "session_id", title, workspace, updated, turns, matches
     }
 }
 
@@ -173,6 +178,7 @@ struct PCodeSessionSearchRow: Identifiable, Equatable {
     let updatedDate: Date?
     /// The best matching turns, each a line to jump to.
     let turns: [PCodeHistorySearchHit.Turn]
+    var matches = 0
 }
 
 /// The sidebar's session search: titles filter locally as you type, and conversation
@@ -189,6 +195,8 @@ final class PCodeSessionSearchModel: ObservableObject {
     static let minContentQuery = 2
     static let titleLimit = 12
     static let recentLimit = 30
+    /// Matches a session lists before "more" is asked for.
+    static let collapsedMatches = 3
 
     /// Where the keyboard was when the search opened, to put it back on closing.
     struct Origin {
@@ -218,10 +226,21 @@ final class PCodeSessionSearchModel: ObservableObject {
     @Published private(set) var failed = false
     /// The keyboard-selected row, an index into `rows`.
     @Published var selection = 0
+    /// Sessions listing all their matches.
+    @Published private(set) var expandedIDs: Set<String> = []
     /// Bumped to put the keyboard in the search field.
     @Published private(set) var focusRequest = 0
     /// Whether the field has the keyboard: only then do ↑/↓, Return and Esc drive the list.
     var fieldFocused = false
+    /// The row under the pointer, once the pointer itself has moved there: rows also slide
+    /// under a still one while typing or stepping through the list.
+    private(set) var hoveredID: String?
+    /// The hover last reported to Peek, to end it whatever the pointer goes to next.
+    var hoverTarget: PCodePeekTarget?
+    private var pointerAtLastKey: NSPoint?
+    private var preview: Task<Void, Never>?
+    /// Holding an arrow key down passes rows without loading each one's transcript.
+    static let previewDelay: Duration = .milliseconds(90)
     private(set) var projectPath: String?
     private var spaceID: UUID?
     /// Canonical project roots; nil includes every project, [] includes none.
@@ -243,6 +262,39 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     /// Made by the (not main-actor) workspace; touched only from the main thread.
     nonisolated init() {}
+
+    func noteKey(pointer: NSPoint) {
+        pointerAtLastKey = pointer
+        hoveredID = nil
+    }
+
+    /// True when the pointer has just come to `id` by its own movement.
+    func pointerEntered(_ id: String, at pointer: NSPoint) -> Bool {
+        guard hoveredID != id, pointer != pointerAtLastKey else { return false }
+        hoveredID = id
+        return true
+    }
+
+    /// True when the pointer had been on `id`.
+    func pointerLeft(_ id: String) -> Bool {
+        guard hoveredID == id else { return false }
+        hoveredID = nil
+        return true
+    }
+
+    /// Run `show` once the selection has settled.
+    func schedulePreview(_ show: @escaping @MainActor () -> Void) {
+        preview?.cancel()
+        preview = Task { [weak self] in
+            try? await Task.sleep(for: Self.previewDelay)
+            guard !Task.isCancelled, self?.isActive == true else { return }
+            show()
+        }
+    }
+
+    func cancelPreview() { preview?.cancel() }
+
+    func showAllMatches(ofSession id: String) { expandedIDs.insert(id) }
 
     var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -292,18 +344,25 @@ final class PCodeSessionSearchModel: ObservableObject {
         return Memory(query: query, scope: scope, projectPath: projectPath, selectedID: selectedID)
     }
 
-    /// The row index to reselect for `pendingID`, once `ids` lists it.
+    /// The row index to reselect for `pendingID`, once `ids` lists it. A session listed only
+    /// by its matches is reselected at the first.
     nonisolated static func restoredSelection(pendingID: String?, ids: [String]) -> Int? {
         guard let pendingID else { return nil }
         return ids.firstIndex(of: pendingID)
+            ?? ids.firstIndex { Rows.Target.sessionID(ofMatch: $0) == pendingID }
     }
 
     /// Reselect the remembered row if `ids` lists it now.
     @discardableResult
     func applyPendingSelection(ids: [String]) -> Bool {
         guard let index = Self.restoredSelection(pendingID: pendingSelectionID, ids: ids) else {
-            if !searching { pendingSelectionID = nil }
-            return false
+            guard !searching, let pendingSelectionID else { return false }
+            // Every match is in and this one isn't: its session is the closest thing listed.
+            self.pendingSelectionID = nil
+            guard let session = Rows.Target.sessionID(ofMatch: pendingSelectionID),
+                  let index = Self.restoredSelection(pendingID: session, ids: ids) else { return false }
+            selection = index
+            return true
         }
         pendingSelectionID = nil
         selection = index
@@ -322,17 +381,23 @@ final class PCodeSessionSearchModel: ObservableObject {
     }
 
     /// Close the search, remembering its query and selected row (an empty query forgets).
-    /// `targetIDs` are the rows it listed, in order; `openedID` a row just clicked open,
-    /// which wins over the keyboard selection. Returns where the search was opened from.
+    /// `targetIDs` are the rows it listed, in order; `openedID` the session just opened, which
+    /// wins over a selection elsewhere. Returns where the search was opened from.
     @discardableResult
     func end(targetIDs: [String] = [], openedID: String? = nil) -> Origin? {
         isActive = false
         defer { origin = nil }
+        cancelPreview()
+        hoveredID = nil
+        hoverTarget = nil
         if let spaceID {
+            let selected = targetIDs.indices.contains(selection) ? targetIDs[selection] : nil
+            // The match opened, when it was one, rather than just its session.
+            let openedSelection = openedID != nil
+                && selected.flatMap { Rows.Target.sessionID(ofMatch: $0) } == openedID
             memories[spaceID] = Self.remembering(
                 query: query, scope: scope, projectPath: projectPath,
-                selectedID: openedID ?? pendingSelectionID
-                    ?? (targetIDs.indices.contains(selection) ? targetIDs[selection] : nil))
+                selectedID: (openedSelection ? selected : openedID) ?? pendingSelectionID ?? selected)
         }
         // A reply for the same words and scope in another Space isn't reusable.
         inFlight = nil
@@ -350,7 +415,9 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     private func queryChanged() {
         selection = 0
+        expandedIDs = []
         pendingSelectionID = nil
+        cancelPreview()
         debounce?.cancel()
         guard trimmedQuery.count >= Self.minContentQuery else {
             hits = []
@@ -429,28 +496,89 @@ final class PCodeSessionSearchModel: ObservableObject {
         let titles: [PCodeSessionSearchRow]
         let tabs: [PCodeBrowserEntry]
         let content: [PCodeSessionSearchRow]
+        /// Sessions listing all their matches rather than the best few.
+        var expandedIDs: Set<String> = []
 
+        /// A row the keyboard can select.
         enum Target: Identifiable {
             case session(PCodeSessionSearchRow)
+            case match(PCodeSessionSearchRow, PCodeHistorySearchHit.Turn)
+            /// The rest of a session's matches, not listed yet.
+            case more(PCodeSessionSearchRow, count: Int)
             case tab(PCodeBrowserEntry)
 
             var id: String {
                 switch self {
                 case .session(let row): return row.id
+                case .match(let row, let turn): return "\(row.id)#\(turn.turnID)"
+                case .more(let row, _): return "\(row.id)#more"
                 case .tab(let tab): return "tab:\(tab.id)"
+                }
+            }
+
+            /// The session a match's `id` belongs to; nil for any other row's.
+            static func sessionID(ofMatch id: String) -> String? {
+                guard !id.hasPrefix("tab:"), let mark = id.firstIndex(of: "#") else { return nil }
+                return String(id[..<mark])
+            }
+
+            /// The session this row opens, and the turn it opens at.
+            var destination: (row: PCodeSessionSearchRow, turn: PCodeHistorySearchHit.Turn?)? {
+                switch self {
+                case .session(let row): return (row, row.turns.first)
+                case .match(let row, let turn): return (row, turn)
+                case .more, .tab: return nil
                 }
             }
         }
 
-        var targets: [Target] {
-            titles.map(Target.session) + tabs.map(Target.tab) + content.map(Target.session)
+        /// A target as listed, with what is drawn above it.
+        struct Line: Identifiable {
+            let target: Target
+            var heading: (title: String, count: Int?)?
+            /// The session named above its first match, when only its conversation matched.
+            var caption: PCodeSessionSearchRow?
+            var id: String { target.id }
         }
 
-        func heading(at index: Int, recent: Bool) -> String? {
-            if index == 0, !titles.isEmpty { return recent ? "Recent" : "Sessions" }
-            if index == titles.count, !tabs.isEmpty { return "Browser tabs" }
-            if index == titles.count + tabs.count, !content.isEmpty { return "In conversations" }
-            return nil
+        func lines(recent: Bool) -> [Line] {
+            var lines = titles.flatMap { [Line(target: .session($0))] + matches(of: $0) }
+            if !lines.isEmpty { lines[0].heading = recent ? ("Recent", nil) : ("Sessions", titles.count) }
+            if !tabs.isEmpty {
+                let start = lines.count
+                lines += tabs.map { Line(target: .tab($0)) }
+                lines[start].heading = ("Browser tabs", tabs.count)
+            }
+            if !content.isEmpty {
+                let start = lines.count
+                for row in content {
+                    var found = matches(of: row)
+                    if found.isEmpty { found = [Line(target: .session(row))] } else { found[0].caption = row }
+                    lines += found
+                }
+                lines[start].heading = ("In conversations", content.count)
+            }
+            return lines
+        }
+
+        var targets: [Target] { lines(recent: false).map(\.target) }
+
+        private func matches(of row: PCodeSessionSearchRow) -> [Line] {
+            // One more is shown rather than hidden behind a row as tall as itself.
+            let limit = PCodeSessionSearchModel.collapsedMatches
+            let showsAll = expandedIDs.contains(row.id) || row.turns.count <= limit + 1
+            let shown = showsAll ? row.turns : Array(row.turns.prefix(limit))
+            return shown.map { Line(target: .match(row, $0)) }
+                + (showsAll ? [] : [Line(target: .more(row, count: row.turns.count - limit))])
+        }
+    }
+
+    /// Where `turn` matched the current query.
+    func match(for turn: PCodeHistorySearchHit.Turn?) -> PCodeSearchMatch? {
+        turn.map {
+            PCodeSearchMatch(
+                turnID: $0.turnID, role: $0.role.flatMap(PCodeSearchMatch.Role.init),
+                terms: PCodeSearchTerms(query: trimmedQuery))
         }
     }
 
@@ -484,7 +612,7 @@ final class PCodeSessionSearchModel: ObservableObject {
             }
             return path == nil && tab.belongs(to: spaceID)
         }
-        return Rows(titles: rows.titles, tabs: matches, content: rows.content)
+        return Rows(titles: rows.titles, tabs: matches, content: rows.content, expandedIDs: expandedIDs)
     }
 
     /// Friendly project/folder label for a search result row (never a raw Conductor profile UUID).
@@ -527,12 +655,12 @@ final class PCodeSessionSearchModel: ObservableObject {
         titles: [PCodeSessionInfo], hits: [PCodeHistorySearchHit], known: [PCodeSessionInfo],
         projects: Set<String>? = nil
     ) -> (titles: [PCodeSessionSearchRow], content: [PCodeSessionSearchRow]) {
-        let turnsByID = Dictionary(hits.map { ($0.sessionID, $0.turns) }, uniquingKeysWith: { a, _ in a })
+        let hitsByID = Dictionary(hits.map { ($0.sessionID, $0) }, uniquingKeysWith: { a, _ in a })
         let titleRows = titles.map { info in
             PCodeSessionSearchRow(
                 id: info.id, title: info.label, workspace: info.workspace,
                 worktreeName: info.worktreeName, updatedDate: info.updatedDate,
-                turns: turnsByID[info.id] ?? [])
+                turns: hitsByID[info.id]?.turns ?? [], matches: hitsByID[info.id]?.total ?? 0)
         }
         let titleIDs = Set(titles.map(\.id))
         let infos = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -550,28 +678,20 @@ final class PCodeSessionSearchModel: ObservableObject {
                 workspace: info?.workspace ?? hit.workspace,
                 worktreeName: info?.worktreeName,
                 updatedDate: info?.updatedDate ?? PCodeTime.parseISO8601(hit.updated),
-                turns: hit.turns)
+                turns: hit.turns, matches: hit.total)
         }
         return (titleRows, contentRows)
     }
 
-    /// `text` with each occurrence of a query word emphasized.
-    nonisolated static func highlighted(_ text: String, words: [String]) -> AttributedString {
-        var marks: [Range<String.Index>] = []
-        for word in words where !word.isEmpty {
-            var from = text.startIndex
-            while let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex) {
-                marks.append(found)
-                from = found.upperBound
-            }
-        }
-        marks.sort { $0.lowerBound < $1.lowerBound }
+    /// `text` with each occurrence of a search term marked, as the transcript marks it.
+    nonisolated static func highlighted(_ text: String, terms: PCodeSearchTerms) -> AttributedString {
         var result = AttributedString()
         var cursor = text.startIndex
-        for mark in marks where mark.lowerBound >= cursor {
+        for mark in terms.ranges(in: text).compactMap({ Range($0, in: text) }) {
             result += AttributedString(text[cursor..<mark.lowerBound])
             var match = AttributedString(text[mark])
-            match[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = .primary
+            match.swiftUI.foregroundColor = .primary
+            match.swiftUI.backgroundColor = Color(nsColor: PCodeSearchTerms.markColor)
             match.inlinePresentationIntent = .stronglyEmphasized
             result += match
             cursor = mark.upperBound
@@ -588,6 +708,7 @@ struct PCodeSessionSearchPanel: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var search: PCodeSessionSearchModel
     @ObservedObject private var registry: PCodeBrowserRegistry
+    @ObservedObject private var peeked: PCodePeekTargetMirror
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @FocusState private var fieldFocused: Bool
     @StateObject private var keys = PCodePickerKeyMonitor()
@@ -596,16 +717,17 @@ struct PCodeSessionSearchPanel: View {
         self.workspace = workspace
         self.search = search
         self.registry = workspace.browserRegistry
+        self.peeked = workspace.peekTargetMirror
     }
 
     var body: some View {
-        let rows = search.rows(
+        let recent = search.trimmedQuery.isEmpty
+        let all = search.rows(
             sessions: workspace.resources.sessionHistory.allHistory,
             tabs: registry.entries,
-            profileName: { profileStore.profile(id: $0)?.name })
-        let all = rows.targets
+            profileName: { profileStore.profile(id: $0)?.name }).lines(recent: recent)
         let selected = search.selection
-        let words = search.trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        let terms = PCodeSearchTerms(query: search.trimmedQuery)
         VStack(alignment: .leading, spacing: 0) {
             field
             Picker("Scope", selection: $search.scope) {
@@ -620,26 +742,20 @@ struct PCodeSessionSearchPanel: View {
             .controlSize(.small)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
-            status(isEmpty: all.isEmpty)
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         // A session can move from conversation matches to Recent as the query
                         // clears. Separate lazy collections sharing a scroll ID can reuse the
                         // old snippet and selection. Give each target one row in keyboard order.
-                        ForEach(Array(all.enumerated()), id: \.element.id) { index, target in
-                            VStack(alignment: .leading, spacing: 2) {
-                                if let title = rows.heading(at: index, recent: words.isEmpty) { header(title) }
-                                switch target {
-                                case .session(let row): resultRow(row, words: words, selected: index == selected)
-                                case .tab(let tab): tabRow(tab, selected: index == selected)
-                                }
-                            }
+                        ForEach(Array(all.enumerated()), id: \.element.id) { index, line in
+                            self.line(line, index: index, terms: terms, selected: index == selected)
                         }
                     }
                     .padding(.horizontal, 8)
                     .padding(.bottom, 12)
                 }
+                .overlay { if all.isEmpty, !search.searching, !search.failed { emptyState } }
                 // A live tab can stop matching or move while navigating the list.
                 .onChange(of: all.map(\.id)) { previous, current in
                     if search.applyPendingSelection(ids: current) { return }
@@ -657,10 +773,15 @@ struct PCodeSessionSearchPanel: View {
                     if all.indices.contains(search.selection) { proxy.scrollTo(all[search.selection].id) }
                 }
             }
+            footer(hasResults: !all.isEmpty)
         }
         .onAppear {
             keys.handler = { [weak workspace = workspace, weak search = search] event in
                 guard let workspace, let search, search.fieldFocused else { return event }
+                search.noteKey(pointer: NSEvent.mouseLocation)
+                // The keyboard has the list now: no card opens for where the pointer was.
+                search.hoverTarget = nil
+                workspace.peek.cancelHoverOpen()
                 return Self.handle(event, workspace: workspace, search: search)
             }
             keys.start()
@@ -710,76 +831,183 @@ struct PCodeSessionSearchPanel: View {
         .padding(.bottom, 8)
     }
 
-    @ViewBuilder
-    private func status(isEmpty: Bool) -> some View {
-        let text: String? = if search.failed {
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "text.magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(.tertiary)
+            Text(search.trimmedQuery.isEmpty ? "No saved sessions yet" : "No matches for “\(search.trimmedQuery)”")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if !search.trimmedQuery.isEmpty, search.scope != .all {
+                Button("Search All Spaces") { search.scope = .all }
+                    .buttonStyle(.link)
+            }
+        }
+        .padding(24)
+    }
+
+    /// Progress and the keys, below the list so neither moves the results as they arrive.
+    private func footer(hasResults: Bool) -> some View {
+        let progress: String? = if search.failed {
             "Conversation search is unavailable."
         } else if search.pending > 0 {
             "Indexing \(search.pending) more session\(search.pending == 1 ? "" : "s")…"
         } else if search.searching {
             "Searching conversations…"
-        } else if isEmpty {
-            search.trimmedQuery.isEmpty ? "No saved sessions yet." : "No matches."
         } else {
             nil
         }
-        if let text {
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
+        return HStack(spacing: 10) {
+            if let progress { Text(progress) }
+            Spacer(minLength: 0)
+            if hasResults {
+                Text(workspace.searchPeekFitsBeside ? "↑↓ Preview" : "⌥↩ Preview")
+                Text("↩ Open")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 16)
+        .frame(height: 24)
+    }
+
+    @ViewBuilder
+    private func line(
+        _ line: PCodeSessionSearchModel.Rows.Line, index: Int, terms: PCodeSearchTerms, selected: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let heading = line.heading { header(heading.title, count: heading.count) }
+            if let row = line.caption {
+                target(PCodeSessionSearchModel.Rows.Target.match(row, row.turns[0]), index: index) {
+                    PCodeSessionSearchTitle(row: row, terms: terms, folder: folder(of: row))
+                        .modifier(PCodeSessionSearchRowFill(isSelected: false, isPeeked: false))
+                }
+                .padding(.top, line.heading == nil ? 8 : 0)
+            }
+            target(line.target, index: index) {
+                content(line.target, terms: terms, selected: selected)
+                    .modifier(PCodeSessionSearchRowFill(isSelected: selected, isPeeked: isPeeked(line.target)))
+            }
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
         }
     }
 
-    private func header(_ title: String) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
-    }
-
-    private func resultRow(_ row: PCodeSessionSearchRow, words: [String], selected: Bool) -> some View {
-        PCodeSessionSearchResultRow(
-            row: row,
-            words: words,
-            subtitle: PCodeSidebarRowList.sessionSubtitle(
-                folderName: PCodeSessionSearchModel.folderDisplayName(
-                    for: row,
-                    profileName: { profileStore.profile(id: $0)?.name }),
-                updatedDate: row.updatedDate),
-            isSelected: selected,
-            onOpen: { turnID in workspace.openSearchResult(sessionID: row.id, turnID: turnID) })
-    }
-
-    private func tabRow(_ tab: PCodeBrowserEntry, selected: Bool) -> some View {
-        Button { Self.openTab(tab, workspace: workspace) } label: {
+    @ViewBuilder
+    private func content(
+        _ target: PCodeSessionSearchModel.Rows.Target, terms: PCodeSearchTerms, selected: Bool
+    ) -> some View {
+        switch target {
+        case .session(let row):
+            PCodeSessionSearchTitle(row: row, terms: terms, folder: folder(of: row))
+        case .match(_, let turn):
+            PCodeSessionSearchSnippet(turn: turn, terms: terms, isSelected: selected)
+        case .more(_, let count):
+            Text("Show \(count) more matches")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+                .padding(.leading, PCodeSessionSearchSnippet.textInset)
+        case .tab(let tab):
             VStack(alignment: .leading, spacing: 3) {
-                Text(tab.title)
+                Text(PCodeSessionSearchModel.highlighted(tab.title, terms: terms))
                 Text([tab.profileName, tab.sessionName, tab.url].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.accentColor.opacity(0.22) : .clear))
-            .contentShape(Rectangle())
+            .help(tab.url)
         }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help(tab.url)
     }
 
-    private static func openTab(_ tab: PCodeBrowserEntry, workspace: PCodeWorkspace) {
-        workspace.endSessionSearch(openedID: PCodeSessionSearchModel.Rows.Target.tab(tab).id)
-        workspace.showBrowserTab(tab.id)
+    /// One clickable row; pointing at a session or a match previews it, as the sidebar does.
+    private func target<Content: View>(
+        _ target: PCodeSessionSearchModel.Rows.Target, index: Int, @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button {
+            search.selection = index
+            Self.open(target, workspace: workspace, search: search)
+        } label: { content() }
+            .buttonStyle(PCodeSidebarRowButtonStyle())
+            .focusable(false)
+            .onContinuousHover { phase in
+                switch phase {
+                case .active: hover(target, inside: true)
+                case .ended: hover(target, inside: false)
+                }
+            }
     }
 
-    /// ↑/↓ (or ⌃P/⌃N) move the selection, Return opens it, Esc clears then closes.
+    private func hover(_ target: PCodeSessionSearchModel.Rows.Target, inside: Bool) {
+        let changed = inside
+            ? search.pointerEntered(target.id, at: NSEvent.mouseLocation) : search.pointerLeft(target.id)
+        guard changed else { return }
+        // Entering a row can come before leaving the last one, which may have nothing to Peek.
+        if let left = search.hoverTarget {
+            search.hoverTarget = nil
+            workspace.peek.rowHoverChanged(left, hovering: false)
+        }
+        guard inside, workspace.searchPeekFitsBeside, let (row, turn) = target.destination,
+              let entered = workspace.searchPeekTarget(sessionID: row.id, match: search.match(for: turn))
+        else { return }
+        search.cancelPreview()
+        // Not while the reader is typing in the Peek itself.
+        if search.fieldFocused { workspace.peek.releasePin() }
+        search.hoverTarget = entered
+        workspace.peek.rowHoverChanged(entered, hovering: true)
+    }
+
+    private func isPeeked(_ target: PCodeSessionSearchModel.Rows.Target) -> Bool {
+        guard let showing = peeked.target, let (row, turn) = target.destination, showing.sessionID == row.id
+        else { return false }
+        if case .session = target { return showing.searchMatch == nil }
+        return showing.searchMatch?.turnID == turn?.turnID
+    }
+
+    private func folder(of row: PCodeSessionSearchRow) -> String {
+        PCodeSessionSearchModel.folderDisplayName(for: row, profileName: { profileStore.profile(id: $0)?.name })
+    }
+
+    private func header(_ title: String, count: Int?) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(.caption.weight(.semibold))
+            if let count { Text("\(count)").font(.caption).monospacedDigit().opacity(0.7) }
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+
+    private static func open(
+        _ target: PCodeSessionSearchModel.Rows.Target, workspace: PCodeWorkspace, search: PCodeSessionSearchModel
+    ) {
+        switch target {
+        case .session, .match:
+            guard let (row, turn) = target.destination else { return }
+            workspace.openSearchResult(sessionID: row.id, match: search.match(for: turn))
+        case .more(let row, _):
+            search.showAllMatches(ofSession: row.id)
+        case .tab(let tab):
+            workspace.endSessionSearch(openedID: target.id)
+            workspace.showBrowserTab(tab.id)
+        }
+    }
+
+    /// Peek the selected row, or close a Peek it has nothing to show in.
+    @discardableResult
+    private static func peek(
+        _ target: PCodeSessionSearchModel.Rows.Target?, workspace: PCodeWorkspace, search: PCodeSessionSearchModel
+    ) -> Bool {
+        guard let (row, turn) = target?.destination else {
+            workspace.peek.dismiss()
+            return false
+        }
+        return workspace.peekSearchResult(sessionID: row.id, match: search.match(for: turn))
+    }
+
+    /// ↑/↓ (or ⌃P/⌃N) move the selection and its preview, Return opens it, Esc closes the
+    /// preview, then clears, then closes.
     private static func handle(
         _ event: NSEvent, workspace: PCodeWorkspace, search: PCodeSessionSearchModel
     ) -> NSEvent? {
@@ -801,6 +1029,7 @@ struct PCodeSessionSearchPanel: View {
         case .pass:
             return event
         case .dismissPeek:
+            search.cancelPreview()
             workspace.peek.dismiss()
         case .clearQuery:
             search.query = ""
@@ -808,100 +1037,107 @@ struct PCodeSessionSearchPanel: View {
             workspace.endSessionSearch()
         case .move(let delta):
             search.moveSelection(by: delta, count: all.count)
-            // An open Peek follows the selection, as ⌥-hover follows the pointer.
-            if workspace.peek.isShowing {
-                if all.indices.contains(search.selection), case .session(let row) = all[search.selection] {
-                    workspace.peekSearchResult(sessionID: row.id)
-                } else {
-                    workspace.peek.dismiss()
-                }
-            }
+            guard workspace.peek.isShowing || workspace.searchPeekFitsBeside,
+                  all.indices.contains(search.selection) else { break }
+            let target = all[search.selection]
+            search.schedulePreview { peek(target, workspace: workspace, search: search) }
         case .open:
-            switch selected {
-            case .session(let row)?: workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
-            case .tab(let tab)?: openTab(tab, workspace: workspace)
-            case nil: break
-            }
+            if let selected { open(selected, workspace: workspace, search: search) }
         case .peek:
-            guard case .session(let row)? = selected, workspace.peekSearchResult(sessionID: row.id) else {
-                NSSound.beep()
-                return nil
-            }
+            search.cancelPreview()
+            if !peek(selected, workspace: workspace, search: search) { NSSound.beep() }
         }
         return nil
     }
 }
 
-/// One result: the session's title and folder, then its matching lines, each opening
-/// the session at that turn.
-private struct PCodeSessionSearchResultRow: View {
-    let row: PCodeSessionSearchRow
-    let words: [String]
-    let subtitle: String?
+/// A result's background: filled when the keyboard is on it, outlined while a Peek shows it.
+private struct PCodeSessionSearchRowFill: ViewModifier {
     let isSelected: Bool
-    let onOpen: (_ turnID: String?) -> Void
+    let isPeeked: Bool
     @State private var hovering = false
 
-    var body: some View {
-        Button { onOpen(row.turns.first?.turnID) } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(PCodeSessionSearchModel.highlighted(row.title, words: words))
-                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                ForEach(row.turns, id: \.turnID) { turn in
-                    PCodeSessionSearchSnippet(text: PCodeSessionSearchModel.highlighted(turn.snippet, words: words)) {
-                        onOpen(turn.turnID)
-                    }
-                }
-            }
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6)
+        content
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(0.22)
-                            : (hovering ? Color.primary.opacity(0.06) : Color.clear))
-            )
+                shape.fill(isSelected
+                    ? Color.accentColor.opacity(0.22) : (hovering ? Color.primary.opacity(0.06) : Color.clear)))
+            .overlay { if isPeeked { shape.strokeBorder(PCodePeekStyle.outline, lineWidth: 1) } }
             .contentShape(Rectangle())
-        }
-        .buttonStyle(PCodeSidebarRowButtonStyle())
-        .focusable(false)
-        .onHover { hovering = $0 }
+            .onHover { hovering = $0 }
     }
 }
 
-private struct PCodeSessionSearchSnippet: View {
-    let text: AttributedString
-    let onOpen: () -> Void
-    @State private var hovering = false
+/// The session a result is in: its name and age, then its folder and how much of it matched.
+private struct PCodeSessionSearchTitle: View {
+    let row: PCodeSessionSearchRow
+    let terms: PCodeSearchTerms
+    let folder: String
 
     var body: some View {
-        Button(action: onOpen) {
-            Text(text)
-                .font(.caption)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(PCodeSessionSearchModel.highlighted(row.title, terms: terms))
+                    .fontWeight(.medium)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if let age = PCodeTime.relative(row.updatedDate) {
+                    Text(age).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "folder").imageScale(.small)
+                Text(PCodeSessionSearchModel.highlighted(folder, terms: terms)).truncationMode(.middle)
+                if row.matches > 1 { Text("· \(row.matches) matches").layoutPriority(1) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+    }
+}
+
+/// One match: who said it, the words around it, and when.
+private struct PCodeSessionSearchSnippet: View {
+    let turn: PCodeHistorySearchHit.Turn
+    let terms: PCodeSearchTerms
+    let isSelected: Bool
+
+    private static let iconWidth: CGFloat = 16
+    private static let spacing: CGFloat = 7
+    static let textInset = iconWidth + spacing
+
+    private var speaker: (symbol: String, name: String) {
+        switch turn.role.flatMap(PCodeSearchMatch.Role.init) {
+        case .user: return ("person.fill", "You")
+        case .tool: return ("terminal", "Tool call")
+        case .error: return ("exclamationmark.triangle", "Error")
+        case .assistant, nil: return ("text.bubble", "Reply")
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Self.spacing) {
+            Image(systemName: speaker.symbol)
+                .font(.system(size: 10))
+                .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                .frame(width: Self.iconWidth)
+                .help(speaker.name)
+                .accessibilityLabel(speaker.name)
+            Text(PCodeSessionSearchModel.highlighted(turn.snippet, terms: terms))
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .truncationMode(.tail)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(hovering ? Color.primary.opacity(0.08) : Color.primary.opacity(0.03)))
-                .contentShape(Rectangle())
+            if let age = PCodeTime.relative(PCodeTime.parseISO8601(turn.time)) {
+                Text(age).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
+            }
         }
-        .buttonStyle(PCodeSidebarRowButtonStyle())
-        .focusable(false)
-        .onHover { hovering = $0 }
         .help("Open at this turn")
     }
 }

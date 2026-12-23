@@ -14,6 +14,9 @@ struct PCodePeekTarget: Equatable {
     let paneID: UUID?
     let info: PCodeSessionInfo?
     var taskTarget: PCodeTaskEditTarget? = nil
+    /// Where session search found its query: what the Peek opens on, not part of which
+    /// session it is (`==`).
+    var searchMatch: PCodeSearchMatch? = nil
 
     /// True when `paneID` or `sessionID` refers to the same session this target peeks.
     func matches(paneID otherPaneID: UUID?, sessionID otherSessionID: String?) -> Bool {
@@ -60,17 +63,12 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
-/// The accent that ties a peeked sidebar/board row to its preview: an outline on the row,
-/// distinct from the selected row's fill, and a quieter edge on the drawer beside it.
-/// The floating card stays borderless (a coloured card edge made the expand reveal look off).
+/// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
+/// The preview itself has no coloured edge: the drawer's sidebar-coloured surface sets it apart,
+/// and on the floating card an accent edge made the expand reveal look off.
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
-    static let drawerEdge = Color.accentColor.opacity(0.5)
     static let drawerCornerRadius: CGFloat = 16
-
-    static func drawerHeaderFill(isDark: Bool) -> Color {
-        Color.accentColor.opacity(isDark ? 0.17 : 0.11)
-    }
 }
 
 extension View {
@@ -95,7 +93,7 @@ final class PCodePeekTargetMirror: ObservableObject {
     init(peek: PCodePeekController) {
         self.target = peek.target
         self.subscription = peek.$target
-            .removeDuplicates()
+            .removeDuplicates { $0 == $1 && $0?.searchMatch == $1?.searchMatch }
             .dropFirst()
             .sink { [weak self] target in
                 self?.target = target
@@ -1343,7 +1341,7 @@ final class PCodePeekController: ObservableObject {
                 // the open card until the pointer settles on the new row; otherwise the first
                 // couple of switches are instant and a longer sweep waits for rest.
                 cancelPendingOpen()
-                guard target != rowTarget else { return }
+                guard target != rowTarget || target?.searchMatch != rowTarget.searchMatch else { return }
                 if optionPressed {
                     show(rowTarget, pinned: false)
                 } else if isMovingTowardOverlay(at: current) {
@@ -1398,6 +1396,21 @@ final class PCodePeekController: ObservableObject {
         closeWork?.cancel()
         closeWork = nil
         show(menuTarget, pinned: true)
+    }
+
+    /// The pointer takes over from the keyboard: an unpinned Peek follows the row it rests on.
+    /// It may only be crossing the list on its way to the card, so no switch is free yet.
+    func releasePin() {
+        guard pinned else { return }
+        pinned = false
+        resetPointerTrail()
+        syncMouseMonitor()
+        for _ in 0..<Self.freeSwitches { recordSwitch() }
+    }
+
+    /// Move a showing Peek to another match in the same session.
+    private func showMatch(of newTarget: PCodePeekTarget) {
+        if target?.searchMatch != newTarget.searchMatch { target = newTarget }
     }
 
     /// Pin Peek once the user clicks into its composer, opens a picker/popover, or types,
@@ -1549,6 +1562,12 @@ final class PCodePeekController: ObservableObject {
         if target?.taskTarget?.id == targetID {
             dismiss(restoreFocus: true)
         }
+    }
+
+    /// Forget the row under the pointer, and the Peek about to open for it.
+    func cancelHoverOpen() {
+        hoveredRow = nil
+        cancelPendingOpen()
     }
 
     func clearHoverAndUnpinned() {
@@ -1907,6 +1926,7 @@ final class PCodePeekController: ObservableObject {
                 resetPointerTrail()
             }
             syncMouseMonitor()
+            showMatch(of: newTarget)
             if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }
         }
@@ -2065,7 +2085,7 @@ struct PCodePeekOverlay: View {
     static let cardVerticalInset: CGFloat = 14
 
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.pcodeSurfaceColors) private var windowColors
     let workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
@@ -2090,6 +2110,14 @@ struct PCodePeekOverlay: View {
     let onWakeAndInteract: (PCodePeekTarget, PCodePeekWakeAction) -> Void
     let onOpen: (PCodePeekTarget) -> Void
     let onOpenAlongside: (PCodePeekTarget) -> Void
+
+    /// The drawer is a piece of the sidebar, so everything in it is drawn on the sidebar's color.
+    private var surfaceColors: PCodeSurfaceColors {
+        guard placement.splitWidth != nil else { return windowColors }
+        var colors = windowColors
+        colors.background = PCodeChromeStyle.frameBackground(for: NSColor(windowColors.background))
+        return colors
+    }
 
     private var cardBackground: Color {
         let base = NSColor(surfaceColors.background)
@@ -2222,7 +2250,17 @@ struct PCodePeekOverlay: View {
             )
             .overlay {
                 if drawer {
-                    shape.strokeBorder(PCodePeekStyle.drawerEdge, lineWidth: 1)
+                    shape.strokeBorder(PCodeChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .leading) {
+                // The outline's own leading edge is under the sidebar; this is the seam between
+                // two surfaces of the same color.
+                if tucked > 0 {
+                    PCodeChromeStyle.panelBorderColor(isDark: isDark)
+                        .frame(width: 1)
+                        .padding(.leading, tucked)
                         .allowsHitTesting(false)
                 }
             }
@@ -2238,6 +2276,7 @@ struct PCodePeekOverlay: View {
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         floatingCard {
             livePeekCard(target: target, pane: pane)
+                .environment(\.pcodeSurfaceColors, surfaceColors)
         }
     }
 
@@ -2288,8 +2327,7 @@ struct PCodePeekOverlay: View {
                 onClose: { peek.dismiss() }, title: title)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                drawer ? PCodePeekStyle.drawerHeaderFill(isDark: isDark) : Color.primary.opacity(isDark ? 0.04 : 0.025))
+            .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
 
             Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
@@ -2317,6 +2355,7 @@ struct PCodePeekOverlay: View {
                 workspace: workspace
             )
             .id(target.sessionID ?? target.title)
+            .environment(\.pcodeSurfaceColors, surfaceColors)
             .pcodeWebLinks(.init(workspace: workspace, projectPath: target.info?.normalizedProjectPath ?? target.directory))
             .pcodeGhostty(ghostty)
         }
@@ -2367,7 +2406,8 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 
     /// What the narrow result draws from, while the reader hasn't left it for the transcript.
     private var resultDigest: PCodePeekDigest? {
-        guard !readsTranscript else { return nil }
+        // A search match is somewhere in the transcript, not necessarily in its result.
+        guard !readsTranscript, target.searchMatch == nil else { return nil }
         switch state {
         case .preview(let digest, _): return digest.hasAnswer ? digest : nil
         case .loaded(let preview): return preview.digest.flatMap { $0.hasAnswer ? $0 : nil }
@@ -2470,6 +2510,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
         PCodePeekSettledTranscriptView(
             sessionID: target.sessionID ?? "",
             journal: preview.journal,
+            searchMatch: target.searchMatch,
             theme: theme,
             typography: typography,
             showThinking: effectiveShowThinking,
@@ -2485,6 +2526,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     let sessionID: String
     let journal: PCodeSettledJournal
+    let searchMatch: PCodeSearchMatch?
     let theme: PCodeTranscriptTheme
     let typography: PCodeTypography
     let showThinking: Bool
@@ -2501,7 +2543,8 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             reducer.loadHistory(journal.events, showThinking: showThinking)
             doc.scrollToBottomAndPin()
         }
-        // Open on the last answer, not just the bottom, once the card has a size.
+        // Open on the search's match, or else on the last answer, once the card has a size.
+        if let searchMatch, doc.revealSearchMatch(searchMatch) { return }
         doc.revealLatestAnswer()
     }
 
@@ -2517,6 +2560,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         applyJournal(to: doc)
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastJournalID = journal.id
+        context.coordinator.lastSearchMatch = searchMatch
         context.coordinator.lastTheme = theme
         context.coordinator.lastTypographySnapshot = typography.snapshot
         context.coordinator.lastShowThinking = showThinking
@@ -2538,17 +2582,25 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         if coord.lastSessionID != sessionID || coord.lastJournalID != journal.id {
             coord.lastSessionID = sessionID
             coord.lastJournalID = journal.id
+            coord.lastSearchMatch = searchMatch
             coord.lastShowThinking = showThinking
             applyJournal(to: doc)
-        } else if coord.lastShowThinking != showThinking {
+            return
+        }
+        if coord.lastShowThinking != showThinking {
             coord.lastShowThinking = showThinking
             doc.setShowThinking(showThinking, animate: false)
+        }
+        if coord.lastSearchMatch != searchMatch {
+            coord.lastSearchMatch = searchMatch
+            if let searchMatch { doc.revealSearchMatch(searchMatch) }
         }
     }
 
     final class Coordinator {
         var lastSessionID: String = ""
         var lastJournalID: UUID?
+        var lastSearchMatch: PCodeSearchMatch?
         var lastTheme: PCodeTranscriptTheme?
         var lastTypographySnapshot: PCodeTypographySnapshot?
         var lastShowThinking: Bool = false
@@ -2581,17 +2633,15 @@ private struct PCodeLivePeekTitle: View {
     }
 }
 
-/// Names the drawer for what it is, in the color of the sidebar row it previews.
+/// Names the drawer for what it is.
 struct PCodePeekBadge: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
             Text("Peek").font(.system(size: 11, weight: .semibold))
         }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 8)
-        .frame(height: 20)
-        .background(Color.accentColor.opacity(0.16), in: Capsule())
+        .foregroundStyle(.secondary)
+        .padding(.leading, 2)
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Peek")

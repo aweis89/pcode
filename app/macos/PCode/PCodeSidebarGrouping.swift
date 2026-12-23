@@ -1462,6 +1462,7 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
 /// when the sidebar is too narrow to show a useful part of it. The ⌘N hint always
 /// holds its space and only appears on hover, so hovering never shifts the name.
 struct PCodeSidebarNewConversationButton: View {
+    let workspace: PCodeWorkspace
     var project: String? = nil
     let action: () -> Void
     @State private var hovering = false
@@ -1474,6 +1475,7 @@ struct PCodeSidebarNewConversationButton: View {
                     .font(PCodeSidebarActionRow.labelFont)
                     .foregroundStyle(Color.primary.opacity(0.9))
                     .fixedSize()
+                    .quickBadge(.quick(.newSession), in: workspace)
                 Spacer(minLength: 4)
                 if let project {
                     // Full name if it fits, else a middle-truncated one at least 40pt

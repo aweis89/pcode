@@ -448,6 +448,8 @@ final class PCodeWorkspace: ObservableObject {
         }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
+            // Or the next result's preview would reopen what Escape is closing.
+            MainActor.assumeIsolated { self.sessionSearch.cancelPreview() }
             if let win = self.window,
                let input = win.firstResponder as? NSTextInputClient,
                input.hasMarkedText() {
@@ -1958,6 +1960,9 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openPeekTarget(_ target: PCodePeekTarget) {
+        if let match = target.searchMatch, let sessionID = target.sessionID {
+            return openSearchResult(sessionID: sessionID, match: match)
+        }
         if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             select(pane)
@@ -4235,19 +4240,41 @@ final class PCodeWorkspace: ObservableObject {
         pane.focusInput()
     }
 
-    /// ⌥Return in session search: Peek the result without opening it or leaving the
-    /// search, the keyboard's Option-hover. Opening it afterwards promotes the Peek
-    /// through the normal selection path. False when there is nothing to Peek.
+    /// Peek a session search's result, at `match` when it has one, without opening it or
+    /// leaving the search. Opening it afterwards promotes the Peek through the normal
+    /// selection path. False when there is nothing to Peek.
     @MainActor
     @discardableResult
-    func peekSearchResult(sessionID: String) -> Bool {
-        if let pane = panes.first(where: { $0.sessionID == sessionID }) { return peekSession(pane) }
-        guard let info = resources.sessionHistory.historyByID[sessionID] else {
+    func peekSearchResult(sessionID: String, match: PCodeSearchMatch? = nil) -> Bool {
+        guard let target = searchPeekTarget(sessionID: sessionID, match: match) else {
             peek.dismiss()
             return false
         }
-        peek.peekFromMenu(peekTarget(for: info))
+        peek.peekFromMenu(target)
         return true
+    }
+
+    /// A match always shows in the saved transcript, even of an open session: scrolling the
+    /// live one there would lose the place its reader left it at.
+    @MainActor
+    func searchPeekTarget(sessionID: String, match: PCodeSearchMatch?) -> PCodePeekTarget? {
+        let info = resources.sessionHistory.historyByID[sessionID]
+        if let match, let info {
+            var target = peekTarget(for: info)
+            target.searchMatch = match
+            return target
+        }
+        if let pane = panes.first(where: { $0.sessionID == sessionID }) { return peekTarget(preferringLive: pane) }
+        return info.map { peekTarget(for: $0) }
+    }
+
+    /// Whether a Peek opened from session search has room beside its results. Previews that
+    /// nobody asked for by name (`⌥Return`) must not cover the list.
+    @MainActor
+    var searchPeekFitsBeside: Bool {
+        guard let width = window?.contentView?.bounds.width else { return false }
+        let panel = PCodeSidebarLayout.searchWidth(effectiveSidebarWidth(in: width), totalWidth: width)
+        return PCodePeekOverlay.searchLayout(totalWidth: width, panelWidth: panel).leading > 0
     }
 
     /// A notification card's Peek: the card a sidebar hover shows. Peek only draws over
@@ -4269,25 +4296,28 @@ final class PCodeWorkspace: ObservableObject {
     /// already have an AppKit parent, so preview their saved transcript instead.
     @MainActor
     func peekSession(_ pane: PCodeSessionPane) -> Bool {
-        if !sessionSplit.contains(pane.id), otherOwner(of: pane) == nil {
-            peek.peekFromMenu(peekTarget(for: pane))
-        } else if let saved = info(for: pane) {
-            peek.peekFromMenu(peekTarget(for: saved))
-        } else {
+        guard let target = peekTarget(preferringLive: pane) else {
             peek.dismiss()
             return false
         }
+        peek.peekFromMenu(target)
         return true
     }
 
-    /// Open a search result, scrolled to `turnID` when given, and close the search.
     @MainActor
-    func openSearchResult(sessionID: String, turnID: String?) {
+    private func peekTarget(preferringLive pane: PCodeSessionPane) -> PCodePeekTarget? {
+        if !sessionSplit.contains(pane.id), otherOwner(of: pane) == nil { return peekTarget(for: pane) }
+        return info(for: pane).map { peekTarget(for: $0) }
+    }
+
+    /// Open a search result, at `match` when given, and close the search.
+    @MainActor
+    func openSearchResult(sessionID: String, match: PCodeSearchMatch?) {
         let reveal: @MainActor (PCodeSessionInfo) -> Void = { [weak self] info in
             guard let source = self else { return }
             source.endSessionSearch(openedID: info.id)
             let target = source.destination(for: info.id, project: info.normalizedProjectPath)
-            target.presentSearchResult(info, turnID: turnID)
+            target.presentSearchResult(info, match: match)
         }
         if let info = resources.sessionHistory.historyByID[sessionID] { return reveal(info) }
         reloadHistory { [weak self] _ in
@@ -4297,12 +4327,12 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    private func presentSearchResult(_ info: PCodeSessionInfo, turnID: String?) {
-        if let turnID, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
-           current.navigationPosition?() != .turn(turnID, offset: -12) {
+    private func presentSearchResult(_ info: PCodeSessionInfo, match: PCodeSearchMatch?) {
+        if let match, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
+           current.navigationPosition?() != .turn(match.turnID, offset: -12) {
             self.leaveNavigationLocation()
         }
-        guard let pane = self.open(info), let turnID else { return }
+        guard let pane = self.open(info), let match else { return }
         // By now `select` has activated Sessions, but SwiftUI may still be reporting
         // the *previous* space's bounds.
         var width = self.proposedSessionsWidth(in: self.spaceLayout)
@@ -4316,7 +4346,7 @@ final class PCodeWorkspace: ObservableObject {
         let generation = self.navigator.generation
         DispatchQueue.main.async { [weak self, weak pane] in
             guard let self, self.navigator.generation == generation, self.selectedPane === pane else { return }
-            pane?.revealTurn(turnID)
+            pane?.revealMatch(match)
         }
     }
 

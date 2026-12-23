@@ -119,7 +119,7 @@ Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)
 
-When there's room, Peek slides out of the sidebar as a drawer, with a tinted **Peek** header in the same color as the outline on the row it belongs to. Your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
+When there's room, Peek slides out of the sidebar as a drawer in the sidebar's color, labeled **Peek**, while the row it belongs to is outlined. Your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
 
 Peek also stays on the session you're reading when the sidebar reorders under your pointer, for example because another session finished. Move the pointer to another row and Peek follows it again.
 
@@ -220,7 +220,9 @@ Empty drafts are discarded when you leave. In a new draft opened from a main Git
 
 Press `⇧⌘O` to search **This Space** by default. Choose **Project** to narrow the search or **All Spaces** to find work elsewhere, including projects no longer in any Space. Opening a result outside this Space takes you to a Space containing the project. If none does, Pcode adds the project to your current Space.
 
-Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn. Use `↑`/`↓` to choose a result, `Return` to open it, and `⌥Return` to Peek it without leaving the search (the Peek follows `↑`/`↓`, and `Esc` closes it). `Esc` clears the query, then closes the search.
+Results match session titles, folders, IDs, and the text inside saved conversations. Each session lists its best matches with your words marked, an icon for who said it (you, a reply, or a tool call), and how long ago. Choose **Show more matches** to list the rest.
+
+Move through the results with `↑`/`↓`, or point at one, to **Peek** at it beside the list. The Peek opens at the match itself: if it's inside a finished turn's folded work, that work unfolds, and your words are marked throughout the turn. `Return` or a click opens the session at the same place, and clicking in the transcript clears the marks. In a window too narrow to show both, press `⌥Return` to Peek. `Esc` closes the Peek, then clears the query, then closes the search.
 
 When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Peek appears beside the results if there's room, or above them in a tight split. If the session is already on screen, Peek shows its saved transcript and clicking its composer takes you back to the live editor.
 

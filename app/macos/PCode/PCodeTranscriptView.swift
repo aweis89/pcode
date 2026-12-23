@@ -721,6 +721,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var heldAnswerID: String?
     /// Set by `revealLatestAnswer` until the viewport has a size to place the answer in.
     private var answerRevealPending = false
+    /// The session search match whose words are marked, until the reader clicks.
+    private(set) var searchMark: PCodeSearchMatch? {
+        didSet {
+            guard searchMark != oldValue else { return }
+            lastMountedState = nil
+            updateSearchMarks()
+        }
+    }
+    /// The match's row, while its scroll waits for the viewport to have a size.
+    private var pendingMatchRowID: String?
     /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
     private var streamingMessageCounter: Int = 0
@@ -4838,6 +4848,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// never carries them past the rest of the answer. A reveal still waiting is dropped too.
     private func releaseAnswerHoldForReader() {
         heldAnswerID = nil
+        pendingMatchRowID = nil
         answerRevealPending = false
     }
 
@@ -4876,6 +4887,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             lastReconciledClipHeight = clipHeight
         }
         if newDividerScrollPending { scrollToUnreadContentIfReady() }
+        scrollToPendingMatch()
         guard answerRevealPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
@@ -5500,8 +5512,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         newDividerScrollPending = false
         newDividerWantsScroll = false
 
-        // Expand owning tool groups or parent sub-agent rows until the target is mounted: at
-        // the deepest a sectioned stretch's rollup, a work group, a tool group and a parent.
+        expandOwners(ofRow: targetID)
+
+        guard let index = itemIndexByID[targetID] else { return false }
+
+        scrollItemToVisible(at: index)
+        mountViews(in: pcodeClipViewportRect)
+        flashHighlightedRow(id: targetID)
+        refreshJumpToBottomVisibility()
+        return true
+    }
+
+    /// Expand owning tool groups or parent sub-agent rows until the target is mounted: at
+    /// the deepest a sectioned stretch's rollup, a work group, a tool group and a parent.
+    private func expandOwners(ofRow targetID: String) {
         var expansions = 0
         while itemIndexByID[targetID] == nil,
               expansions < 5,
@@ -5530,14 +5554,75 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 break
             }
         }
+    }
 
-        guard let index = itemIndexByID[targetID] else { return false }
+    /// Open what is folded over a session search's match, mark its words through the turn and
+    /// scroll to it (once this has a size). False while the turn isn't loaded.
+    @discardableResult
+    func revealSearchMatch(_ match: PCodeSearchMatch) -> Bool {
+        guard let start = rawItems.firstIndex(where: { $0.turnID == match.turnID }) else { return false }
+        let end = rawItems[(start + 1)...].firstIndex(where: PCodeToolGrouper.Projection.startsSegment)
+            ?? rawItems.endIndex
+        let targetID = rawItems[match.bestRow(in: rawItems[start..<end]) ?? start].id
 
-        scrollItemToVisible(at: index)
-        mountViews(in: pcodeClipViewportRect)
-        flashHighlightedRow(id: targetID)
-        refreshJumpToBottomVisibility()
+        unpinFromBottom()
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
+        answerRevealPending = false
+        expandOwners(ofRow: targetID)
+        var shownID = targetID
+        if itemIndexByID[targetID] == nil, let noteID = narrationIDByRawItemID[targetID] {
+            expandedNoteIDs.insert(noteID)
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+            if itemIndexByID[targetID] == nil { shownID = noteID }
+        }
+        if let index = itemIndexByID[shownID], case .tool(let call, false) = items[index].payload, call.canExpand,
+           match.terms.count(in: plainTextForCopy(at: index)) == 0 {
+            toggleToolExpansion(id: shownID)
+        }
+
+        searchMark = match
+        pendingMatchRowID = shownID
+        enclosingScrollView?.needsLayout = true
+        scrollToPendingMatch()
         return true
+    }
+
+    private func scrollToPendingMatch() {
+        guard let rowID = pendingMatchRowID, let match = searchMark, let scrollView = enclosingScrollView,
+              unobstructedViewportHeight(in: scrollView) > 0, bounds.width > 1 else { return }
+        pendingMatchRowID = nil
+        guard let index = itemIndexByID[rowID] else {
+            scrollToTurn(match.turnID)
+            return
+        }
+        let range = match.terms.ranges(in: plainTextForCopy(at: index)).first
+        if items[index].turnID == match.turnID {
+            // The prompt reads best from the top of its turn, unless the match is further down it.
+            scrollToTurn(match.turnID)
+            let bottom = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
+                + unobstructedViewportHeight(in: scrollView)
+            guard let range, let word = characterRects(forItemAt: index, localRange: range).first,
+                  word.maxY > bottom else { return }
+        }
+        scrollItemToVisible(at: index, localRange: range)
+        refreshJumpToBottomVisibility()
+    }
+
+    /// The display rows whose words `searchMark` marks: the matched turn's.
+    private func searchMarkRows() -> Range<Int>? {
+        guard let searchMark, let start = taggedTurnIndices.first(where: { $0.turnID == searchMark.turnID })?.index
+        else { return nil }
+        let end = items[(start + 1)...].firstIndex(where: PCodeToolGrouper.Projection.startsSegment) ?? items.endIndex
+        return start..<end
+    }
+
+    private func updateSearchMarks() {
+        let rows = searchMarkRows()
+        for (id, rowView) in mountedViews {
+            guard let index = itemIndexByID[id] else { continue }
+            rowView.setMarkedTerms(rows?.contains(index) == true ? searchMark?.terms : nil)
+        }
     }
 
     private static let revealFlashLayerName = "pcode.row.revealFlashLayer"
@@ -6305,6 +6390,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             appliedStates.removeValue(forKey: id)
         }
 
+        let markedRows = searchMarkRows()
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
         releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
@@ -6396,6 +6482,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
             }
 
+            rowView.setMarkedTerms(markedRows?.contains(idx) == true ? searchMark?.terms : nil)
             rowView.setHovered(hoveredItemID == item.id)
 
             // Position `rowView.frame` BEFORE applying curtain masks so `bounds` is final.
@@ -7872,6 +7959,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func mouseDown(with event: NSEvent) {
         previewedLink = false
         rowPeek.cancel()
+        searchMark = nil
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
         if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
