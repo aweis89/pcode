@@ -207,6 +207,37 @@ struct PCodeViewObservationTests {
 
     /// The saved index itself isn't published. Views that name an open session rely on it
     /// always being in the published slice, however many newer sessions its project has.
+    @Test func theTitleTakesOverAPanesChecksWhenPeekCloses() async throws {
+        let workspace = try makeWorkspace()
+        let project = FileManager.default.temporaryDirectory.path
+        let pane = makePane("a", in: project)
+        func show() -> NSWindow {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [.borderless], backing: .buffered,
+                defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: PCodeWorkWatcher(pane: pane, workspace: workspace))
+            window.orderFront(nil)
+            return window
+        }
+        func wait(until done: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        let peek = show()
+        try await wait { pane.workWatch.leader != nil }
+        let first = try #require(pane.workWatch.leader)
+        let title = show()
+        defer { title.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.workWatch.leader == first)
+
+        peek.contentView = nil
+        peek.close()
+        try await wait { pane.workWatch.leader != nil && pane.workWatch.leader != first }
+        #expect(pane.workWatch.leader != nil && pane.workWatch.leader != first)
+    }
+
     @Test func anOpenSessionsSavedNameIsAlwaysPublished() throws {
         let workspace = try makeWorkspace()
         let project = PCodePaths.normalize("/tmp/observation-\(UUID())")
