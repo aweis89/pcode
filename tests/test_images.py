@@ -3,6 +3,8 @@
 import asyncio
 
 import pytest
+from pydantic_ai import AgentRunResultEvent
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     BinaryContent,
     ImageUrl,
@@ -66,9 +68,6 @@ def test_support_comes_from_the_catalog_and_unknown_is_not_no(monkeypatch):
     assert images.image_support("anthropic:blind") is False
     assert images.image_support("anthropic:silent") is None
     assert images.image_support("anthropic:unlisted") is None
-    assert images.accepts_images("anthropic:sees")
-    assert not images.accepts_images("anthropic:blind")
-    assert not images.accepts_images("anthropic:silent")
 
 
 def test_a_claude_code_alias_is_still_claude(monkeypatch):
@@ -109,6 +108,13 @@ def test_an_unrecognized_setting_changes_nothing(monkeypatch):
     monkeypatch.setenv("PCODE_IMAGE_INPUT", "maybe")
     assert images.image_support("anthropic:sees") is True
     assert images.image_support("openai:mystery") is None
+
+
+def test_grok_build_takes_images_whatever_model_answers(monkeypatch):
+    monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+    known(monkeypatch)
+    assert images.image_support("grok:kimi-k3") is True
+    assert images.image_support("grok:aws-bedrock-ergo-1-0") is True
 
 
 PICTURE = BinaryContent(data=PNG, media_type="image/png")
@@ -154,12 +160,11 @@ def test_a_tool_returned_image_becomes_a_note_the_model_can_act_on(monkeypatch):
     assert original.parts[0].content[1] is PICTURE
 
 
-def test_a_model_of_unknown_sight_is_told_how_to_change_that(monkeypatch):
+def test_a_model_of_unknown_sight_is_sent_the_images(monkeypatch):
     monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
     known(monkeypatch)
-    [degraded] = images.degrade_images([tool_request(PICTURE)], "openai:mystery")
-    assert "PCODE_IMAGE_INPUT=on" in degraded.parts[0].content
-    assert "unknown" in degraded.parts[0].content
+    messages = [tool_request(PICTURE)]
+    assert images.degrade_images(messages, "openai:mystery") is messages
 
 
 def test_prompt_images_are_replaced_in_place_and_other_parts_are_kept(monkeypatch):
@@ -272,7 +277,7 @@ def test_the_checkpoint_saves_the_history_not_the_request_it_was_sent(monkeypatc
 
     from pcode.retries import RequestCheckpoint
 
-    known(monkeypatch, **{"anthropic:blind": ("text",)})
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     # A history a provider would take, which is all the checkpoint saves.
     messages = [
         ModelRequest(parts=[UserPromptPart("look")]),
@@ -348,7 +353,7 @@ def test_the_gate_leaves_the_request_alone_without_images():
 def test_the_gate_swaps_images_for_a_model_that_cannot_take_them(monkeypatch):
     from dataclasses import dataclass
 
-    monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     known(monkeypatch)
     refreshed = []
 
@@ -368,3 +373,125 @@ def test_the_gate_swaps_images_for_a_model_that_cannot_take_them(monkeypatch):
     assert refreshed == [model]
     assert "Image omitted" in result.messages[0].parts[0].content
     assert isinstance(request.messages[0].parts[0].content, list)
+
+
+class Provider:
+    """A model that rejects any request holding an image `refuses` picks, and records the rest."""
+
+    def __init__(self, monkeypatch, refuses=lambda item: True, *, status=400, body="bad image"):
+        monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+        monkeypatch.setattr(images, "_refused", {})
+        self.refuses, self.status, self.body = refuses, status, body
+        self.sent = []
+
+    async def stream(self, messages, info):
+        carried = images._all_images(messages)
+        self.sent.append([item.data for item in carried])
+        if any(self.refuses(item) for item in carried):
+            raise ModelHTTPError(self.status, "m", {"message": self.body})
+        yield "ok"
+
+    def run(self, prompt, history=()):
+        """One run; the result and the warnings it raised."""
+        from pydantic_ai import Agent
+        from pydantic_ai.models.function import FunctionModel
+
+        warned = []
+
+        async def main():
+            async with agent.run_stream_events(prompt, message_history=list(history)) as events:
+                async for event in events:
+                    if isinstance(event, images.ImagesRefusedEvent):
+                        warned.append(event.text)
+                    elif isinstance(event, AgentRunResultEvent):
+                        return event.result
+
+        model = FunctionModel(stream_function=self.stream, model_name="m")
+        agent = Agent(model, capabilities=[images.ImageGate()])
+        return asyncio.run(main()), warned
+
+
+def picture(n):
+    return BinaryContent(data=PNG + bytes([n]), media_type="image/png")
+
+
+def test_a_rejected_image_is_left_out_and_the_session_goes_on(monkeypatch):
+    known(monkeypatch)
+    # Worded without "image": nothing says this model takes them, so it still counts.
+    provider = Provider(monkeypatch, body="messages[0].content must be a string")
+    result, warned = provider.run(["look", picture(1)])
+    assert result.output == "ok"
+    assert provider.sent == [[picture(1).data], []]
+    assert len(warned) == 1 and "function:m refused an image" in warned[0]
+    assert "content must be a string" in warned[0]
+    # The history still holds it, yet the next turn is not rejected first, nor warned about.
+    history = result.all_messages()
+    assert len(images._all_images(history)) == 1
+    _, warned = provider.run("and now?", history)
+    assert provider.sent[2:] == [[]] and warned == []
+
+
+def test_only_the_image_no_answer_followed_is_dropped(monkeypatch):
+    known(monkeypatch)
+    provider = Provider(monkeypatch, lambda item: item.data == picture(2).data)
+    result, _ = provider.run(["look", picture(1)])
+    result, warned = provider.run(["and this", picture(2)], result.all_messages())
+    assert result.output == "ok" and len(warned) == 1
+    # The first picture was accepted before, so it stays.
+    assert provider.sent[1:] == [[picture(1).data, picture(2).data], [picture(1).data]]
+
+
+def test_older_images_go_too_when_dropping_the_new_ones_is_not_enough(monkeypatch):
+    known(monkeypatch)
+    provider = Provider(monkeypatch)
+    # As after `/model`: the earlier picture was answered by another model.
+    history = [
+        ModelRequest(parts=[UserPromptPart(["look", picture(1)])]),
+        ModelResponse(parts=[TextPart("nice")]),
+    ]
+    result, warned = provider.run(["and this", picture(2)], history)
+    assert result.output == "ok" and [len(sent) for sent in provider.sent] == [2, 1, 0]
+    assert len(warned) == 1 and "2 images" in warned[0]
+
+
+def test_a_rejection_that_was_not_about_the_images_is_not_blamed_on_them(monkeypatch):
+    known(monkeypatch)
+    provider = Provider(monkeypatch, body="bad tool schema")
+
+    async def always(messages, info):
+        provider.sent.append(len(images._all_images(messages)))
+        raise ModelHTTPError(400, "m", {"message": "bad tool schema"})
+        yield
+
+    provider.stream = always
+    with pytest.raises(ModelHTTPError, match="bad tool schema"):
+        provider.run(["look", picture(1)])
+    assert provider.sent == [1, 0]
+    assert images._refused == {}
+
+
+@pytest.mark.parametrize(
+    ("sees", "status", "body", "resent"),
+    [
+        (True, 400, "Could not process image", True),
+        (True, 400, "tools.0: invalid schema", False),
+        (False, 400, "tools.0: invalid schema", True),
+        (False, 404, "No endpoints found that support image input", True),
+        (False, 404, "no such model", False),
+        # Signing in, waiting or retrying fixes these, whatever they mention.
+        (False, 401, "image", False),
+        (False, 429, "too many images", False),
+        (False, 503, "gemini-3-pro-image is overloaded", False),
+    ],
+)
+def test_which_rejections_are_worth_a_resend(monkeypatch, sees, status, body, resent):
+    known(monkeypatch)
+    if sees:
+        monkeypatch.setattr(model_metadata, "model_inputs", lambda model: ("text", "image"))
+    provider = Provider(monkeypatch, status=status, body=body)
+    if resent:
+        assert provider.run(["look", picture(1)])[0].output == "ok"
+    else:
+        with pytest.raises(ModelHTTPError):
+            provider.run(["look", picture(1)])
+    assert len(provider.sent) == 1 + resent

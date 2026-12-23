@@ -195,19 +195,19 @@ def test_an_image_is_not_spilled_by_the_tool_output_limits(tmp_path):
 
 
 def test_a_model_that_cannot_see_is_told_so_and_history_keeps_the_picture(tmp_path, monkeypatch):
-    monkeypatch.delenv("PCODE_IMAGE_INPUT")
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     monkeypatch.setattr(model_metadata, "catalog", ContextCatalog())
     (tmp_path / "shot.png").write_bytes(PNG)
     content = shown(tmp_path, "shot.png")
     assert isinstance(content, str)
     assert "shot.png" in content and "Image omitted" in content
-    assert "unknown" in content
+    assert "does not accept images" in content
 
 
 def test_the_agents_own_history_still_holds_the_image_a_blind_model_was_denied(
     tmp_path, monkeypatch
 ):
-    monkeypatch.delenv("PCODE_IMAGE_INPUT")
+    monkeypatch.setenv("PCODE_IMAGE_INPUT", "off")
     monkeypatch.setattr(model_metadata, "catalog", ContextCatalog())
     (tmp_path / "shot.png").write_bytes(PNG)
 
