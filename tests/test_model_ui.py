@@ -543,7 +543,7 @@ def test_modal_result_is_applied_only_on_accept(monkeypatch, selection):
     async def terminal(app):
         yield
 
-    monkeypatch.setattr("pcode.app.suspended_editor", terminal)
+    monkeypatch.setattr("pcode.popups.suspended_editor", terminal)
 
     async def run():
         app.output = SimpleNamespace(lock=asyncio.Lock(), flush=AsyncMock())

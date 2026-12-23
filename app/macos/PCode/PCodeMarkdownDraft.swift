@@ -76,6 +76,19 @@ enum PCodeMarkdownDraft {
         return String(String.UnicodeScalarView(source[start..<cut]))
     }
 
+    /// `stablePrefix` once text has stopped arriving: the last word counts as whole, unless it
+    /// ends in a character that could still turn out to be markup.
+    static func pausedPrefix(of tail: String) -> String? {
+        let lastLine = tail.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        guard let last = lastLine.last, !"_~[]<>\\|-+=#&".contains(last),
+              // "2" or "12." may be about to become a list marker.
+              !lastLine.allSatisfy({ $0.isWhitespace || $0.isNumber || $0 == "." || $0 == ")" }),
+              // Stars after a space are about to open something.
+              last != "*" || lastLine.last(where: { $0 != "*" })?.isWhitespace == false
+        else { return stablePrefix(of: tail) }
+        return stablePrefix(of: tail + " ")
+    }
+
     /// How many of `blocks`, from the first, are prose that `draft` already showed in full.
     static func countShown(of blocks: [PCodeMarkdownBlock], draft: String?) -> Int {
         guard let draft else { return 0 }
