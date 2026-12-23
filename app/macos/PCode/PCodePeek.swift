@@ -838,8 +838,7 @@ enum PCodeTranscriptLoader {
                 }
             case "Message":
                 if let markdown = record["markdown"] as? String, !markdown.isEmpty {
-                    turns[idx].blocks.append(.markdown(
-                        id: nextBlockID, text: markdown, toUser: PCodeNarration.isToUser(record: record)))
+                    turns[idx].blocks.append(.markdown(id: nextBlockID, text: markdown, toUser: PCodeNarration.isToUser(record: record)))
                     nextBlockID += 1
                 }
             case "WorkerStatus":
