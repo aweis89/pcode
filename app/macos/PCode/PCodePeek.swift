@@ -2508,6 +2508,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
     private func settledTranscript(_ preview: PCodePeekController.ClosedPreview) -> some View {
         PCodePeekSettledTranscriptView(
             sessionID: target.sessionID ?? "",
+            directory: target.directory,
             journal: preview.journal,
             searchMatch: target.searchMatch,
             theme: theme,
@@ -2519,11 +2520,10 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
     }
 }
 
-/// `NSViewRepresentable` driving `PCodeTranscriptScrollView` with `PCodeTranscriptEventReducer`
-/// for closed/dormant Peek cards, giving 1:1 visual parity with live panes (thinking, diffs,
-/// nested tool groups, shell results, active `/tree` branch) with zero host process.
+/// Replays closed Peek cards with the live transcript renderer, without starting a host.
 private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     let sessionID: String
+    let directory: String
     let journal: PCodeSettledJournal
     let searchMatch: PCodeSearchMatch?
     let theme: PCodeTranscriptTheme
@@ -2534,6 +2534,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func applyJournal(to doc: PCodeTranscriptDocumentView) {
+        doc.pathLinkBaseDirectoriesProvider = { [directory] in [directory] }
         if let prepared = journal.prepared {
             doc.setPreparedHistory(prepared, showThinking: showThinking, pinToBottom: true)
         } else {

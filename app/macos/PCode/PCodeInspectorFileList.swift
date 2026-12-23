@@ -339,12 +339,33 @@ enum PCodeInspectorFiles {
     ) -> [PCodeFileDiff] {
         switch filter {
         case .changed:
-            if isEditStream(scope: scope, sessionMode: sessionMode) { return streamEdits }
+            if isEditStream(scope: scope, sessionMode: sessionMode) {
+                return editStream(streamEdits, files: scopeFiles)
+            }
             return mostRecentFirst(scopeFiles)
         case .all:
             return diff(forSourcePath: sourcePath, in: scopeFiles, sessionDirectory: sessionDirectory)
                 .map { [$0] } ?? []
         }
+    }
+
+    /// The session's edits, oldest first, with the files only shell commands changed among them
+    /// at the time they were last written.
+    static func editStream(_ edits: [PCodeFileDiff], files: [PCodeFileDiff]) -> [PCodeFileDiff] {
+        let edited = Set(edits.map(\.path))
+        let others = files.filter { !edited.contains($0.path) && !$0.rawPatch.isEmpty }
+            .sorted { $0.lastModifiedAt < $1.lastModifiedAt }
+        guard !others.isEmpty else { return edits }
+        var stream: [PCodeFileDiff] = []
+        var rest = others[...]
+        for edit in edits {
+            while let file = rest.first, file.lastModifiedAt < edit.lastModifiedAt {
+                stream.append(file)
+                rest.removeFirst()
+            }
+            stream.append(edit)
+        }
+        return stream + rest
     }
 
     /// The list header's segment for a filter and scope. A single edit opened from the
@@ -556,7 +577,7 @@ struct PCodeInspectorFileListView: View {
                 .init(
                     value: PCodeFileListSegment.session, title: "Session",
                     badge: showsCounts && sessionFileCount > 0 ? "\(sessionFileCount)" : nil,
-                    help: "Files this session edited"),
+                    help: "Files this session changed, merged or not"),
                 .init(
                     value: PCodeFileListSegment.branch, title: "Branch",
                     badge: showsCounts ? branchCount.map { "\($0)" } : nil,
@@ -790,7 +811,10 @@ struct PCodeInspectorFileListView: View {
         case .branch:
             listEmptyState(
                 title: "No branch changes",
-                detail: branchState.baseBranchName.map { "Nothing differs from \($0)." })
+                detail: branchState.baseBranchName.map {
+                    "Nothing differs from \($0)." + (sessionFileCount > 0 ? " Merged work stays under Session." : "")
+                },
+                action: sessionFileCount > 0 ? ("Show session changes", { selectSegment(.session) }) : nil)
         case .singleEdit:
             listEmptyState(title: "Edit unavailable", detail: nil)
         }

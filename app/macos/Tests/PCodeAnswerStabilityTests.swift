@@ -19,6 +19,65 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func answerImageReservesSpaceThroughDecodeAndReuse() async throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("icon orders.png")
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 482, pixelsHigh: 288, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        doc.pathLinkBaseDirectoriesProvider = { [folder.path] }
+        doc.setItems([Self.prose("mockup", "![Three layouts](icon%20orders.png)"),
+                      Self.prose("answer", "Use the middle one.")], pinToBottom: true)
+        let row = try #require(doc.mountedRow(forItemID: "mockup") as? PCodeProseRowView)
+        let button = try #require(row.imageButtons.first)
+        #expect(button.file.path == file.path)
+        #expect(button.frame.minY >= row.textView.frame.maxY)
+        #expect(row.bounds.contains(button.frame))
+        let before = doc.layoutEngine.entries[1].yOffset
+        #expect(before > PCodeMarkdownImageButton.height)
+        for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        let image = try #require(button.image)
+        #expect(image.size == NSSize(width: 482, height: 288))
+        #expect(doc.layoutEngine.entries[1].yOffset == before)
+        #expect(doc.heightEstimator.height(for: doc.items[0]) > PCodeMarkdownImageButton.height)
+        #expect(doc.rowAccessibilityActions(at: 0).map(\.name).contains("Enlarge icon orders.png"))
+        doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
+        #expect(button.superview == nil)
+        #expect(row.imageButtons.isEmpty)
+    }
+
+    @Test @MainActor func answerImagesKeepLocalPathsAndLinkRemoteWithoutFetching() async throws {
+        func render(_ markdown: String) -> NSAttributedString {
+            PCodeTranscriptMarkdown.attributedString(forProse: markdown, typography: PCodeTypography.shared.snapshot,
+                theme: .make(background: .black, foreground: .white))
+        }
+        let local = render("![Layouts](/tmp/orders.png) ![][ref]\n\n[ref]: file:///tmp/a%20b.png")
+        #expect(PCodeMarkdownImage.files(in: local, directory: nil).map(\.path) == ["/tmp/orders.png", "/tmp/a b.png"])
+        let remote = render("![Example](https://example.org/icon.png)")
+        #expect((remote.attribute(.link, at: 0, effectiveRange: nil) as? URL)?.absoluteString == "https://example.org/icon.png")
+        #expect(PCodeMarkdownImage.files(in: remote, directory: "/tmp").isEmpty)
+        for source in ["//host/a.png", "file://host/a.png", "data:image/png;base64,abc", "javascript:alert(1)", "%2F%2Fhost/a.png"] {
+            #expect(PCodeMarkdownImage.localPath(source) == nil)
+        }
+        let literal = render("`![Example](/tmp/orders.png)`")
+        #expect(PCodeMarkdownImage.files(in: literal, directory: "/tmp").isEmpty)
+        #expect(PCodeTranscriptMarkdown.localImageCount("`![](/tmp/a.png)` ![](https://example.org/b.png)",
+                                                       referenceDefinitions: "") == 0)
+        let blocks = PCodeTranscriptMarkdown.parseBlocks("| Plan |\n| --- |\n| ![Layout](/tmp/mockup.png) |")
+        guard case .table(let table) = blocks.first else { Issue.record("Expected a table"); return }
+        #expect(table.plainText.contains("/tmp/mockup.png"))
+        #expect(table.rows[0][0].markdown.contains("/tmp/mockup.png"))
+        let missing = PCodeMarkdownImageButton(file: FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID().uuidString).png"))
+        for _ in 0..<200 where !missing.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(missing.image == nil && missing.isEnabled && missing.title.contains(missing.file.path))
+    }
+
     @Test @MainActor func sidebarPeekPreservesAnswerHeightThroughSlide() throws {
         let (scroll, doc) = Self.stabilityDoc()
         let typography = PCodeTypography.shared.snapshot
