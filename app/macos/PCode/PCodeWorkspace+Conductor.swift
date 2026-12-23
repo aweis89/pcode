@@ -547,7 +547,7 @@ extension PCodeWorkspace {
             guard let scroll = conductorPane?.transcriptScrollView else { return false }
             if scroll.isFindBarVisible { return true }
             let doc = scroll.transcriptDocumentView
-            return window?.firstResponder === doc && doc.selection != nil
+            return window?.firstResponder === doc && doc.textSelection.selection != nil
         }()
         return PCodeConductorEscapePolicy.shouldDismiss(
             showingConductor: conductor.isShowing,

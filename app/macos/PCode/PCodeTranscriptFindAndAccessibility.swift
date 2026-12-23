@@ -130,7 +130,7 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
     }
 
     var firstSelectedRange: NSRange {
-        guard let selection else { return NSRange(location: 0, length: 0) }
+        guard let selection = textSelection.selection else { return NSRange(location: 0, length: 0) }
         return currentSearchIndex().flatRange(for: selection)
     }
 
@@ -140,11 +140,11 @@ extension PCodeTranscriptDocumentView: NSTextFinderClient {
         }
         set {
             guard let first = newValue.first?.rangeValue, first.length > 0 else {
-                setSelection(nil)
+                textSelection.select(nil)
                 return
             }
             if let sel = currentSearchIndex().selection(for: first) {
-                setSelection(sel)
+                textSelection.select(sel)
             }
         }
     }

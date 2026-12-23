@@ -357,17 +357,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         didSet { lastMountedState = nil }
     }
     private(set) var stickyBottom = PCodeStickyBottomState()
-    private(set) var selection: PCodeTranscriptSelection? {
-        didSet {
-            // A plain click sets a collapsed selection on mouseDown and clears it
-            // on mouseUp; neither changes the selected text, so don't notify.
-            let effective = selection.flatMap { $0.isEmpty ? nil : $0 }
-            let previous = oldValue.flatMap { $0.isEmpty ? nil : $0 }
-            if effective != previous, window != nil {
-                NSAccessibility.post(element: self, notification: .selectedTextChanged)
-            }
-        }
-    }
+    private(set) lazy var textSelection = PCodeTranscriptSelectionController(view: .init(
+        showSelection: { [weak self] in self?.updateMountedSelectionHighlights() },
+        selectedTextChanged: { [weak self] in
+            guard let self, window != nil else { return }
+            NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        }))
     let find = PCodeTranscriptFind()
     var accessibilityRowProxies: [String: PCodeTranscriptAccessibilityRowElement] = [:]
     /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
@@ -767,13 +762,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private weak var activityMonitor: PCodeWindowActivityMonitor?
     private var activityToken: UUID?
     private var windowActivity: PCodeWindowActivityState = .active
-    private var isDraggingSelection = false
-    private var dragMoved = false
-    private(set) var previewedLink = false
     private var trackingArea: NSTrackingArea?
-
-    /// Where Copy puts text; tests swap in a private pasteboard.
-    var pasteboard: NSPasteboard = .general
 
     /// Reveal style matching pcode's `paced_scrollback` preference (`typed`, `rows`, `off`).
     var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
@@ -831,7 +820,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var focusesOnClick = true
     /// Right-click menu and the turn actions on rows, with the callbacks and tree state behind them.
     private(set) lazy var menus = PCodeTranscriptMenus(view: .init(
-        copyText: { [weak self] text in self?.copyToPasteboard(text) },
+        copyText: { [weak self] text in self?.textSelection.copy(text) },
         openLink: { [weak self] url, disposition in self?.openLink(url, disposition: disposition) },
         promptStyle: { [weak self] in self?.promptStyle ?? PCodeTranscriptPreferences.shared.promptStyle },
         setPromptStyle: { [weak self] style in self?.promptStyle = style },
@@ -1103,7 +1092,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
     /// to peek, and never while a mouse button is down (drag-selecting).
     private func updateRowPeekHover() {
-        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0 else {
+        guard !textSelection.isDragging, NSEvent.pressedMouseButtons == 0 else {
             rowPeek.hoverChanged(to: nil)
             return
         }
@@ -1347,7 +1336,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         heldAnswerID = nil
         answerHoldDoneID = pinToBottom ? PCodeNarration.latestAnswerStart(in: items)?.messageID : nil
         accessibilityRowProxies.removeAll(keepingCapacity: false)
-        selection = nil
+        textSelection.rowsReplaced()
         hoveredItemID = nil
         activeStream = nil
         isTurnStreaming = false
@@ -2885,7 +2874,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         default:
             break
         }
-        guard let sel = selection, let index = itemIndexByID[rawItem.id] else { return false }
+        guard let sel = textSelection.selection, let index = itemIndexByID[rawItem.id] else { return false }
         let low = min(sel.anchor.itemIndex, sel.focus.itemIndex)
         let high = max(sel.anchor.itemIndex, sel.focus.itemIndex)
         return (low...high).contains(index)
@@ -3037,7 +3026,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         defer { isSettlingBottom = wasSettling }
 
         let motionStart = captureMotionStart(rowFrames: animateShift || animateExpandedGroupID != nil)
-        let selectionEndpoints = selectionEndpointsByRowID()
+        let selectionEndpoints = textSelection.endpoints(in: items)
         let anchor = scrolledUpAnchor(
             for: change, newItems: newItems, oldNarrationMap: oldNarrationMap,
             prefersAnswerText: !isUserToggle && !settlePresentationToggle)
@@ -3052,7 +3041,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         rebuildItemIndexMap()
         find.contentDidChange()
-        remapSelection(from: selectionEndpoints)
+        textSelection.restore(
+            selectionEndpoints, rowCount: items.count, rowIndex: { itemIndexByID[$0] }, textLength: copyTextLength(at:))
         compensateScroll(for: change, anchor: anchor, pinnedTailTop: pinnedTailTop)
 
         trackChangedRows(change.newRows, revealNewIDs: revealNewIDs)
@@ -3228,20 +3218,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     // MARK: Applying a projection's change
-
-    /// The selection's endpoints by stable item ID, so selection never jumps onto wrong rows
-    /// when items are inserted/removed above it.
-    private func selectionEndpointsByRowID()
-        -> (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
-    {
-        guard let sel = selection,
-              items.indices.contains(sel.anchor.itemIndex),
-              items.indices.contains(sel.focus.itemIndex)
-        else { return nil }
-        return (
-            items[sel.anchor.itemIndex].id, sel.anchor.utf16Offset,
-            items[sel.focus.itemIndex].id, sel.focus.utf16Offset)
-    }
 
     /// Drop everything cached or mounted for the rows a change replaces. A row that stays in
     /// the changed range keeps its view, which updates in place when it next mounts.
@@ -3787,7 +3763,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         layoutEngine.remove(at: idx)
         syncStackedToolSpacing(around: idx)
         find.contentDidChange()
-        clampSelectionToCurrentItems()
+        textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
         runningToolIDs.remove(id)
         mountViews(in: pcodeClipViewportRect)
         syncLiveRunningTimer()
@@ -4149,7 +4125,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if mutatedContent {
                 find.contentDidChange()
-                clampSelectionToCurrentItems()
+                textSelection.clamp(rowCount: items.count, textLength: copyTextLength(at:))
             }
             if !finalItems.isEmpty {
                 let lastItemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: finalItems.count - 1)
@@ -4854,7 +4830,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func openPeek(running: Bool) {
         guard running else { return revealLatestAnswer() }
         guard stickyBottom.mode != .userScrolledUp || heldAnswerID != nil,
-              !stickyBottom.isLiveScrolling, !isDraggingSelection, selection?.isEmpty != false else { return }
+              !stickyBottom.isLiveScrolling, !textSelection.isDragging, !textSelection.hasSelectedText else { return }
         scrollToBottomAndPin()
     }
 
@@ -5707,7 +5683,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         guard stickyBottom.mode == .pausedAway else { return }
         completeAllReveals()
-        if isDraggingSelection || stickyBottom.isLiveScrolling || (selection.map { !$0.isEmpty } ?? false) {
+        if textSelection.isDragging || stickyBottom.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
@@ -5744,7 +5720,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func completeResumingDwellIfNeeded() {
         cancelResumingDwellTimer()
         guard isPaneActive, stickyBottom.mode == .resumingDwell else { return }
-        if isDraggingSelection || stickyBottom.isLiveScrolling || (selection.map { !$0.isEmpty } ?? false) {
+        if textSelection.isDragging || stickyBottom.isLiveScrolling || textSelection.hasSelectedText {
             unpinFromBottom()
             return
         }
@@ -5870,12 +5846,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         stickyBottom.unpinForUserAction()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
-    }
-
-    /// Programmatically update the model-owned selection (e.g. Find or tests).
-    func setSelection(_ newSelection: PCodeTranscriptSelection?) {
-        selection = newSelection
-        updateMountedSelectionHighlights()
     }
 
     private func setHasUnreadStreamingContent(_ value: Bool) {
@@ -6255,7 +6225,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             viewport: pcodeClipViewportRect,
             boundsSize: bounds.size,
             appearanceGeneration: appearanceGeneration,
-            selection: selection,
+            selection: textSelection.selection,
             hoveredItemID: hoveredItemID,
             bottomSlack: bottomSlack,
             stickyMode: stickyBottom.mode,
@@ -6414,7 +6384,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             } else {
                 let len = rowView.selectableTextLength
-                rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
+                rowView.setSelectedRange(textSelection.selection?.localRange(forItem: idx, utf16Length: len))
             }
 
             rowView.setMarkedTerms(markedRows?.contains(idx) == true ? searchMark?.terms : nil)
@@ -6899,9 +6869,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         width: CGFloat,
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil
     ) -> CGFloat {
+        let selection = textSelection.selection
         switch (rowView, item.payload) {
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             var event = item.eventCard
             if toggledEventIDs.contains(item.id) { event?.expanded.toggle() }
             let sideTint = isSide || item.fromSide
@@ -6932,7 +6903,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 })
 
         case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             let attr = cachedProseAttributedString(
                 for: item.id,
                 markdown: markdown,
@@ -6953,7 +6924,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 turnActions: actions)
 
         case (let view as PCodeAnswerActionsRowView, .answerActions(let copyMarkdown)):
-            view.pasteboard = pasteboard
+            view.pasteboard = textSelection.pasteboard
             let actions = menus.turnRowActions(forItemAt: index, in: items, copyMarkdown: copyMarkdown)
             return view.configure(
                 copyMarkdown: copyMarkdown,
@@ -7808,57 +7779,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         onSmoothGlideActiveChanged?(active)
     }
 
-    private func remapSelection(
-        from endpoints: (anchorID: String, anchorOffset: Int, focusID: String, focusOffset: Int)?
-    ) {
-        guard let endpoints else {
-            clampSelectionToCurrentItems()
-            return
-        }
-        guard let newAnchorIdx = itemIndexByID[endpoints.anchorID],
-              let newFocusIdx = itemIndexByID[endpoints.focusID]
-        else {
-            selection = nil
-            updateMountedSelectionHighlights()
-            return
-        }
-        let anchorMax = (plainTextForCopy(at: newAnchorIdx) as NSString).length
-        let focusMax = (plainTextForCopy(at: newFocusIdx) as NSString).length
-        let remapped = PCodeTranscriptSelection(
-            anchor: .init(itemIndex: newAnchorIdx, utf16Offset: min(max(0, endpoints.anchorOffset), anchorMax)),
-            focus: .init(itemIndex: newFocusIdx, utf16Offset: min(max(0, endpoints.focusOffset), focusMax)))
-        selection = remapped.isEmpty ? nil : remapped
-        updateMountedSelectionHighlights()
-    }
-
-    private func clampSelectionToCurrentItems() {
-        guard var sel = selection else { return }
-        guard !items.isEmpty else {
-            selection = nil
-            return
-        }
-        let maxIdx = items.count - 1
-        if sel.anchor.itemIndex > maxIdx {
-            let maxLen = (plainTextForCopy(at: maxIdx) as NSString).length
-            sel.anchor = .init(itemIndex: maxIdx, utf16Offset: maxLen)
-        } else {
-            let maxLen = (plainTextForCopy(at: sel.anchor.itemIndex) as NSString).length
-            sel.anchor = .init(itemIndex: sel.anchor.itemIndex, utf16Offset: min(max(0, sel.anchor.utf16Offset), maxLen))
-        }
-        if sel.focus.itemIndex > maxIdx {
-            let maxLen = (plainTextForCopy(at: maxIdx) as NSString).length
-            sel.focus = .init(itemIndex: maxIdx, utf16Offset: maxLen)
-        } else {
-            let maxLen = (plainTextForCopy(at: sel.focus.itemIndex) as NSString).length
-            sel.focus = .init(itemIndex: sel.focus.itemIndex, utf16Offset: min(max(0, sel.focus.utf16Offset), maxLen))
-        }
-        selection = sel.isEmpty ? nil : sel
-    }
-
     // MARK: - Model-Owned Cross-Item Selection & Copy
 
     override func pressureChange(with event: NSEvent) {
-        if event.stage == 2 && !previewedLink { quickLook(with: event) }
+        if event.stage == 2 && !textSelection.pressOpenedPreview { quickLook(with: event) }
         else { super.pressureChange(with: event) }
     }
 
@@ -7873,18 +7797,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func quickLook(with event: NSEvent) {
-        guard !previewedLink else { return }
+        guard !textSelection.pressOpenedPreview else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let url = previewURL(at: point), PCodeWorkspacePreview.quickLook(url, from: self) {
-            previewedLink = true
-            isDraggingSelection = false
+            textSelection.previewOpened()
         } else {
             super.quickLook(with: event)
         }
     }
 
     override func mouseDown(with event: NSEvent) {
-        previewedLink = false
         rowPeek.cancel()
         searchMark = nil
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
@@ -7892,45 +7814,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if wasDwelling {
             unpinFromBottom()
         }
-        let point = convert(event.locationInWindow, from: nil)
-        guard let pos = selectionPosition(at: point) else {
-            selection = nil
-            updateMountedSelectionHighlights()
-            return
-        }
-        isDraggingSelection = true
-        dragMoved = false
-        selection = PCodeTranscriptSelection(anchor: pos, focus: pos)
-        updateMountedSelectionHighlights()
+        textSelection.press(at: selectionPosition(at: convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isDraggingSelection, var current = selection else { return }
-        dragMoved = true
+        guard textSelection.dragMoved() else { return }
         if stickyBottom.mode == .resumingDwell || stickyBottom.mode == .pausedAway {
             unpinFromBottom()
         }
         if autoscroll(with: event) {
             unpinFromBottom()
         }
-        let point = convert(event.locationInWindow, from: nil)
-        if let pos = selectionPosition(at: point) {
-            current.focus = pos
-            selection = current
-            updateMountedSelectionHighlights()
+        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil)) {
+            textSelection.extend(to: position)
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { isDraggingSelection = false }
-        if !dragMoved && !previewedLink {
+        defer { textSelection.release() }
+        if textSelection.pressIsClick {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
                 openLink(url, disposition: PCodeLinkDisposition.forClick(event.modifierFlags))
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
-                selection = nil
-                updateMountedSelectionHighlights()
+                textSelection.select(nil)
                 onReturnFocusToComposer?()
             }
         }
@@ -7942,8 +7850,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Let standard copy/select-all/find shortcuts or Escape (or `q` in the /btw drawer) clear
         // selection; forward ordinary typing back to the docked composer so focus never feels stranded.
         if event.keyCode == 53 || (swallowsQToReturnFocus && mods.isEmpty && event.charactersIgnoringModifiers == "q") {
-            selection = nil
-            updateMountedSelectionHighlights()
+            textSelection.select(nil)
             onReturnFocusToComposer?()
             return
         }
@@ -7975,7 +7882,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) {
-            return selection.map { !$0.isEmpty } ?? false
+            return textSelection.hasSelectedText
         }
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
@@ -8089,7 +7996,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             toggleNarrationExpansion(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
-            copyToPasteboard(copyMarkdown)
+            textSelection.copy(copyMarkdown)
             if let actionRow = mountedViews[id] as? PCodeAnswerActionsRowView {
                 actionRow.copyButton.flashCopied()
             }
@@ -8100,7 +8007,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Plain-text string for the current selection (used by `copy(_:)` and unit tests).
     func selectedPlainText() -> String {
-        guard let selection, !selection.isEmpty else { return "" }
+        guard let selection = textSelection.selection, !selection.isEmpty else { return "" }
         return PCodeTranscriptCopyText.text(
             of: selection,
             in: items,
@@ -8117,12 +8024,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     @objc func copy(_ sender: Any?) {
         let copied = selectedPlainText()
         guard !copied.isEmpty else { return }
-        copyToPasteboard(copied)
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        textSelection.copy(copied)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -8161,12 +8063,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func selectAll(_ sender: Any?) {
-        guard let lastIdx = items.indices.last else { return }
-        let lastLen = (plainTextForCopy(at: lastIdx) as NSString).length
-        selection = PCodeTranscriptSelection(
-            anchor: .init(itemIndex: 0, utf16Offset: 0),
-            focus: .init(itemIndex: lastIdx, utf16Offset: lastLen))
-        updateMountedSelectionHighlights()
+        textSelection.selectAll(rowCount: items.count, textLength: copyTextLength(at:))
+    }
+
+    /// UTF-16 length of the row's `plainTextForCopy`.
+    func copyTextLength(at index: Int) -> Int {
+        (plainTextForCopy(at: index) as NSString).length
     }
 
     func plainTextForCopy(at index: Int) -> String {
@@ -8212,11 +8114,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// UTF-16 length of the row's `plainTextForCopy`.
-    func copyTextLength(at index: Int) -> Int {
-        (plainTextForCopy(at: index) as NSString).length
-    }
-
     func selectionPosition(at docPoint: CGPoint) -> PCodeTranscriptSelection.Position? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx)
@@ -8228,7 +8125,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
         }
         let entry = layoutEngine.entries[idx]
-        let len = (plainTextForCopy(at: idx) as NSString).length
+        let len = copyTextLength(at: idx)
         let offset = docPoint.y < entry.yOffset + entry.height * 0.5 ? 0 : len
         return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
     }
@@ -8287,9 +8184,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for (id, rowView) in mountedViews {
             guard let idx = itemIndexByID[id] else { continue }
             let len = rowView.selectableTextLength
-            rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
+            rowView.setSelectedRange(textSelection.selection?.localRange(forItem: idx, utf16Length: len))
         }
-        if selection == nil {
+        if textSelection.selection == nil {
             scheduleSectionFoldCheck()
         }
     }
