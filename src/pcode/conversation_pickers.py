@@ -2,7 +2,7 @@
 
 `ConversationPickers` is a collaborator of the terminal (`PreviewApp`), which
 holds one as `conversation_pickers` and runs these as the steps of its commands
-(`run_next`). It keeps what this process saw change, for a conversation with
+(`run_next`), but for `browse_jobs`, which the session's `/jobs` asks for. It keeps what this process saw change, for a conversation with
 no journal to read it from.
 """
 
