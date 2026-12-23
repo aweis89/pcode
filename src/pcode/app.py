@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import logging
 import os
 import re
 import shlex
@@ -12,11 +11,8 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import (
-    AsyncExitStack,
     ExitStack,
     aclosing,
-    asynccontextmanager,
-    nullcontext,
     suppress,
 )
 from pathlib import Path
@@ -57,6 +53,7 @@ from pcode.drafts import Drafts, default_dir
 from pcode.error_report import error_message, workspace_gone
 from pcode.kitty_spinner import KittySpinners
 from pcode.library_log import install as install_library_log
+from pcode.popups import Popups, PopupSuperseded
 from pcode.preferences import (
     ANTHROPIC_THINKS_BY_DEFAULT,
     COMMAND_MODES,
@@ -89,7 +86,6 @@ from pcode.runtime import (
     ToolSummary,
 )
 from pcode.shell_mode import shell_command
-from pcode.startup_input import StartupInput
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
 from pcode.terminal_notify import Reconcilable, Reconciler, TabProgress, TabTitle
 from pcode.theme import (
@@ -107,7 +103,6 @@ from pcode.ui import (
     TerminalOutput,
     Transcript,
     create_prompt,
-    suspended_editor,
 )
 from pcode.worktree import (
     SESSION_WORKTREE_PREFIX,
@@ -186,10 +181,6 @@ def restore_signal_handler(loop, signum: int, previous) -> None:
                 signal.set_wakeup_fd(-1)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-
-
-class _PopupSuperseded(Exception):
-    """Another popup opened after this command was queued."""
 
 
 def _controller_attribute(name: str) -> property:
@@ -368,8 +359,13 @@ class PreviewApp:
                 glyphs.wanted_nerd(glyph_setting, ascii_on=ascii_wanted or glyphs.active())
             )
         self.running = True
-        self._popup_generation = 0
-        self._command_popup_generation: int | None = None
+        self.popups = Popups(
+            self.transcript,
+            output=lambda: self.output,
+            prompt=lambda: self.prompt_session,
+            appearance=lambda: self._appearance,
+            follow_appearance=self.follow_appearance,
+        )
         self.inspector_requested: str | None = None
         self.diffs_requested = False
         # The checkpoint last marked reviewed, for a session with no saved id to key it by.
@@ -391,23 +387,17 @@ class PreviewApp:
         # `popup_view` as `drawer_host` last read it, and when.
         self._drawer_pref = False
         self._drawer_pref_at = float("-inf")
-        # Popups open one at a time, overlay or full screen; overlays
-        # (`pcode.popup_surface`) stop being tried once two failed to open.
-        self._popup_lock = asyncio.Lock()
         self._mcp_prompts: dict[str, asyncio.Task] = {}
-        self._overlay_failures = 0
-        # A native pick list failed once: the terminal and pcode disagree on it.
-        self._native_pick_off = False
         # `/merge` and `/summarize` sent from a /btw thread in the drawer, while they run.
         self._btw_tasks: set[asyncio.Task] = set()
-        # The popup generation an auto-open `/btw` was queued in. That viewer
+        # The stamp (`Popups.stamp`) an auto-open `/btw` was queued with. That viewer
         # opens on the answer, not the editor, since it can land mid-keystroke.
-        # Matched by generation rather than order: a queued command can be
+        # Matched by stamp rather than order: a queued command can be
         # dropped (Ctrl+C) or superseded without ever reaching `read_asides`.
         # Counted too: a thread opened in the drawer shows no popup, so the
-        # generation stays put, and once its auto-opens are spent a `/btw`
-        # typed in that same generation is the reader's own.
-        self._auto_open_generation: int | None = None
+        # stamp stays put, and once its auto-opens are spent a `/btw`
+        # typed with that same stamp is the reader's own.
+        self._auto_open_stamp: int | None = None
         self._auto_opens_pending = 0
         self.registry = CommandRegistry()
         self._session_commands: set[str] = set()
@@ -783,11 +773,12 @@ class PreviewApp:
         # the terminal, so the viewer waits for whatever popup or command is
         # already using it instead of racing it.
         if self.auto_open_asides():
-            if self._auto_open_generation != self._popup_generation:
-                self._auto_open_generation = self._popup_generation
+            stamp = self.popups.stamp()
+            if self._auto_open_stamp != stamp:
+                self._auto_open_stamp = stamp
                 self._auto_opens_pending = 0
             self._auto_opens_pending += 1
-            self.controller.command("/btw", self._popup_generation)
+            self.controller.command("/btw", stamp)
         self.redraw()
         # Queued behind the viewer: it moves once that closes.
         self.hand_off_when_idle()
@@ -886,20 +877,18 @@ class PreviewApp:
         await self.controller.initialize_runtime()
 
     def command_started(self, tag) -> None:
-        self._command_popup_generation = tag
+        self.popups.command_started(tag)
 
     def command_finished(self) -> None:
-        self._command_popup_generation = None
+        self.popups.command_finished()
 
     async def choose_model(self, values, providers, current):
         """The model picker; returns the choice, or None when dismissed."""
         from pcode import model_ui
 
-        output, session = self.output, self.prompt_session
+        session = self.prompt_session
         try:
-            async with self.popup(
-                output, session, layout="sheet", title=model_ui.TITLE, pick=True
-            ) as surface:
+            async with self.popups.open(layout="sheet", title=model_ui.TITLE, pick=True) as surface:
                 picked = await surface.pick(
                     model_ui.model_items(values, current),
                     title=model_ui.TITLE,
@@ -910,16 +899,16 @@ class PreviewApp:
                     cancel_keys=("c-l",),
                     style=session.app.style,
                 )
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return None
         return picked.id if picked is not None else None
 
     async def browse_jobs(self) -> None:
         from pcode.jobs_ui import JobBrowser
 
-        output, session = self.output, self.prompt_session
+        session = self.prompt_session
         try:
-            async with self.popup(output, session, title="Jobs") as surface:
+            async with self.popups.open(title="Jobs") as surface:
                 browser = JobBrowser(
                     self.runtime.jobs,
                     stop=lambda job: self.controller.stop_jobs([job.id]),
@@ -933,7 +922,7 @@ class PreviewApp:
                     style=session.app.style,
                 )
                 await browser.run()
-        except _PopupSuperseded:
+        except PopupSuperseded:
             pass
 
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
@@ -944,7 +933,7 @@ class PreviewApp:
         if output is None or session is None:
             return None
         try:
-            async with self.popup(output, session, overlay=False) as surface:
+            async with self.popups.open(overlay=False) as surface:
                 dialog = SecretPrompt(
                     title,
                     prompt,
@@ -954,7 +943,7 @@ class PreviewApp:
                     style=session.app.style,
                 )
                 return await dialog.run()
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return None
 
     async def mcp_confirm(self, server: str, message: str, token: str = "") -> str:
@@ -967,9 +956,9 @@ class PreviewApp:
         if token:
             self._mcp_prompts[token] = asyncio.current_task()
         try:
-            async with self.popup(output, session, title=title) as surface:
+            async with self.popups.open(title=title) as surface:
                 return await confirm(title, message, surface, session.app.style)
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return "cancel"
         finally:
             if token:
@@ -1002,16 +991,14 @@ class PreviewApp:
             PickItem(id="allow", label=allow_label),
         ]
         try:
-            async with self.popup(
-                output, session, layout="sheet", title=title, pick=True
-            ) as surface:
+            async with self.popups.open(layout="sheet", title=title, pick=True) as surface:
                 picked = await surface.pick(
                     items,
                     title=title,
                     header=header,
                     style=session.app.style,
                 )
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return False
         return picked is not None and picked.id == "allow"
 
@@ -1063,7 +1050,7 @@ class PreviewApp:
 
         self.config_requested = False
         try:
-            async with self.popup(output, session, title="Settings") as surface:
+            async with self.popups.open(title="Settings") as surface:
                 browser = ConfigBrowser(
                     save=self.apply_config,
                     input=surface.input,
@@ -1348,171 +1335,6 @@ class PreviewApp:
         except OSError, ValueError:
             self.transcript.warning("Could not update defaults; this change applies only here.")
 
-    def _claim_popup(self) -> None:
-        """Count a popup as shown, so requests queued before it are superseded."""
-        # Include requests queued during preparation and terminal
-        # handoff, not just those waiting when this command began.
-        self._popup_generation += 1
-        if self._command_popup_generation is not None:
-            self._command_popup_generation = self._popup_generation
-
-    def popups_overlay(self) -> bool:
-        """Whether popups open in an overlay beside the conversation (unless `popup_view popup`).
-
-        Only in a terminal that answered the overlay probe, on this machine
-        (it finds pcode's socket by path), and until two in a row failed to open.
-        """
-        from pcode import theme
-
-        # Twice running: once may be a cold start (a fresh install compiling).
-        if self._overlay_failures >= 2 or not theme.popup_supported():
-            return False
-        if not self.transcript.console.is_terminal:
-            return False
-        if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-            return False
-        return overlay_popups()
-
-    def _superseded(self) -> bool:
-        return (
-            self._command_popup_generation is not None
-            and self._command_popup_generation != self._popup_generation
-        )
-
-    @asynccontextmanager
-    async def popup(
-        self,
-        output: TerminalOutput,
-        session,
-        *,
-        layout: str = "wide",
-        overlay: bool = True,
-        title: str = "",
-        pick: bool = False,
-    ):
-        """Give a modal a terminal of its own, superseding pending popups.
-
-        Yields a `PopupSurface`: pass its `input` and `output` to the popup.
-        That is an overlay when `popups_overlay()` (`layout` is its shape, `sheet`
-        for short lists and prompts, `wide` for browsers), else pcode's own
-        terminal, given to the popup whole. `overlay=False` always takes the
-        full screen: a secret is typed where nothing else can take keys.
-        `title` heads an overlay's panel until a dialog sets its own.
-        `pick` asks for a surface only used to `pick`: the terminal's native
-        picker where it has one (it has no terminal), else as above.
-        One popup at a time, wherever it opens.
-        """
-        from pcode import popup_surface, theme
-
-        if self._superseded():
-            raise _PopupSuperseded
-        async with self._popup_lock:
-            # Shown meanwhile, another popup may have superseded this one.
-            if self._superseded():
-                raise _PopupSuperseded
-            native = (
-                pick and overlay and theme.native_pick_supported() and not self._native_pick_off
-            )
-            if native and self.popups_overlay():
-                async with AsyncExitStack() as stack:
-                    try:
-                        surface = await stack.enter_async_context(
-                            popup_surface.pick_overlay(
-                                session.app.output, session.app.input, layout=layout
-                            )
-                        )
-                    except popup_surface.OverlayUnavailable:
-                        self._overlay_failed()
-                    else:
-                        self._overlay_failures = 0
-                        self._claim_popup()
-                        surface.full_screen = lambda: self._full_screen_popup(output, session)
-                        surface.native_failed = self._native_pick_failed
-                        yield surface
-                        return
-            elif overlay and self.popups_overlay():
-                async with AsyncExitStack() as stack:
-                    try:
-                        surface = await stack.enter_async_context(
-                            popup_surface.overlay(
-                                session.app.output,
-                                session.app.input,
-                                layout=layout,
-                                title=title,
-                            )
-                        )
-                    except popup_surface.OverlayUnavailable:
-                        self._overlay_failed()
-                    else:
-                        self._overlay_failures = 0
-                        self._claim_popup()
-                        yield surface
-                        return
-            async with self._full_screen_popup(output, session) as surface:
-                yield surface
-
-    def _native_pick_failed(self, reason: str) -> None:
-        """The terminal's native picker took the socket but showed no list (a version skew).
-
-        That pick takes the full screen; later ones open in a terminal overlay.
-        """
-        logging.getLogger(__name__).warning("Native pick list failed: %s", reason)
-        self._native_pick_off = True
-        self._overlay_failed()
-        self.transcript.warning(
-            f"The terminal could not show a native list ({reason}); "
-            "lists open in a terminal popup for the rest of this session."
-        )
-
-    def _overlay_failed(self) -> None:
-        """An overlay did not open; this one takes the full screen, and after two all do."""
-        self._overlay_failures += 1
-        if not self.popups_overlay():
-            self.transcript.warning(
-                "The terminal did not open the popup overlay; "
-                "popups take the full screen for the rest of this session."
-            )
-
-    @asynccontextmanager
-    async def _full_screen_popup(self, output: TerminalOutput, session):
-        """The popup takes pcode's terminal: the editor waits, the conversation is redrawn after."""
-        from pcode import drawer
-        from pcode.popup_surface import PopupSurface
-
-        await output.flush(drain=True)
-        # The /btw drawer would cover the popup: out of the way until it is done.
-        thread_view = getattr(session, "btw_view", None)
-        hide = bool(getattr(thread_view, "drawer_open", False))
-        try:
-            async with output.lock:
-                async with suspended_editor(session.app):
-                    # A separate parser prevents the editor's escape-flush timer
-                    # from stealing the modal's first Escape key.
-                    stdin = getattr(session.app.input, "stdin", None)
-                    # It also filters appearance replies, which arrive at any time.
-                    modal_input = (
-                        StartupInput(stdin, b"", self.follow_appearance)
-                        if stdin is not None
-                        else session.app.input
-                    )
-                    if hide:
-                        session.app.output.write_raw(drawer.HIDE)
-                    try:
-                        self._claim_popup()
-                        yield PopupSurface(modal_input, session.app.output)
-                    finally:
-                        if modal_input is not session.app.input:
-                            modal_input.close()
-        finally:
-            if hide:
-                session.app.output.write_raw(drawer.SHOW)
-                session.app.output.flush()
-            # Reuse resize's transcript replay, even when resize replay is off.
-            # Flush only after releasing the writer lock and restoring the
-            # normal screen, including dismissal, cancellation, and failures.
-            self.transcript.regenerate()
-            await output.flush()
-
     def tools(self, argument: str) -> None:
         self.inspector_requested = argument
 
@@ -1549,7 +1371,7 @@ class PreviewApp:
         if tree is not None:
             selected = set(tree.path(tree.active))
             archive.calls = [call for call in archive.calls if call.run_id in selected]
-        async with self.popup(output, session, title="Tools") as surface:
+        async with self.popups.open(title="Tools") as surface:
             inspector = ToolInspector(
                 archive,
                 failed=failed,
@@ -1649,7 +1471,7 @@ class PreviewApp:
         choices = history[0].snippets()
         choice = choices[0]
         if len(history) > 1 or len(choices) > 1:
-            async with self.popup(output, session, title="Copy") as surface:
+            async with self.popups.open(title="Copy") as surface:
                 dialog = copy_dialog(
                     tree,
                     rich_theme=self.transcript.rich_theme,
@@ -1695,11 +1517,9 @@ class PreviewApp:
         url: str | None = None
         command: list[str] | None = None
         editor_error: str | None = None
-        # ExitStack keeps appearance queries paused until popup() restores raw mode.
+        # ExitStack keeps appearance queries paused until the popup restores raw mode.
         with ExitStack() as stack:
-            async with self.popup(
-                output, session, layout="sheet", title=links_ui.TITLE, pick=True
-            ) as surface:
+            async with self.popups.open(layout="sheet", title=links_ui.TITLE, pick=True) as surface:
                 url = await links_ui.pick_link(surface, links, message_links, session.app.style)
                 if url is not None:
                     try:
@@ -1711,9 +1531,9 @@ class PreviewApp:
                     # on the full screen, while this popup still holds the lock.
                     surface.leave_native()
                     async with surface.full_screen():
-                        editor_error = await self._run_popup_editor(command, stack)
+                        editor_error = await self.popups.run_editor(command, stack)
                 elif command is not None:
-                    editor_error = await self._run_popup_editor(command, stack)
+                    editor_error = await self.popups.run_editor(command, stack)
         if url is None:
             return
         if editor_error is not None:
@@ -1728,18 +1548,6 @@ class PreviewApp:
             self.transcript.error(f"Could not open {url}: {error}")
             return
         self.transcript.flash(f"Opened {url}")
-
-    async def _run_popup_editor(self, command: list[str], stack: ExitStack) -> str | None:
-        """Open a file in $EDITOR in the popup's terminal; an error, or None."""
-        from pcode.popup_surface import terminal_fds
-
-        if self._appearance:
-            stack.enter_context(self._appearance.paused())
-        try:
-            await asyncio.to_thread(subprocess.run, command, check=False, **terminal_fds())
-        except OSError as error:
-            return f"Could not start {command[0]}: {error}"
-        return None
 
     def recorded_edits(self) -> list[EditCompleted]:
         """Prefer the saved journal on the active branch; fall back to this process."""
@@ -1807,7 +1615,7 @@ class PreviewApp:
                 " Each file tool's edits are in /tools edits."
             )
             return
-        async with self.popup(output, session, title="Diffs") as surface:
+        async with self.popups.open(title="Diffs") as surface:
             browser = DiffBrowser(
                 review,
                 reload=self.load_review,
@@ -1820,7 +1628,7 @@ class PreviewApp:
                 input=surface.input,
                 output=surface.output,
                 style=session.app.style,
-                handoff=self._appearance.paused if self._appearance else nullcontext,
+                handoff=self.popups.appearance_paused,
             )
             await browser.run()
         if prompt := notes_prompt(browser.notes):
@@ -2414,11 +2222,11 @@ class PreviewApp:
             if mode != COMMAND_MODE:
                 controller.submit(text, mode)
             elif not runs_in_terminal(text):
-                controller.command(text, self._popup_generation)
+                controller.command(text, self.popups.stamp())
             elif self.app_restart_requested or self._run_in_terminal is None:
                 unrun.append(text)
             else:
-                self._run_in_terminal(text, self._popup_generation)
+                self._run_in_terminal(text, self.popups.stamp())
 
     @staticmethod
     def _retire(previous: SessionController) -> None:
@@ -2476,9 +2284,7 @@ class PreviewApp:
         from pcode.host_protocol import code_fingerprint
 
         code = code_fingerprint()
-        async with self.popup(
-            output, session, layout="sheet", title=host_ui.TITLE, pick=True
-        ) as surface:
+        async with self.popups.open(layout="sheet", title=host_ui.TITLE, pick=True) as surface:
             picked = await surface.pick(
                 host_ui.host_items(entries, current, code=code),
                 title=host_ui.TITLE,
@@ -2880,8 +2686,7 @@ class PreviewApp:
         auto = (
             thread is None
             and self._auto_opens_pending > 0
-            and self._command_popup_generation is not None
-            and self._command_popup_generation == self._auto_open_generation
+            and self.popups.running_command_sent_at(self._auto_open_stamp)
         )
         if auto:
             self._auto_opens_pending -= 1
@@ -2925,10 +2730,10 @@ class PreviewApp:
         """Run the side-answer viewer: it and what it returned, or Nones if superseded."""
         from pcode.aside_ui import AsideBrowser
 
-        output, session = self.output, self.prompt_session
+        session = self.prompt_session
         self.aside_view_open = True
         try:
-            async with self.popup(output, session, title="Side threads") as surface:
+            async with self.popups.open(title="Side threads") as surface:
                 browser = AsideBrowser(
                     self.asides,
                     stop=self.controller.side_questions.cancel,
@@ -2938,11 +2743,11 @@ class PreviewApp:
                     input=surface.input,
                     output=surface.output,
                     style=session.app.style,
-                    handoff=self._appearance.paused if self._appearance else nullcontext,
+                    handoff=self.popups.appearance_paused,
                     **options,
                 )
                 return browser, await browser.run()
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return None, None
         finally:
             self.aside_view_open = False
@@ -3126,7 +2931,7 @@ class PreviewApp:
         from pcode.worker_ui import WorkerBrowser
 
         self.worker_view_requested = False
-        async with self.popup(output, session, title="Sub-agents") as surface:
+        async with self.popups.open(title="Sub-agents") as surface:
             browser = WorkerBrowser(
                 self.activity.workers,
                 rich_theme=self.transcript.rich_theme,
@@ -3158,7 +2963,7 @@ class PreviewApp:
         # a running turn owns the history it would be replaced with. Browse now,
         # fork when the turn ends — or ask the branch a side question with /btw.
         navigable = not (self.activity.busy or self.activity.queued)
-        async with self.popup(output, session, title="Conversation tree") as surface:
+        async with self.popups.open(title="Conversation tree") as surface:
             dialog = tree_dialog(
                 tree,
                 navigable=navigable,
@@ -3204,7 +3009,7 @@ class PreviewApp:
             self.transcript.note("No saved sessions for this workspace.")
             return
         active_id = self.active_session_id()
-        async with self.popup(output, session, title="Sessions") as surface:
+        async with self.popups.open(title="Sessions") as surface:
             browser = SessionBrowser(
                 records,
                 root=self.session_dir or session_root(),
@@ -3263,7 +3068,7 @@ class PreviewApp:
             else:
                 host = status_rows(entry)
             rows = [*host, *rows]
-        async with self.popup(output, session, layout="sheet", title="Session") as surface:
+        async with self.popups.open(layout="sheet", title="Session") as surface:
             dialog = session_info_dialog(
                 rows,
                 input=surface.input,
@@ -3370,14 +3175,14 @@ class PreviewApp:
         ]
 
         try:
-            async with self.popup(output, session, title="Tasks") as surface:
+            async with self.popups.open(title="Tasks") as surface:
                 picked = await surface.pick(
                     items,
                     title=f"Tasks ({store.project.name})",
                     empty="No matching tasks.",
                     style=session.app.style,
                 )
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return
         if picked is None:
             return
@@ -3390,13 +3195,13 @@ class PreviewApp:
         status = statuses.get(task.id, "")
         actions = todo_ui.actions(task, blocked=bool(store.active_blockers(task, known)))
         try:
-            async with self.popup(output, session, title=task.title) as surface:
+            async with self.popups.open(title=task.title) as surface:
                 chosen = await surface.pick(
                     actions,
                     title=f"{task.id}: {task.title}",
                     style=session.app.style,
                 )
-        except _PopupSuperseded:
+        except PopupSuperseded:
             return
         if chosen is None:
             return
@@ -3462,9 +3267,9 @@ class PreviewApp:
             return
         with ExitStack() as stack:
             try:
-                async with self.popup(output, session, title=task.title):
-                    error = await self._run_popup_editor(command, stack)
-            except _PopupSuperseded:
+                async with self.popups.open(title=task.title):
+                    error = await self.popups.run_editor(command, stack)
+            except PopupSuperseded:
                 return
         if error is not None:
             self.transcript.error(f"Could not edit {task.id}: {error}")
@@ -3649,10 +3454,10 @@ class PreviewApp:
         """Run a slash command the controller handed back to this terminal.
 
         `idle` says whether the session was idle when it was sent, and `tag`
-        is the popup generation it was sent in (see `popup`).
+        is the popup stamp it was sent with (see `Popups`).
         """
         output, session = self.output, self.prompt_session
-        self._command_popup_generation = tag
+        self.popups.command_started(tag)
         try:
             if tag is HANDOFF_TAG:
                 self.hand_off_now()
@@ -3702,10 +3507,10 @@ class PreviewApp:
                 await self.choose_copy(output, session)
             if self.paste_requested:
                 await self._paste_image()
-        except _PopupSuperseded:
+        except PopupSuperseded:
             pass
         finally:
-            self._command_popup_generation = None
+            self.popups.command_finished()
 
     async def after_command(self, tag=None) -> None:
         await self.output.flush()
@@ -3945,12 +3750,12 @@ class PreviewApp:
             if text.startswith("/"):
                 name = text.split(maxsplit=1)[0]
                 if early is not None and not runs_in_terminal(text):
-                    early.append(("command", text, self._popup_generation))
+                    early.append(("command", text, self.popups.stamp()))
                     if name in MODEL_COMMANDS or mcp_enable(text):
                         # As in-process: Ctrl+C now cancels it, not the draft.
                         self.activity.busy = True
                 else:
-                    command(text, self._popup_generation)
+                    command(text, self.popups.stamp())
                 return
             if shell_command(text) is not None:
                 mode = "shell"
@@ -4165,7 +3970,7 @@ class PreviewApp:
     def cancel(self) -> None:
         """Ctrl+C, for whichever controller this terminal is showing now."""
         # It drops queued commands, auto-open `/btw`s among them: left counted,
-        # one would swallow the next `/btw` typed in the same generation.
+        # one would swallow the next `/btw` typed with the same stamp.
         self._auto_opens_pending = 0
         self.controller.cancel()
 

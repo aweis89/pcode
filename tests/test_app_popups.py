@@ -50,40 +50,40 @@ def owner_of(app, step):
 
 def show_popups_on(monkeypatch, app, surface, opened=None) -> None:
     @asynccontextmanager
-    async def popup(output, session, **options):
+    async def popup(**options):
         if opened is not None:
             opened.append(options.get("title"))
         yield surface
 
-    monkeypatch.setattr(app, "popup", popup)
+    monkeypatch.setattr(app.popups, "open", popup)
 
 
 def full_screen_on(monkeypatch, app, surface) -> None:
     """Open the full screen without a terminal, claiming the popup as it does."""
 
     @asynccontextmanager
-    async def full_screen(output, session):
-        app._claim_popup()
+    async def full_screen():
+        app.popups._claim()
         yield surface
 
-    monkeypatch.setattr(app, "_full_screen_popup", full_screen)
+    monkeypatch.setattr(app.popups, "_full_screen", full_screen)
 
 
 def open_popup(app, **options):
-    return app.popup(app.output, app.prompt_session, **options)
+    return app.popups.open(**options)
 
 
 def popup_stamp(app):
     """The tag a command typed now is sent with."""
-    return app._popup_generation
+    return app.popups.stamp()
 
 
 def running_tag(app):
-    return app._command_popup_generation
+    return app.popups._command
 
 
 def overlays_available(app) -> bool:
-    return app.popups_overlay()
+    return app.popups.overlays_available()
 
 
 def make_app(*, model="m", runtime=None, console=None, **options) -> PreviewApp:

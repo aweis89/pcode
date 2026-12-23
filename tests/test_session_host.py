@@ -2079,7 +2079,7 @@ def test_the_app_restart_signal_exits_past_an_open_popup(tmp_path, host_dir):
         opened = asyncio.Event()
 
         async def hold_a_popup():
-            async with app.popup(app.output, app.prompt_session):
+            async with app.popups.open():
                 opened.set()
                 await asyncio.Event().wait()
 
@@ -3126,7 +3126,7 @@ def test_switch_resumes_or_forgets_a_stopped_session(host_dir, monkeypatch, acti
             return Picked("stop0000", "x" if action == "stop" else None)
 
     @asynccontextmanager
-    async def popup(output, session, **options):
+    async def popup(**options):
         assert options["pick"]
         yield Surface()
 
@@ -3135,7 +3135,7 @@ def test_switch_resumes_or_forgets_a_stopped_session(host_dir, monkeypatch, acti
     async def open_saved(identity, active_id):
         opened.append(identity)
 
-    monkeypatch.setattr(app, "popup", popup)
+    monkeypatch.setattr(app.popups, "open", popup)
     monkeypatch.setattr(app, "open_saved_session", open_saved)
     asyncio.run(
         app.switch_session(None, SimpleNamespace(app=SimpleNamespace(output=None, style=None)))

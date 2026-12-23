@@ -165,8 +165,8 @@ def test_edit_action_runs_the_editor_on_the_task_file(app, monkeypatch):
         path.write_text(path.read_text().replace("Ship it", "Ship it today"))
 
     monkeypatch.setenv("VISUAL", "myeditor --wait")
-    monkeypatch.setattr("pcode.app.subprocess.run", fake_run)
-    monkeypatch.setattr(app, "popup", lambda *args, **kwargs: _Popup())
+    monkeypatch.setattr("pcode.popups.subprocess.run", fake_run)
+    monkeypatch.setattr(app.popups, "open", lambda **_: _Popup())
 
     asyncio.run(app._todo_action("edit", task, "backlog", store, None, None))
 

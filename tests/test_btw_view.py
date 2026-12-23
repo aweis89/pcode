@@ -164,7 +164,7 @@ def stub_popup(monkeypatch, app) -> None:
         async def __aexit__(self, *exc):
             return False
 
-    monkeypatch.setattr(app, "popup", lambda output, session, **_: Popup())
+    monkeypatch.setattr(app.popups, "open", lambda **_: Popup())
     app.prompt_session = SimpleNamespace(
         app=SimpleNamespace(output=None, style=None),
         default_buffer=SimpleNamespace(text=""),
@@ -218,7 +218,8 @@ def test_the_picker_starts_on_the_list_and_enter_picks_the_selection(keys, picks
 
 def queue_auto_open(app, generation: int = 3) -> None:
     """An auto-open `/btw` queued in `generation` and now running (`aside_answered`)."""
-    app._command_popup_generation = app._auto_open_generation = generation
+    app._auto_open_stamp = generation
+    app.popups.command_started(generation)
     app._auto_opens_pending += 1
 
 
@@ -267,7 +268,7 @@ def test_a_typed_btw_after_an_auto_open_in_the_drawer_still_picks(monkeypatch):
     queue_auto_open(app)
     asyncio.run(app.read_asides())
     assert app.activity.btw_thread == second.thread and picks == []
-    app._command_popup_generation = 3  # Typed in the same generation.
+    app.popups.command_started(3)  # Typed in the same generation.
     asyncio.run(app.read_asides())
     assert picks == [True] and app.activity.btw_thread == first.thread
 
@@ -283,9 +284,9 @@ def test_auto_opens_are_counted_per_generation_and_ctrl_c_forgets_them(monkeypat
     app.aside_answered(second)
     assert queued == [("/btw", 0), ("/btw", 0)] and app._auto_opens_pending == 2
     # A popup shown since starts the count again in the new generation.
-    app._popup_generation = 1
+    app.popups._generation = 1
     app.aside_answered(second)
-    assert app._auto_open_generation == 1 and app._auto_opens_pending == 1
+    assert app._auto_open_stamp == 1 and app._auto_opens_pending == 1
     # Ctrl+C drops the queued auto-open; the next typed /btw is the reader's.
     app.cancel()
     assert app._auto_opens_pending == 0
@@ -489,7 +490,7 @@ def test_the_popup_shows_threads_without_a_drawer_and_off_a_terminal(monkeypatch
         async def __aexit__(self, *exc):
             return False
 
-    monkeypatch.setattr(app, "popup", lambda output, session, **_: Popup())
+    monkeypatch.setattr(app.popups, "open", lambda **_: Popup())
     app.prompt_session = type(
         "Session", (), {"app": type("App", (), {"output": None, "style": None})()}
     )()

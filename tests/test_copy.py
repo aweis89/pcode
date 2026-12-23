@@ -144,10 +144,10 @@ def test_main_copy_history_by_keyboard(monkeypatch, older, keys, expected):
         with create_pipe_input() as pipe:
 
             @asynccontextmanager
-            async def popup(output, session, **options):
+            async def popup(**options):
                 yield PopupSurface(pipe, None)
 
-            monkeypatch.setattr(app, "popup", popup)
+            monkeypatch.setattr(app.popups, "open", popup)
             original = tree_ui.CopyBrowser
 
             def build(tree, **kwargs):
@@ -262,10 +262,10 @@ def test_copy_command_opens_the_picker_for_a_quote_from_earlier_in_the_turn(monk
         app = PreviewApp(runtime=runtime, console=Console(file=StringIO()))
 
         @asynccontextmanager
-        async def popup(output, session, **options):
+        async def popup(**options):
             yield PopupSurface(None, session.app.output)
 
-        monkeypatch.setattr(app, "popup", popup)
+        monkeypatch.setattr(app.popups, "open", popup)
         session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
         await app.choose_copy(output=None, session=session)
 

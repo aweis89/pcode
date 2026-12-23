@@ -435,7 +435,7 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
     monkeypatch.setenv("VISUAL", "nvim")
     ran_editor = []
     ran_opener = []
-    monkeypatch.setattr("pcode.app.subprocess.run", lambda cmd, **kw: ran_editor.append(cmd))
+    monkeypatch.setattr("pcode.popups.subprocess.run", lambda cmd, **kw: ran_editor.append(cmd))
     monkeypatch.setattr("pcode.links.open_link", lambda url: ran_opener.append(url))
 
     async def run():
@@ -454,23 +454,23 @@ def test_choose_link_opens_text_file_in_editor_and_falls_back_for_binary(
         app = PreviewApp(runtime=runtime, console=Console(file=output))
 
         @asynccontextmanager
-        async def fake_popup(_output, _session, **options):
+        async def fake_popup(**options):
             popups.append(options)
             if native and options.get("pick"):
 
                 @asynccontextmanager
                 async def full_screen():
                     popups.append("full screen")
-                    yield PopupSurface(None, _session.app.output)
+                    yield PopupSurface(None, fake_session.app.output)
 
                 native_picker = SimpleNamespace(hang_up=lambda: popups.append("hung up"))
                 yield PopupSurface(
                     None, None, overlay=True, native=native_picker, full_screen=full_screen
                 )
             else:
-                yield PopupSurface(None, _session.app.output)
+                yield PopupSurface(None, fake_session.app.output)
 
-        monkeypatch.setattr(app, "popup", fake_popup)
+        monkeypatch.setattr(app.popups, "open", fake_popup)
         fake_session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
 
         picked = iter([f"{text_file.as_uri()}#L2", image_file.as_uri()])
