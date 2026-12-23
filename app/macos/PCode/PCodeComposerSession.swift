@@ -308,13 +308,14 @@ final class PCodeComposerSession: ObservableObject {
     /// The pane transcript's controller, owned here so prompts sent before attach show in it.
     let transcript = PCodeLiveTranscriptController()
     /// Called when the user sends anything from the composer (the workspace marks the session read).
-    var onUserSubmit: (() -> Void)?
+    /// Whether it was a prompt, as `userSubmits` says.
+    var onUserSubmit: ((Bool) -> Void)?
     /// The same moment, for any number of observers. True for a prompt or follow-up meant
     /// for the model, false for a slash or `!` command.
     let userSubmits = PassthroughSubject<Bool, Never>()
 
     func noteUserSubmit(isPrompt: Bool = true) {
-        onUserSubmit?()
+        onUserSubmit?(isPrompt)
         userSubmits.send(isPrompt)
     }
     /// The composer's text view and its scroll view, made on first mount and kept here so

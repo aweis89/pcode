@@ -22,7 +22,12 @@ struct PCodeSessionDoneTests {
         let mark = PCodeDoneMark(done: true, at: ago(days: 0.5), turns: 3)
         #expect(!isDone())
         #expect(isDone(mark))
-        #expect(isDone(mark, pinned: true, needsAction: true))
+        #expect(isDone(mark, pinned: true))
+        // A blocker that was there when it was marked is dealt with; a new one isn't.
+        #expect(!isDone(mark, needsAction: true))
+        var seen = mark
+        seen.needsAction = true
+        #expect(isDone(seen, needsAction: true))
         #expect(!isDone(mark, turns: 4))
         #expect(!isDone(mark, activity: .running))
         #expect(!isDone(mark, activity: .waiting))
@@ -148,5 +153,25 @@ struct PCodeSessionDoneTests {
         #expect(workspace.doneAction(for: row) == .reopen)
         workspace.setDone(false, row: row)
         #expect(section() == .todo)
+    }
+
+    /// To Do lists all recent work; the slice the other views and the Board read must not grow.
+    @Test @MainActor func recentWorkStaysOutOfTheSharedHistory() throws {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let all = try (0..<30).map { index in
+            try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(
+                #"{"id":"todo-slice-\#(index)","workspace":"/tmp/todo-slice","updated":"\#(stamp)","turns":1}"#.utf8))
+        }
+        let store = PCodeHistoryStore()
+        var inputs = PCodeHistoryStore.Inputs()
+        store.inputs = { inputs }
+        store.allHistory = all
+        store.publish()
+        #expect(store.history.count == PCodeHistoryStore.initialRecentLimit)
+        #expect(store.todoHistory.isEmpty)
+        inputs.todoPages = [(limit: 12, scope: .all)]
+        store.publish()
+        #expect(store.history.count == PCodeHistoryStore.initialRecentLimit)
+        #expect(store.todoHistory.count == all.count)
     }
 }

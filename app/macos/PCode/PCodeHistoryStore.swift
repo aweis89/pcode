@@ -19,8 +19,8 @@ final class PCodeHistoryStore: ObservableObject {
         var actionableReviewIDs: Set<String> = []
         /// One page of older sessions per window that shows them across projects.
         var pages: [Page] = []
-        /// A window shows the To Do view, which lists all recent work, not just a page of it.
-        var showsToDo = false
+        /// The same for each window in the To Do view, which reads `todoHistory`.
+        var todoPages: [Page] = []
 
         var openIDs: Set<String> {
             Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
@@ -46,6 +46,10 @@ final class PCodeHistoryStore: ObservableObject {
     @Published private(set) var remainingRecentCounts: [String: Int] = [:]
     @Published private(set) var stableHistory: [PCodeSessionInfo] = []
     @Published private(set) var stableRemaining: [String: Int] = [:]
+    /// The To Do view's slice, kept apart so it doesn't lengthen the other views: `history`'s
+    /// required sessions, all recent work, and a page of done ones. Empty when no window shows it.
+    @Published private(set) var todoHistory: [PCodeSessionInfo] = []
+    @Published private(set) var todoRemaining: [String: Int] = [:]
     /// Sent once `allHistory` and `historyByID` have changed. Also a grouping input
     /// (`PCodeProjectGroupsCache`), since neither of them publishes.
     let allHistoryChanged = PassthroughSubject<Void, Never>()
@@ -239,15 +243,19 @@ final class PCodeHistoryStore: ObservableObject {
 
     private func publishRecent(keep: Set<String>, inputs: Inputs) {
         let slice = Self.slice(
-            allHistory, keep: inputs.showsToDo ? keep.union(recentWorkIDs()) : keep,
-            recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
+            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
             pages: inputs.pages, hidden: hiddenFolders)
         if slice.sessions != history { history = slice.sessions }
         if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
+        let todo: (sessions: [PCodeSessionInfo], remaining: [String: Int]) = inputs.todoPages.isEmpty ? ([], [:]) : Self.slice(
+            allHistory, keep: keep.union(recentWorkIDs()), recentLimits: [:],
+            defaultLimit: Self.initialRecentLimit, pages: inputs.todoPages, hidden: hiddenFolders)
+        if todo.sessions != todoHistory { todoHistory = todo.sessions }
+        if todo.remaining != todoRemaining { todoRemaining = todo.remaining }
     }
 
     /// Every session that may still be to do, and those only just done, so the sessions
-    /// `history` leaves out are all done ones.
+    /// `todoHistory` leaves out are all done ones.
     private func recentWorkIDs(now: Date = Date()) -> Set<String> {
         Set(allHistory.lazy.filter {
             PCodeSessionDone.isRecent(
@@ -519,23 +527,27 @@ final class PCodeHistoryStore: ObservableObject {
     }
 
     /// The user's own decision. It keeps what was delivered, so that can't undo a reopening.
-    func setDone(_ done: Bool, sessionID: String, now: Date = Date()) {
-        // Read from disk: a turn that just ended may not be in the loaded index yet, and
-        // would then look like one that came after the mark.
-        let turns = max(historyByID[sessionID]?.turns ?? 0, PCodeSessionInfo.diskTurnCount(sessionID: sessionID) ?? 0)
+    func setDone(_ done: Bool, sessionID: String, needsAction: Bool = false, now: Date = Date()) {
         doneMarks[sessionID] = PCodeDoneMark(
-            done: done, at: now, turns: turns, delivery: doneMarks[sessionID]?.delivery)
+            done: done, at: now, turns: savedTurns(sessionID), needsAction: needsAction,
+            delivery: doneMarks[sessionID]?.delivery)
+    }
+
+    /// Read from disk too: a turn that just ended may not be in the loaded index yet, and
+    /// would then look like one that came after the mark.
+    private func savedTurns(_ id: String) -> Int {
+        max(historyByID[id]?.turns ?? 0, PCodeSessionInfo.diskTurnCount(sessionID: id) ?? 0)
     }
 
     /// Mark sessions whose change was verified as delivered.
     func markDelivered(_ items: some Sequence<PCodeReviewItem>) {
         var marks = doneMarks
         for item in items where item.snapshot.status == .done && item.snapshot.source != .session {
-            // Without its turn count the mark would look outdated; the next check tries again.
-            guard let info = historyByID[item.id] else { continue }
+            // Not loaded yet: the next check tries again.
+            guard historyByID[item.id] != nil, marks[item.id]?.delivery != item.changeKey else { continue }
             let date = item.snapshot.changedAt.map(Date.init(timeIntervalSince1970:)) ?? item.checkedAt
             if let mark = PCodeSessionDone.delivered(
-                item.changeKey, at: date, turns: info.turns, current: marks[item.id]) {
+                item.changeKey, at: date, turns: savedTurns(item.id), current: marks[item.id]) {
                 marks[item.id] = mark
             }
         }

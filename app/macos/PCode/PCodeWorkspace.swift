@@ -70,6 +70,7 @@ final class PCodeWorkspace: ObservableObject {
                 pendingSplit = nil
                 hideDrawerForTerminalSpace()
                 sessionSplit.select(selected)
+                todoHeldKey = selectedPane.flatMap { todoHold(for: $0) }
             }
         }
     }
@@ -1402,10 +1403,12 @@ final class PCodeWorkspace: ObservableObject {
             unseenIDs: resources.readState.unseenIDs,
             acknowledgedFailures: resources.readState.acknowledgedFailures,
             actionableReviewIDs: resources.actionableReviewIDs,
-            pages: presentations.filter { $0.sidebarHistoryLimit > 0 }.map {
+            pages: presentations.filter { $0.sidebarHistoryLimit > 0 && $0.sidebarGroupMode != .todo }.map {
                 (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
             },
-            showsToDo: presentations.contains { $0.sidebarGroupMode == .todo })
+            todoPages: presentations.filter { $0.sidebarGroupMode == .todo }.map {
+                (limit: $0.sidebarHistoryLimit, scope: $0.sidebarHistoryScope)
+            })
     }
 
     /// Reload the saved sessions off the main thread, and reconcile what depends on them.
@@ -1540,7 +1543,9 @@ final class PCodeWorkspace: ObservableObject {
 
     var olderSidebarCount: Int {
         let filter = activeProjectFilter
-        return resources.sessionHistory.remainingRecentCounts.reduce(0) { total, entry in
+        let store = resources.sessionHistory
+        let remaining = sidebarGroupMode == .todo ? store.todoRemaining : store.remainingRecentCounts
+        return remaining.reduce(0) { total, entry in
             let shown = !resources.sessionHistory.hiddenFolders.contains(entry.key) && includesProject(entry.key)
                 && (filter.isEmpty || filter.contains(entry.key))
             return total + (shown ? entry.value : 0)
@@ -1631,11 +1636,13 @@ final class PCodeWorkspace: ObservableObject {
                 setErrorAcknowledged(true, row: row)
             }
         }
-        if selectedRowKey == row.key {
-            statusGroupSticky = nil
-            todoHeldKey = done ? nil : row.key
+        if selectedRowKey == row.key { statusGroupSticky = nil }
+        for workspace in presentations {
+            if done, workspace.todoHeldKey == row.key { workspace.todoHeldKey = nil }
+            if !done { workspace.holdInToDo(row.key) }
         }
-        resources.sessionHistory.setDone(done, sessionID: id)
+        resources.sessionHistory.setDone(
+            done, sessionID: id, needsAction: reviewItems[id]?.snapshot.status.needsAction == true)
     }
 
     /// What `row` offers in the To Do view: nothing while its turn runs or waits on the user.
@@ -1648,6 +1655,11 @@ final class PCodeWorkspace: ObservableObject {
         let done = row.key != todoHeldKey
             && facts.isDone(row, activity: activity, isPinned: resources.sessionHistory.isStarred(id))
         return done ? .reopen : .markDone
+    }
+
+    /// Keep the selected row in To Do until another is selected.
+    private func holdInToDo(_ key: String) {
+        if sidebarGroupMode == .todo, selectedRowKey == key { todoHeldKey = key }
     }
 
     private func todoHold(for pane: PCodeSessionPane) -> String? {
@@ -1700,7 +1712,7 @@ final class PCodeWorkspace: ObservableObject {
                                   browserWaiting: $0.browserStore.hasAnyTabPaused) }
             }
         }) {
-            buildProjectGroupsNow(stable: showsStableOrder)
+            buildProjectGroupsNow(stable: showsStableOrder, todo: sidebarGroupMode == .todo)
         }
     }
 
@@ -1711,19 +1723,19 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    private func buildProjectGroupsNow(stable: Bool = false) -> [PCodeProjectGroup] {
+    private func buildProjectGroupsNow(stable: Bool = false, todo: Bool = false) -> [PCodeProjectGroup] {
         let profileNames = Self.currentProfileNames()
         let store = resources.sessionHistory
         let facts = rowFacts
         return PCodeProjectGroupBuilder.groups(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
-            history: stable ? store.stableHistory : store.history,
+            history: todo ? store.todoHistory : stable ? store.stableHistory : store.history,
             detachedHostStatuses: detachedHostStatuses,
             pinnedFolders: store.pinnedFolders,
             hiddenFolders: store.hiddenFolders,
             starredSessionIDs: store.starredSessionIDs,
-            remainingRecentCounts: stable ? store.stableRemaining : store.remainingRecentCounts,
+            remainingRecentCounts: todo ? store.todoRemaining : stable ? store.stableRemaining : store.remainingRecentCounts,
             sortDateForPane: { pane in pane.sortDate(saved: facts.info(for: pane)) },
             dormant: dormant.map { store.historyByID[$0.id] ?? $0 },
             activityForRow: facts.activity(for:),
@@ -3185,7 +3197,10 @@ final class PCodeWorkspace: ObservableObject {
                     runningCommands: resolution.runningCommands
                 ))
             }
-            for saved in group.recentSessions where seenSessionIDs.insert(saved.id).inserted {
+            // To Do lists more sessions than the other views; the Board keeps to theirs.
+            let shared = sidebarGroupMode == .todo ? Set(resources.sessionHistory.history.map(\.id)) : nil
+            for saved in group.recentSessions where shared?.contains(saved.id) != false
+                && seenSessionIDs.insert(saved.id).inserted {
                 let resolution = statusResolution(for: .recent(saved))
                 snapshots.append(PCodeBoardSessionSnapshot(
                     sessionID: saved.id,
@@ -3607,15 +3622,19 @@ final class PCodeWorkspace: ObservableObject {
             self.resources.objectWillChange.send()
         }
         // Sending a prompt in a session is as deliberate as reading gets, and resolves prior errors.
-        pane.composer.onUserSubmit = { [weak self, weak pane] in
+        pane.composer.onUserSubmit = { [weak self, weak pane] isPrompt in
             guard let pane, let self = self?.presentation(for: pane) else { return }
             let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
             if self.statusGroupSticky?.key == key {
                 self.statusGroupSticky = nil
             }
-            // Work resumes here, even if this turn is stopped before it counts.
-            if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
-                self.setDone(false, row: .pane(pane))
+            // Work resumes here, even if this turn is stopped before it counts. Commands such
+            // as `/rename` aren't work. Peek may be what sent it, so leave Peek open.
+            if isPrompt {
+                self.holdInToDo(key)
+                if let id = pane.sessionID, self.resources.sessionHistory.doneMarks[id]?.done == true {
+                    self.resources.sessionHistory.setDone(false, sessionID: id)
+                }
             }
             self.markSeen(pane)
             self.clearAcknowledgedFailure(for: pane)
@@ -4352,7 +4371,6 @@ final class PCodeWorkspace: ObservableObject {
                     afterSelecting: selectedKey, shown: unreadFilterRows.map(\.row.key))
             }
             statusGroupSticky = statusPosition(for: pane)
-            todoHeldKey = todoHold(for: pane)
             pruneExpandedActiveForkParents()
         }
         // Hibernation counts from when a pane was last on screen, the one left included.

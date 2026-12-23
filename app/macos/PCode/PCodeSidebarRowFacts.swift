@@ -234,7 +234,8 @@ struct PCodeSidebarRowFacts {
 
     /// When a done `row` was marked so, or else last used.
     func doneDate(for row: PCodeSidebarRow) -> Date {
-        if let mark = row.sessionID.flatMap({ doneMarks[$0] }), mark.done { return mark.at }
+        if let id = row.sessionID, let mark = doneMarks[id], mark.done,
+           (historyByID[id]?.turns ?? row.sessionTurns ?? 0) <= mark.turns { return mark.at }
         return recentActivityDate(for: row) ?? .distantPast
     }
 

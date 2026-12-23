@@ -11,6 +11,9 @@ struct PCodeDoneMark: Codable, Equatable {
     var turns: Int
     /// Set because the session's change was delivered, not by the user.
     var automatic = false
+    /// It already needed the user when they marked it done. A blocker that comes up later
+    /// brings the session back.
+    var needsAction = false
     /// The delivered change last acted on, so one delivery marks a session done only once.
     var delivery: String?
 }
@@ -37,7 +40,7 @@ enum PCodeSessionDone {
     static func title(quietDays: Int) -> String { quietDays == 1 ? "1 Day" : "\(quietDays) Days" }
 
     /// Running, waiting, failed and unread sessions are never done. Otherwise the user's own
-    /// mark wins, even over a pin; the automatic rules leave alone anything still in use.
+    /// mark wins, even over a pin, until something new needs them; the automatic rules leave alone anything still in use.
     static func isDone(
         mark: PCodeDoneMark?, turns: Int, activity: PCodeSessionPane.Activity, runningCommands: Int = 0,
         isUnread: Bool = false, isPinned: Bool = false, needsAction: Bool = false,
@@ -45,7 +48,7 @@ enum PCodeSessionDone {
     ) -> Bool {
         guard activity == .idle, !isUnread else { return false }
         let marked = mark.map { $0.done && turns <= $0.turns } ?? false
-        if marked, mark?.automatic == false { return true }
+        if marked, let mark, !mark.automatic, !needsAction || mark.needsAction { return true }
         guard !isPinned, !needsAction, runningCommands == 0 else { return false }
         return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
     }
