@@ -78,6 +78,23 @@ struct PCodeComposerToolbarLayoutTests {
         #expect(Layout.preset(.minimal).modelDisplay(Self.workerPair).worker == nil)
     }
 
+    @Test func reservesTheEffortAsThePillSaysIt() {
+        var content = Self.content(model: Self.single)
+        content.effort = nil
+        for tier in [Layout.preset(.wide), .preset(.narrow)] {
+            let without = Layout.requiredWidth(content, layout: tier, scale: 1)
+            content.effort = "xhigh"
+            let label = tier.effort == .full ? "Extra high" : "XH"
+            #expect(tier.effortLabel("xhigh") == label)
+            #expect(Layout.requiredWidth(content, layout: tier, scale: 1)
+                == without + PCodeComposerModelPillLabel.effortWidth(label))
+            content.effort = nil
+        }
+        #expect(Layout.preset(.minimal).effortLabel("xhigh") == nil)
+        #expect(Layout.preset(.compact).effortLabel("default") == "Auto")
+        #expect(Layout.preset(.narrow).effortLabel("default") == nil)
+    }
+
     @Test func narrowSplitWidthsPickCompactTiers() {
         let tiers = [340, 400, 500].map { pane in
             Layout.make(width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: Self.single)).tier
@@ -110,7 +127,7 @@ struct PCodeComposerToolbarLayoutTests {
     }
 
     @Test func largeFontGivesUpLabelsSooner() {
-        let pairs = Self.paneWidths.map { pane in
+        let pairs = stride(from: CGFloat(340), through: 900, by: 10).map { pane in
             let width = Self.toolbarWidth(paneWidth: pane)
             return (Layout.make(width: width, content: Self.content(model: Self.single), scale: 1).tier,
                     Layout.make(width: width, content: Self.content(model: Self.single), scale: Self.largeFont).tier)

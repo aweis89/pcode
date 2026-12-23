@@ -140,7 +140,7 @@ final class PCodePicker: ObservableObject {
     /// control (the model picker's Workers tab). Without one, the search line keeps the keys.
     var onTab: ((_ backward: Bool) -> Void)?
     /// A key the search field has, before the picker's own: true when it was taken (the model
-    /// picker's Workers tab takes the effort chords).
+    /// picker takes the effort chords).
     var onKey: ((NSEvent) -> Bool)?
     /// An editing command from the search field, before the list acts on it: true when the
     /// column beside the list took it. `caretAtEnd` is whether the caret is past the search.

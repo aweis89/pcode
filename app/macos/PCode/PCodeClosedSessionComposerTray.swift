@@ -167,9 +167,7 @@ struct PCodeClosedSessionComposerTray: View {
             if let modelDisplay {
                 let isFallback = !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty
                 let team = seed.team
-                let effort = layout.effort == .menu ? nil : effortLabel.map(
-                    layout.effort == .full
-                        ? PCodeComposerCompaction.effortName : PCodeComposerCompaction.effortBadge)
+                let effort = layout.effortLabel(effortLabel)
                 Button { onWake(.openModelPicker) } label: {
                     PCodeComposerModelPillLabel(
                         display: layout.modelDisplay(modelDisplay),
@@ -200,7 +198,7 @@ struct PCodeClosedSessionComposerTray: View {
                         interactive: true,
                         worker: worker,
                         servedModel: seed.servedModel
-                    )
+                    ) + PCodeComposerModelPillLabel.effortTooltip(effortLabel)
                 )
             }
 

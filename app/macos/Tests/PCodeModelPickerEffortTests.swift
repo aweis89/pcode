@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -81,6 +82,59 @@ struct PCodeModelPickerEffortTests {
         #expect(effort.session.pendingEffort == "xhigh" && answers.all == [nil])
     }
 
+    /// The same through the real card: AppKit's key events, from the search field's editor.
+    @Test func arrowKeysInTheSearchFieldReachTheColumn() async throws {
+        let (effort, answers) = open(model: Self.opus, effort: "medium")
+        let picker = effort.picker
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 500), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: PCodeNativePickerView(
+            picker: picker, title: "Model", icon: "cpu", rowText: PCodeNativePickerView.modelText,
+            column: AnyView(PCodeModelPickerEffortColumn(picker: picker, session: effort.session)))
+            .frame(width: 450))
+        defer {
+            picker.cancel()
+            effort.session.stop()
+            window.close()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<100 where picker.onCommand == nil || picker.field?.window == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        window.makeFirstResponder(try #require(picker.field))
+        func press(_ key: Int, code: UInt16) throws {
+            let characters = String(UnicodeScalar(UInt32(key))!)
+            window.sendEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        let selected = picker.selected
+        try press(NSRightArrowFunctionKey, code: 124)
+        #expect(picker.columnIndex == 2)
+        try press(NSDownArrowFunctionKey, code: 125)
+        #expect(picker.columnIndex == 3 && picker.selected == selected)
+        try press(NSLeftArrowFunctionKey, code: 123)
+        #expect(picker.columnIndex == nil)
+        try press(NSDownArrowFunctionKey, code: 125)
+        #expect(picker.selected == selected + 1 && picker.columnIndex == nil)
+        #expect(answers.all.isEmpty)
+    }
+
+    @Test func aChordTakesTheColumnsHighlightAlong() {
+        let (effort, answers) = open(model: Self.opus, effort: "medium")
+        defer {
+            effort.picker.cancel()
+            effort.session.stop()
+        }
+        _ = effort.handle(right, caretAtEnd: true)
+        effort.step(up: true)
+        #expect(effort.current == "high" && effort.picker.columnIndex == 3)
+        #expect(answers.all.isEmpty)
+    }
+
     @Test func aModelWithoutEffortHasNoColumnToEnter() {
         let (effort, _) = open(model: Self.haiku, effort: "n/a")
         defer {
@@ -111,6 +165,17 @@ struct PCodeModelPickerEffortTests {
         #expect(store.settings.workerEfforts[Self.fable] == "low" && effort.current == "low")
         effort.select("default")
         #expect(store.settings.workerEfforts[Self.fable] == nil)
+
+        // From the keyboard, the arrows stay in the column, so Return can't pick a worker next.
+        _ = effort.handle(right, caretAtEnd: true)
+        _ = effort.handle(down, caretAtEnd: true)
+        _ = effort.handle(enter, caretAtEnd: true)
+        #expect(store.settings.workerEfforts[Self.fable] == "low" && effort.picker.columnIndex == 1)
+        effort.step(up: true)
+        #expect(effort.current == "medium" && effort.picker.columnIndex == 2)
+        effort.picker.columnIndex = nil
+        effort.step(up: true)
+        #expect(effort.current == "high" && effort.picker.columnIndex == nil)
         // The card stays open, and the session's own effort is untouched.
         #expect(answers.all.isEmpty && effort.picker.layerTag == Self.fable)
         #expect(effort.session.pendingEffort == nil)

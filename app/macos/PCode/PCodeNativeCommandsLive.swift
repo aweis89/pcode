@@ -33,8 +33,8 @@ extension PCodeNativeCommands.Context {
     static func live(session: PCodeComposerSession, client: PCodeHostRPCClient?) -> Self {
         let pane = PCodeWorkspaceController.existing?.workspace.commandPane(for: session)
         let present: (PCodeNativeCommands.Presentation) -> Void = { presentation in
-            // The model picker drops down from the composer's model pill, as the
-            // effort popover does, whenever the pane is showing that pill.
+            // The model picker drops down from the composer's model pill
+            // whenever the pane is showing that pill.
             if case .modelPicker(let picker) = presentation, session.modelPillAnchors > 0 {
                 let previous = picker.onClosed
                 picker.onClosed = { [weak session, weak picker] in

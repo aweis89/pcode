@@ -111,6 +111,11 @@ struct PCodeComposerModelPillLabel: View {
 
     static let logoSize: CGFloat = 13
 
+    /// The line `effort` adds to the pill's tooltip, which spells out a badge.
+    static func effortTooltip(_ effort: String?) -> String {
+        effort.map { "\nReasoning effort: \(PCodeComposerCompaction.effortName($0)) (/effort)" } ?? ""
+    }
+
     /// What `effort` adds to the pill above the editor, on top of a cap meant for the model's name.
     static func effortWidth(_ effort: String?) -> CGFloat {
         effort.map { 5 + PCodeComposerToolbarLayout.textWidth("· \($0)", size: 12) } ?? 0
@@ -896,7 +901,7 @@ struct PCodeComposerModelPill: View {
             let help = PCodeNativeSessionPaneContent.modelPillTooltip(
                 model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
                 interactive: interactive, worker: worker, servedModel: servedModel)
-                + (effort.map { "\nReasoning effort: \(PCodeComposerCompaction.effortName($0)) (/effort)" } ?? "")
+                + PCodeComposerModelPillLabel.effortTooltip(effort)
             let chosen = team.map { "\($0.lead) → \($0.worker)" }
                 ?? worker.map { "\(model) → \($0.spec)" } ?? model
             let accessibility = servedModel.isEmpty ? chosen : "\(servedModel), answering instead of \(chosen)"

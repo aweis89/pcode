@@ -254,7 +254,7 @@ final class PCodeComposerSession: ObservableObject {
         case mcp
     }
     @Published var pendingPopover: PendingPopover?
-    /// Count of SwiftUI toolbar popovers (effort, sandbox, MCP) currently open on this composer.
+    /// Count of SwiftUI toolbar popovers (sandbox, MCP, plan) currently open on this composer.
     var uiPopoverOpenCount = 0
     /// Whether any composer popover, completion menu, or /btw drawer is open (blocks Peek Esc dismissal).
     var hasActivePopoverOrMenu: Bool {

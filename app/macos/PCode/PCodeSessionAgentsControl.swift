@@ -432,7 +432,7 @@ enum PCodeModelPickerWorkers {
         PCodeAgentSettings.takesWorkerEffort(current(lead: lead, workers: store.settings.workers) ?? lead)
     }
 
-    /// ⌥⌘N / ⌥⌘P (the effort pill's chords) on the Workers tab: step its lead's worker effort.
+    /// ⌥⌘N / ⌥⌘P (the effort chords) on the Workers tab: step its lead's worker effort.
     @MainActor
     static func stepEffort(up: Bool, picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
         guard let lead = picker.layerTag else { return }

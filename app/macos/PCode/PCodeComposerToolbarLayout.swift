@@ -173,11 +173,8 @@ struct PCodeComposerToolbarLayout: Equatable {
                 model, showsProvider: layout.showsProvider, showsWorker: layout.showsWorker,
                 isFallback: content.isFallback, showsChevron: content.showsModelChevron,
                 showsLogo: layout.showsLogo, truncated: layout.tier >= .narrow)
-            items.append(layout.tier == .compact ? min(full, compactModelCap) : full)
-        }
-        if let effort = content.effort, layout.effort != .menu {
-            // Inside the model pill, so this is a little generous (no padding or glyph of its own).
-            items.append(pillWidth(label: layout.effort == .full ? effort : nil, padding: 7, scale: scale))
+            items.append((layout.tier == .compact ? min(full, compactModelCap) : full)
+                + PCodeComposerModelPillLabel.effortWidth(layout.effortLabel(content.effort)))
         }
         if let agents = PCodeSessionAgentsPillDisplay.make(activeCount: content.activeAgentCount) {
             // The wider of the two unscaled status glyphs, gap and horizontal insets.
@@ -224,6 +221,17 @@ struct PCodeComposerToolbarLayout: Equatable {
         case .minimal:
             return Self(tier: tier, showsProvider: false, showsWorker: false, effort: .menu, access: .menu,
                         clear: .menu, contextInline: false, sendModeInline: false, badgeInline: false)
+        }
+    }
+
+    /// How the model pill says `effort` in this tier; nil when it is in the overflow menu.
+    /// A `narrow` row leaves out the default, which isn't worth a control's place.
+    func effortLabel(_ effort: String?) -> String? {
+        if tier == .narrow, effort?.lowercased() == "default" { return nil }
+        switch self.effort {
+        case .full: return effort.map(PCodeComposerCompaction.effortName)
+        case .icon: return effort.map(PCodeComposerCompaction.effortBadge)
+        case .menu: return nil
         }
     }
 

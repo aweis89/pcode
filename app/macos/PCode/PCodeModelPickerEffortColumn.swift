@@ -34,7 +34,9 @@ struct PCodeModelPickerEffort {
     func select(_ level: String) {
         guard levels.contains(level) else { return }
         if picker.layerTag != nil {
-            PCodeModelPickerWorkers.setEffort(level == "default" ? nil : level, picker: picker, store: store)
+            keepingColumn {
+                PCodeModelPickerWorkers.setEffort(level == "default" ? nil : level, picker: picker, store: store)
+            }
             return
         }
         let changed = level != current
@@ -45,11 +47,26 @@ struct PCodeModelPickerEffort {
 
     /// The effort chords (⌥⌘N / ⌥⌘P), which leave the card open.
     func step(up: Bool) {
-        if picker.layerTag != nil {
-            PCodeModelPickerWorkers.stepEffort(up: up, picker: picker, store: store)
-        } else {
-            session.adjustEffort(up ? 1 : -1)
+        keepingColumn {
+            if picker.layerTag != nil {
+                PCodeModelPickerWorkers.stepEffort(up: up, picker: picker, store: store)
+            } else {
+                session.adjustEffort(up ? 1 : -1)
+            }
         }
+    }
+
+    /// Saving a worker effort rebuilds the list, which takes the arrows back: return them to
+    /// the column if they were there.
+    private func keepingColumn(_ change: () -> Void) {
+        let inColumn = picker.columnIndex != nil
+        change()
+        if inColumn { moveToCurrent() }
+    }
+
+    /// Put the arrows on the current level.
+    func moveToCurrent() {
+        picker.columnIndex = levels.isEmpty ? nil : current.flatMap(levels.firstIndex(of:)) ?? 0
     }
 
     /// The search field's keys: → past the end of the search moves into the column, and ← or
@@ -58,7 +75,7 @@ struct PCodeModelPickerEffort {
         let levels = levels
         guard let index = picker.columnIndex else {
             guard selector == #selector(NSResponder.moveRight(_:)), caretAtEnd, !levels.isEmpty else { return false }
-            picker.columnIndex = current.flatMap(levels.firstIndex(of:)) ?? 0
+            moveToCurrent()
             return true
         }
         switch selector {
@@ -119,6 +136,17 @@ struct PCodeModelPickerEffortColumn: View {
             }
         }
         .onDisappear { picker.onCommand = nil }
+        // The host answers an effort chord later.
+        .onChange(of: effort.current) { _, _ in
+            if picker.columnIndex != nil { effort.moveToCurrent() }
+        }
+        .onChange(of: picker.columnIndex) { _, index in
+            // The search field keeps the keyboard; say which level the arrows reached.
+            guard let index, levels.indices.contains(index) else { return }
+            PCodeCardAccessibility.announceHighlight(PCodeCardAccessibility.label(
+                "\(PCodeComposerCompaction.effortName(levels[index])) effort",
+                levels[index] == effort.current ? "selected" : ""))
+        }
     }
 
     private func heading(model: String) -> some View {

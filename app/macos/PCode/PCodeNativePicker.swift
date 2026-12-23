@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A `PCodePicker` drawn the macOS way, for Swift panes: system fonts, a rounded
 /// search field, a title over each row's detail and a checkmark on the current
-/// row, as the composer's effort popover draws them. `PCodePicker` still does the
+/// row, as the app's other cards draw them. `PCodePicker` still does the
 /// filtering, the keys and the answer. Terminal panes keep `PCodePickerView`, which
 /// draws the same lists in the terminal's font and colors.
 struct PCodeNativePickerView: View {
@@ -24,7 +24,7 @@ struct PCodeNativePickerView: View {
     @ObservedObject var picker: PCodePicker
     let title: String
     let icon: String
-    /// The key that opens it, shown in the header as the effort popover shows its own.
+    /// The key that opens it, shown in the header.
     var shortcut: String?
     var placeholder = "Search"
     /// Show the list's own note (`Payload.header`) under the search field; off where
@@ -264,7 +264,11 @@ struct PCodeNativePickerView: View {
     /// "Team · lead → worker"; a typed custom id says so.
     static func modelText(_ row: PCodePicker.Row) -> RowText {
         let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return defaultText(row) }
+        guard parts.count == 2 else {
+            var text = defaultText(row)
+            if row.id == PCodeModelPickerWorkers.sameID { text.provider = row.id }
+            return text
+        }
         let custom = row.marker == PCodePicker.customMarker
         if parts[0] == "team" {
             let subtitle: String
