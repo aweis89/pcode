@@ -330,13 +330,13 @@ def test_app_navigation_and_busy_guard():
         app.activity.queued = 1
         # Browsing is always allowed; only the checkout waits for the turn.
         app.select_tree("")
-        assert app.tree_requested
+        assert app.next_step.func == app.choose_tree
         with pytest.raises(ValueError, match="queued"):
             await app.controller.navigate_tree(a, edit=True)
         app.activity.queued = 0
-        app.tree_requested = False
+        app.next_step = None
         assert app.registry.dispatch("/tree")
-        assert app.tree_requested
+        assert app.next_step.func == app.choose_tree
         assert await app.controller.navigate_tree(a, edit=True) == "original prompt"
         assert runtime.history == []
         assert "are not undone" in " ".join(output.getvalue().split())

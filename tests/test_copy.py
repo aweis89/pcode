@@ -86,12 +86,10 @@ def test_copy_command_copies_a_plain_response_without_a_picker(monkeypatch):
         runtime = AgentRuntime(Agent("test"))
         output = StringIO()
         app = PreviewApp(runtime=runtime, console=Console(file=output))
-        assert app.registry.dispatch("/copy")
-        assert app.copy_requested
-        await app.choose_copy(output=None, session=None)
-        assert not app.copy_requested and "No response to copy" in output.getvalue()
+        await app.run_command("/copy", idle=True, tag=None)
+        assert "No response to copy" in output.getvalue()
         runtime.tree = tree_with("plain answer")
-        await app.choose_copy(output=None, session=None)
+        await app.run_command("/copy", idle=True, tag=None)
         assert copied == ["plain answer"] and "Copied response." in output.getvalue()
 
     asyncio.run(run())
@@ -157,10 +155,10 @@ def test_main_copy_history_by_keyboard(monkeypatch, older, keys, expected):
                 return browser
 
             monkeypatch.setattr(tree_ui, "CopyBrowser", build)
-            session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
-            assert app.registry.dispatch("/copy")
-            await asyncio.wait_for(app.choose_copy(output=None, session=session), 5)
-            assert not app.copy_requested
+            app.prompt_session = SimpleNamespace(
+                app=SimpleNamespace(output=DummyOutput(), style=None)
+            )
+            await asyncio.wait_for(app.run_command("/copy", idle=True, tag=None), 5)
 
     asyncio.run(run())
     assert copied == ([] if expected is None else [expected])
@@ -263,11 +261,11 @@ def test_copy_command_opens_the_picker_for_a_quote_from_earlier_in_the_turn(monk
 
         @asynccontextmanager
         async def popup(**options):
-            yield PopupSurface(None, session.app.output)
+            yield PopupSurface(None, app.prompt_session.app.output)
 
         monkeypatch.setattr(app.popups, "open", popup)
-        session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
-        await app.choose_copy(output=None, session=session)
+        app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=DummyOutput(), style=None))
+        await app.choose_copy()
 
     asyncio.run(run())
     assert len(opened) == 1 and copied == ["Thanks Kade."]

@@ -383,10 +383,10 @@ def test_todo_command_adds_to_backlog(tmp_path, monkeypatch):
     tasks = TaskStore(project).list()
     assert len(tasks) == 1
     assert tasks[0].title == "Add quick-add hotkey"
-    assert app.todo_requested is False
+    assert app.next_step is None
 
     app.todo("")
-    assert app.todo_requested is True
+    assert app.next_step.func == app.browse_todos
 
 
 def test_controller_binds_task_on_session_create_and_marks_done(tmp_path, monkeypatch):

@@ -56,7 +56,7 @@ def test_config_browser_saves_layout_and_returns_to_prompt(monkeypatch, tmp_path
                 await wait_for(lambda: app.popups._command is None)
                 pipe.send_text("/quit\r")
                 await asyncio.wait_for(task, 10)
-                assert not app.config_requested
+                assert app.next_step is None
             finally:
                 if not task.done():
                     task.cancel()
@@ -83,6 +83,6 @@ def test_config_browser_open_error_returns_to_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr("pcode.config_ui.ConfigBrowser", broken_browser)
     app.prompt_session = SimpleNamespace(app=SimpleNamespace(output=None, style=None))
     asyncio.run(app.run_command("/config", idle=True, tag=None))
-    assert not app.config_requested
+    assert app.next_step is None
     assert "Could not open configuration: Invalid preferences JSON" in output.getvalue()
     assert app.popups._command is None

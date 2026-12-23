@@ -16,9 +16,9 @@ from pcode.inspection import ToolArchive
 from pcode.runtime import ToolStarted, ToolSummary
 
 class App(PreviewApp):
-    async def inspect_tools(self, output, session):
-        session.default_buffer.text = "draft must survive"
-        await super().inspect_tools(output, session)
+    async def inspect_tools(self, argument):
+        self.prompt_session.default_buffer.text = "draft must survive"
+        await super().inspect_tools(argument)
 
 app = App()
 app.runtime.inspections = archive = ToolArchive()

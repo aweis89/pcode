@@ -267,14 +267,14 @@ def test_narrow_call_list_keeps_its_rows_beside_a_long_payload():
 def test_slash_commands_dispatch_and_complete():
     app = PreviewApp(console=Console(file=StringIO()))
     app.handle("/tools")
-    assert app.inspector_requested == ""
+    assert app.next_step.func == app.inspect_tools and app.next_step.args == ("",)
     app.handle("/tools failed")
-    assert app.inspector_requested == "failed"
-    app.inspector_requested = None
+    assert app.next_step.args == ("failed",)
+    app.next_step = None
     app.handle("/tools invalid")
-    assert app.inspector_requested is None
+    assert app.next_step is None
     app.handle("/tools failed")
-    assert app.inspector_requested == "failed"
+    assert app.next_step.args == ("failed",)
     from pcode.commands import SlashCompleter
 
     completions = list(SlashCompleter(app.registry).get_completions(Document("/tools f"), None))
@@ -786,7 +786,7 @@ def test_edits_filter_shows_only_calls_that_changed_files():
         assert len(ui.visible) == 2
     app = PreviewApp(console=Console(file=StringIO()))
     app.handle("/tools edits")
-    assert app.inspector_requested == "edits"
+    assert app.next_step.args == ("edits",)
 
 
 def test_a_side_question_journaled_mid_turn_leaves_its_running_calls_alone():

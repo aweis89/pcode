@@ -26,14 +26,15 @@ async def prepare():
 asyncio.run(prepare())
 
 class App(PreviewApp):
-    async def choose_tree(self, output, session):
+    async def choose_tree(self):
+        output, session = self.output, self.prompt_session
         session.default_buffer.text = "draft survives cancellation"
         self.transcript.user("Transcript restored after popup")
         await output.flush()
         # Simulate a terminal losing normal-screen contents during a handoff.
         session.app.output.write_raw("\x1b[H\x1b[2J")
         session.app.output.flush()
-        await super().choose_tree(output, session)
+        await super().choose_tree()
 
 App(runtime=runtime, model="test").run()
 """

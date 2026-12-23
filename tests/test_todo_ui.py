@@ -128,7 +128,7 @@ def test_reopen_action_moves_a_done_task_back(app):
     store = TaskStore(app.workspace)
     task = store.update(store.create("Ship it").id, done=True)
 
-    asyncio.run(app._todo_action("reopen", task, "done", store, None, None))
+    asyncio.run(app._todo_action("reopen", task, "done", store))
 
     assert store.get(task.id).done is False
 
@@ -140,7 +140,7 @@ def test_open_action_shows_the_task_session(app, monkeypatch):
     monkeypatch.setattr("pcode.host_protocol.forget_stopped", forgotten.append)
     app.open_saved_session = AsyncMock()
 
-    asyncio.run(app._todo_action("open", task, "unread", store, None, None))
+    asyncio.run(app._todo_action("open", task, "unread", store))
 
     assert forgotten == ["sess-1"]
     app.open_saved_session.assert_awaited_once_with("sess-1", app.active_session_id())
@@ -168,7 +168,7 @@ def test_edit_action_runs_the_editor_on_the_task_file(app, monkeypatch):
     monkeypatch.setattr("pcode.popups.subprocess.run", fake_run)
     monkeypatch.setattr(app.popups, "open", lambda **_: _Popup())
 
-    asyncio.run(app._todo_action("edit", task, "backlog", store, None, None))
+    asyncio.run(app._todo_action("edit", task, "backlog", store))
 
     assert ran == [["myeditor", "--wait", str(store.task_path(task.id))]]
     assert store.get(task.id).title == "Ship it today"
@@ -181,6 +181,6 @@ def test_open_action_on_this_session_skips_the_leaving_check(app, monkeypatch):
     monkeypatch.setattr(app, "check_leaving", lambda command: pytest.fail("checked leaving"))
     app.open_saved_session = AsyncMock()
 
-    asyncio.run(app._todo_action("open", task, "running", store, None, None))
+    asyncio.run(app._todo_action("open", task, "running", store))
 
     app.open_saved_session.assert_awaited_once_with("sess-1", "sess-1")

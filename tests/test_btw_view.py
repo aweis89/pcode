@@ -441,7 +441,7 @@ def test_copy_reads_the_open_thread(monkeypatch):
     )
     first = app.controller.side_questions.asides.items[0]
     open_thread(app.activity, first.thread)
-    asyncio.run(app.choose_copy(output=None, session=None))
+    asyncio.run(app.choose_copy())
     assert copied == ["One."]
 
 

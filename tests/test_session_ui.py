@@ -537,8 +537,7 @@ def test_status_requests_the_popup_only_with_a_live_editor(tmp_path):
     app = PreviewApp(workspace=tmp_path, console=Console(file=StringIO()))
     app.transcript.output = Mock()
     app.handle("/status")
-    assert app.session_info_requested
-    assert not app.session_requested
+    assert app.next_step.func == app.show_session_info
     with pytest.raises(ValueError, match="Usage: /status"):
         app.registry.find("/status").handler("extra")
 
@@ -646,7 +645,7 @@ def test_resume_restores_before_replacing_runtime(tmp_path):
         previous.close()
         app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
         app.handle("/resume")
-        assert app.session_requested
+        assert app.next_step.func == app.choose_session
         with patch("pcode.agent.create_agent", return_value=agent):
             await app.controller.resume_session(identity)
         try:

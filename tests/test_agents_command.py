@@ -112,13 +112,13 @@ def test_bare_agents_stays_terminal_viewer_in_app_and_dispatch(tmp_path):
     app, stream = _make_app(tmp_path)
     app.handle("/agents")
     assert "No sub-agents yet. They appear once the model delegates a task." in stream.getvalue()
-    assert not app.worker_view_requested
+    assert app.next_step is None
 
     app.activity.workers.items.append(Worker(call_id="c1", agent="worker", task="check"))
     app.handle("/agents")
-    assert app.worker_view_requested
+    assert app.next_step.func == app.read_workers
 
-    app.worker_view_requested = False
+    app.next_step = None
     seen: list[str] = []
 
     async def fake_run_command(text: str, *, idle: bool, tag) -> None:
@@ -128,7 +128,7 @@ def test_bare_agents_stays_terminal_viewer_in_app_and_dispatch(tmp_path):
     app.run_command = fake_run_command
     asyncio.run(app.controller.dispatch("/agents", idle=True))
     assert seen == ["/agents"]
-    assert app.worker_view_requested
+    assert app.next_step.func == app.read_workers
 
 
 def test_agents_global_and_session_usage_overrides_persist_and_inherit(tmp_path):

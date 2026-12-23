@@ -9,12 +9,13 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import (
     ExitStack,
     aclosing,
     suppress,
 )
+from functools import partial
 from pathlib import Path
 
 from prompt_toolkit.application import get_app
@@ -284,13 +285,8 @@ class PreviewApp:
         self.hosts: list = []
         self._host_watch: Callable[[], None] | None = None
         self._host_watch_task = None
-        self.switch_requested: str | None = None
-        # `/fork [PROMPT]`, with its prompt ("" bare).
-        self.fork_requested: str | None = None
-        # `/new PROMPT`'s prompt (bare `/new` is the session's own).
-        self.new_requested: str | None = None
-        self.restart_requested = False
-        self.restart_all_requested = False
+        # What the running command's handler asked `run_command` to await (`run_next`).
+        self.next_step: partial | None = None
         # `/restart` is moving this terminal to the host's successor.
         self.restarting = False
         self.host_stopped = False
@@ -298,8 +294,6 @@ class PreviewApp:
         self.session_over = False
         # `/detach`: leave the host running on exit, which otherwise stops it.
         self.detach_requested = False
-        # `/detach` in a session running here: move it into a host first.
-        self.handoff_requested = False
         # A session running here started another in the background: it moves
         # into a host once idle, so showing that one leaves this one running.
         self.host_when_idle = False
@@ -366,21 +360,10 @@ class PreviewApp:
             appearance=lambda: self._appearance,
             follow_appearance=self.follow_appearance,
         )
-        self.inspector_requested: str | None = None
-        self.diffs_requested = False
         # The checkpoint last marked reviewed, for a session with no saved id to key it by.
         self.reviewed_checkpoint = None
-        self.links_requested = False
-        self.copy_requested = False
-        self.paste_requested = False
-        self.config_requested = False
         # Unsaved conversations have no journal to re-read, so keep their changes.
         self.edits: list[EditCompleted] = []
-        self.session_requested = False
-        self.todo_requested = False
-        self.session_info_requested = False
-        self.tree_requested = False
-        self.worker_view_requested = False
         # The viewer follows answers that settle while it is open, so auto-open
         # has nothing to do then.
         self.aside_view_open = False
@@ -1041,14 +1024,14 @@ class PreviewApp:
 
     def config(self, argument: str) -> None:
         if not argument.strip():
-            self.config_requested = True
+            self.run_next(self.browse_config)
             return
         self.transcript.note(self.apply_config(shlex.split(argument)))
 
-    async def browse_config(self, output: TerminalOutput, session) -> None:
+    async def browse_config(self) -> None:
         from pcode.config_ui import ConfigBrowser
 
-        self.config_requested = False
+        session = self.prompt_session
         try:
             async with self.popups.open(title="Settings") as surface:
                 browser = ConfigBrowser(
@@ -1336,15 +1319,13 @@ class PreviewApp:
             self.transcript.warning("Could not update defaults; this change applies only here.")
 
     def tools(self, argument: str) -> None:
-        self.inspector_requested = argument
+        self.run_next(self.inspect_tools, argument)
 
-    async def inspect_tools(self, output: TerminalOutput, session) -> None:
+    async def inspect_tools(self, argument: str = "") -> None:
         from pcode.inspection import ToolArchive
         from pcode.inspector_ui import ToolInspector
 
-        failed = self.inspector_requested == "failed"
-        edits = self.inspector_requested == "edits"
-        self.inspector_requested = None
+        session = self.prompt_session
         if self.hosted:
             # A host's journal is re-read when a turn ends (or on an edit), so
             # mid-turn the tree could still end at the previous turn, and the branch filter
@@ -1374,8 +1355,8 @@ class PreviewApp:
         async with self.popups.open(title="Tools") as surface:
             inspector = ToolInspector(
                 archive,
-                failed=failed,
-                edits=edits,
+                failed=argument == "failed",
+                edits=argument == "edits",
                 rich_theme=self.transcript.rich_theme,
                 code_theme=self.transcript.code_theme,
                 delta=self.transcript.delta,
@@ -1404,17 +1385,17 @@ class PreviewApp:
     def diffs(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /diffs")
-        self.diffs_requested = True
+        self.run_next(self.browse_diffs)
 
     def links(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /links")
-        self.links_requested = True
+        self.run_next(self.choose_link)
 
     def copy(self, argument: str) -> None:
         if argument:
             raise ValueError("Usage: /copy")
-        self.copy_requested = True
+        self.run_next(self.choose_copy)
 
     def paste_image(self, argument: str) -> None:
         """Save the clipboard's image and name it in the draft, which sends it along.
@@ -1424,12 +1405,10 @@ class PreviewApp:
         """
         if argument:
             raise ValueError("Usage: /paste-image")
-        # Done by `run_command`, which awaits it and then flushes what it wrote.
-        self.paste_requested = True
+        self.run_next(self._paste_image)
 
     async def _paste_image(self) -> None:
         """Read the clipboard off the loop: helpers can take seconds on a large image."""
-        self.paste_requested = False
         from pcode.clipboard import image
         from pcode.prompt_images import paste, reference
 
@@ -1452,12 +1431,12 @@ class PreviewApp:
             self.prompt_session.app.invalidate()
         self.transcript.flash(f"Pasted an image: {reference(path)}")
 
-    async def choose_copy(self, output: TerminalOutput, session) -> None:
+    async def choose_copy(self) -> None:
         from pcode.clipboard import copy as copy_to_clipboard
         from pcode.copy_ui import answers
         from pcode.tree_ui import copy_dialog
 
-        self.copy_requested = False
+        session = self.prompt_session
         tree = getattr(self.runtime, "tree", None)
         if thread := self.btw_thread():
             from pcode.aside_ui import thread_tree
@@ -1492,11 +1471,11 @@ class PreviewApp:
         else:
             self.transcript.error(f"Could not copy {name}.")
 
-    async def choose_link(self, output: TerminalOutput, session) -> None:
+    async def choose_link(self) -> None:
         from pcode import links_ui
         from pcode.links import conversation_links, link_editor_command, open_link
 
-        self.links_requested = False
+        session = self.prompt_session
         tree = getattr(self.runtime, "tree", None)
         if thread := self.btw_thread():
             from pcode.aside_ui import thread_links
@@ -1590,11 +1569,11 @@ class PreviewApp:
             git_diff.mark_reviewed(self.workspace, key, checkpoint)
         self.reviewed_checkpoint = checkpoint
 
-    async def browse_diffs(self, output: TerminalOutput, session) -> None:
+    async def browse_diffs(self) -> None:
         from pcode.edit_ui import DIFF_CHROME, DiffBrowser, notes_prompt, render_review
         from pcode.git_diff import GitDiffError
 
-        self.diffs_requested = False
+        session = self.prompt_session
         delta, dedent = self.transcript.delta, self.transcript.diff_dedent
         # The diff pane's width: the screen less its frame and scrollbar. A
         # popup on an overlay of another width lays it out again (`rewidth`).
@@ -1707,19 +1686,19 @@ class PreviewApp:
         if argument:
             raise ValueError("Usage: /status")
         if self.transcript.output is not None:
-            self.session_info_requested = True
+            self.run_next(self.show_session_info)
             return
         for label, value in self.controller.overview.rows():
             self.transcript.note(f"{label}: {value}")
 
     def select_session(self, argument: str) -> None:
-        self.session_requested = True
+        self.run_next(self.choose_session)
 
     def todo(self, argument: str) -> None:
         """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task board picker."""
         text = argument.strip()
         if not text:
-            self.todo_requested = True
+            self.run_next(self.browse_todos)
             return
         from pcode.tasks import TaskError, TaskStore
 
@@ -1751,13 +1730,13 @@ class PreviewApp:
         if argument == "-" and self.previous_host is None and self.previous_session is None:
             raise ValueError("No previous session in this terminal yet; /attach lists them all.")
         self.check_leaving("/attach")
-        self.switch_requested = argument
+        self.run_next(self.switch_session, argument)
 
     def new_in_background(self, prompt: str) -> None:
         """`/new PROMPT`: a new session works on it in a host; this terminal stays here."""
         if not self.model:
             raise ValueError("/new PROMPT needs a model; this is a local UI preview.")
-        self.new_requested = prompt
+        self.run_next(self.start_host_session, prompt)
 
     def fork(self, argument: str) -> None:
         if not self.model:
@@ -1771,7 +1750,7 @@ class PreviewApp:
         # With a prompt the copy works in the background; this terminal stays.
         if not prompt:
             self.check_leaving("/fork")
-        self.fork_requested = prompt
+        self.run_next(self.fork_session, prompt)
 
     def offer_fork_draft(self, draft: str) -> bool:
         """Put the prompt a fork left unanswered in the editor, if nothing is typed there."""
@@ -1823,7 +1802,7 @@ class PreviewApp:
         if getattr(self.runtime, "session", None) is None:
             raise ValueError(NOTHING_TO_MOVE)
         # Mid-turn too: the turn stops at its checkpoint and the host continues it.
-        self.handoff_requested = True
+        self.run_next(self.move_to_host)
 
     def handoff_blocker(self) -> str | None:
         """Why this session, running here, cannot move into a host without stopping anything."""
@@ -1861,7 +1840,7 @@ class PreviewApp:
         """The queued move into a host: quietly not yet, if busy again since."""
         self.handoff_queued = None
         if self.host_when_idle and not self.hosted and self.handoff_blocker() is None:
-            self.handoff_requested = True
+            self.run_next(self.move_to_host)
         # Otherwise the next turn's end (or side answer) tries again.
 
     def stop_host_on_exit(self) -> None:
@@ -1890,7 +1869,7 @@ class PreviewApp:
 
     def restart(self, argument: str) -> None:
         if argument == "all":
-            self.restart_all_requested = True
+            self.run_next(self.restart_stale_hosts)
             return
         if argument:
             raise ValueError("Usage: /restart [all]")
@@ -1898,7 +1877,7 @@ class PreviewApp:
             raise ValueError("/restart restarts a session host; quit and relaunch for new code.")
         # Mid-turn too: the host stops the turn at its checkpoint, and its
         # successor continues it ahead of anything queued.
-        self.restart_requested = True
+        self.run_next(self.restart_host)
 
     async def restart_host(self) -> None:
         async with self._move_lock:
@@ -1922,7 +1901,6 @@ class PreviewApp:
         )
         from pcode.rpc import RemoteError
 
-        self.restart_requested = False
         runtime = self.runtime
         if not self.hosted:
             return  # Restarted meanwhile into a session this terminal does not show.
@@ -1992,7 +1970,6 @@ class PreviewApp:
         from pcode.host_protocol import code_fingerprint, list_hosts
         from pcode.remote import restart_and_report
 
-        self.restart_all_requested = False
         own = self.runtime.id if self.hosted else None
         code = await asyncio.to_thread(code_fingerprint)
         stale = [entry for entry in await asyncio.to_thread(list_hosts) if entry.stale(code)]
@@ -2103,7 +2080,6 @@ class PreviewApp:
         """`move_to_host` under its lock. Without `resume_on_failure` a failed move
         leaves the session stopped (the app-restart signal is about to exit):
         nothing queued starts here, nor does the interrupted turn continue."""
-        self.handoff_requested = False
         # One try: should it fail, the session carries on here as before.
         self.host_when_idle = False
         if self.hosted or self.moved_to_host or not isinstance(self.controller, SessionController):
@@ -2236,11 +2212,11 @@ class PreviewApp:
         previous.superseded = True
         previous.handoff_idle.set()
 
-    async def switch_session(self, output: TerminalOutput, session) -> None:
+    async def switch_session(self, argument: str = "") -> None:
         """`/attach`: pick a running host (or start one) and show it in this terminal."""
         from pcode.host_protocol import find_host, forget_stopped, list_hosts, list_stopped
 
-        argument, self.switch_requested = self.switch_requested or "", None
+        session = self.prompt_session
         previous = argument == "-"
         if previous:
             if self.previous_host is None:
@@ -2659,7 +2635,7 @@ class PreviewApp:
         self.redraw()
 
     def select_tree(self, argument: str) -> None:
-        self.tree_requested = True
+        self.run_next(self.choose_tree)
 
     def auto_open_asides(self) -> bool:
         """Whether a settled side answer should open the viewer by itself."""
@@ -2925,12 +2901,12 @@ class PreviewApp:
         if not self.activity.workers.items:
             self.transcript.note("No sub-agents yet. They appear once the model delegates a task.")
             return
-        self.worker_view_requested = True
+        self.run_next(self.read_workers)
 
-    async def read_workers(self, output: TerminalOutput, session) -> None:
+    async def read_workers(self) -> None:
         from pcode.worker_ui import WorkerBrowser
 
-        self.worker_view_requested = False
+        session = self.prompt_session
         async with self.popups.open(title="Sub-agents") as surface:
             browser = WorkerBrowser(
                 self.activity.workers,
@@ -2951,10 +2927,10 @@ class PreviewApp:
             buffer.text = f"{prefill}{draft}"
             buffer.cursor_position = len(prefill)
 
-    async def choose_tree(self, output: TerminalOutput, session) -> None:
+    async def choose_tree(self) -> None:
         from pcode.tree_ui import tree_dialog
 
-        self.tree_requested = False
+        session = self.prompt_session
         tree = getattr(self.runtime, "tree", None)
         if tree is None or not tree.nodes:
             self.transcript.note("No conversation turns yet. Send a message to start a tree.")
@@ -2983,8 +2959,9 @@ class PreviewApp:
                 session.default_buffer.text = draft
                 session.default_buffer.cursor_position = len(draft)
 
-    async def choose_session(self, output: TerminalOutput, session) -> None:
-        self.session_requested = False
+    async def choose_session(self) -> None:
+
+        session = self.prompt_session
 
         def load():
             # Off the event loop: the first import of pcode.sessions pulls in the
@@ -3052,10 +3029,10 @@ class PreviewApp:
         else:
             await self.controller.resume_session(identity)
 
-    async def show_session_info(self, output: TerminalOutput, session) -> None:
+    async def show_session_info(self) -> None:
         from pcode.session_ui import session_info_dialog
 
-        self.session_info_requested = False
+        session = self.prompt_session
         rows = await self.controller.query("session_overview")
         if self.hosted:
             from pcode.host_protocol import find_host
@@ -3138,7 +3115,7 @@ class PreviewApp:
                     if kind == "partial":
                         self.transcript.warning("[Partial output from an interrupted run]")
 
-    async def browse_todos(self, output: TerminalOutput, session) -> None:
+    async def browse_todos(self) -> None:
         """The terminal's task board: pick a task from any column and act on it.
 
         Rows follow Pcode.app's board columns, most in need of attention first:
@@ -3149,7 +3126,7 @@ class PreviewApp:
         from pcode.host_protocol import list_hosts, list_stopped
         from pcode.tasks import TaskError, TaskStore, board_status
 
-        self.todo_requested = False
+        session = self.prompt_session
         store = TaskStore(self.workspace)
         # Archived tasks still block (`active_blockers`), but are not listed.
         known = store.list(include_done=True, include_archived=True)
@@ -3207,11 +3184,11 @@ class PreviewApp:
             return
 
         try:
-            await self._todo_action(chosen.id, task, status, store, output, session)
+            await self._todo_action(chosen.id, task, status, store)
         except (OSError, TaskError, ValueError) as error:
             self.transcript.error(str(error))
 
-    async def _todo_action(self, action: str, task, status: str, store, output, session) -> None:
+    async def _todo_action(self, action: str, task, status: str, store) -> None:
         """Carry out one `/todo` action on `task` (`todo_ui.actions` lists them)."""
         from pcode import todo_ui, worktree
         from pcode.host_protocol import forget_stopped
@@ -3219,7 +3196,7 @@ class PreviewApp:
         if action == "details":
             self.transcript.note(todo_ui.details(task, status))
         elif action == "edit":
-            await self._edit_task(task, store, output, session)
+            await self._edit_task(task, store)
         elif action == "open":
             if task.session_id != self.active_session_id():
                 self.check_leaving("/todo")
@@ -3254,7 +3231,7 @@ class PreviewApp:
                 worktree_flag=in_git,
             )
 
-    async def _edit_task(self, task, store, output, session) -> None:
+    async def _edit_task(self, task, store) -> None:
         """Open the task's Markdown file in $EDITOR, then check it still parses."""
         from pcode.links import editor_command
         from pcode.tasks import TaskError
@@ -3450,13 +3427,20 @@ class PreviewApp:
         self.output = output
         return await self.controller.run_turn(text, continuing=continuing, wake=wake)
 
+    def run_next(self, step: Callable[..., Awaitable[None]], *args) -> None:
+        """Have `run_command` await `step(*args)` once the running handler returns.
+
+        A command's handler is synchronous, so this is how one opens a popup or
+        starts a host. It asks for one step at most, as the last thing it does.
+        """
+        self.next_step = partial(step, *args)
+
     async def run_command(self, text: str, *, idle: bool, tag) -> None:
         """Run a slash command the controller handed back to this terminal.
 
         `idle` says whether the session was idle when it was sent, and `tag`
         is the popup stamp it was sent with (see `Popups`).
         """
-        output, session = self.output, self.prompt_session
         self.popups.command_started(tag)
         try:
             if tag is HANDOFF_TAG:
@@ -3471,42 +3455,9 @@ class PreviewApp:
                 self.agents("")
             else:
                 self.handle(text)
-            if self.config_requested:
-                await self.browse_config(output, session)
-            if self.worker_view_requested:
-                await self.read_workers(output, session)
-            if self.tree_requested:
-                await self.choose_tree(output, session)
-            if self.session_requested:
-                await self.choose_session(output, session)
-            if self.todo_requested:
-                await self.browse_todos(output, session)
-            if self.switch_requested is not None:
-                await self.switch_session(output, session)
-            if self.fork_requested is not None:
-                prompt, self.fork_requested = self.fork_requested, None
-                await self.fork_session(prompt)
-            if self.new_requested is not None:
-                prompt, self.new_requested = self.new_requested, None
-                await self.start_host_session(prompt)
-            if self.restart_requested:
-                await self.restart_host()
-            if self.restart_all_requested:
-                await self.restart_stale_hosts()
-            if self.handoff_requested:
-                await self.move_to_host()
-            if self.session_info_requested:
-                await self.show_session_info(output, session)
-            if self.inspector_requested is not None:
-                await self.inspect_tools(output, session)
-            if self.diffs_requested:
-                await self.browse_diffs(output, session)
-            if self.links_requested:
-                await self.choose_link(output, session)
-            if self.copy_requested:
-                await self.choose_copy(output, session)
-            if self.paste_requested:
-                await self._paste_image()
+            step, self.next_step = self.next_step, None
+            if step is not None:
+                await step()
         except PopupSuperseded:
             pass
         finally:

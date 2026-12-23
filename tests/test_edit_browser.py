@@ -498,9 +498,9 @@ def test_file_list_keeps_its_rows_when_the_diff_is_long():
 
 def test_slash_command_dispatches_and_collects_changes():
     app = PreviewApp(console=Console(file=StringIO()))
-    assert not app.diffs_requested
+    assert app.next_step is None
     app.handle("/diffs")
-    assert app.diffs_requested
+    assert app.next_step.func == app.browse_diffs
     edit = change("kept.py")
     app.present_events((edit,))
     assert app.recorded_edits() == [edit]
