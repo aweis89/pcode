@@ -116,6 +116,11 @@ class Steering(AbstractCapability):
             run_request(ctx, request_context).parts.append(UserPromptPart(content))
         return request_context
 
+    @property
+    def has_wrap_run_event_stream(self) -> bool:
+        # Pydantic AI streams every request of a run that has this hook.
+        return self.held_results is not None
+
     async def wrap_run_event_stream(self, ctx, *, stream):
         if self.held_results is None:
             async for event in stream:
