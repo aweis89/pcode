@@ -1063,12 +1063,6 @@ def _fetch_grok_data() -> dict:
     return data
 
 
-def _finite_number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return None
-    return float(value)
-
-
 def _grok_spend(data: dict) -> tuple[float, float] | None:
     """Pay-as-you-go dollars used and their limit, or None without a limit."""
     extra = data.get("payAsYouGo")
@@ -1108,7 +1102,12 @@ def grok_summary(data: dict) -> dict:
 
 
 def grok_usage_summary() -> dict:
-    return grok_summary(_fetch_grok_data())
+    data = _fetch_grok_data()
+    summary = grok_summary(data)
+    if not summary["windows"]:
+        # Signed in, but nothing to chart; the app reads an empty success as signed out.
+        raise UsageUnavailable(grok_lines(data)[0])
+    return summary
 
 
 def grok_usage() -> list[str]:

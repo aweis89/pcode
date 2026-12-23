@@ -852,6 +852,7 @@ struct PCodeHostStateTests {
         #expect(message("\u{1B}[0m\n") == nil)
         // Without the Grok CLI or its login, Grok stays out of the popover too.
         #expect(PCodeUsageStore.isLoggedOutError("No Grok login; run /login grok."))
+        #expect(!PCodeUsageStore.isLoggedOutError("Usage limits are managed by your team."))
         #expect(PCodeUsageStore.isLoggedOutError(
             "Grok Build CLI (grok) is not installed: https://docs.grok.com/build Then run /login grok."))
     }

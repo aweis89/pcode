@@ -395,6 +395,12 @@ def test_grok_usage_runs_the_cli_without_api_keys(monkeypatch, tmp_path):
     assert (tmp_path / "call").read_text().strip() == "[]|--no-auto-update usage --json"
 
 
+def test_grok_usage_without_limits_is_not_a_signed_out_answer(monkeypatch):
+    monkeypatch.setattr(usage, "_fetch_grok_data", lambda: {"status": "managedByTeam"})
+    with pytest.raises(usage.UsageUnavailable, match="managed by your team"):
+        usage.grok_usage_summary()
+
+
 def test_grok_usage_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(usage.shutil, "which", lambda _: None)
     with pytest.raises(usage.UsageUnavailable, match="not installed.*run /login grok"):

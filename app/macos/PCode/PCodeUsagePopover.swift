@@ -352,9 +352,10 @@ struct PCodeUsagePopoverView: View {
     /// logged in to stays out of the way; hidden ones come back from the context menu.
     private var providers: [String] {
         usageStore.popoverProviders.filter { provider in
-            if bucket.usageByProvider[provider] != nil || loading.contains(provider) { return true }
-            guard let error = error(provider) else { return false }
-            return !PCodeUsageStore.isLoggedOutError(error)
+            if bucket.usageByProvider[provider] != nil { return true }
+            // Checked before loading, so a signed-out plan doesn't flash on every retry.
+            if let error = error(provider) { return !PCodeUsageStore.isLoggedOutError(error) }
+            return loading.contains(provider)
         }
     }
 

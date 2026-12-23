@@ -460,6 +460,7 @@ def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsy
     monkeypatch.setattr(
         usage, "antigravity_usage", lambda: usage.antigravity_lines(agy_body, now=now)
     )
+    monkeypatch.setattr(usage, "grok_usage", lambda: ["Monthly: 9% used"])
     report = usage.usage_report()
     assert not any("API value" in line or "All-time total" in line for line in report)
 
