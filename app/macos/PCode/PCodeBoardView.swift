@@ -630,6 +630,10 @@ struct PCodeBoardView: View {
                                 workspace: workspace,
                                 projectPath: activeProjectPath,
                                 card: card,
+                                review: card.sessionID.flatMap { workspace.reviewItems[$0]?.snapshot },
+                                canRetry: workspace.canRetryBoardCard(card),
+                                sourceTitle: card.task.flatMap { workspace.sessionTitle(forID: $0.discoveredFrom) },
+                                age: card.updatedDate.flatMap { PCodeTime.relative($0) },
                                 background: cardBackground,
                                 dividerColor: surfaceColors.divider
                             )
@@ -915,9 +919,15 @@ struct PCodeBoardView: View {
 // MARK: - Board Card
 
 private struct PCodeBoardCardView: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    /// Not observed: the board redraws with the workspace and hands each card what it shows.
+    let workspace: PCodeWorkspace
     let projectPath: String
     let card: PCodeBoardCard
+    let review: PCodeWorkSnapshot?
+    let canRetry: Bool
+    /// The name of the session that filed the card's task.
+    let sourceTitle: String?
+    let age: String?
     let background: Color
     let dividerColor: Color
 
@@ -925,8 +935,8 @@ private struct PCodeBoardCardView: View {
     @State private var showingOutcomes = false
 
     private var work: PCodeWorkSnapshot? {
-        guard let sid = card.sessionID, card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
-        return workspace.reviewItems[sid]?.snapshot
+        guard card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
+        return review
     }
 
     var body: some View {
@@ -1179,7 +1189,7 @@ private struct PCodeBoardCardView: View {
                 if let from = card.task?.discoveredFrom, !from.isEmpty {
                     let source = PCodeTaskSourceLabel.text(
                         sessionID: from,
-                        title: workspace.sessionTitle(forID: from)
+                        title: sourceTitle
                     )
                     Button {
                         workspace.openSessionByID(from)
@@ -1228,8 +1238,8 @@ private struct PCodeBoardCardView: View {
                     .lineLimit(1)
                     .layoutPriority(-1)
             }
-            if let date = card.updatedDate, let rel = PCodeTime.relative(date) {
-                Text(rel)
+            if let age {
+                Text(age)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1262,7 +1272,7 @@ private struct PCodeBoardCardView: View {
                         workspace.showReview(sessionID: work.sessionID)
                     }.controlSize(.small).buttonStyle(.borderedProminent)
                 }
-                if case .failed = card.needsYouReason, workspace.canRetryBoardCard(card) {
+                if case .failed = card.needsYouReason, canRetry {
                     Button("Retry") {
                         workspace.retryBoardCard(card)
                     }
@@ -1313,7 +1323,7 @@ private struct PCodeBoardCardView: View {
                     workspace.openBoardCard(card)
                 }
             }
-            if workspace.canRetryBoardCard(card) {
+            if canRetry {
                 Button("Retry Session Host") {
                     workspace.retryBoardCard(card)
                 }
@@ -1341,7 +1351,7 @@ private struct PCodeBoardCardView: View {
             Button("Open Session") {
                 workspace.openBoardCard(card)
             }
-            if workspace.canRetryBoardCard(card) {
+            if canRetry {
                 Button("Retry Session Host") {
                     workspace.retryBoardCard(card)
                 }
