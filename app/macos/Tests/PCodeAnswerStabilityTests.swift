@@ -517,7 +517,7 @@ extension PCodeTranscriptTests {
         // height, and the answer stays exactly where it was.
         doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingShrink(id: "call-t"))
+        #expect(doc.shrinkHolds.isHolding("call-t"))
         #expect(doc.layoutEngine.entries[toolIdx].height == liveHeight)
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerY - 0.5)
 
@@ -529,7 +529,7 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         let lastY = try #require(Self.screenY("after-19", doc, scrollView))
         doc.layoutSubtreeIfNeeded()
-        #expect(!doc.isHoldingShrink(id: "call-t"))
+        #expect(!doc.shrinkHolds.isHolding("call-t"))
         let settledIdx = try #require(doc.indexOfItem(id: "call-t"))
         #expect(doc.layoutEngine.entries[settledIdx].height < liveHeight)
         #expect(abs(try #require(Self.screenY("after-19", doc, scrollView)) - lastY) < 0.5)
@@ -842,7 +842,7 @@ extension PCodeTranscriptTests {
         #expect(doc.layoutEngine.entries[0].height > collapsedHeight)
         doc.toggleExpansionForAccessibility(id: "call-t")
         doc.layoutSubtreeIfNeeded()
-        #expect(!doc.isHoldingShrink(id: "call-t"))
+        #expect(!doc.shrinkHolds.isHolding("call-t"))
         #expect(abs(doc.layoutEngine.entries[0].height - collapsedHeight) < 0.5)
     }
 
@@ -954,7 +954,7 @@ extension PCodeTranscriptTests {
         ], pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
         let answerY = try #require(Self.screenY("answer", doc, scrollView))
-        #expect(!doc.isHoldingShrink(id: "tbl"))
+        #expect(!doc.shrinkHolds.isHolding("tbl"))
         doc.layoutSubtreeIfNeeded()
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerY - 0.5)
     }
@@ -2098,7 +2098,7 @@ extension PCodeTranscriptTests {
         doc.upsertItem(PCodeTranscriptItem(id: "call-cmd", payload: .tool(failed, isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
 
-        #expect(doc.isHoldingShrink(id: "call-cmd"))
+        #expect(doc.shrinkHolds.isHolding("call-cmd"))
         #expect(doc.layoutEngine.entries[cmdIdx].height == liveHeight)
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerYBefore - 0.5)
     }
@@ -2248,7 +2248,7 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.isHoldingShrink(id: "call-t"))
+        #expect(doc.shrinkHolds.isHolding("call-t"))
 
         func text(_ id: String) -> String? {
             doc.mountedRow(forItemID: id)?.primaryTextView?.textContentStorage.attributedString?.string
@@ -2290,7 +2290,7 @@ extension PCodeTranscriptTests {
         }
         #expect(scrollView.contentView.bounds.origin == origin)
         #expect(abs(doc.layoutEngine.totalHeight - height) < 0.5)
-        #expect(doc.isHoldingShrink(id: "call-t"))
+        #expect(doc.shrinkHolds.isHolding("call-t"))
     }
 
     /// Spare row views are capped per kind, so a tall viewport emptied all at once doesn't keep

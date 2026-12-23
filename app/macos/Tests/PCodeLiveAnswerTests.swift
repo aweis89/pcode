@@ -261,7 +261,7 @@ struct PCodeLiveAnswerTests {
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .prose])
         let answer = try #require(doc.items.last?.id)
         let top = doc.layoutEngine.entries[2].yOffset
-        #expect(!doc.items.contains { doc.isHoldingShrink(id: $0.id) })
+        #expect(!doc.items.contains { doc.shrinkHolds.isHolding($0.id) })
         fixture.step(200)
         doc.flushDeferredSettles()
         doc.flushHeldOpenToolFolds()

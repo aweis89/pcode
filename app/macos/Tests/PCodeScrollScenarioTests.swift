@@ -172,7 +172,7 @@ struct PCodeScrollScenarioTests {
                     text += "!\(Self.text(shown.frame.minY - origin))+\(Self.text(shown.frame.height))"
                 }
                 if shown == nil { text += "?" }
-                if doc.isHoldingShrink(id: id) { text += "*" }
+                if doc.shrinkHolds.isHolding(id) { text += "*" }
                 return text
             }
             let detail = " | \(rows.joined(separator: " ")) | \(Self.shortened(events).joined(separator: " "))"

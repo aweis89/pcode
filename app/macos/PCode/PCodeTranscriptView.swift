@@ -530,11 +530,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var tickerDwellByRowID: [String: TickerDwell] = [:]
     private var tickerRefreshToken: UInt64 = 0
     private var groupIDByRawItemID: [String: String] = [:]
-    /// Rows kept taller than their content so answer text below never moves up (see
-    /// "Answers never jump upward").
-    private var heldShrinkIDs: Set<String> = []
-    /// Rows the reader just expanded or collapsed: their next height change is theirs.
-    private var userResizedIDs: Set<String> = []
+    /// Rows kept taller than their content so answer text below never moves up.
+    let shrinkHolds = PCodeShrinkHolds()
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
@@ -1162,8 +1159,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tickerRefreshToken &+= 1
         cancelThinkingLayout()
         deferredThinkingID = nil
-        heldShrinkIDs.removeAll(keepingCapacity: false)
-        userResizedIDs.removeAll(keepingCapacity: false)
+        shrinkHolds.rowsReplaced()
         clearActiveFoldGhostLayers()
         // A wholesale replace projects everything itself.
         projectionPending = false
@@ -2038,7 +2034,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard layoutEngine.entries.indices.contains(rowIdx) else { return false }
             let entry = layoutEngine.entries[rowIdx]
             guard entry.yOffset + entry.height > viewport.minY + 0.5 else { return false }
-            return answerTextVisible(below: rowIdx, viewportTop: viewport.minY, viewportHeight: viewport.height)
+            return PCodeShrinkHolds.answerTextVisible(
+                below: rowIdx, rows: items, entries: layoutEngine.entries,
+                viewportTop: viewport.minY, viewportHeight: viewport.height)
         }
         if rowAboveVisibleAnswer(at: idx) { return true }
         guard (groupTools || demoteNotes), items.indices.contains(idx), items[idx].depth == 0 else { return false }
@@ -4878,7 +4876,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func mountedState(for requestedRect: NSRect) -> MountedState? {
         // Animating rows change on their own between calls; always walk them.
-        guard !items.isEmpty, !reveals.isActive, heldShrinkIDs.isEmpty, !isSettlingBottom,
+        guard !items.isEmpty, !reveals.isActive, shrinkHolds.isEmpty, !isSettlingBottom,
               !smoothGlide.isActive, !isReloadingHistory
         else { return nil }
         return MountedState(
@@ -5013,15 +5011,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
                 let pinned = stickyBottom.shouldProgrammaticallyPin || (isSettlingBottom && heldAnswerID == nil)
                 let before = layoutEngine.entries[idx]
-                let holdsShrink = shouldHoldShrink(
-                    of: item, at: idx, measured: measured,
+                let holdsShrink = shrinkHolds.holds(
+                    idx, measured: measured, rows: items, entries: layoutEngine.entries,
                     viewportTop: viewportTop + accumulatedScrollDelta, viewportHeight: viewportHeight)
-                userResizedIDs.remove(item.id)
-                if holdsShrink {
-                    heldShrinkIDs.insert(item.id)
-                } else {
-                    heldShrinkIDs.remove(item.id)
-                }
                 let delta = layoutEngine.updateHeight(
                     at: idx,
                     measuredHeight: holdsShrink ? before.height : measured,
@@ -5328,74 +5320,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return (measuredCount, windowExhausted)
     }
 
-    // MARK: Answers never jump upward
-    //
-    // Hard rule: answer text on screen never moves up because a row above it got shorter
-    // on its own (a tool settling, an opened command's result being shorter than what it
-    // streamed, thinking folding). Pinned to the bottom the view holds its origin on a shrink (it never scrolls backward), so a
-    // visible row shrinking would pull everything below it up. Instead the row keeps its
-    // height, with the difference as space below its content, until it is off screen or no
-    // answer text below it is in view; then it shrinks where nobody sees it, under the usual
-    // scroll compensation. The reader expanding or collapsing a row is exempt.
-
-    /// Row kinds whose height changes on their own (state, not reading) and may be held.
-    private static func mayHoldShrink(_ kind: PCodeTranscriptItem.Kind) -> Bool {
-        switch kind {
-        case .tool, .toolGroup, .diff, .thinking, .status, .note: return true
-        default: return false
-        }
-    }
-
-    /// Whether answer text below row `index` is in the viewport.
-    private func answerTextVisible(below index: Int, viewportTop: CGFloat, viewportHeight: CGFloat) -> Bool {
-        let viewportBottom = viewportTop + viewportHeight
-        var j = index + 1
-        while j < items.count, j < layoutEngine.entries.count {
-            let entry = layoutEngine.entries[j]
-            if entry.yOffset >= viewportBottom { return false }
-            if entry.yOffset + entry.height > viewportTop, items[j].kind.isAnswerText { return true }
-            j += 1
-        }
-        return false
-    }
-
-    /// Whether row `index` stays at its height rather than shrinking to `measured` now.
-    private func shouldHoldShrink(
-        of item: PCodeTranscriptItem, at index: Int, measured: CGFloat,
-        viewportTop: CGFloat, viewportHeight: CGFloat
-    ) -> Bool {
-        guard viewportHeight > 0, layoutEngine.entries.indices.contains(index) else { return false }
-        let before = layoutEngine.entries[index]
-        // A first measurement only corrects an estimate; it was never shown at that height.
-        guard before.isMeasured, measured < before.height - 0.5,
-              (heldShrinkIDs.contains(item.id) || Self.mayHoldShrink(item.kind)), !userResizedIDs.contains(item.id),
-              before.yOffset + before.height > viewportTop + 0.5
-        else { return false }
-        return answerTextVisible(below: index, viewportTop: viewportTop, viewportHeight: viewportHeight)
-    }
-
     /// Let held rows shrink once that can no longer move answer text on screen.
     private func releaseShrinkHolds(viewportTop: CGFloat, viewportHeight: CGFloat) {
-        guard !heldShrinkIDs.isEmpty else { return }
-        for id in heldShrinkIDs {
-            guard let idx = itemIndexByID[id], layoutEngine.entries.indices.contains(idx) else {
-                heldShrinkIDs.remove(id)
-                continue
-            }
-            let entry = layoutEngine.entries[idx]
-            if entry.yOffset + entry.height > viewportTop + 0.5,
-               answerTextVisible(below: idx, viewportTop: viewportTop, viewportHeight: viewportHeight)
-            {
-                continue
-            }
-            heldShrinkIDs.remove(id)
-            appliedStates.removeValue(forKey: id)
-            layoutEngine.markUnmeasured(at: idx)
+        let released = shrinkHolds.release(
+            rows: items, entries: layoutEngine.entries, index: { itemIndexByID[$0] },
+            viewportTop: viewportTop, viewportHeight: viewportHeight)
+        for index in released {
+            appliedStates.removeValue(forKey: items[index].id)
+            layoutEngine.markUnmeasured(at: index)
         }
     }
-
-    /// True while a row is kept taller than its content by the rule above (for tests).
-    func isHoldingShrink(id: String) -> Bool { heldShrinkIDs.contains(id) }
 
     private func measuringView(for kind: PCodeTranscriptItem.Kind) -> any PCodeTranscriptRowHosting {
         if let view = measuringViews[kind] { return view }
@@ -5748,7 +5682,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let index = itemIndexByID[id], let card = items[index].eventCard else { return }
         if card.expanded == folding.isEventToggled(id) { unpinFromBottom() }
         folding.toggleEvent(id)
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         appliedStates.removeValue(forKey: id)
         if card.source == "event_group" {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
@@ -5791,7 +5725,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .toolGroup(let payload) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         let willExpand = !payload.isExpanded
         let collapseSnapshot: FoldSnapshot?
         if willExpand {
@@ -5848,7 +5782,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .tool(let call, let isExpanded) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         // Keep sticky-bottom pinned when expanding a live running command so streaming
         // output stays in view; unpin for historical settled cards.
         if !isExpanded && !call.isRunning {
@@ -5912,7 +5846,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .diff(let payload, let isExpanded) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
+        shrinkHolds.readerResized(id)
         folding.readerToggledDiff(id)
         if !isExpanded {
             unpinFromBottom()
