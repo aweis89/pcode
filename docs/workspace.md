@@ -64,7 +64,7 @@ Every `SKILL.md` under the workspace's `.claude`, `.agents`, `.codex`, and `.gro
 /skill:cache-report check the last session
 ```
 
-Running it sends a prompt telling the model to read that `SKILL.md` and follow it, with your trailing text appended. Only the path is preloaded until invoked, keeping prompt overhead tiny.
+Running it sends the model that `SKILL.md` along with your trailing text and the skill's folder, so it can open any other files the skill mentions. The transcript keeps the command as you typed it, followed by a **Skill** row you can expand to read what was sent. Nothing in a skill is loaded until you invoke it, keeping prompt overhead tiny.
 
 ```sh
 pcode config set skill_dirs '~/.agents/skills:/opt/team/skills'  # ':'-separated; workspace wins on name collisions
