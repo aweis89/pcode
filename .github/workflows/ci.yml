@@ -1,6 +1,7 @@
 name: ci
 
-# Lint plus the fast suite on every push and pull request. The real-tmux
+# Lint plus the fast suite on Linux, on every push and pull request. macOS runs
+# in macos.yml, where runners are scarce. The real-tmux
 # regressions (make test-tmux) and the socket-transport rerun stay local:
 # they are most of the wall clock and need a real terminal setup.
 on:
@@ -34,13 +35,12 @@ jobs:
       - run: uv run --locked python scripts/file_sizes.py
 
   test:
-    name: test (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    name: test (ubuntu-24.04, py${{ matrix.python }})
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
         # 3.15 is what Homebrew and the installers use; 3.14 is the oldest
         # supported, and the lock resolves some packages per version.
         python: ["3.14", "3.15"]

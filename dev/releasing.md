@@ -35,7 +35,11 @@ download, so a reinstall rarely adds one), not unique users. `--HEAD` installs
 clone git and are never counted; releases before v0.1.3 have no such asset.
 
 `scripts/release.sh` tags what origin's `master` has, never the local checkout,
-and refuses a commit whose `ci` run didn't pass (`FORCE=1` overrides it).
+and refuses a commit whose `ci` or `macos` run didn't pass (`FORCE=1` overrides
+it). A `macos` job GitHub never found a runner for counts as not passed; rerun it
+with `gh run rerun <id> --failed`, only on the newest commit (a rerun of an older
+one can replace a newer pending run). Pushes to `master` during a release move the
+commit being tagged, and its `macos` run starts over.
 
 ## Releasing Pcode.app
 
