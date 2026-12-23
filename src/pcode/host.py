@@ -64,6 +64,7 @@ from pcode.host_protocol import (
     write_entry,
 )
 from pcode.jobs import registry as job_registry
+from pcode.queue_holds import HoldKind
 from pcode.rpc import Peer, broadcast
 from pcode.runtime import (
     ChildPlan,
@@ -623,9 +624,9 @@ class _Client:
         controller = self.host.controller
         compaction, mcp = run.work
         if controller.compact_task not in (None, compaction):
-            await controller.compact_idle.wait()
+            await controller.holds.until_free(HoldKind.HISTORY)
         if controller.mcp_servers.task not in (None, mcp):
-            await controller.mcp_idle.wait()
+            await controller.holds.until_free(HoldKind.MCP)
         return True
 
     def become_headless(self) -> None:
@@ -1406,7 +1407,7 @@ class SessionHost:
         controller = self.controller
         for loop in (controller.consume, controller.consume_commands, controller.watch_jobs):
             self._run_loop(loop)
-        controller.ready.set()
+        controller.open_queue()
         # A resumed conversation restored its plan before anything was sent.
         self.refresh_plan()
         self.refresh_session_context()
@@ -1892,7 +1893,7 @@ class SessionHost:
         try:
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
                 if controller.startup_pending:
-                    await controller.ready.wait()
+                    await controller.holds.until_free(HoldKind.STARTUP)
                 if controller.startup_error is not None:
                     raise RuntimeError(
                         f"Agent startup failed: {error_message(controller.startup_error)}"
@@ -2362,7 +2363,7 @@ class SessionHost:
         jobs = getattr(controller.runtime, "jobs", None)
         work = (
             (self.busy, "a turn or command is running"),
-            (not controller.command_idle.is_set(), "a command is running"),
+            (controller.holds.held(HoldKind.COMMAND), "a command is running"),
             # A job outlives its host, but its finish would wake nobody. Not one
             # adopted from an exited pcode: it never wakes this session, and
             # stopping leaves it for the next pcode to adopt. Counting it let a

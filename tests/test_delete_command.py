@@ -345,7 +345,7 @@ def test_hosted_delete_clears_host_entry(tmp_path):
             Agent(FunctionModel(stream_function=model)),
             session_factory=lambda: SavedSession.create("test:local", tmp_path, root),
         )
-        host.controller.ready.set()
+        host.controller.open_queue()
         try:
             await host.controller.run_turn("hello")
             host.push_state()

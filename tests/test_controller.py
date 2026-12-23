@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from pcode.controller import PromptQueue, SessionController
+from pcode.queue_holds import HoldKind
 from pcode.ui import Activity
 
 
@@ -195,7 +196,7 @@ def test_messages_waiting_with_nothing_running_are_reported_once(caplog):
     session = Session()
     controller = session.controller
     controller.prompts.put("never taken", "queue")
-    controller.mcp_idle.clear()
+    controller.holds.take(HoldKind.MCP)
     with caplog.at_level("WARNING", logger="pcode.controller"):
         controller._check_stalled_queue(now=100.0)
         controller._check_stalled_queue(now=100.0 + STALL_SECONDS - 1)
@@ -203,7 +204,7 @@ def test_messages_waiting_with_nothing_running_are_reported_once(caplog):
         controller._check_stalled_queue(now=100.0 + STALL_SECONDS)
         controller._check_stalled_queue(now=200.0 + STALL_SECONDS)
     [record] = caplog.records
-    assert "mcp_idle=held" in record.getMessage()
+    assert "mcp=held" in record.getMessage()
     assert "consume is not running" in record.getMessage()
     # Once the queue drains, a later stall is reported afresh.
     controller.prompts.clear()
@@ -291,7 +292,7 @@ def test_model_commands_hold_the_session_busy_until_they_start():
         controller = session.controller
         controller.command("/compact keep the plan", tag="popup")
         controller.command("/mcp enable docs")
-        assert session.activity.busy and not controller.command_idle.is_set()
+        assert session.activity.busy and controller.holds.held(HoldKind.COMMAND)
         generation, text, idle, tag, _sent_at = await controller.commands.get()
         assert (generation, text, idle, tag) == (0, "/compact keep the plan", True, "popup")
         controller.command_started(text)
@@ -302,7 +303,7 @@ def test_model_commands_hold_the_session_busy_until_they_start():
         assert not controller.commands_pending
         await controller.commands.get()
         controller.command_finished()
-        assert controller.command_idle.is_set()
+        assert not controller.holds.held(HoldKind.COMMAND)
         controller.refresh_busy()
         assert not session.activity.busy
 

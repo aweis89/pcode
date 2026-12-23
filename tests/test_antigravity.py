@@ -4099,7 +4099,7 @@ def _controller_app(model: AcpModel, tmp_path, *, extra_capabilities=()):
         Agent(model, capabilities=list(extra_capabilities)),
         session_factory=lambda: SavedSession.create("antigravity:fake-flash", tmp_path, root),
     )
-    app.controller.ready.set()
+    app.controller.open_queue()
     return app, root, buffer
 
 

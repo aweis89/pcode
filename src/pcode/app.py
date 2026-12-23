@@ -2061,10 +2061,7 @@ class PreviewApp:
             self._startup_pending = False
             if self.activity.startup_label:
                 self.activity.finish_startup(ok=self._startup_error is None)
-            controller.ready.set()
-            for command in controller.startup_commands:
-                controller.commands.put_nowait(command)
-            controller.startup_commands.clear()
+            controller.open_queue()
             self.connection.started.set()
             app.invalidate()
 

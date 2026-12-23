@@ -7,6 +7,7 @@ from rich.console import Console
 
 from pcode import codex_login
 from pcode.auth import LoginError
+from pcode.queue_holds import HoldKind
 
 
 def make_app(model: str):
@@ -329,7 +330,7 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
     monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/fake/claude")
     monkeypatch.setattr(claude_login_mod, "claude_login", fake_claude_login)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -344,7 +345,7 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
 
             # Switching to another provider cancels the blocking Codex sign-in and runs Claude.
             controller.command("/login claude")
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
             assert controller.login_task is None
         finally:
@@ -374,7 +375,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
     monkeypatch.setattr(app, "after_command", noop_after_command)
     monkeypatch.setattr(app.controller.session_model, "switch", fake_switch_model)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -393,7 +394,7 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
             assert controller._should_cancel_blocking_login("/model openai-codex@work:gpt-5")
             # Different-provider model switch cancels the blocking sign-in and runs `/model`.
             controller.command("/model claude:claude-opus-5-5")
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
             assert controller.login_task is None
         finally:
@@ -416,7 +417,7 @@ def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secre
 
     monkeypatch.setattr(app, "after_command", noop_after_command)
     controller = app.controller
-    controller.ready.set()
+    controller.open_queue()
 
     async def scenario():
         loop = asyncio.create_task(controller.consume_commands())
@@ -431,7 +432,7 @@ def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secre
             # Browser-only provider switch still unblocks even with a queued prompt.
             assert controller._should_cancel_blocking_login("/login claude")
             controller.cancel()
-            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
         finally:
             controller.running = False
             loop.cancel()

@@ -25,7 +25,7 @@ def controller():
     controller.conductor_mode = True
     controller.session_model.start_on("test")
     controller.run_turn = AsyncMock(return_value=True)
-    controller.ready.set()
+    controller.open_queue()
 
     def stop_when_empty():
         if not controller.prompts:

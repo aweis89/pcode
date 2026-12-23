@@ -19,6 +19,7 @@ from pcode.app import PreviewApp
 from pcode.aside import Aside, SideReply
 from pcode.btw_view import close, open_thread
 from pcode.popups import PopupSuperseded
+from pcode.queue_holds import HoldKind
 from pcode.ui import create_prompt
 
 HOST = "0123abcd"
@@ -120,7 +121,7 @@ def edit(monkeypatch):
                     await editor.until(
                         lambda: editor.session is not None and editor.session.app.is_running
                     )
-                    await app.controller.ready.wait()
+                    await app.controller.holds.until_free(HoldKind.STARTUP)
                     try:
                         await scenario(editor)
                     finally:

@@ -5,8 +5,8 @@
 what is known about each server (being enabled, needs a sign-in, failed). The
 servers themselves live in `runtime.mcp` (see `pcode.mcp`).
 
-What an MCP change holds back stays with the controller's queues: it clears
-`controller.mcp_idle` while it runs, and `controller.steering_before_mcp` counts
+What an MCP change holds back stays with the controller's queues: it takes
+a hold on the queue while it runs, and `controller.steering_before_mcp` counts
 the messages that may still reach a running turn.
 """
 
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
+
+from pcode.queue_holds import HoldKind
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
@@ -571,7 +573,7 @@ class McpServers:
         messages queued behind it, which were not waiting on this change.
         """
         self.controller.hold_later_steering()
-        self.controller.mcp_idle.clear()
+        hold = self.controller.holds.take(HoldKind.MCP)
         self.status = status
         self._enabling_defaults = enabling_defaults
         self._enabling_names = set(names)
@@ -603,7 +605,7 @@ class McpServers:
                 self._enabling_defaults = False
                 self._enabling_names.clear()
                 self.controller.steering_before_mcp = None
-                self.controller.mcp_idle.set()
+                hold.release()
                 self.view.redraw()
                 self.view.session_changed()
 

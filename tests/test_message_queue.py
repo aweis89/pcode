@@ -28,6 +28,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pcode.commands import Command
 from pcode.controller import SessionController
 from pcode.jobs import JobRegistry
+from pcode.queue_holds import HoldKind
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
 from pcode.ui import Activity
 
@@ -56,7 +57,7 @@ def start_loops(controller) -> list[asyncio.Task]:
 
 def open_for_messages(controller) -> None:
     """The agent is built, before anything was sent."""
-    controller.ready.set()
+    controller.open_queue()
 
 
 def running_tasks(controller) -> list[asyncio.Task]:
@@ -71,19 +72,15 @@ def finish_startup(controller, error: Exception | None = None) -> None:
         controller.view.error(str(error), title="Agent startup failed")
         controller.clear_queue()
         controller.activity.busy = False
-    controller.ready.set()
-    for command in controller.startup_commands:
-        controller.commands.put_nowait(command)
-    controller.startup_commands.clear()
+    controller.open_queue()
 
 
 def at_rest(controller) -> bool:
     """Nothing runs, nothing waits, and nothing holds back what is sent next."""
-    gates = (controller.command_idle, controller.mcp_idle, controller.compact_idle)
     return (
         not controller.working()
         and controller.turn_idle.is_set()
-        and all(gate.is_set() for gate in gates)
+        and not controller.holds.held(HoldKind.COMMAND, HoldKind.MCP, HoldKind.HISTORY)
         and controller.commands.empty()
         and not controller.activity.queued_prompts
     )
@@ -1051,9 +1048,6 @@ async def test_continue_sent_idle_goes_ahead_of_messages_sent_after_it():
         assert stage.said == ["first", CONTINUE, "second"]
 
 
-@bug(
-    "The merge reopens the gate the compaction closed: whichever ends first lets messages through."
-)
 @scenario
 async def test_a_message_waits_for_a_compaction_asked_for_during_a_side_thread_merge():
     """Whether the compaction starts beside the merge, waits for it or is refused."""

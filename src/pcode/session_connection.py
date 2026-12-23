@@ -679,14 +679,6 @@ class SessionConnection:
         for text in commands:
             self.run_in_terminal(text, self.popups.stamp())
 
-    @staticmethod
-    def _retire(previous: SessionController) -> None:
-        """The session left `previous` for a host: it runs nothing more here,
-        and nothing waits on it to."""
-        previous.running = False
-        previous.superseded = True
-        previous.handoff_idle.set()
-
     # Turning to another controller
 
     @asynccontextmanager
@@ -759,7 +751,7 @@ class SessionConnection:
                 if handed_over:
                     # Cancelled (a quit) or failed: the host has the session all the same.
                     self._carry_typed(previous, controller, commands)
-                    self._retire(previous)
+                    previous.retire()
                     self.transcript.warning(
                         f"This session carries on in the background host {controller.id}; "
                         f"reattach with: pcode --attach {controller.id}"
@@ -798,7 +790,7 @@ class SessionConnection:
         if isinstance(previous, SessionController):
             # Only now, while the terminal reads `running` from the new one:
             # the loop running this command ends once it has finished.
-            self._retire(previous)
+            previous.retire()
         if self._cancel_successor:
             self._cancel_successor = False
             controller.cancel()  # Ahead of what was typed since.

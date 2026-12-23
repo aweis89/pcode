@@ -12,6 +12,7 @@ from rich.console import Console
 
 from pcode.app import PreviewApp
 from pcode.mcp import config_path
+from pcode.queue_holds import HoldKind
 from pcode.runtime import Message
 from pcode.ui import create_prompt
 
@@ -456,7 +457,7 @@ def test_mcp_session_state_and_quiet_ui_controls():
         runtime.mcp.enable = fail_enable
         ctrl.mcp_servers.set_enabled("local", True)
         assert ctrl.mcp_servers.task is not None
-        await ctrl.mcp_idle.wait()
+        await ctrl.holds.until_free(HoldKind.MCP)
         by_name = {item["name"]: item for item in ctrl.session_state()["mcp"]["servers"]}
         assert by_name["local"]["enabled"] is False
         assert "boom" in by_name["local"]["error"]
@@ -466,7 +467,7 @@ def test_mcp_session_state_and_quiet_ui_controls():
         ctrl.mcp_servers.set_enabled("", True)
         ctrl.mcp_servers.set_enabled("ghost", True)
         if ctrl.mcp_servers.task is not None:
-            await ctrl.mcp_idle.wait()
+            await ctrl.holds.until_free(HoldKind.MCP)
         assert "ghost" not in ctrl.mcp_servers._errors
         assert "" not in ctrl.mcp_servers._errors
 
@@ -476,7 +477,7 @@ def test_mcp_session_state_and_quiet_ui_controls():
         runtime.mcp.unavailable["glean"] = "connect timeout"
         ctrl.mcp_servers.set_enabled("glean", True)
         assert ctrl.mcp_servers.task is not None
-        await ctrl.mcp_idle.wait()
+        await ctrl.holds.until_free(HoldKind.MCP)
         assert "glean" in runtime.mcp.enabled
         assert "glean" not in runtime.mcp.unavailable
 
@@ -552,7 +553,7 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
             # cancel stops only MCP, leaving the active model turn untouched
             # and preserving needs_sign_in so the Sign In button returns.
             ctrl.mcp_servers.cancel()
-            await ctrl.mcp_idle.wait()
+            await ctrl.holds.until_free(HoldKind.MCP)
             assert turn_alive is True
             assert not ctrl.live_task.cancelled()
             by_name = {item["name"]: item for item in ctrl.session_state()["mcp"]["servers"]}

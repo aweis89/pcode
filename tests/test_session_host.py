@@ -50,6 +50,7 @@ from pcode.host_protocol import (
 )
 from pcode.live import AgentRuntime
 from pcode.mcp_servers import McpServers
+from pcode.queue_holds import HoldKind
 from pcode.remote import (
     HostError,
     HostLaunch,
@@ -1210,10 +1211,10 @@ def test_a_host_stops_as_if_idle_with_a_terminal_attached_unless_busy(tmp_path, 
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             terminal, _, _ = await attach(host)
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             assert await request_host(host.entry, "stop_if_idle") == "a command is running"
             assert not host.stopped.is_set()
-            host.controller.command_idle.set()
+            running.release()
             assert await request_host(host.entry, "stop_if_idle") == ""
             # Stopped as it stops itself once idle: unmerged work and an
             # unread reply are kept for resuming.
@@ -1258,13 +1259,13 @@ def test_a_released_host_stops_once_its_terminal_and_work_are_gone_as_a_hibernat
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             terminal, _, _ = await attach(host)
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             assert await request_host(host.entry, "release") is True
             assert host.hibernating
             terminal.close()
             await asyncio.sleep(0.4)
             assert not host.stopped.is_set(), "a running command is waited out"
-            host.controller.command_idle.set()
+            running.release()
             await asyncio.wait_for(host.stopped.wait(), 5)
             assert host.idle_stopped and host.hibernating
         finally:
@@ -1280,14 +1281,14 @@ def test_an_explicit_stop_overrides_a_pending_release(tmp_path, host_dir):
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             terminal, _, _ = await attach(host)
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             await request_host(host.entry, "release")
             assert host.hibernating
             await request_host(host.entry, "stop")
             assert host.stopped.is_set() and not host.hibernating
             terminal.close()
         finally:
-            host.controller.command_idle.set()
+            running.release()
             await stop_host(host)
 
     asyncio.run(run())
@@ -1300,12 +1301,12 @@ def test_a_terminal_attaching_calls_a_release_off(tmp_path, host_dir):
         host = await start_host("aaaa1111", tmp_path, Script())
         try:
             first, _, _ = await attach(host)
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             await request_host(host.entry, "release")
             first.close()
             second, _, _ = await attach(host)
             await until(lambda: host._release.done())
-            host.controller.command_idle.set()
+            running.release()
             await asyncio.sleep(0.4)
             assert not host.stopped.is_set()
             assert not host.hibernating, "a later close tidies as it would have"
@@ -2015,7 +2016,7 @@ def test_the_app_restart_signal_moves_a_local_session_to_a_host_then_exits(tmp_p
         async def drive(pipe, seen):
             await hang_with_a_queued_message(app, script, pipe, seen)
             # A terminal command waiting its turn: the exit would cancel it unrun.
-            app.controller.handoff_idle.clear()
+            app.controller.hold_for_move()
             app.controller.command("/help")
             await until(lambda: app.controller.held_commands)
             os.kill(os.getpid(), signal.SIGUSR2)
@@ -2208,7 +2209,7 @@ def test_a_busy_host_restarts_mid_turn_and_its_successor_continues_it(tmp_path, 
             terminal.submit("queued after", "queue")
             await until(lambda: "queued after" in host.controller.activity.queued_prompts)
             # A command sent once the move holds the queue goes nowhere until it lands.
-            host.controller.handoff_idle.clear()
+            host.controller.hold_for_move()
             terminal.command("/effort high")
             await until(lambda: host.controller.held_commands)
             # Busy, so a plain restart says why not.
@@ -2300,19 +2301,21 @@ def test_commands_wait_while_the_session_moves_and_go_with_it(tmp_path, host_dir
         controller = host.controller
         try:
             # Held, then taken by the move.
-            controller.handoff_idle.clear()
+            controller.hold_for_move()
             controller.command("/effort high")
             await until(lambda: controller.held_commands)
             await asyncio.sleep(0.05)
-            assert controller.held_commands and not controller.command_idle.is_set()
+            assert controller.held_commands and controller.holds.held(HoldKind.COMMAND)
             assert controller.take_typed() == [("/effort high", "command")]
-            assert controller.command_idle.is_set()
+            assert not controller.holds.held(HoldKind.COMMAND)
             # Waiting, then run here once the move did not happen.
             controller.command("/effort high")
             await asyncio.sleep(0.05)
-            assert not controller.command_idle.is_set()
+            assert controller.holds.held(HoldKind.COMMAND)
             controller.resume_here()
-            await until(lambda: controller.command_idle.is_set() and not controller.held_commands)
+            await until(
+                lambda: not controller.holds.held(HoldKind.COMMAND) and not controller.held_commands
+            )
             assert controller.commands.empty()
         finally:
             await stop_host(host)
@@ -2748,9 +2751,9 @@ def test_a_handshake_or_a_running_command_keeps_a_host_from_idling(tmp_path, hos
             writer.close()
             await until(lambda: host.connections == 0)
             assert host.idle()
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             assert not host.idle(), "a slash command is still running"
-            host.controller.command_idle.set()
+            running.release()
         finally:
             await stop_host(host)
 
@@ -3244,10 +3247,10 @@ def test_restart_stops_a_host_keeping_its_worktree_and_names_the_successor(tmp_p
                 "skipped": "it has no saved conversation to resume"
             }
             host.entry.session_id = "session-1"
-            host.controller.command_idle.clear()
+            running = host.controller.holds.take(HoldKind.COMMAND)
             assert await request_host(host.entry, "restart") == {"skipped": "a command is running"}
             assert not host.stopped.is_set()
-            host.controller.command_idle.set()
+            running.release()
             # An attached terminal does not hold it back.
             answer = await request_host(host.entry, "restart")
             assert answer == {"id": host.successor} and len(host.successor) == 8
