@@ -2307,6 +2307,7 @@ final class PCodeComposerSession: ObservableObject {
             isSubmitting = false
             if sent {
                 history.send(text)
+                noteDictationSent(text)
                 clearDraft()
             }
             return true
@@ -2318,6 +2319,7 @@ final class PCodeComposerSession: ObservableObject {
                 isSubmitting = false
                 if sent {
                     history.send(text)
+                    noteDictationSent(text)
                     clearDraft()
                 }
             }

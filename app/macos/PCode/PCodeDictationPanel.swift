@@ -286,6 +286,7 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
 
     func textDidChange(_ notification: Notification) {
         isEmpty = textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if textView.string.isEmpty { PCodeDictationLog.shared.draftEmptied(self) }
         if !settingText { PCodeDictation.shared.draftEdited(in: self) }
     }
 
@@ -415,7 +416,7 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
                 // The text stays in the panel until Conductor takes it.
                 Self.submitToConductor(text, in: workspace) { [weak self] sent in
                     guard let self else { return }
-                    if sent { self.sent(row, reveal: reveal, workspace: workspace) } else { self.couldNotSend() }
+                    if sent { self.sent(text, row, reveal: reveal, workspace: workspace) } else { self.couldNotSend() }
                 }
                 return
             case .session(let id):
@@ -428,12 +429,13 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
                 if reveal { workspace.select(pane) }
             }
         }
-        sent(row, reveal: reveal, workspace: workspace)
+        sent(text, row, reveal: reveal, workspace: workspace)
     }
 
-    private func sent(_ row: Model.Row, reveal: Bool, workspace: PCodeWorkspace) {
+    private func sent(_ text: String, _ row: Model.Row, reveal: Bool, workspace: PCodeWorkspace) {
         remembered = row.target
         sentAt = Date()
+        PCodeDictationLog.shared.sent(text, from: self)
         clearText()
         panel?.orderOut(nil)
         if reveal {

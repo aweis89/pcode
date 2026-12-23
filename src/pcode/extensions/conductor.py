@@ -38,6 +38,7 @@ from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.notifications import publish_traffic
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
+from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 from pcode.worker_channel import current_worker
 
 PARENT_DESCRIPTION = (
@@ -607,6 +608,7 @@ def setup(pcode) -> None:
         """
         if _in_worker(ctx):
             raise ToolFailed("send_to_host is only available to the parent session, not workers.")
+        steered_since = steering_mark(ctx)
         cleaned = prompt.strip()
         if not cleaned:
             raise ModelRetry("Provide a non-empty prompt.")
@@ -687,12 +689,18 @@ def setup(pcode) -> None:
         try:
             try:
                 async with asyncio.timeout(timeout):
-                    turn = await gateway_send(
-                        entry,
-                        cleaned,
-                        on_queued=mark_queued,
-                        mode="steering",
-                        source=prompt_source,
+                    turn = await wait_unless_steered(
+                        ctx,
+                        gateway_send(
+                            entry,
+                            cleaned,
+                            on_queued=mark_queued,
+                            mode="steering",
+                            source=prompt_source,
+                        ),
+                        since=steered_since,
+                        # The prompt is always delivered; only its reply can wait.
+                        may_end=lambda: announcement is not None,
                     )
             finally:
                 if announcement is not None:
@@ -700,11 +708,14 @@ def setup(pcode) -> None:
                     # A slow first turn may have registered after the initial poll.
                     if not target_id:
                         await announce_send(wait_seconds=0)
-        except TimeoutError:
+        except (TimeoutError, WaitEnded) as ended:
             queued = announcement is not None
             status = "still_running" if queued else "timed_out_before_queue"
             note = (
-                f"Turn is still running after {timeout:g}s; "
+                f"{ended} The host's turn was not stopped; "
+                "use wait_for_hosts to check on it and read_session for its reply."
+                if isinstance(ended, WaitEnded)
+                else f"Turn is still running after {timeout:g}s; "
                 "use wait_for_hosts or inspect_host to check on it."
                 if queued
                 else f"Timed out after {timeout:g}s before the prompt was queued on host "
@@ -760,6 +771,7 @@ def setup(pcode) -> None:
         """
         if _in_worker(ctx):
             raise ToolFailed("wait_for_hosts is only available to the parent session, not workers.")
+        steered_since = steering_mark(ctx)
         if not host_ids:
             raise ModelRetry("Provide at least one host_id.")
         if not 1 <= timeout <= 1800:
@@ -812,6 +824,7 @@ def setup(pcode) -> None:
 
         pending = {entry.id: entry for entry in targets}
         deadline = time.monotonic() + timeout
+        ended_early = ""
 
         while pending:
             if mode == "any" and completed:
@@ -880,7 +893,13 @@ def setup(pcode) -> None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            await asyncio.sleep(min(0.5, remaining))
+            try:
+                await wait_unless_steered(
+                    ctx, asyncio.sleep(min(0.5, remaining)), since=steered_since
+                )
+            except WaitEnded as ended:
+                ended_early = f"{ended} The hosts were not stopped."
+                break
 
         still_running = [
             {
@@ -891,11 +910,14 @@ def setup(pcode) -> None:
             }
             for entry in pending.values()
         ]
-        return {
+        result = {
             "completed": completed,
             "still_running": still_running,
-            "timed_out": bool(pending) and not (mode == "any" and completed),
+            "timed_out": bool(pending) and not ended_early and not (mode == "any" and completed),
         }
+        if ended_early:
+            result["note"] = ended_early
+        return result
 
     async def stop_host(
         ctx: RunContext,

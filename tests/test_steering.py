@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
+import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -11,7 +13,13 @@ from retry_parts import is_retry
 from pcode.agent import create_coder
 from pcode.live import AgentRuntime
 from pcode.runtime import Message
-from pcode.steering import STEERING_REMINDER, Steering
+from pcode.steering import (
+    STEERING_REMINDER,
+    Steering,
+    WaitEnded,
+    steering_mark,
+    wait_unless_steered,
+)
 
 STEER = "FYI, also mention the changelog."
 
@@ -117,5 +125,35 @@ def test_reminder_follows_a_delivery_and_never_comes_alone():
         steering = Steering(lambda: [pending.pop()] if pending else [], reminder=STEERING_REMINDER)
         assert await steering.take() == ["What changed?", STEERING_REMINDER]
         assert await steering.take() == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("take", ["take", "take_deferred"])
+def test_a_wait_ends_for_a_message_the_turn_already_took(take):
+    """An Antigravity turn takes messages while the tool runs, before its wait looks."""
+
+    async def run():
+        pending = []
+
+        def take_messages(**_):
+            taken, pending[:] = pending[:], []
+            return taken
+
+        steering = Steering(
+            take_messages, lambda: bool(pending), commit_messages=lambda messages: None
+        )
+        ctx = SimpleNamespace(tool_call_id="c", capabilities={"steering": steering})
+        # An earlier message is not news to a tool that starts after it.
+        pending.append("earlier")
+        await getattr(steering, take)()
+        since = steering_mark(ctx)
+        assert await wait_unless_steered(ctx, asyncio.sleep(0.1, "done"), since=since) == "done"
+
+        pending.append(STEER)
+        await getattr(steering, take)()
+        async with asyncio.timeout(5):
+            with pytest.raises(WaitEnded):
+                await wait_unless_steered(ctx, asyncio.sleep(60), since=since)
 
     asyncio.run(run())

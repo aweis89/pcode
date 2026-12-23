@@ -225,6 +225,8 @@ enum PCodeSettingsSearch {
                       words + ["vocabulary", "built-in"]),
                 Entry(.speech, "speech.corrections", "Learned corrections", in: "Learned corrections",
                       words + ["fix", "remember", "misheard", "teach", "alias"]),
+                Entry(.speech, "speech.keepDictations", "Keep my dictations", in: "Dictation log",
+                      words + ["log", "recording", "audio", "save", "history", "privacy", "delete"]),
             ]
         case .shortcuts:
             let shortcutWords = ["shortcut", "keyboard", "hotkey", "key binding", "rebind", "chord"]
