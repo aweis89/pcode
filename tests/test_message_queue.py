@@ -299,7 +299,7 @@ class Runtime:
 class SteeredMidStep(Runtime):
     """A provider that is told a message mid-step and shows it once the step ends.
 
-    Like Antigravity: `take_steering(defer_commit=True)` as the message arrives,
+    It calls `take_steering(defer_commit=True)` as the message arrives,
     `commit_steering` at the next boundary, or as the stream closes early.
     """
 
