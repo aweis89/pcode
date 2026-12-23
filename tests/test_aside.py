@@ -599,7 +599,7 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
                 # while still running lets the settled answer auto-open when ready.
                 await wait_for(lambda: len(browsers) == 1)
                 assert browsers[0].edit
-                await wait_for(lambda: not app.aside_view_open)
+                await wait_for(lambda: not app.side_threads.viewer_open)
                 answered.set()
                 # Nobody typed a bare /btw: the settled answer opened the viewer again.
                 await wait_for(lambda: len(browsers) == 2)
@@ -615,7 +615,7 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
                 # Explicitly asking still opens right away, even with auto-open off.
                 await wait_for(lambda: len(browsers) == 4)
                 assert browsers[3].edit
-                await wait_for(lambda: not app.aside_view_open)
+                await wait_for(lambda: not app.side_threads.viewer_open)
                 answered.set()
                 await wait_for(lambda: app.asides.running == 0)
                 await asyncio.sleep(0.05)

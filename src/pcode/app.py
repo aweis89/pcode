@@ -8,7 +8,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Awaitable, Callable
 from contextlib import (
     ExitStack,
@@ -67,7 +66,6 @@ from pcode.preferences import (
     canonical,
     hints_preference,
     load_preferences,
-    overlay_popups,
     parse_height,
     preference_count,
     save_preferences,
@@ -92,6 +90,7 @@ from pcode.session_connection import (
 from pcode.session_hosts import SessionHosts, stopped_session
 from pcode.session_pickers import SessionActions, SessionPickers
 from pcode.shell_mode import shell_command
+from pcode.side_threads import SideThreads
 from pcode.stream_display import PrintedReply, present_events, present_stream_event
 from pcode.terminal_notify import Reconcilable, Reconciler, TabProgress, TabTitle
 from pcode.theme import (
@@ -310,8 +309,6 @@ class PreviewApp:
         self._host_watch_task = None
         # What the running command's handler asked `run_command` to await (`run_next`).
         self.next_step: partial | None = None
-        # The editor's Enter, for commands that send as if typed.
-        self._submit_typed: Callable[[str], None] | None = None
         # How this terminal came to show its host ("Switched to session …").
         self._attach_note: str | None = None
         # Writes an escape to the terminal emulator (desktop notifications).
@@ -334,6 +331,16 @@ class PreviewApp:
                 glyphs.wanted_nerd(glyph_setting, ascii_on=ascii_wanted or glyphs.active())
             )
         self.running = True
+        self.registry = CommandRegistry()
+        self.side_threads = SideThreads(
+            self.transcript,
+            self.activity,
+            self.popups,
+            self.connection,
+            self.registry,
+            prompt=lambda: self.prompt_session,
+            redraw=self.redraw,
+        )
         self.session_hosts = SessionHosts(
             self.transcript,
             self.activity,
@@ -366,25 +373,7 @@ class PreviewApp:
                 apply_config=self.apply_config,
             ),
         )
-        # The viewer follows answers that settle while it is open, so auto-open
-        # has nothing to do then.
-        self.aside_view_open = False
-        # `popup_view` as `drawer_host` last read it, and when.
-        self._drawer_pref = False
-        self._drawer_pref_at = float("-inf")
         self._mcp_prompts: dict[str, asyncio.Task] = {}
-        # `/merge` and `/summarize` sent from a /btw thread in the drawer, while they run.
-        self._btw_tasks: set[asyncio.Task] = set()
-        # The stamp (`Popups.stamp`) an auto-open `/btw` was queued with. That viewer
-        # opens on the answer, not the editor, since it can land mid-keystroke.
-        # Matched by stamp rather than order: a queued command can be
-        # dropped (Ctrl+C) or superseded without ever reaching `read_asides`.
-        # Counted too: a thread opened in the drawer shows no popup, so the
-        # stamp stays put, and once its auto-opens are spent a `/btw`
-        # typed with that same stamp is the reader's own.
-        self._auto_open_stamp: int | None = None
-        self._auto_opens_pending = 0
-        self.registry = CommandRegistry()
         self._session_commands: set[str] = set()
         for command in (
             Command(
@@ -750,27 +739,13 @@ class PreviewApp:
         self.activity.plan = tree.nodes[tree.active].plan if tree.active else []
 
     def aside_changed(self, aside) -> None:
-        # The footer counts side questions, and an open viewer follows the
-        # answer as it streams, so both only need to know that something moved.
-        self.redraw()
-        # A question that stopped may have been all that kept this session here.
-        self.connection.queue_idle_move()
+        self.side_threads.changed(aside)
 
     def aside_answered(self, aside) -> None:
-        """Open a settled side answer when that is the preference."""
-        # Queued as a command rather than opened here: the command consumer owns
-        # the terminal, so the viewer waits for whatever popup or command is
-        # already using it instead of racing it.
-        if self.auto_open_asides():
-            stamp = self.popups.stamp()
-            if self._auto_open_stamp != stamp:
-                self._auto_open_stamp = stamp
-                self._auto_opens_pending = 0
-            self._auto_opens_pending += 1
-            self.controller.command("/btw", stamp)
-        self.redraw()
-        # Queued behind the viewer: it moves once that closes.
-        self.connection.queue_idle_move()
+        self.side_threads.answered(aside)
+
+    async def read_asides(self, thread: str | None = None):
+        return await self.side_threads.read(thread)
 
     def redraw(self) -> None:
         if self.output is not None:
@@ -1566,266 +1541,6 @@ class PreviewApp:
     def select_tree(self, argument: str) -> None:
         self.run_next(self.conversation_pickers.choose_tree)
 
-    def auto_open_asides(self) -> bool:
-        """Whether a settled side answer should open the viewer by itself."""
-        from pcode.btw_view import current
-
-        if self.aside_view_open or current(self.activity) or self._thread_takes_draft():
-            return False
-        default = SETTINGS["btw_auto_open"].default
-        return load_preferences().get("btw_auto_open", default) == "on"
-
-    async def read_asides(self, thread: str | None = None):
-        """The side-answer viewer; returns a thread to bring into the conversation, if any.
-
-        With a drawer (`btw_drawer`) it opens the thread there, for the main
-        editor to reply to, and returns at once: the view keeps a thread itself
-        (`keep_thread`), so no command waits on it. Asked for with several
-        threads, a bare `/btw` lets the reader pick which; a newly asked `/btw`
-        passes `thread` and opens straight onto it. Ctrl+Q already goes straight
-        back to the last one.
-        """
-        from pcode.btw_view import current, open_thread
-
-        latest = self.asides.latest()
-        auto = (
-            thread is None
-            and self._auto_opens_pending > 0
-            and self.popups.running_command_sent_at(self._auto_open_stamp)
-        )
-        if auto:
-            self._auto_opens_pending -= 1
-        if self.btw_drawer():
-            if thread is not None:
-                open_thread(self.activity, thread)
-                self.redraw()
-                return None
-            if latest is None:  # The command said so already.
-                return None
-            # Queued when the answer arrived: since then the reader may have
-            # opened a thread and be mid-reply, which this must not take over.
-            if auto and (current(self.activity) or self._thread_takes_draft()):
-                return None
-            chosen = latest.thread
-            if not auto and len(self.asides.threads()) > 1:
-                browser, _ = await self._browse_asides(selected=latest.id, pick=True)
-                chosen = browser.picked if browser else None
-                if chosen is None:
-                    return None
-            open_thread(self.activity, chosen)
-            self.redraw()
-            return None
-        if thread is not None and self.prompt_session is None:
-            return None
-        selected = None
-        if thread is not None:
-            asked = self.asides.thread(thread)
-            selected = asked[-1].id if asked else None
-        if selected is None and latest is not None:
-            selected = latest.id
-        _, request = await self._browse_asides(
-            ask=self.controller.side_questions.follow_up,
-            check_bridge=self.controller.side_questions.check_bridge,
-            selected=selected,
-            edit=not auto,
-        )
-        return request
-
-    async def _browse_asides(self, **options):
-        """Run the side-answer viewer: it and what it returned, or Nones if superseded."""
-        from pcode.aside_ui import AsideBrowser
-
-        session = self.prompt_session
-        self.aside_view_open = True
-        try:
-            async with self.popups.open(title="Side threads") as surface:
-                browser = AsideBrowser(
-                    self.asides,
-                    stop=self.controller.side_questions.cancel,
-                    rich_theme=self.transcript.rich_theme,
-                    code_theme=self.transcript.code_theme,
-                    color_system=self.transcript.console.color_system,
-                    input=surface.input,
-                    output=surface.output,
-                    style=session.app.style,
-                    handoff=self.popups.appearance_paused,
-                    **options,
-                )
-                return browser, await browser.run()
-        except PopupSuperseded:
-            return None, None
-        finally:
-            self.aside_view_open = False
-
-    # --- The /btw thread in the drawer, replied to from the editor (`pcode.btw_view`) ---
-
-    def btw_drawer(self) -> bool:
-        """Whether /btw threads open in a drawer, where the main editor replies to them.
-
-        Without one (`drawer_host`), the popup viewer shows them.
-        """
-        return self.transcript.console.is_terminal and self.drawer_host() is not None
-
-    def drawer_host(self) -> str | None:
-        """The session host a drawer beside the terminal reads threads from (`pcode.drawer`).
-
-        Only for a terminal that answered the drawer probe, while `popup_view`
-        is not `popup`, and
-        a session host whose socket that terminal can find; else None. Asked
-        every frame, so the setting is read again at most once a second.
-        """
-        from pcode import drawer, theme
-        from pcode.host_protocol import host_dir
-
-        if not theme.drawer_supported():
-            return None
-        now = time.monotonic()
-        if now - self._drawer_pref_at > 1.0:
-            self._drawer_pref_at = now
-            self._drawer_pref = overlay_popups()
-        runtime = getattr(self.controller, "runtime", None)
-        if not (self._drawer_pref and getattr(runtime, "remote", False)):
-            return None
-        if not drawer.reachable(host_dir()) or not drawer.valid_host(runtime.id):
-            return None
-        return runtime.id
-
-    def _thread_takes_draft(self) -> bool:
-        """Whether opening a thread now would take a draft meant for the conversation.
-
-        An answer that opens by itself must not: Enter would then send the
-        draft to the thread instead.
-        """
-        session = self.prompt_session
-        draft = session.default_buffer.text.strip() if session is not None else ""
-        return bool(draft) and self.btw_drawer()
-
-    def btw_key(self) -> None:
-        """Ctrl+Q: toggle between the conversation and the thread last shown.
-
-        Without a drawer it is a bare /btw: the viewer.
-        """
-        from pcode.btw_view import current, open_thread, reopen_thread
-
-        activity = self.activity
-        if current(activity):
-            self.close_btw()
-        elif not self.btw_drawer():
-            self._submit_typed("/btw")
-        elif (thread := reopen_thread(activity)) is None:
-            self.transcript.flash("No side questions yet. Ask one with /btw QUESTION.")
-        else:
-            open_thread(activity, thread)
-
-    def btw_next(self) -> None:
-        """Ctrl+\\: show the next older thread in place of this one, wrapping to the newest."""
-        from pcode.btw_view import next_thread, open_thread
-
-        thread = next_thread(self.activity)
-        if thread is None:
-            self.transcript.flash("This is the only side thread.")
-        else:
-            open_thread(self.activity, thread)
-
-    def asides_seen(self, identities: list[str]) -> None:
-        """The thread view showed these answers; a session host hears so (`asides_read`)."""
-        seen = getattr(self.controller, "asides_seen", None)
-        if seen is not None:
-            seen(identities)
-
-    def btw_thread(self) -> list:
-        """The open /btw thread, which the editor, /copy and /links then go to."""
-        from pcode.btw_view import current
-
-        return current(self.activity)
-
-    def close_btw(self) -> None:
-        from pcode.btw_view import close
-
-        close(self.activity)
-        self.redraw()
-
-    def btw_submit(self, text: str) -> bool | None:
-        """Send `text` to the open /btw thread.
-
-        None leaves it to the conversation: commands other than the thread's
-        own, and anything typed while no thread is open. Those close the
-        thread first, as their output goes to the conversation; /copy and
-        /links read the thread, and /btw asks beside it, so they stay.
-        True keeps the draft, refused with the reason shown.
-        """
-        from pcode.btw_view import current
-
-        if not current(self.activity):
-            return None
-        parts = text.split(maxsplit=1)
-        if not parts:
-            return None
-        name = parts[0]
-        argument = parts[1] if len(parts) > 1 else ""
-        if shell_command(text) is not None:
-            # A `!command` runs in the shell, as ever.
-            self.close_btw()
-            return None
-        thread = current(self.activity)[0].thread
-        # `/etc/hosts …` is a path, so a question, as in the popup's editor.
-        if not text.startswith("/") or "/" in name[1:]:
-            steers = self.controller.side_questions.asides.running_in(thread) is not None
-            try:
-                self.controller.side_questions.follow_up(thread, text)
-            except ValueError as error:
-                self.transcript.flash(str(error))
-                return True
-            if steers:
-                self.transcript.flash("Steering the side answer.")
-            return False
-        if name == "/close":
-            self.close_btw()
-            return False
-        if name == "/stop":
-            if not self.controller.side_questions.cancel() and not self.hosted:
-                self.transcript.flash("No side question is running.")
-            return False
-        if name in ("/merge", "/summarize"):
-            action = "merge" if name == "/merge" else "summary"
-            try:
-                self.controller.side_questions.check_bridge(thread, action)
-            except ValueError as error:
-                self.transcript.flash(str(error))
-                return True
-
-            async def keep() -> None:
-                try:
-                    await self.controller.side_questions.keep_thread(
-                        thread, action, argument.strip()
-                    )
-                except ValueError as error:
-                    if self.activity.btw_thread is not None:
-                        self.transcript.flash(str(error))
-                    self.transcript.warning(str(error))
-                    return
-                except Exception as error:
-                    message = error_message(error, unexpected=f"{name} failed")
-                    if self.activity.btw_thread is not None:
-                        self.transcript.flash(message)
-                    self.transcript.error(message)
-                    return
-                if self.activity.btw_thread == thread:
-                    self.close_btw()
-
-            task = asyncio.create_task(keep())
-            self._btw_tasks.add(task)
-            task.add_done_callback(self._btw_tasks.discard)
-            return False
-        if name not in ("/copy", "/links", "/btw", "/side"):
-            # Unknown slash commands (like a mistyped /summarize) stay in the
-            # thread with the draft intact instead of closing the drawer.
-            if self.registry.find(name) is None:
-                self.transcript.flash(f"Unknown command: {name}")
-                return True
-            self.close_btw()
-        return None
-
     def agents(self, argument: str) -> None:
         if not self.activity.workers.items:
             self.transcript.note("No sub-agents yet. They appear once the model delegates a task.")
@@ -1922,6 +1637,8 @@ class PreviewApp:
         return self.branch != previous
 
     def toolbar(self):
+        from pcode.btw_view import current
+
         width = get_app().output.get_size().columns
         location = plain(location_label(self.workspace, self.branch), limit=None)
         model = self.model if self.model else "preview"
@@ -1936,7 +1653,7 @@ class PreviewApp:
                 model += f" until {deadline}"
         # Read left to right and cut from the right: the path leads, then send
         # mode and live activity, then metadata, with the help hint last.
-        btw = self.btw_thread()
+        btw = current(self.activity)
         btw_model_override = False
         if btw:
             newest = btw[-1]
@@ -2303,10 +2020,14 @@ class PreviewApp:
         def submit(text, *, mode_override: str | None = None):
             text = text.strip()
             # Ctrl+Enter interrupts the conversation's turn: never a thread's reply.
-            if text and mode_override is None and (kept := self.btw_submit(text)) is not None:
+            if (
+                text
+                and mode_override is None
+                and (kept := self.side_threads.submit(text)) is not None
+            ):
                 return kept
             if text and mode_override is not None:
-                self.close_btw()
+                self.side_threads.close()
             connecting = self.connection.state is State.CONNECTING
             ready = getattr(self.controller, "ready", None)
             if (connecting or (ready and not ready.is_set())) and text in {"/quit", "/exit"}:
@@ -2327,7 +2048,6 @@ class PreviewApp:
                 return
             self.connection.submit(text, mode)
 
-        self._submit_typed = submit
         drafts = Drafts(default_dir())
         self._kitty_spinners = KittySpinners.from_preferences(
             load_preferences(),
@@ -2352,9 +2072,9 @@ class PreviewApp:
             on_previous_session=lambda: submit("/attach -"),
             on_copy_response=lambda: submit("/copy"),
             on_paste_image=lambda: submit("/paste-image"),
-            on_btw=self.btw_key,
-            on_btw_next=self.btw_next,
-            on_btw_close=self.close_btw,
+            on_btw=self.side_threads.toggle,
+            on_btw_next=self.side_threads.show_next,
+            on_btw_close=self.side_threads.close,
             bottom_toolbar=self.toolbar,
             # Whichever controller is on screen: /attach replaces it.
             session_title=lambda: self.controller.session_title(),
@@ -2366,8 +2086,8 @@ class PreviewApp:
         # A thread shown in the drawer is read: a host's other terminals stop calling it ready.
         thread_view = getattr(session, "btw_view", None)
         if thread_view is not None:
-            thread_view.on_read = self.asides_seen
-            thread_view.drawer_host = self.drawer_host
+            thread_view.on_read = self.side_threads.seen
+            thread_view.drawer_host = self.side_threads.drawer_host
         output = TerminalOutput(
             self.transcript.console,
             session.app,
@@ -2503,7 +2223,7 @@ class PreviewApp:
             await self.connection.leave_controller(self.controller, flush=True)
             if thread_view is not None:
                 # Close any open thread, and with it the drawer.
-                self.close_btw()
+                self.side_threads.close()
                 thread_view.sync()
                 # The editor no longer renders, so a drawer's close goes out now.
                 output.app.output.flush()
@@ -2513,9 +2233,7 @@ class PreviewApp:
 
     def cancel(self) -> None:
         """Ctrl+C, for whichever controller this terminal is showing now."""
-        # It drops queued commands, auto-open `/btw`s among them: left counted,
-        # one would swallow the next `/btw` typed with the same stamp.
-        self._auto_opens_pending = 0
+        self.side_threads.forget_auto_opens()
         self.connection.cancel()
 
     def print_resume_hint(self) -> None:

@@ -27,15 +27,6 @@ CTRL_Q, ESCAPE = "\x11", "\x1b"
 pytestmark = pytest.mark.in_process(reason="stands in for the controller")
 
 
-def side(app):
-    """What owns the terminal's side of /btw."""
-    return app
-
-
-def viewer_open(app) -> bool:
-    return side(app).aside_view_open
-
-
 def answer(app, question: str) -> Aside:
     """A side answer that has just arrived."""
     aside = Aside(question=question, answer=f"Re: {question}", activity="")
@@ -96,7 +87,7 @@ def edit(monkeypatch):
             console = Console(file=StringIO(), width=100, color_system=None, force_terminal=True)
             app = PreviewApp(model="test:m", runtime=SimpleNamespace(session=None), console=console)
             editor = Editor(app)
-            monkeypatch.setattr(type(side(app)), "drawer_host", lambda self: editor.drawer)
+            monkeypatch.setattr(type(app.side_threads), "drawer_host", lambda self: editor.drawer)
             monkeypatch.setattr(app.transcript, "flash", editor.flashed.append)
             app.controller.submit = lambda text, mode: editor.prompted.append((text, mode))
             questions = app.controller.side_questions
@@ -373,7 +364,7 @@ def test_the_viewer_opens_on_the_editor_only_when_asked_for(edit, monkeypatch, t
             opened.append((options["selected"], options["edit"]))
 
         async def run(self):
-            assert viewer_open(app)
+            assert app.side_threads.viewer_open
             # One that settles now is in the viewer already.
             app.aside_answered(answer(app, "later?"))
 
@@ -393,7 +384,7 @@ def test_the_viewer_opens_on_the_editor_only_when_asked_for(edit, monkeypatch, t
         await editor.until(lambda: bool(opened))
         await editor.settled()
         assert opened == [(aside.id, typed)] and editor.commands == ["/btw"]
-        assert not viewer_open(app)
+        assert not app.side_threads.viewer_open
         assert editor.draft == "a draft" and not editor.prompted and not editor.asked
 
     edit(scenario)
@@ -410,7 +401,7 @@ def test_a_viewer_that_could_not_open_is_not_left_open(monkeypatch, error):
     else:
         with pytest.raises(RuntimeError):
             asyncio.run(app.read_asides())
-    assert not viewer_open(app)
+    assert not app.side_threads.viewer_open
 
 
 # --- What else follows an answer ---
@@ -429,8 +420,8 @@ def test_the_viewer_is_queued_before_a_move_that_waits_for_the_session_to_be_idl
 
 def test_answers_read_in_the_drawer_are_told_to_a_host_only():
     app = PreviewApp(console=Console(file=StringIO()))
-    side(app).asides_seen(["a"])  # This process's own records say so already.
+    app.side_threads.seen(["a"])  # This process's own records say so already.
     app.controller.asides_seen = seen = Mock()
-    side(app).asides_seen(["a", "b"])
+    app.side_threads.seen(["a", "b"])
     seen.assert_called_once_with(["a", "b"])
     close(app.activity)
