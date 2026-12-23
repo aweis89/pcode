@@ -174,8 +174,8 @@ class SessionConnection:
         # Ctrl+C came while the host was being replaced: the next one is not to
         # carry on the turn, nor what was queued behind it.
         self._cancel_successor = False
-        # The in-process controller's loops, while this terminal runs them.
-        self._loops: list[asyncio.Task] = []
+        # The in-process controller's loops, by name, while this terminal runs them.
+        self._loops: dict[str, asyncio.Task] = {}
 
     # What it is
 
@@ -715,18 +715,19 @@ class SessionConnection:
         handed_over = self.state is State.HANDED_OVER
         if isinstance(previous, SessionController):
             # Handed over: the host now runs that same conversation.
+            came_from = self.previous
             if not handed_over and (saved := getattr(previous.runtime, "session", None)):
                 note += f" · left {saved.info.id} (/attach - resumes it)"
                 # No host to come back to: `/attach -` resumes it in one.
-                self.previous = Previous(session=saved.info.id)
+                came_from = Previous(session=saved.info.id)
             elif not handed_over:
                 # Nothing saved to come back to, and the session last started
                 # in the background may be the one shown next.
-                self.previous = Previous()
+                came_from = Previous()
             try:
                 await self.leave_controller(previous)
                 await self.commit_switch()
-            except BaseException:
+            except BaseException as error:
                 if handed_over:
                     # Cancelled (a quit) or failed: the host has the session all the same.
                     self._carry_typed(previous, controller, commands)
@@ -740,10 +741,13 @@ class SessionConnection:
                         await asyncio.wait_for(controller.detach(), 2.0)
                 else:
                     controller.close()  # Never shown.
+                if not handed_over and isinstance(error, Exception):
+                    self.run_controller(previous)  # Still shown, so it goes on working.
                 raise
             close = getattr(previous.runtime, "close", None)
             if close is not None:
                 close()
+            self.previous = came_from
             # No await from here to the swap, so nothing typed falls between.
             if handed_over:
                 # Typed while it was let go: meant for the session, which runs there.
@@ -779,18 +783,17 @@ class SessionConnection:
             self._release_typed()
 
     def run_controller(self, controller: SessionController) -> None:
-        """Start an in-process controller's loops, which this terminal owns."""
+        """Start an in-process controller's loops, which this terminal owns.
+
+        Or those that have ended, after leaving it failed half way.
+        """
         app = self._prompt().app
         controller.closing = lambda: not app.is_running
         controller.interactive = True
-        self._loops = [
-            app.create_background_task(work)
-            for work in (
-                controller.watch_jobs(),
-                controller.consume(),
-                controller.consume_commands(),
-            )
-        ]
+        for name in ("watch_jobs", "consume", "consume_commands"):
+            loop = self._loops.get(name)
+            if loop is None or loop.done() or loop.cancelling():
+                self._loops[name] = app.create_background_task(getattr(controller, name)())
 
     async def leave_controller(self, controller, *, flush: bool = False) -> None:
         """Stop showing `controller`: detach from a host, or end an in-process session.
@@ -812,10 +815,9 @@ class SessionConnection:
         if not isinstance(controller, SessionController):
             controller.close()
             return
-        loops, self._loops = self._loops, []
         # In-process, the command leaving (/attach, /detach) runs in one of
         # these loops: awaiting itself would never end. adopt_controller stops it.
-        loops = [task for task in loops if task is not asyncio.current_task()]
+        loops = [task for task in self._loops.values() if task is not asyncio.current_task()]
         for task in loops:
             task.cancel()
         # Side questions outlive turns, not the terminal; nor does a title request.

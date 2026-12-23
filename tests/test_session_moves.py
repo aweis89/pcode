@@ -1437,7 +1437,6 @@ def test_quitting_while_leaving_a_session_that_runs_here_keeps_it_this_process_s
 
 
 # Latent: nothing `leave_controller` awaits is known to raise today.
-@bug("a switch that fails while leaving a session here ends its loops but keeps showing it")
 def test_a_switch_that_fails_to_leave_this_session_keeps_it_working(play):
     async def scenario(stage):
         await stage.host(B)
@@ -1449,9 +1448,15 @@ def test_a_switch_that_fails_to_leave_this_session_keeps_it_working(play):
         stage.hold(side, "records_settled", error=failing).go()
         await stage.type(f"/attach {B}")
         await stage.seen("failed (RuntimeError)")
+        assert previous_of(app) == (None, None)
         await stage.type("typed after", "/help")
+        await stage.seen("Echo: typed after")
         await stage.settled()
         assert len(stage.fate("typed after")) == 1
+        # Tried again it goes through: nothing of the failed try is left behind.
+        await stage.idle()
+        await stage.type(f"/attach {B}")
+        await stage.seen(f"Switched to session {B}")
 
     play(scenario)
 
