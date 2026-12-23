@@ -1,5 +1,6 @@
 """Deliver pending steering between model requests; never skip tools."""
 
+import asyncio
 from contextlib import aclosing
 
 from pydantic_ai.capabilities import AbstractCapability
@@ -21,6 +22,9 @@ SIDE_STEERING_REMINDER = (
     "something, answer it in visible text now, before resuming the task: thinking "
     "is not shown to the user, and an answer deferred to the end tends to get lost."
 )
+
+# How often a wait on another session looks for steering; `shell` polls as often.
+_POLL_SECONDS = 0.05
 
 
 def run_request(ctx, request_context) -> ModelRequest:
@@ -138,7 +142,8 @@ def _noop() -> None:
 
 def _steering(ctx):
     """This run's own, never a parent's or a concurrent side question's input."""
-    return [c for c in ctx.capabilities.values() if isinstance(c, Steering)]
+    capabilities = getattr(ctx, "capabilities", None) or {}
+    return [c for c in capabilities.values() if isinstance(c, Steering)]
 
 
 def steering_pending(ctx) -> bool:
@@ -152,6 +157,35 @@ def holding_back_results(ctx) -> bool:
         for capability in _steering(ctx)
         if capability.held_results is not None
     )
+
+
+class WaitEnded(Exception):
+    """A tool's wait gave way to the user's message; the message says so to the model."""
+
+
+async def wait_unless_steered(ctx, work, *, may_end=lambda: True):
+    """Await `work`, or cancel it and raise `WaitEnded` once the user's message needs the model.
+
+    Only for work that is safe to stop watching: a wait on something that carries
+    on without us. `may_end` holds the check off until that is so.
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        while not task.done():
+            if may_end():
+                if steering_pending(ctx):
+                    raise WaitEnded("The user sent a follow-up, so the wait ended.")
+                if holding_back_results(ctx):
+                    raise WaitEnded(
+                        "The user sent a message recently and this wait was holding back your "
+                        "other results, so it ended. Finish what the user asked first."
+                    )
+            await asyncio.wait({task}, timeout=_POLL_SECONDS)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def take_user_steering(ctx) -> list:

@@ -45,7 +45,7 @@ from pcode.conversation_ids import base_conversation
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.host_protocol import list_stopped
 from pcode.notifications import publish_traffic
-from pcode.steering import run_request
+from pcode.steering import WaitEnded, run_request, wait_unless_steered
 from pcode.worker_channel import current_worker
 
 WorkspaceAction = Callable[[str, dict | None], Awaitable[dict | None]]
@@ -1024,20 +1024,28 @@ def build_start_session_tool(
 
         try:
             turn = await asyncio.wait_for(
-                gateway_send(
-                    entry,
-                    initial_prompt,
-                    on_queued=mark_queued,
-                    mode="steering",
-                    source="conductor",
+                wait_unless_steered(
+                    ctx,
+                    gateway_send(
+                        entry,
+                        initial_prompt,
+                        on_queued=mark_queued,
+                        mode="steering",
+                        source="conductor",
+                    ),
+                    # The prompt is always delivered; only its reply can wait.
+                    may_end=lambda: queued,
                 ),
                 timeout=timeout,
             )
-        except TimeoutError:
+        except (TimeoutError, WaitEnded) as ended:
             sid = await _refresh_session_id(wait_seconds=0.5)
             status = "still_running" if queued else "timed_out_before_queue"
             note = (
-                f"Turn is still running after {timeout:g}s; "
+                f"{ended} The new session's turn is still running; "
+                "use wait_for_hosts or inspect_host to check on it."
+                if isinstance(ended, WaitEnded)
+                else f"Turn is still running after {timeout:g}s; "
                 "use wait_for_hosts or inspect_host to check on it."
                 if queued
                 else f"Timed out after {timeout:g}s before the prompt was queued on host "

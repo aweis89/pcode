@@ -59,7 +59,7 @@ This works in the main composer, Peek and Conductor. `/btw` has them too, except
 
 | Mode | What happens when you send mid-turn |
 | --- | --- |
-| `steering` (default) | Delivers your message on the next model request after in-flight tools finish. If the agent is blocked waiting on a shell command, the wait ends and hands the model a background job handle so it sees your steering right away. |
+| `steering` (default) | Delivers your message on the next model request after in-flight tools finish. If the agent is blocked waiting on a shell command, the wait ends and hands the model a background job handle so it sees your steering right away. A wait on another session ends the same way, and that session keeps working. |
 | `queue` | Waits for the current turn to finish, then runs your messages as follow-up turns in order. |
 | `interrupt` | Cancels the current turn, clears pending messages, and sends right away. Any running shell command stays alive as a background job. |
 
