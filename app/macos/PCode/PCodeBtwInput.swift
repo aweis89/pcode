@@ -191,6 +191,9 @@ final class PCodeBtwInput: ObservableObject {
             targetEffort = nil
             pickedMode = .steering
             history.send(raw)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { PCodeDictationLog.shared.sent(text, from: self) }
+            }
             clearText()
         } else if session.btwError != nil {
             sentFirstQuestion = nil

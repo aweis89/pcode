@@ -13,6 +13,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         static let customTerms = "PCodeSpeechCustomTerms"
         static let corrections = "PCodeSpeechCorrections"
         static let waveformStyle = "PCodeSpeechWaveformStyle"
+        static let keepDictations = "PCodeSpeechKeepDictations"
     }
 
     private let defaults: UserDefaults
@@ -30,6 +31,9 @@ final class PCodeSpeechPreferences: ObservableObject {
         didSet { defaults.set(waveformStyle.rawValue, forKey: Key.waveformStyle) }
     }
 
+    /// Save each dictation with its audio (`PCodeDictationLog`). Off unless the user asks.
+    @Published var keepDictations: Bool { didSet { defaults.set(keepDictations, forKey: Key.keepDictations) } }
+
     /// Fixes learned from the user correcting dictated text (`PCodeSpeechCorrection`).
     @Published private(set) var corrections: [PCodeSpeechCorrection] {
         didSet { defaults.set(try? JSONEncoder().encode(corrections), forKey: Key.corrections) }
@@ -42,6 +46,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         useBuiltInTerms = defaults.object(forKey: Key.builtInTerms) as? Bool ?? true
         customTerms = defaults.stringArray(forKey: Key.customTerms) ?? []
         waveformStyle = defaults.string(forKey: Key.waveformStyle).flatMap(PCodeDictationWaveformStyle.init) ?? .bars
+        keepDictations = defaults.object(forKey: Key.keepDictations) as? Bool ?? false
         corrections = defaults.data(forKey: Key.corrections)
             .flatMap { try? JSONDecoder().decode([PCodeSpeechCorrection].self, from: $0) } ?? []
     }
@@ -161,8 +166,8 @@ struct PCodeSpeechSettingsPane: View {
             } header: {
                 Text("Dictation")
             } footer: {
-                Text("Speech is transcribed on this Mac and audio is never saved. What you send still goes to "
-                    + "your model as usual.")
+                Text("Speech is transcribed on this Mac, and audio isn't saved unless you turn on Keep my dictations. "
+                    + "What you send still goes to your model as usual.")
                     .settingsFooter()
             }
 
@@ -245,6 +250,8 @@ struct PCodeSpeechSettingsPane: View {
                     .settingsFooter()
             }
             .disabled(!prefs.enabled || !PCodeDictation.isSupported)
+
+            PCodeDictationLogSettings()
         }
         .formStyle(.grouped)
     }
@@ -259,5 +266,52 @@ struct PCodeSpeechSettingsPane: View {
 
     private func addTerm() {
         if prefs.addTerm(newTerm) { newTerm = "" }
+    }
+}
+
+/// Settings › Speech › Dictation log: keep recordings or not, and the way to delete them.
+/// Deleting works with dictation off too.
+private struct PCodeDictationLogSettings: View {
+    @ObservedObject private var prefs = PCodeSpeechPreferences.shared
+    @ObservedObject private var log = PCodeDictationLog.shared
+    @State private var confirmsDelete = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $prefs.keepDictations) {
+                PCodeSettingLabel(
+                    "Keep my dictations",
+                    detail: "Saves each recording with what was heard, how it was cleaned up and the message you sent.")
+            }
+            .settingsAnchor("speech.keepDictations")
+            HStack {
+                Text(summary).foregroundStyle(.secondary)
+                Spacer()
+                Button("Show in Finder") { NSWorkspace.shared.open(log.directory) }
+                Button("Delete All…") { confirmsDelete = true }
+            }
+            .disabled(log.usage.bytes == 0)
+            if let problem = log.problem {
+                Text("The last dictation couldn't be saved: \(problem)").foregroundStyle(.red)
+            }
+        } header: {
+            Text("Dictation log")
+        } footer: {
+            Text("For tracing mistakes and trying fixes against your own voice. Stays on this Mac, and Pcode never "
+                + "sends it anywhere. Entries are deleted after 90 days, or sooner past 1 GB.")
+                .settingsFooter()
+        }
+        .onAppear { log.refresh() }
+        .confirmationDialog("Delete all saved dictations?", isPresented: $confirmsDelete) {
+            Button("Delete All", role: .destructive) { log.deleteAll() }
+        } message: {
+            Text("The recordings and their text are deleted. Sent messages and learned corrections are kept.")
+        }
+    }
+
+    private var summary: String {
+        guard log.usage.bytes > 0 else { return "Nothing saved" }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(log.usage.bytes), countStyle: .file)
+        return "\(log.usage.count) saved, \(size)"
     }
 }

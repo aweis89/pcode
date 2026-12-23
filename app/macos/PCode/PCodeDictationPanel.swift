@@ -434,6 +434,7 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
     private func sent(_ row: Model.Row, reveal: Bool, workspace: PCodeWorkspace) {
         remembered = row.target
         sentAt = Date()
+        PCodeDictationLog.shared.sent(textView.string, from: self)
         clearText()
         panel?.orderOut(nil)
         if reveal {

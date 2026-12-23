@@ -3,7 +3,8 @@ import Foundation
 import Speech
 
 /// Live on-device transcription: the microphone through `AVAudioEngine` into a
-/// `SpeechAnalyzer` running `SpeechTranscriber`. Nothing leaves the Mac and no audio is kept.
+/// `SpeechAnalyzer` running `SpeechTranscriber`. Nothing leaves the Mac, and no audio is
+/// kept unless the user turned on the dictation log (`PCodeDictationLog`).
 ///
 /// The microphone opens first and what it hears is queued until the model has loaded, so the
 /// opening words aren't lost. `events` gets the finalized text so far plus the volatile tail
@@ -106,7 +107,7 @@ final class PCodeSpeechEngine: PCodeSpeechTranscribing {
         try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
         try checkCancelled()
-        pump = Self.pump(audio, converter: converter, format: format, into: continuation)
+        pump = Self.pump(audio, converter: converter, format: format, into: continuation, onAudio: events.audio)
     }
 
     /// Starts recording into a queue.
@@ -186,11 +187,12 @@ final class PCodeSpeechEngine: PCodeSpeechTranscribing {
     /// Converts `audio` in order until it ends, then ends `input`.
     nonisolated private static func pump(
         _ audio: AsyncStream<AVAudioPCMBuffer>, converter: AVAudioConverter?, format: AVAudioFormat,
-        into input: AsyncStream<AnalyzerInput>.Continuation
+        into input: AsyncStream<AnalyzerInput>.Continuation, onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
     ) -> Task<Void, Never> {
         Task.detached(priority: .userInitiated) {
             for await buffer in audio {
                 if let converted = convert(buffer, with: converter, to: format) {
+                    onAudio?(converted)
                     input.yield(AnalyzerInput(buffer: converted))
                 }
             }
