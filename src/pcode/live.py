@@ -94,7 +94,7 @@ from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
 from pcode.profiling import activity as profiled_activity
-from pcode.prompt_images import attach
+from pcode.prompt_content import model_content, with_skill
 from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
 from pcode.review_policy import review_instruction
@@ -306,6 +306,8 @@ class AgentRuntime:
         self.failover_activated: Callable[[str, str], None] = lambda from_spec, to_spec: None
         # A plain transcript note, such as the images a prompt brought along.
         self.notice = lambda text: None
+        # Shows a finished row that no model call produced, such as a skill's text.
+        self.tool_notice: Callable[[ToolSummary], None] = lambda event: None
         # A note that survives redraws, for output a model sends between turns.
         self.retained_notice = lambda text: None
         # Copies session settings (the /advisor choice) into the manifest a turn saves.
@@ -321,8 +323,8 @@ class AgentRuntime:
         self.title_notice = lambda title: None
         # Callback invoked when `antigravity:` emits unsolicited post-turn updates.
         self._provider_wake_notice: Callable[[], None] | None = None
-        # Prompts whose images were reported this turn; see `_with_images`.
-        self._images_reported: set[str] = set()
+        # Prompts whose skill and images were reported this turn; see `pcode.prompt_content`.
+        self.prompts_reported: set[str] = set()
         # Set by the controller when cancelling a turn due to shutdown/handoff rather than Ctrl+C.
         self.interrupt_cancel: bool = False
         # Whether the last turn ended via shutdown/handoff interruption (also covers --no-save).
@@ -1364,7 +1366,9 @@ class AgentRuntime:
                 # The settled history may predate tools that already ran, and
                 # resuming it would have the model call them again. Tell it
                 # what started instead, as a new message.
-                send, request = interrupted_briefing(tools, original), original
+                # Inside a briefing the request no longer leads, so its skill is read here.
+                asked = await with_skill(self, original, show=False)
+                send, request = interrupted_briefing(tools, asked), original
             elif not self.history:
                 send = original
             # A completed text response would short-circuit Agent.run(None).
@@ -1404,7 +1408,7 @@ class AgentRuntime:
         undeferred = False
         rehosted = False
         reloaded_auth = False
-        self._images_reported.clear()
+        self.prompts_reported.clear()
         chosen = None
         failover: FailoverModel | None = None
         failover_borrowed = False
@@ -2116,30 +2120,6 @@ class AgentRuntime:
                 return node
         return None
 
-    async def _with_images(self, prompt: str | None, model) -> str | list | None:
-        """`prompt` with the images it names, saying what came along and what could not."""
-        if prompt is None:
-            return None
-        attached = await asyncio.to_thread(attach, prompt, self._workspace_dir())
-        if attached.names:
-            from pcode.model_metadata import refresh_context
-
-            # The account's own answer decides what `_report_images` says.
-            await refresh_context(model)
-        # A retried attempt that sends the prompt again reads its images again,
-        # but the user heard about them the first time.
-        if prompt not in self._images_reported:
-            self._images_reported.add(prompt)
-            self._report_images(attached, model)
-        return attached.content
-
-    def _report_images(self, attached, model) -> None:
-        note, warnings = attached.report(model)
-        if note:
-            self.notice(note)
-        for warning in warnings:
-            self.warning_notice(warning)
-
     @asynccontextmanager
     async def _following(self, agent: Agent):
         """Layer the current agent's settings on each request, as `FollowAgent` does its model.
@@ -2196,7 +2176,9 @@ class AgentRuntime:
                     ),
                     lambda: self.has_steering(),
                     # A message naming images brings them, as a prompt does.
-                    prepare=lambda text: self._with_images(text, context.model or self.agent.model),
+                    prepare=lambda text: model_content(
+                        self, text, context.model or self.agent.model
+                    ),
                     reminder=STEERING_REMINDER,
                     commit_messages=lambda messages: self._commit_steering(run_id, messages),
                 ),
@@ -2314,7 +2296,7 @@ class AgentRuntime:
             # rather than sending the synthetic placeholder to another provider.
             return
         content = (
-            prompt if provider_continuation else await self._with_images(prompt, context.model)
+            prompt if provider_continuation else await model_content(self, prompt, context.model)
         )
         continuation_ctx = ag_model.continuation() if ag_model is not None else nullcontext()
         history_for_run = context.history if provider_continuation else context.messages()

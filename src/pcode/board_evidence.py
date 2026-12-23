@@ -54,6 +54,7 @@ _KINDS = (
 )
 _READ_TOOLS = {
     "read_file",
+    "skill",
     "list_files",
     "grep",
     "search_files",
