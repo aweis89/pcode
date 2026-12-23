@@ -3065,6 +3065,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         if !finished.extraRowIDs.isEmpty {
             markContentMutation()
+            let selectionEndpoints = textSelection.endpoints(in: items)
             for itemID in finished.extraRowIDs {
                 if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
                 reveals.forget(itemID)
@@ -3085,6 +3086,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             rebuildRawItemIndexMap()
             rebuildItemIndexMap()
+            // Before anything projects again, which would look the selection up by its old indexes.
+            restoreSelection(selectionEndpoints)
         }
         if touchedDemotedRow {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)

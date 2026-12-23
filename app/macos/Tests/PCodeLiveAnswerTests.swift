@@ -208,6 +208,27 @@ struct PCodeLiveAnswerTests {
         #expect(doc.items.last?.spacingAfter == 28)
     }
 
+    /// Text selected below a row that goes stays selected, and nothing else becomes so.
+    @Test @MainActor func aSelectionBelowADroppedDraftStaysOnItsText() throws {
+        let fixture = Fixture()
+        let doc = fixture.doc
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "m")
+        doc.appendStreamingDelta("The answer.\n\n\u{a0}  ")
+        for (id, text) in [("n1", "First note"), ("n2", "Second note")] {
+            doc.upsertItem(PCodeTranscriptItem(id: id, payload: .note(text: text, tone: .info), spacingAfter: 6))
+        }
+        let index = try #require(doc.indexOfItem(id: "n1"))
+        doc.textSelection.select(PCodeTranscriptSelection(
+            anchor: .init(itemIndex: index, utf16Offset: 0), focus: .init(itemIndex: index, utf16Offset: 5)))
+        let selected = doc.selectedPlainText()
+        #expect(selected == "First")
+        doc.finishStreamingMessage()
+        #expect(doc.indexOfItem(id: "m-b1") == nil)
+        #expect(doc.indexOfItem(id: "n1") == index - 1)
+        #expect(doc.selectedPlainText() == selected)
+    }
+
     // MARK: Rows above
 
     /// A finished call still on its own row folds before an answer lands below it, so nothing
