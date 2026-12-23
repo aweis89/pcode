@@ -1927,8 +1927,11 @@ class SessionController:
                 self.view.cancelled()
 
     def stop_turn(self) -> None:
-        """Stop the running turn, and the commands it waits on, for its own sake: it
-        ran out of time. It ends as one that failed does."""
+        """Stop the running turn, and the commands it waits on, as it ran out of time.
+        What was queued behind it may have depended on it, as when one fails."""
+        self.turns.ask_to_stop(Stop.TIMEOUT)
+        self._drop_messages()
+        self.refresh_busy()
         self.set_cancel_policy("stop")
         self.turns.cancel()
 

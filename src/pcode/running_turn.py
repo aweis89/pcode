@@ -31,6 +31,8 @@ class Stop(Enum):
     CTRL_C = auto()
     # A message sent to be answered instead.
     INTERRUPT = auto()
+    # It ran for longer than its host allows.
+    TIMEOUT = auto()
     # The session is moving to another process, which continues it.
     MOVE = auto()
 

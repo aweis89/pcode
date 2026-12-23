@@ -812,6 +812,19 @@ async def test_an_interrupt_as_a_reload_holds_up_a_message_goes_instead_of_it():
         assert owner.heard == ["dropped"]
 
 
+@scenario
+async def test_a_turn_out_of_time_drops_what_waited_and_not_what_is_sent_since():
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.send("waits")
+            stage.controller.stop_turn()
+            stage.send("next")
+        await stage.rest()
+        assert stage.said == ["first", "next"]
+        assert stage.told() == [CLEARED.format(1), "cancelled"]
+
+
 # --- Steering a provider takes before it shows it ---
 
 
@@ -1230,6 +1243,26 @@ async def test_messages_waiting_on_mcp_work_outlive_a_move_that_stops_it(docs_se
         await stage.rest()
         assert stage.said == ["next"]
         assert not any(line.startswith("Cleared") for line in stage.told())
+
+
+@scenario
+async def test_steering_reaches_its_turn_after_a_pending_mcp_enable_was_cancelled(docs_server):
+    """Nothing of the cancelled one is left to hold back steering sent before the next."""
+    async with staged() as stage:
+        async with staged_command(stage):  # So the enable stays pending.
+            stage.command("/mcp enable docs")
+            stage.ctrl_c()
+        stage.send("first")
+        enabling = stage.hold("enabling docs")
+        async with stage.hold("streaming first"):
+            stage.send("before", "steering")
+            stage.command("/mcp enable docs")
+            stage.send("after", "steering")
+        async with enabling:
+            await stage.until(lambda: stage.view.shown("turn_ended"), "ended the turn")
+            assert stage.said == ["first", "before"]
+        await stage.rest()
+        assert stage.said == ["first", "before", "after"]
 
 
 @scenario
