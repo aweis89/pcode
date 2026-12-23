@@ -39,11 +39,6 @@ PROVIDER_WAKE = "(provider wake)"  # And one that only drains the provider's own
 CLEARED = "Cleared {} queued message(s)."
 
 
-def bug(reason: str):
-    """A promise the controller breaks today. Strict, so the fix has to remove the mark."""
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-
-
 # --- The controller's private state ---
 
 
