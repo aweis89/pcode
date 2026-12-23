@@ -2621,11 +2621,19 @@ private struct PCodePeekTitle: View {
     }
 }
 
-/// `PCodePeekTitle` for an open session. Observes the pane and workspace so `/rename`
+/// `PCodePeekTitle` for an open session. Observes the pane and saved sessions so `/rename`
 /// and auto-titling update the name while the Peek is showing without invalidating the overlay.
 private struct PCodeLivePeekTitle: View {
     @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    /// An open session is always in its published slice, so a new saved name reaches it.
+    @ObservedObject private var history: PCodeHistoryStore
+
+    init(pane: PCodeSessionPane, workspace: PCodeWorkspace) {
+        self.pane = pane
+        self.workspace = workspace
+        history = workspace.resources.sessionHistory
+    }
 
     var body: some View {
         PCodePeekTitle(title: workspace.displayTitle(for: pane))

@@ -89,11 +89,19 @@ struct PCodeArchivedSessionsFooter: View {
 
 /// Archived sessions, newest first, each with Restore and Delete Permanently….
 struct PCodeArchivedSessionsSheet: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
+    @ObservedObject private var history: PCodeHistoryStore
+    /// Each row names its project by profile.
+    @ObservedObject private var profiles = PCodeProfileStore.shared
     @State private var query = ""
 
+    init(workspace: PCodeWorkspace) {
+        self.workspace = workspace
+        history = workspace.resources.sessionHistory
+    }
+
     var body: some View {
-        let shown = PCodeArchivedSessions.matching(workspace.resources.sessionHistory.archivedHistory, query: query)
+        let shown = PCodeArchivedSessions.matching(history.archivedHistory, query: query)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Archived Sessions")
@@ -107,7 +115,7 @@ struct PCodeArchivedSessionsSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if shown.isEmpty {
-                Text(workspace.resources.sessionHistory.archivedHistory.isEmpty ? "Nothing is archived." : "No archived session matches.")
+                Text(history.archivedHistory.isEmpty ? "Nothing is archived." : "No archived session matches.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -136,7 +144,7 @@ struct PCodeArchivedSessionsSheet: View {
                     Text(PCodeArchivedSessions.subtitle(
                         info,
                         now: context.date,
-                        profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }
+                        profileName: { profiles.profile(id: $0)?.name }
                     ))
                         .font(.caption)
                         .foregroundStyle(.secondary)

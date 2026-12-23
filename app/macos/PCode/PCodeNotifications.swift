@@ -746,24 +746,29 @@ final class PCodeNotificationWatcher: ObservableObject {
 
 // MARK: - Inline Session Attention Banner
 
-/// Observes workspace attention state + pane session ID so the inline banner
+/// Observes the attention store + pane session ID so the inline banner
 /// appears and clears immediately without re-rendering unrelated panes.
 struct PCodeSessionAttentionHost: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject private var attentionStore: PCodeSessionAttentionStore
     @ObservedObject var pane: PCodeSessionPane
+
+    init(workspace: PCodeWorkspace, pane: PCodeSessionPane) {
+        attentionStore = workspace.resources.attention
+        self.pane = pane
+    }
 
     var body: some View {
         if let sid = pane.sessionID,
            !sid.isEmpty,
-           let attention = workspace.resources.attention.event(for: sid)
+           let attention = attentionStore.event(for: sid)
         {
             PCodeSessionAttentionBanner(
                 attention: attention,
                 onSelectOption: { option in
-                    Task { _ = await workspace.resources.attention.notificationWatcher.reply(attention, answer: option, inline: true) }
+                    Task { _ = await attentionStore.notificationWatcher.reply(attention, answer: option, inline: true) }
                 },
                 onDismiss: {
-                    if workspace.resources.attention.event(for: sid)?.id == attention.id { workspace.resources.attention.dismiss(sid) }
+                    if attentionStore.event(for: sid)?.id == attention.id { attentionStore.dismiss(sid) }
                 }
             )
         }

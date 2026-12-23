@@ -196,7 +196,7 @@ struct PCodeSidebarScheduleSection: View {
 /// Add or edit a scheduled prompt. It composes the canonical rule text and hands everything
 /// to `pcode schedules add|update`; a refusal (too frequent, already past) is shown here.
 struct PCodeScheduleSheet: View {
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     let target: PCodeScheduleEditTarget
     let onDismiss: () -> Void
 
