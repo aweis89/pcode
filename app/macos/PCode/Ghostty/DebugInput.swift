@@ -432,6 +432,9 @@ enum DebugInput {
             body["surface_focus"] = MainActor.assumeIsolated {
                 (window.windowController as? PCodeWorkspaceController)?.workspace.spaceLayout.focused.rawValue
             } ?? NSNull()
+            body["space_name"] = MainActor.assumeIsolated {
+                (window.windowController as? PCodeWorkspaceController)?.workspace.activeSpace.name
+            } ?? NSNull()
             reply(body)
         }
     }

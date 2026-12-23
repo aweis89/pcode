@@ -189,7 +189,7 @@ class Logins:
         except OSError:
             self.view.error(f"Could not save credentials for {provider}@{profile}.")
             return False
-        await self.controller.refresh_live_model_async(
+        await self.controller.session_model.refresh_async(
             changed_provider=provider, changed_profile=profile
         )
         self.view.note(
@@ -257,7 +257,7 @@ class Logins:
             agent = getattr(self.controller.runtime, "agent", None)
             if agent is not None:
                 reset_google_cloud_credentials(agent.model)
-            await self.controller.refresh_live_model_async(changed_provider="google-cloud")
+            await self.controller.session_model.refresh_async(changed_provider="google-cloud")
             self.view.note("Signed in to Google Cloud (credentials stay with gcloud).")
             return True
         except asyncio.CancelledError:
@@ -300,7 +300,7 @@ class Logins:
             # conversation (including wildcard/chain models) must rebuild its
             # model to adopt the new sign-in. A running turn's next request goes
             # to it (`FollowAgent`), unless the turn borrowed another model.
-            await controller.refresh_live_model_async(
+            await controller.session_model.refresh_async(
                 changed_provider="openai-codex", changed_profile=profile
             )
             if profile is not None:
@@ -420,7 +420,7 @@ class Logins:
         # The account may have changed, and with it the models it offers. Last, so
         # cancelling the wait can't leave the old account's process in use.
         await asyncio.to_thread(grok_models.refresh, force=True)
-        self.controller._model_suggestions = None
+        self.controller.model_commands.forget_suggestions()
         return True
 
     async def perform_logout(self) -> None:
@@ -437,7 +437,7 @@ class Logins:
                 self.view.error(str(error))
                 return
             if removed:
-                await self.controller.refresh_live_model_async(
+                await self.controller.session_model.refresh_async(
                     changed_provider=provider, changed_profile=profile, failover_only=True
                 )
             self.view.note(
@@ -452,7 +452,7 @@ class Logins:
             self.view.error(str(error))
             return
         if removed:
-            await self.controller.refresh_live_model_async(
+            await self.controller.session_model.refresh_async(
                 changed_provider="openai-codex", failover_only=True
             )
         self.view.note(

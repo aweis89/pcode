@@ -172,6 +172,11 @@ def list_teams(path: Path | None = None) -> dict[str, Team]:
     return {name: loaded[name] for name in sorted(loaded)}
 
 
+def team_rows() -> list[dict[str, str]]:
+    """Every team as a picker lists it (`Team · NAME`, lead → worker)."""
+    return [{"name": t.name, "lead": t.lead, "worker": t.worker} for t in list_teams().values()]
+
+
 def get_team(name: str, *, path: Path | None = None) -> Team | None:
     """Return team `name`, or `None` if not defined."""
     return load_teams(path).get(name)

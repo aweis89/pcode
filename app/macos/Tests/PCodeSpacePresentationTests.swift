@@ -484,6 +484,90 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.pickerCandidates.contains { $0.path == PCodePaths.normalize(NSHomeDirectory()) })
     }
 
+    @Test @MainActor func sidebarSwipeSwitchesSpacesWhenMultipleExistElseSurfaces() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let registry = workspace.browserRegistry
+        let personal = registry.activeSpaceID
+        workspace.presentedSpaceID = personal
+        defer {
+            workspace.resources.spacePresentations[personal] = nil
+            registry.stop()
+        }
+
+        let marker = PCodeSwipeMarker.workspace(workspace)
+
+        // Single Space: sidebar swipe falls back to switching workspace surfaces,
+        // and swiping the footer bar does not nudge the sidebar.
+        #expect(registry.spaces.count == 1)
+        let footer = PCodeSwipeMarker.browserSpace(workspace)
+        footer.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        footer.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+
+        let initialSurface = workspace.spaceLayout.focused
+        marker.scrub(0.6, false)
+        #expect(workspace.spaceSwipe.amount != 0)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.spaceSwipe.amount == 0)
+        #expect(workspace.spaceLayout.focused != initialSurface)
+
+        // Add a second Space: sidebar swipe now prioritizes switching Spaces.
+        let work = registry.addSpace(name: "Work").id
+        defer { workspace.resources.spacePresentations[work] = nil }
+        workspace.activateSpace(personal)
+        workspace.activateSurface(.sessions)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Sub-threshold and cancelled swipes reset progress without switching Spaces.
+        marker.scrub(0.3, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.3)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.3, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        marker.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
+        marker.scrub(0, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Committed swipe switches Spaces.
+        marker.scrub(0.6, false)
+        #expect(workspace.activeSpaceSwipe.amount == 0.6)
+        #expect(workspace.spaceSwipePreview.step == 1)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == work)
+        #expect(workspace.spaceLayout.focused == .sessions)
+
+        // Inline browser sidebar tracks its own nudge while still driving shared preview step.
+        let inlineMarker = PCodeSwipeMarker.workspace(workspace, inlineBrowser: true)
+        inlineMarker.scrub(-0.7, false)
+        #expect(workspace.inlineSpaceSwipe.amount == -0.7)
+        #expect(workspace.activeSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == -1)
+        inlineMarker.scrub(-0.8, true)
+        #expect(workspace.inlineSpaceSwipe.amount == 0)
+        #expect(workspace.spaceSwipePreview.step == nil)
+        #expect(workspace.activeSpaceID == personal)
+
+        // Compact title-bar surface switcher stays on surfaces even with multiple Spaces.
+        let compactSurfaces = PCodeSwipeMarker.surfaces(workspace)
+        compactSurfaces.scrub(0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+        #expect(workspace.spaceLayout.focused != .sessions)
+    }
+
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {
         let data = Data(#"{"left":"terminal","right":"terminal","focused":"board","maximized":true}"#.utf8)
         let layout = try JSONDecoder().decode(PCodeSpaceLayout.self, from: data)

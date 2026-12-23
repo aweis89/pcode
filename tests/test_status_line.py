@@ -12,7 +12,7 @@ from rich.cells import cell_len
 from rich.console import Console
 
 from pcode.app import PreviewApp
-from pcode.runtime import PreviewRuntime
+from pcode.runtime import PreviewRuntime, ResponseEnd
 from pcode.ui import PALETTES, TERMINAL_PALETTE
 
 
@@ -56,10 +56,12 @@ def test_footer_counts_running_jobs_before_model_metadata(
 
 def test_footer_shows_the_model_that_answered_instead_of_the_chosen_one(tmp_path, monkeypatch):
     app, _ = make_app(tmp_path, monkeypatch, model="claude:claude-opus-5-6", width=300)
-    app.controller._served = ("claude:claude-opus-5-6", "claude:claude-haiku-5-5")
+    app.controller.session_model.response_ended(
+        ResponseEnd(provider="claude", model="claude-haiku-5-5", requested="claude-opus-5-6")
+    )
     [text] = [t for style, t in app.toolbar() if style.endswith(".model-fallback")]
     assert text.startswith("↳ claude:claude-haiku-5-5, not claude:claude-opus-5-6")
-    app.controller.model = "claude:claude-opus-5-5"
+    app.controller.session_model.start_on("claude:claude-opus-5-5")
     assert not any(style.endswith(".model-fallback") for style, _ in app.toolbar())
 
 

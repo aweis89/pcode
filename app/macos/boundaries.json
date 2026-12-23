@@ -149,6 +149,7 @@
       "PCodeSettingsSearch"
     ],
     "Speech -> Core": [
+      "PCodeCommandCatalog",
       "PCodeComposerSession",
       "PCodeComposerTextView",
       "PCodeComposerToolbarLayout",

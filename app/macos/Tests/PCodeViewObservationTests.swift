@@ -140,7 +140,7 @@ struct PCodeViewObservationTests {
                 workspace: workspace, target: PCodeScheduleEditTarget(projectPath: project, schedule: nil)) {},
             observes: [])
         expect(PCodeWorkWatcher(pane: pane, workspace: workspace), observes: [shared, paneID])
-        expect(PCodeClosedWorkStatus(sessionID: "a", directory: project, workspace: workspace), observes: [shared])
+        expect(PCodeClosedWorkStatus(sessionID: "a", directory: project, project: project, workspace: workspace), observes: [shared])
         expect(
             PCodePaneResultView(pane: pane, workspace: workspace, scope: .full, theme: theme),
             observes: [shared, paneID])
@@ -196,7 +196,7 @@ struct PCodeViewObservationTests {
         defer { workspace.browserRegistry.stop() }
         let id = "closed-\(UUID().uuidString.lowercased())"
         #expect(try redraws(
-            PCodeClosedWorkStatus(sessionID: id, directory: "/tmp/\(id)", workspace: workspace),
+            PCodeClosedWorkStatus(sessionID: id, directory: "/tmp/\(id)", project: "/tmp/\(id)", workspace: workspace),
             size: CGSize(width: 300, height: 40)
         ) {
             workspace.resources.reviewItems[id] = review(id, project: "/tmp/\(id)")

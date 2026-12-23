@@ -156,7 +156,7 @@ def test_switch_from_preview_is_lazy_and_honors_save(monkeypatch, tmp_path, save
     )
 
     async def run():
-        await app.switch_model(MODELS[0])
+        await app.controller.session_model.switch(MODELS[0])
         assert app.model == MODELS[0]
         assert app.runtime.session is None
         assert not root.exists()
@@ -206,7 +206,7 @@ def test_switch_continues_conversation(monkeypatch, tmp_path, save):
         usage = (runtime.input_tokens, runtime.output_tokens)
         app.activity.plan = [{"content": "old plan"}]
         runtime.agent.model_settings = {"temperature": 0.5}
-        await app.switch_model(MODELS[1])
+        await app.controller.session_model.switch(MODELS[1])
         assert app.runtime is runtime
         assert app.model == MODELS[1]
         assert runtime.history == history
@@ -273,7 +273,7 @@ def test_model_recovers_failed_startup(monkeypatch, tmp_path, resume):
         assert not controller.dispatchable(generation, "/new")
 
         monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
-        await controller.switch_model(MODELS[0])
+        await controller.session_model.switch(MODELS[0])
         assert controller.startup_error is None
         assert isinstance(controller.runtime, AgentRuntime)
         assert controller.model == MODELS[0]
@@ -305,7 +305,7 @@ def test_switch_manifest_failure_keeps_conversation(monkeypatch, tmp_path):
     monkeypatch.setattr(saved, "save_info", Mock(side_effect=OSError("disk full")))
     try:
         with pytest.raises(OSError, match="disk full"):
-            asyncio.run(app.switch_model(MODELS[1]))
+            asyncio.run(app.controller.session_model.switch(MODELS[1]))
         assert app.runtime is runtime
         assert runtime.agent is old_agent
         assert app.model == saved.info.model == MODELS[0]
@@ -331,10 +331,10 @@ def test_failed_switch_and_same_model_keep_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr("pcode.agent.create_agent", create)
 
     async def run():
-        await app.switch_model(MODELS[0])
+        await app.controller.session_model.switch(MODELS[0])
         create.assert_not_called()
         with pytest.raises(ValueError, match="bad provider"):
-            await app.switch_model(MODELS[1])
+            await app.controller.session_model.switch(MODELS[1])
         assert app.runtime is runtime
         assert app.model == MODELS[0]
 
@@ -354,7 +354,7 @@ def test_selection_during_a_turn_is_adopted_at_once(monkeypatch, tmp_path):
         app.activity.busy = True
         app.controller.live_task = asyncio.create_task(asyncio.Event().wait())
         try:
-            await app.switch_model(MODELS[1])
+            await app.controller.session_model.switch(MODELS[1])
         finally:
             app.controller.live_task.cancel()
         created.assert_called_once()
@@ -377,10 +377,10 @@ def test_selection_during_a_turn_on_another_model_says_that_turn_keeps_it(monkey
     monkeypatch.setattr(app.controller, "persist_defaults", Mock())
 
     async def run():
-        app.controller.borrowed_turn = SideTarget("openai:gpt-5")
+        app.controller.session_model.turn_started(SideTarget("openai:gpt-5"))
         app.controller.live_task = asyncio.create_task(asyncio.Event().wait())
         try:
-            await app.switch_model(MODELS[1])
+            await app.controller.session_model.switch(MODELS[1])
         finally:
             app.controller.live_task.cancel()
         assert f"This turn stays on openai:gpt-5; the next one uses {MODELS[1]}." in (
@@ -399,7 +399,7 @@ def test_selection_during_a_turn_that_fails_keeps_the_current_model(monkeypatch)
     async def run():
         app.activity.busy = True
         with pytest.raises(ValueError, match="bad provider"):
-            await app.switch_model(MODELS[1])
+            await app.controller.session_model.switch(MODELS[1])
         assert app.model == MODELS[0]
         assert runtime.agent is agent
 
@@ -414,7 +414,7 @@ def test_selecting_the_current_model_while_working_changes_nothing(monkeypatch):
 
     async def run():
         app.activity.busy = True
-        await app.switch_model(MODELS[0])
+        await app.controller.session_model.switch(MODELS[0])
         assert "Already using" in buffer.getvalue()
         assert app.model == MODELS[0]
 
@@ -460,7 +460,7 @@ def test_picker_shortcut_uses_serialized_command_flow(command, busy, monkeypatch
     asyncio.run(run())
 
 
-@pytest.mark.in_process("stubs the controller's activate_model with one setting the terminal's")
+@pytest.mark.in_process("stubs the session model's activate with one setting the terminal's")
 def test_model_chosen_mid_run_is_adopted_without_waiting_for_the_turn(monkeypatch):
     """The switch lands while the turn runs; a queued prompt starts on the new model."""
     monkeypatch.setattr("pcode.models.active_providers", lambda _: PROVIDERS)
@@ -486,12 +486,12 @@ def test_model_chosen_mid_run_is_adopted_without_waiting_for_the_turn(monkeypatc
         app = PreviewApp(model=MODELS[0], runtime=Runtime(), console=Console(file=output))
 
         async def activate(model):
-            app.model = model
+            app.controller.session_model.start_on(model)
 
         async def choose(*_):
             return MODELS[1]
 
-        app.controller.activate_model = activate
+        app.controller.session_model.activate = activate
         app.choose_model = choose
         session = None
         with create_pipe_input() as pipe:
@@ -533,7 +533,7 @@ def test_modal_result_is_applied_only_on_accept(monkeypatch, selection):
 
     app = PreviewApp(model=MODELS[0], runtime=Mock(agent=None), console=Console(file=StringIO()))
     switch = AsyncMock()
-    app.controller.switch_model = switch
+    app.controller.session_model.switch = switch
     monkeypatch.setattr("pcode.models.active_providers", lambda _: PROVIDERS)
     picker = Mock(run=AsyncMock(return_value=Picked(selection) if selection else None))
     factory = Mock(return_value=picker)
@@ -550,7 +550,7 @@ def test_modal_result_is_applied_only_on_accept(monkeypatch, selection):
         app.prompt_session = SimpleNamespace(
             app=SimpleNamespace(input=object(), output=object(), style=None)
         )
-        await app.controller.select_model("")
+        await app.controller.model_commands.select("")
         if selection:
             switch.assert_awaited_once_with(selection)
         else:
@@ -567,7 +567,7 @@ def test_no_active_provider_does_not_open_modal(monkeypatch):
     monkeypatch.setattr("pcode.models.active_providers", lambda _: set())
     factory = Mock(side_effect=AssertionError("must not open"))
     monkeypatch.setattr("pcode.pick_ui.PickList", factory)
-    asyncio.run(app.controller.select_model(""))
+    asyncio.run(app.controller.model_commands.select(""))
     assert "No active model providers" in buffer.getvalue()
     factory.assert_not_called()
 

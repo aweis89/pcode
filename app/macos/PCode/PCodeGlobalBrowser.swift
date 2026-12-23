@@ -279,7 +279,7 @@ struct PCodeGlobalBrowserView: View {
     @ObservedObject var browser: PCodeWindowBrowser
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     @ObservedObject var store: PCodeInspectorBrowserStore
-    /// Swiping over the inline tab list switches the window's spaces.
+    /// Swiping over the inline tab list switches Spaces (or surfaces with a single Space).
     let swipe: PCodeSwipeMarker
 
     private var colorScheme: ColorScheme {
@@ -294,8 +294,9 @@ struct PCodeGlobalBrowserView: View {
         HStack(spacing: 0) {
             if (!sidebar.visible || browser.layout.visible.contains(.sessions))
                 && (!browser.layout.isSplit || paneWidth > 700) {
-                PCodeBrowserSidebar(browser: browser, store: store).frame(width: Self.inlineSidebarWidth)
-                    .background(swipe)
+                PCodeBrowserSidebar(browser: browser, store: store)
+                    .frame(width: Self.inlineSidebarWidth)
+                    .pcodeInlineSpaceSwipe(marker: swipe, showPreviewPill: !sidebar.visible)
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);

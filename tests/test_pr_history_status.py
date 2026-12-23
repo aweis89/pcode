@@ -9,7 +9,7 @@ from test_worktree import repo as repo
 
 from pcode import cli, trust
 from pcode.board_git import _Blocked, _Checks
-from pcode.review_github import history_status
+from pcode.review_github import history_status, session_pr_status
 
 
 @pytest.fixture
@@ -109,6 +109,37 @@ def test_unverifiable_rows_do_not_supply_status(checkout, github, capsys):
     response.update(nameWithOwner="another/project", pr1=pr(1))
     assert history_status([*checkout, "1"]) != 0
     assert not capsys.readouterr().out
+
+
+def test_session_status_covers_other_repositories(tmp_path, monkeypatch, capsys):
+    """Asked from the session's project, which need not be a repository."""
+    monkeypatch.chdir(tmp_path)
+    trust.set_trust(tmp_path, True)
+    rollup = {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}
+    response = {
+        "nameWithOwner": "Other/Repo",
+        "pr3": pr(3, reviewDecision=None, commits=rollup),
+        "pr4": pr(4, reviewDecision="APPROVED", commits={"nodes": []}),
+        "pr5": pr(5),
+    }
+
+    def fake(self, *args, cwd=None):
+        assert args[0] == "gh"  # Git is asked nothing.
+        assert args[7:] == ("-f", "owner=other", "-f", "name=repo")
+        return json.dumps({"data": {"repository": response}})
+
+    monkeypatch.setattr(_Checks, "run", fake)
+    assert session_pr_status([str(tmp_path), "other/repo", "3", "4", "5"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(r["repo"], r["number"], r["checks"], r["reviews"]) for r in rows] == [
+        ("other/repo", 3, "FAILURE", "NONE"),
+        ("other/repo", 4, "NONE", "APPROVED"),
+    ]
+    for name in ("other/..", "other", "other/repo/x", "o ther/repo"):
+        assert session_pr_status([str(tmp_path), name, "3"]) == 1
+    trust.set_trust(tmp_path, False)
+    monkeypatch.setattr(_Checks, "run", lambda *_: pytest.fail("untrusted project"))
+    assert session_pr_status([str(tmp_path), "other/repo", "3"]) == 1
 
 
 @pytest.mark.parametrize("failure", ["offline", "origin", "trust"])

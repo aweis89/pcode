@@ -2576,6 +2576,7 @@ def test_the_compact_cap_applies_to_antigravity_too():
     from types import SimpleNamespace
 
     from pcode.controller import SessionController
+    from pcode.session_model import SessionModel
 
     model = AcpModel("fake-flash")
     model._usage_update({"size": 1_048_576})
@@ -2587,7 +2588,8 @@ def test_the_compact_cap_applies_to_antigravity_too():
         context_history=None,
     )
     controller = object.__new__(SessionController)
-    controller.model = "antigravity:fake-flash"
+    controller.session_model = SessionModel(controller)
+    controller.session_model.start_on("antigravity:fake-flash")
     controller.runtime = runtime
     controller.startup_pending = False
     controller.startup_error = None
@@ -2621,7 +2623,7 @@ def test_session_info_update_titles_antigravity_session_end_to_end(fake_agy, tmp
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
-    app.model = "antigravity:fake-flash"
+    app.controller.session_model.start_on("antigravity:fake-flash")
     app.runtime = AgentRuntime(
         agent_for(model, tmp_path),
         session_factory=lambda: SavedSession.create("antigravity:fake-flash", tmp_path, root),
@@ -2652,7 +2654,7 @@ def test_session_info_update_after_turn_and_guards(tmp_path):
     root = tmp_path / "sessions"
     model = AcpModel("fake-flash")
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=Console(file=StringIO()))
-    app.model = "antigravity:fake-flash"
+    app.controller.session_model.start_on("antigravity:fake-flash")
     app.runtime = AgentRuntime(Agent(model))
     saved = SavedSession.create("antigravity:fake-flash", tmp_path, root)
     saved.save_info()
@@ -2719,7 +2721,7 @@ def test_session_info_update_after_turn_end_to_end_and_reset(fake_agy, tmp_path)
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
-    app.model = "antigravity:fake-flash"
+    app.controller.session_model.start_on("antigravity:fake-flash")
     app.runtime = AgentRuntime(
         agent_for(model, tmp_path),
         session_factory=lambda: SavedSession.create("antigravity:fake-flash", tmp_path, root),
@@ -2766,7 +2768,7 @@ def test_bare_rename_works_on_antigravity_and_retires_side_model(fake_agy, tmp_p
     console = Console(file=StringIO())
     app = PreviewApp(workspace=tmp_path, session_dir=root, console=console)
     app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
-    app.model = "antigravity:fake-flash"
+    app.controller.session_model.start_on("antigravity:fake-flash")
     app.runtime = AgentRuntime(
         agent_for(model, tmp_path),
         session_factory=lambda: SavedSession.create("antigravity:fake-flash", tmp_path, root),
@@ -4092,7 +4094,7 @@ def _controller_app(model: AcpModel, tmp_path, *, extra_capabilities=()):
         model="antigravity:fake-flash", workspace=tmp_path, session_dir=root, console=console
     )
     app.output = _DirectOutput(console, SimpleNamespace(invalidate=lambda: None))
-    app.model = "antigravity:fake-flash"
+    app.controller.session_model.start_on("antigravity:fake-flash")
     app.runtime = AgentRuntime(
         Agent(model, capabilities=list(extra_capabilities)),
         session_factory=lambda: SavedSession.create("antigravity:fake-flash", tmp_path, root),
@@ -4762,9 +4764,9 @@ def test_side_model_and_btw_apply_antigravity_effort(fake_agy, tmp_path):
         console=Console(file=StringIO(), color_system=None),
     )
     with pytest.raises(ValueError, match="has no effort control"):
-        app.controller.check_effort(SideTarget("", "high"))
+        app.controller.effort.check(SideTarget("", "high"))
     with pytest.raises(ValueError, match="has no effort control"):
-        app.controller.check_effort(SideTarget("antigravity:fake-fixed", "high"))
+        app.controller.effort.check(SideTarget("antigravity:fake-fixed", "high"))
 
 
 def test_borrowed_turn_effort_applies_for_one_turn_then_restores(fake_agy, tmp_path):

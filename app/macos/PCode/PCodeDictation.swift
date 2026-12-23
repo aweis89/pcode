@@ -32,11 +32,18 @@ protocol PCodeDictationTarget: AnyObject {
     func dictationToast(_ text: String, seconds: TimeInterval)
     /// Send what is in the text view (⌘Return).
     func submitCurrentDraft()
+    /// The commands that can be spoken here ("slash compact"); nil where there are none.
+    var spokenCommands: PCodeCommandCatalog? { get }
+}
+
+extension PCodeDictationTarget {
+    var spokenCommands: PCodeCommandCatalog? { nil }
 }
 
 extension PCodeComposerSession: PCodeDictationTarget {
     var dictationTextView: NSTextView? { textView }
     func dictationToast(_ text: String, seconds: TimeInterval) { showToast(text, seconds: seconds) }
+    var spokenCommands: PCodeCommandCatalog? { completion.catalog }
 }
 
 /// What turns the microphone into text: `PCodeSpeechEngine`, or a stand-in in tests.
@@ -290,11 +297,17 @@ final class PCodeDictation: ObservableObject {
                 }
                 guard self.generation == generation else { return }
             }
-            let landed = self.transaction?.commit(text) ?? false
+            var command: String?
+            if let catalog = session?.spokenCommands, self.transaction?.isWholeDraft == true {
+                // The words as heard are the fallback, should cleanup have reworded the command.
+                command = PCodeSpeechCommand.commandLine(in: text, catalog: catalog)
+                    ?? PCodeSpeechCommand.commandLine(in: raw, catalog: catalog)
+            }
+            let landed = self.transaction?.commit(text, as: command) ?? false
             let body = self.transaction?.landedBody
             self.end(restoring: false)
             // Corrections are learned in composers; the panel's text is sent straight away.
-            if landed, !send, let body, let composer = session as? PCodeComposerSession {
+            if landed, !send, command == nil, let body, let composer = session as? PCodeComposerSession {
                 self.watchForCorrections(in: composer, dictated: body)
             }
             if text.isEmpty {
@@ -649,10 +662,12 @@ final class PCodeDictationTransaction {
         storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
     }
 
-    /// Land `text` as one undoable edit. False when the user changed the draft meanwhile
-    /// (their edit wins and the live text stays as it was).
+    /// Land `text` as one undoable edit. With `command`, that then replaces the draft as a
+    /// second one, so ⌘Z brings the words back when they weren't meant as a command.
+    /// False when the user changed the draft meanwhile (their edit wins and the live text
+    /// stays as it was).
     @discardableResult
-    func commit(_ text: String) -> Bool {
+    func commit(_ text: String, as command: String? = nil) -> Bool {
         guard let textView, intact else { return false }
         clearTint()
         replace(liveRange, with: originalText)
@@ -664,14 +679,39 @@ final class PCodeDictationTransaction {
         let parts = Self.spaced(text, in: textView.string as NSString, replacing: originalRange)
         textView.typingAttributes = typingAttributes
         session?.settingText = true
-        textView.insertText(parts.text, replacementRange: originalRange)
+        undoStep { textView.insertText(parts.text, replacementRange: originalRange) }
         session?.settingText = false
         textView.breakUndoCoalescing()
         let inserted = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
         textView.textStorage?.addAttribute(.foregroundColor, value: textView.textColor ?? .textColor, range: inserted)
         textView.setSelectedRange(NSRange(location: originalRange.location + parts.prefixLength + parts.bodyLength, length: 0))
-        landedBody = NSRange(location: originalRange.location + parts.prefixLength, length: parts.bodyLength)
+        guard let command else {
+            landedBody = NSRange(location: originalRange.location + parts.prefixLength, length: parts.bodyLength)
+            return true
+        }
+        let draft = NSRange(location: 0, length: (textView.string as NSString).length)
+        session?.settingText = true
+        undoStep { textView.insertText(command, replacementRange: draft) }
+        session?.settingText = false
+        textView.breakUndoCoalescing()
         return true
+    }
+
+    /// Whether there is no other text around the dictation.
+    var isWholeDraft: Bool {
+        guard let textView, NSMaxRange(liveRange) <= (textView.string as NSString).length else { return false }
+        return (textView.string as NSString).replacingCharacters(in: liveRange, with: "").allSatisfy(\.isWhitespace)
+    }
+
+    /// Runs `edit` as an undo step of its own. Undo otherwise groups by event, which would
+    /// join edits made back to back; inside a group already open there is no splitting them.
+    private func undoStep(_ edit: () -> Void) {
+        guard let undoManager, undoManager.groupsByEvent, undoManager.groupingLevel == 0 else { return edit() }
+        undoManager.groupsByEvent = false
+        undoManager.beginUndoGrouping()
+        edit()
+        undoManager.endUndoGrouping()
+        undoManager.groupsByEvent = true
     }
 
     /// Someone else edited the draft: keep the text as it is, undim any volatile words, and

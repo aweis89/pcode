@@ -732,6 +732,7 @@ def test_extension_ui_browser_action_fallback_and_worker_inheritance(tmp_path, f
 
 def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_state):
     from pcode.controller import SessionController
+    from pcode.session_model import SessionModel
 
     view_events: list[str] = []
     browser_actions: list[tuple[str, dict]] = []
@@ -755,7 +756,8 @@ def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_sta
 
     controller = object.__new__(SessionController)
     controller.view = FakeView()
-    controller.model = "anthropic:claude-sonnet-4-5"
+    controller.session_model = SessionModel(controller)
+    controller.session_model.start_on("anthropic:claude-sonnet-4-5")
     controller.runtime = type("FakeRuntime", (), {"replace_agent": lambda self, a: None})()
     controller.activity = type("FakeActivity", (), {"busy": False, "queued_prompts": []})()
     controller.reload_requested = False

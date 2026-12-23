@@ -102,7 +102,14 @@ final class PCodeWorkspace: ObservableObject {
         target != selected && (alongside.contains(target) || target == peeked)
     }
 
+    /// Live scrub progress for switching workspace surfaces (Sessions, Browser, Board, Terminal).
     let spaceSwipe = PCodeSpaceSwipeProgress()
+    /// Live scrub progress for switching Spaces (Personal, Work, ...) in the main sidebar.
+    let activeSpaceSwipe = PCodeSpaceSwipeProgress()
+    /// Live scrub progress for switching Spaces in the inline browser tab sidebar.
+    let inlineSpaceSwipe = PCodeSpaceSwipeProgress()
+    /// Discrete preview step (+1 / -1) for any active Space swipe, shared with `PCodeSpaceBar`.
+    let spaceSwipePreview = PCodeSpaceSwipeStep()
     @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }
