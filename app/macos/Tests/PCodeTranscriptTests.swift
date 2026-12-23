@@ -3466,6 +3466,7 @@ struct PCodeTranscriptTests {
         "y",
         "do it",
         "get astra and neon to give another opinion on this, and if you still think it's a good idea, do it",
+        String(repeating: "short line\n", count: 20) + "end",
     ])
     @MainActor func rightPillCentersItsTextAndEndsAtTheColumn(prompt: String) throws {
         let row = PCodePromptRowView()
@@ -3477,9 +3478,18 @@ struct PCodeTranscriptTests {
         let left = row.textView.frame.minX - pill.minX
         let right = pill.maxX - (row.textView.frame.minX + row.textView.visibleTextMaxX)
         #expect(abs(left - right) <= 1.5)
-        #expect(left >= 12)
+        #expect(left == PCodePromptRowView.pillPadX)
         #expect(pill.maxX == 600)
-        #expect(pill.width >= pill.height)
+        #expect(pill.width <= PCodePromptRowView.maxPillWidth(rowWidth: 600))
+    }
+
+    @Test @MainActor func visibleTextWidthCoversRightToLeftLines() {
+        let hebrew = "שלום עולם וברוכים הבאים"
+        let font = NSFont.systemFont(ofSize: 15)
+        let view = PCodeTextKit2BlockView()
+        _ = view.configure(
+            attributedText: NSAttributedString(string: hebrew + "\nok", attributes: [.font: font]), width: 400)
+        #expect(view.visibleTextMaxX >= (hebrew as NSString).size(withAttributes: [.font: font]).width - 1)
     }
 
     @Test @MainActor func promptStylesFrameTheRowDifferently() {

@@ -420,8 +420,11 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                     from: CharacterSet.whitespacesAndNewlines.inverted, options: .backwards, range: range)
                 guard lastVisible.location != NSNotFound else { continue }
                 let end = NSMaxRange(lastVisible)
+                // Right-to-left lines start at their right edge, so take whichever end is further.
                 let lineMaxX = end < NSMaxRange(range)
-                    ? line.typographicBounds.minX + line.locationForCharacter(at: end).x
+                    ? line.typographicBounds.minX + max(
+                        line.locationForCharacter(at: range.location).x,
+                        line.locationForCharacter(at: end).x)
                     : line.typographicBounds.maxX
                 maxX = max(maxX, fragment.layoutFragmentFrame.minX + lineMaxX)
             }

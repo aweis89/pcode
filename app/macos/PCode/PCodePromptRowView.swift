@@ -389,12 +389,10 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
-            // Never narrower than tall, so a one-letter prompt stays round.
-            let pillWidth = min(width, max(promptHeight, hugWidth + padX * 2))
+            let pillWidth = min(width, hugWidth + padX * 2)
             let pillX = max(0, width - pillWidth)
-            let textX = pillX + floor((pillWidth - hugWidth) * 0.5)
             // Line spacing sits above the glyphs, so even padding reads a point low.
-            textView.frame = CGRect(x: textX, y: padY - 1, width: textWidth, height: textHeight)
+            textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
             surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)

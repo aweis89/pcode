@@ -146,7 +146,7 @@ private struct PCodePendingPromptBubble: View {
         case .band: band
         case .bar: bar
         case .rightPill:
-            // Shaped like the transcript's pill, so a landing prompt doesn't shift or rewrap.
+            // Shaped like the transcript's pill it lands as.
             rounded(
                 cornerRadius: PCodePromptRowView.pillCornerRadius,
                 padX: PCodePromptRowView.pillPadX,
