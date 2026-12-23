@@ -123,9 +123,13 @@ On macOS 26 or later, you can talk instead of type. Start in whichever way suits
 
 Your draft stays in view. A pulsing caret that swells with your voice shows where the words are going, and they appear there as you speak, tinted, and dimmed until the recogniser is sure of them. A live waveform takes over the row of controls so you can see the microphone is picking you up. You can start talking straight away: what you say while the speech model loads is kept. The very first time, macOS may have to download the model; wait until the bar says Listening.
 
+With several editors on screen, you talk into the one with the cursor. Tap `⌃` to see a number on each, press the number to move there, then hold `⌃`.
+
 Holding `⌃` works in Sessions; in Terminal, Browser and other apps it's left alone, since shells use it constantly. To talk from any app, choose Option, Right Command or Fn as the hold key in **Settings → Speech** and turn on **Use it in any app**.
 
 While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancels and puts your draft back exactly as it was. Dictation replaces any selected text and goes in at the caret, so you can type part of a prompt, insert a file, then speak the rest. `⌘Z` removes a whole dictation in one step.
+
+To speak a command, start an empty prompt with "slash" and its name: "slash by the way, why is the build slow" becomes `/btw why is the build slow?`, and "slash compact" becomes `/compact`. Nothing runs until you press Return (`⌘Return` finishes and runs it in one go). If you meant the words themselves, `⌘Z` brings them back.
 
 Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("Chesmoe" becomes "chezmoi"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
 

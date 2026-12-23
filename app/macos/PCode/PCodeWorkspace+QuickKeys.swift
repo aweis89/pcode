@@ -293,6 +293,19 @@ extension PCodeWorkspace {
         NSApp.orderedWindows.filter { $0.windowController is PCodeWorkspaceController && $0.isVisible }
     }
 
+    /// Put the keyboard in `editor`, bringing focus to the surface and column it is in.
+    func focusEditor(_ editor: PCodeComposerTextView) {
+        let owner = visibleSessionColumns.lazy
+            .compactMap { column in self.panes.first { $0.id == column.paneID } }
+            .first { $0.ownsEditor(editor) }
+        if let owner {
+            if spaceLayout.focused != .sessions, spaceLayout.visible.contains(.sessions) { spaceLayout.activate(.sessions) }
+            // As a click there would: the keyboard goes to this editor, not the column's main one.
+            focusSessionColumn(owner, clicked: true)
+        }
+        editor.window?.makeFirstResponder(editor)
+    }
+
     private func focusSurfaceInput() {
         switch spaceLayout.focused {
         case .sessions: selectedPane?.focusInput()

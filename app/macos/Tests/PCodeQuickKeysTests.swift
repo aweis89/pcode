@@ -195,6 +195,51 @@ struct PCodeQuickKeysTests {
         keys.end()
     }
 
+    @Test func editorsAreNumberedInReadingOrder() {
+        let main = CGRect(x: 0, y: 700, width: 500, height: 40)
+        let beside = CGRect(x: 520, y: 690, width: 300, height: 60)
+        let sideThread = CGRect(x: 30, y: 500, width: 400, height: 40)
+        #expect(PCodeQuickEditors.readingOrder([beside, main, sideThread]) == [2, 1, 0])
+    }
+
+    /// Tap, then a number: the keyboard moves to that editor.
+    @MainActor @Test func aNumberMovesToThatEditor() throws {
+        try withKeys { keys, workspace in
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 800, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let left = PCodeComposerEditorView(), right = PCodeComposerEditorView(), hidden = PCodeComposerEditorView()
+            left.frame = NSRect(x: 10, y: 20, width: 300, height: 40)
+            right.frame = NSRect(x: 400, y: 20, width: 300, height: 40)
+            hidden.frame = NSRect(x: 400, y: 200, width: 300, height: 40)
+            hidden.isHidden = true
+            window.contentView?.addSubview(right)
+            window.contentView?.addSubview(hidden)
+            workspace.window = window
+            defer { workspace.window = nil }
+
+            keys.begin(in: workspace)
+            #expect(keys.editors.tags.isEmpty)  // just the one
+            keys.end()
+
+            window.contentView?.addSubview(left)
+            window.makeFirstResponder(right.textView)
+            keys.begin(in: workspace)
+            #expect(keys.editors.tags.map(\.focused) == [false, true])
+            #expect(keys.editors.tags.first?.frame.minX == 10)
+            #expect(keys.press(.character("1")))
+            #expect(window.firstResponder === left.textView)
+            #expect(keys.state == nil)
+            #expect(keys.editors.tags.isEmpty)
+
+            // No third editor: nothing moves and the panel stays.
+            keys.begin(in: workspace)
+            #expect(keys.press(.character("3")))
+            #expect(window.firstResponder === left.textView)
+            #expect(keys.state?.misses == 1)
+        }
+    }
+
     @MainActor @Test func lettersShowAndSplitSurfaces() throws {
         try withKeys { keys, workspace in
             keys.begin(in: workspace)
