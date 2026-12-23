@@ -609,8 +609,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let placement = PCodePeekPlacement.sidebar(
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
                 canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
+                canCover: sidebarPeek?.joinsSidebar == true,
+                canShiftWhenCovering: !pane.shellVisible,
                 typography: typography.snapshot)
-            let transcriptCovered = covered || (peekTarget.target != nil && placement.splitWidth == nil)
+            let transcriptCovered = covered || (peekTarget.target != nil && !placement.isBeside)
             // Promotion has its own reveal. Resize only on entry/exit, not target swaps.
             let slide = sidebarPeek?.peek.lastDismissStyle == .expandIntoActive ? nil : panelAnimation
             return ZStack(alignment: .trailing) {
@@ -621,6 +623,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         foreground: surfaceColors.foreground, inspectorOverlays: useOverlay, covered: transcriptCovered,
                         conversation: mainContent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // Inside the panel: its background stays put under the Peek drawer
+                        // and only the conversation moves over.
+                        .padding(.leading, placement.leadingReserve)
+                        .animation(slide, value: placement.leadingReserve > 0)
                         .pcodeInsetPanel(
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark
@@ -628,8 +634,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         .overlay { outline }
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)
-                        .padding(.leading, placement.leadingReserve)
-                        .animation(slide, value: placement.splitWidth != nil)
 
                     if isSplit {
                         Color.clear.frame(width: PCodeChromeStyle.panelChannelWidth)

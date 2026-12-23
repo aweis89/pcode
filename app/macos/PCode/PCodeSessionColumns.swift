@@ -88,9 +88,9 @@ struct PCodeSessionColumns: View {
                         // Where the card was laid out: clear of the then-selected
                         // session's split Inspector.
                         detailWidth: max(1, width - promotion.placement.trailingReserve),
-                        splitWidth: promotion.placement.splitWidth,
+                        drawerWidth: promotion.placement.drawerWidth,
                         surfaceBackground: NSColor(surfaceColors.background),
-                        startCornerRadius: promotion.placement.splitWidth == nil
+                        startCornerRadius: promotion.placement.drawerWidth == nil
                             ? 12 : PCodePeekStyle.drawerCornerRadius,
                         reduceMotion: reduceMotion,
                         onComplete: { workspace.clearPeekPromotion(token: promotion.token) }

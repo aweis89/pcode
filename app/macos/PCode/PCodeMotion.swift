@@ -382,7 +382,7 @@ struct PCodePeekRevealClipShape: Shape {
 struct PCodePeekRevealOverlay: NSViewRepresentable {
     let token: UUID
     let detailWidth: CGFloat
-    var splitWidth: CGFloat? = nil
+    var drawerWidth: CGFloat? = nil
     let surfaceBackground: NSColor
     let startCornerRadius: CGFloat
     let reduceMotion: Bool
@@ -395,13 +395,13 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
     static func startInsets(
         containerWidth: CGFloat,
         detailWidth: CGFloat,
-        splitWidth: CGFloat? = nil
+        drawerWidth: CGFloat? = nil
     ) -> EdgeInsets {
         let mainWidth = max(0, containerWidth)
         let vertical = PCodePeekOverlay.cardVerticalInset
-        if let splitWidth {
+        if let drawerWidth {
             return EdgeInsets(
-                top: vertical, leading: 0, bottom: vertical, trailing: max(0, mainWidth - splitWidth))
+                top: vertical, leading: 0, bottom: vertical, trailing: max(0, mainWidth - drawerWidth))
         }
         let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
         let gutter = max(PCodePeekOverlay.cardSideInset, (effectiveDetailWidth - PCodePeekOverlay.cardMaxWidth) / 2)
@@ -450,7 +450,7 @@ final class PCodePeekRevealHostView: NSView {
     private struct Config {
         let token: UUID
         let detailWidth: CGFloat
-        let splitWidth: CGFloat?
+        let drawerWidth: CGFloat?
         let surfaceBackground: NSColor
         let startCornerRadius: CGFloat
         let reduceMotion: Bool
@@ -500,7 +500,7 @@ final class PCodePeekRevealHostView: NSView {
         let config = Config(
             token: overlay.token,
             detailWidth: overlay.detailWidth,
-            splitWidth: overlay.splitWidth,
+            drawerWidth: overlay.drawerWidth,
             surfaceBackground: overlay.surfaceBackground,
             startCornerRadius: overlay.startCornerRadius,
             reduceMotion: overlay.reduceMotion,
@@ -618,7 +618,7 @@ final class PCodePeekRevealHostView: NSView {
         let insets = PCodePeekRevealOverlay.startInsets(
             containerWidth: bounds.width,
             detailWidth: config.detailWidth,
-            splitWidth: config.splitWidth
+            drawerWidth: config.drawerWidth
         )
         let startRect = CGRect(
             x: insets.leading,

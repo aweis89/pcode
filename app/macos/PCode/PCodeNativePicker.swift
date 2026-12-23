@@ -17,6 +17,8 @@ struct PCodeNativePickerView: View {
     struct RowText {
         let title: String
         let subtitle: String
+        /// A model row's provider (or `team`, `chain`), whose icon leads the row.
+        var provider: String?
     }
 
     @ObservedObject var picker: PCodePicker
@@ -200,6 +202,9 @@ struct PCodeNativePickerView: View {
         } label: {
             PCodeCardRow(highlighted: highlighted, current: current, showsCheck: checks,
                          namespace: highlightNamespace) {
+                if let provider = text.provider {
+                    PCodeModelRowIcon(provider: provider)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(text.title)
                         .cardFont(.body, weight: .medium)
@@ -256,11 +261,13 @@ struct PCodeNativePickerView: View {
                     .joined(separator: " → ")
                 subtitle = "Team · \(compact)"
             }
-            return RowText(title: parts[1], subtitle: subtitle)
+            return RowText(title: parts[1], subtitle: subtitle, provider: parts[0])
         }
         let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
-        if custom { return RowText(title: parts[1], subtitle: "Custom model · \(provider)") }
-        return RowText(title: parts[1], subtitle: row.detail.isEmpty ? provider : "\(provider) · \(row.detail)")
+        if custom { return RowText(title: parts[1], subtitle: "Custom model · \(provider)", provider: parts[0]) }
+        return RowText(
+            title: parts[1], subtitle: row.detail.isEmpty ? provider : "\(provider) · \(row.detail)",
+            provider: parts[0])
     }
 
     /// A file row's name over the folder it is in (`src/app/main.swift` is "main.swift"
