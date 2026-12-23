@@ -114,6 +114,10 @@ final class PCodeTranscriptReveals {
     /// The row's text is all there: run on to the end at the usual pace.
     func textFinished(_ rowID: String) { queue.close(itemID: rowID) }
 
+    /// Text stopped arriving for a row still being written (or `false`: there is more of it).
+    /// Its soft edge moves off the last word instead of resting on it half faded.
+    func textPaused(_ rowID: String, _ isPaused: Bool = true) { queue.setPaused(isPaused, itemID: rowID) }
+
     /// The row is gone, or is something else now.
     func forget(_ rowID: String) { queue.remove(itemID: rowID) }
 

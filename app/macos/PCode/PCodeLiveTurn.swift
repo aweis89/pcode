@@ -22,6 +22,9 @@ final class PCodeLiveTurn {
     private(set) var message: PCodeLiveMessage?
     /// Shortest time between updates of the block still being written. Tests set 0.
     var minimumDraftInterval: TimeInterval = 0.05
+    /// How long text can stop arriving before what there is of it is shown in full. Longer than
+    /// the gaps between a model's words, and about when the edge has caught up with the last.
+    static let textPause: TimeInterval = 0.25
 
     struct Answer {
         let messageID: String
