@@ -164,7 +164,7 @@ class SessionConnection:
         self._move_queued: int | None = None
         # Queues a command (and its tag) the terminal runs itself, while the editor runs.
         self.run_in_terminal: Callable[[str, object], None] | None = None
-        # Typed while CONNECTING, for the host: (kind, text, mode or tag).
+        # Typed while no host can take it, for the one that will: (kind, text, mode or tag).
         self._waiting: list[tuple[str, str, object]] = []
         # The in-process controller's loops, while this terminal runs them.
         self._loops: list[asyncio.Task] = []
@@ -221,8 +221,15 @@ class SessionConnection:
 
     # What the user sends
 
+    def _hold_typed(self) -> bool:
+        """Whether what is typed waits: nobody can take it now, and a host soon will."""
+        # A host being replaced may have gathered up what its successor gets
+        # already, so nothing more goes to it: this terminal could not tell.
+        # Behind what already waits, so it keeps its place.
+        return self.state in (State.CONNECTING, State.REPLACING) or bool(self._waiting)
+
     def submit(self, text: str, mode: str) -> None:
-        if self.state is State.CONNECTING or self._waiting:
+        if self._hold_typed():
             self._waiting.append(("submit", text, mode))
             self.activity.busy = True
         else:
@@ -231,10 +238,10 @@ class SessionConnection:
     def command(self, text: str, tag: object) -> None:
         # A host's terminal runs its own commands itself, even before the
         # host answers; in-process they keep their place in the session's queue.
-        connecting = self.state is State.CONNECTING
-        if (self.hosted or connecting) and runs_in_terminal(text):
+        hold = self._hold_typed()
+        if (self.hosted or hold) and runs_in_terminal(text):
             self.run_in_terminal(text, tag)
-        elif connecting or self._waiting:
+        elif hold:
             self._waiting.append(("command", text, tag))
             if text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text):
                 # As in-process: Ctrl+C now cancels it, not the draft.
@@ -263,20 +270,28 @@ class SessionConnection:
         """Whether anything typed waits for a host to take it."""
         return bool(self._waiting)
 
-    # The first host
-
-    def expect_host(self) -> None:
-        """The session is a host's that has yet to answer (`attached` or `not_attached`)."""
-        self._transit = State.CONNECTING
-
-    def attached(self) -> None:
-        """The first host is shown: it gets what was typed ahead for it."""
+    def _release_typed(self) -> None:
+        """What waited goes to the session shown now, once, or is named if none can take it."""
         waiting, self._waiting = self._waiting, []
+        if self.state is State.LOST:
+            self._not_sent([text for _, text, _ in waiting])
+            return
         for kind, text, detail in waiting:
             if kind == "command":
                 self.command(text, detail)
             else:
                 self.submit(text, detail)
+
+    def _not_sent(self, texts: list[str], why: str = "no session is running to take it") -> None:
+        if texts:
+            self.transcript.warning(f"Not sent, as {why}: " + " · ".join(texts))
+            self.activity.busy = False
+
+    # The first host
+
+    def expect_host(self) -> None:
+        """The session is a host's that has yet to answer (or `not_attached`)."""
+        self._transit = State.CONNECTING
 
     def not_attached(self) -> None:
         self._transit = None
@@ -370,12 +385,18 @@ class SessionConnection:
 
     @contextmanager
     def replacing_host(self) -> Iterator[None]:
-        """The host shown is being replaced: no "has exited" warning when it goes."""
+        """The host shown is being replaced, until its successor is shown or the body ends.
+
+        No "has exited" warning when it goes, and what is typed then waits for
+        the successor.
+        """
         self._transit = State.REPLACING
         try:
             yield
         finally:
-            self._transit = None
+            if self._transit is State.REPLACING:  # Not replaced.
+                self._transit = None
+                self._release_typed()
 
     # Moving a session that runs here into a host
 
@@ -691,7 +712,10 @@ class SessionConnection:
             # the loop running this command ends once it has finished.
             self._retire(previous)
         controller.on_closed = self.host_closed
-        await self.terminal.show(controller, welcome, note, preserve_welcome=preserve_welcome)
+        try:
+            await self.terminal.show(controller, welcome, note, preserve_welcome=preserve_welcome)
+        finally:
+            self._release_typed()
 
     def run_controller(self, controller: SessionController) -> None:
         """Start an in-process controller's loops, which this terminal owns."""

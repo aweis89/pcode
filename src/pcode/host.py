@@ -2480,10 +2480,11 @@ class SessionHost:
                     + " · ".join(text for text, _mode in messages)
                 )
             return
+        # Typed before anything a terminal sent while this host started.
+        for text, mode in reversed(messages):
+            controller.submit(text, mode, first=True)
         if carry.get("continue"):
             controller.continue_interrupted()
-        for text, mode in messages:
-            controller.submit(text, mode)
 
     async def stop_when_idle(
         self, minutes: float, *, every: float = 2.0, grace: float = IDLE_GRACE_SECONDS

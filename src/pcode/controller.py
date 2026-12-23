@@ -484,7 +484,9 @@ class PromptQueue:
         """Queue `text`; `first` puts it ahead of everything already waiting."""
         if first:
             waiting = self._drain()
-            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
+            # No later than those it goes ahead of: a move keeps the order sent in.
+            sent_at = waiting[0][4] if waiting else _now()
+            self._items.put_nowait((self.generation, text, mode, owner, sent_at, source))
             for item in waiting:
                 self._items.put_nowait(item)
             self.activity.queued_prompts.insert(0, text)
@@ -2041,6 +2043,7 @@ class SessionController:
         text: str,
         mode: str,
         *,
+        first: bool = False,
         owner: MessageOwner | None = None,
         source: str = "",
     ) -> None:
@@ -2051,6 +2054,7 @@ class SessionController:
         in turn, never as steering: its result rides the next request rather
         than being spliced into a running one. `owner` hears when it starts
         (for steering, when it joins a running turn), or that it was dropped.
+        `first` puts it ahead of what waits already.
         """
         if (
             self.conductor_mode
@@ -2075,7 +2079,7 @@ class SessionController:
             self.set_cancel_policy("detach")
             if not self.live_task.cancelling():
                 self.live_task.cancel()
-        self.prompts.put(text, mode, owner=owner, source=source)
+        self.prompts.put(text, mode, first=first, owner=owner, source=source)
         # Set immediately so Enter + Ctrl+C in one input batch cancels the
         # pending request rather than clearing the user's draft.
         self.activity.busy = True

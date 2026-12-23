@@ -1052,7 +1052,7 @@ def test_a_prompt_typed_as_the_host_stops_its_turn_goes_to_the_successor_once(pl
         await stage.moving(hold)
         assert flags(app) == {"moving", "restarting"}
         await stage.type("typed during")
-        await stage.until(lambda: "typed during" in host.controller.activity.queued_prompts)
+        assert app.connection.typed_ahead  # The old host may have packed up already.
         hold.go()
         await stage.seen("Restarted on the current pcode")
         successor = shows(app)
@@ -1069,7 +1069,6 @@ def test_a_prompt_typed_as_the_host_stops_its_turn_goes_to_the_successor_once(pl
     play(scenario)
 
 
-@bug("a prompt typed once the old host has gone, before its successor answers, is dropped")
 def test_a_prompt_typed_between_a_host_and_its_successor_is_not_lost(play):
     async def scenario(stage):
         await stage.host(A)
@@ -1084,6 +1083,25 @@ def test_a_prompt_typed_between_a_host_and_its_successor_is_not_lost(play):
         await stage.finish_in(shows(app))
         await stage.say("typed after")  # Anything sent before it has arrived by now.
         assert len(stage.fate("typed in the gap")) == 1
+
+    play(scenario)
+
+
+def test_a_prompt_typed_before_a_successor_that_cannot_be_reached_is_named(play):
+    async def scenario(stage):
+        await stage.host(A)
+        app = await stage.open(on=A)
+        await stage.mid_turn()
+        hold = stage.hold_step("connect")
+        hold.error = HostError("no answer yet")
+        await stage.type("/restart")
+        await stage.moving(hold)
+        await stage.until(lambda: app.runtime.lost)
+        await stage.type("typed in the gap")
+        hold.go()
+        await stage.seen("The session host did not restart: no answer yet")
+        await stage.settled()
+        assert stage.fate("typed in the gap") == ["shown"] and not app.activity.busy
 
     play(scenario)
 

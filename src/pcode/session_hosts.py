@@ -428,20 +428,13 @@ class SessionHosts:
         So is one older than that, or with nothing saved to resume (a fresh
         host on the new code replaces it).
         """
-        from pcode.host_protocol import NOTHING_TO_RESUME, list_hosts
-        from pcode.remote import (
-            TOO_OLD_TO_RESTART,
-            HostError,
-            restart_entry,
-            wait_for_exit,
-            wait_for_host,
-        )
-        from pcode.rpc import RemoteError
+        from pcode.host_protocol import list_hosts
+        from pcode.remote import wait_for_exit
 
         connection = self.connection
         if not connection.hosted:
             return  # Restarted meanwhile into a session this terminal does not show.
-        replaced, runtime = self.controller, connection.runtime
+        runtime = connection.runtime
         busy = bool(self.activity.busy or self.activity.queued_prompts)
         entry = next((e for e in await asyncio.to_thread(list_hosts) if e.id == runtime.id), None)
         if entry is None and busy:
@@ -451,13 +444,37 @@ class SessionHosts:
                 "asked to continue its turn in a successor. Wait or cancel, then /restart."
             )
             return
-        if entry is not None:
-            successor = skipped = ""
+        if entry is not None and await self._replaced_itself(entry, busy=busy):
+            return
+        # Kept: the new host resumes in the same worktree. Its going is
+        # expected: an app pane must not take it for a stop and exit.
+        with connection.replacing_host():
+            runtime.stop(keep_worktree=True)
+            with self.activity.waiting("Stopping the session host"):
+                await wait_for_exit(runtime.pid)
+            if runtime.session_id:
+                await self._start_host(
+                    resume=runtime.session_id, note="Restarted on the current pcode"
+                )
+            else:
+                await self._start_host("")
+
+    async def _replaced_itself(self, entry, *, busy: bool) -> bool:
+        """Have the host shown start its own successor, and show that one.
+
+        False when it cannot, and may be replaced from here: too old for it, or
+        with nothing to resume. Any other failure is said, and changes nothing.
+        """
+        from pcode.host_protocol import NOTHING_TO_RESUME
+        from pcode.remote import TOO_OLD_TO_RESTART, HostError, restart_entry, wait_for_host
+        from pcode.rpc import RemoteError
+
+        connection = self.connection
+        replaced, runtime = connection.controller, connection.runtime
+        successor = skipped = ""
+        with connection.replacing_host():
             try:
-                with (
-                    connection.replacing_host(),
-                    self.activity.waiting("Restarting the session host"),
-                ):
+                with self.activity.waiting("Restarting the session host"):
                     # Idle, an interrupting restart is a plain one.
                     successor, skipped = await restart_entry(entry, interrupt=True)
                     if successor:
@@ -474,26 +491,17 @@ class SessionHosts:
                 if stopped:
                     self.activity.busy = False
                 self.transcript.error(message)
-                return
+                return True
             if successor:
                 await connection.adopt_controller(
                     controller, welcome, f"Restarted on the current pcode ({successor})"
                 )
-                return
-            if busy or skipped not in (TOO_OLD_TO_RESTART, NOTHING_TO_RESUME):
-                # Busy (a host too old to interrupt): stopping it would lose the turn.
-                self.transcript.warning(f"The session host did not restart: {skipped}.")
-                return
-        # Kept: the new host resumes in the same worktree. Its going is
-        # expected: an app pane must not take it for a stop and exit.
-        with connection.replacing_host():
-            runtime.stop(keep_worktree=True)
-            with self.activity.waiting("Stopping the session host"):
-                await wait_for_exit(runtime.pid)
-        if runtime.session_id:
-            await self._start_host(resume=runtime.session_id, note="Restarted on the current pcode")
-        else:
-            await self._start_host("")
+                return True
+        if busy or skipped not in (TOO_OLD_TO_RESTART, NOTHING_TO_RESUME):
+            # Busy (a host too old to interrupt): stopping it would lose the turn.
+            self.transcript.warning(f"The session host did not restart: {skipped}.")
+            return True
+        return False
 
     async def restart_stale_hosts(self) -> None:
         """`/restart all`: every host on older pcode restarts, this terminal's own last.

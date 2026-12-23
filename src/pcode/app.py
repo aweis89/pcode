@@ -2165,7 +2165,6 @@ class PreviewApp:
             await self.connection.adopt_controller(
                 controller, welcome, note, preserve_welcome=fresh_launch
             )
-            self.connection.attached()
 
         async def initialize():
             # Replaying is a journal read of a few milliseconds, while the

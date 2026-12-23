@@ -2418,6 +2418,19 @@ def test_the_app_restart_signal_starts_nothing_once_the_editor_has_exited():
     asyncio.run(run())
 
 
+def test_a_successor_runs_what_it_was_handed_before_what_was_typed_while_it_started(
+    tmp_path, host_dir
+):
+    async def run():
+        host = SessionHost(HostEntry(id="aaaa1111", pid=os.getpid(), model="m", workspace="/"))
+        host.controller.submit("typed as it started", "queue")
+        host.take_over({"messages": [["first", "queue"], ["second", "queue"]]})
+        waiting = [text for text, _mode in host.controller.take_typed()]
+        assert waiting == ["first", "second", "typed as it started"]
+
+    asyncio.run(run())
+
+
 def test_a_busy_restart_with_no_host_entry_warns_rather_than_stopping_the_turn(host_dir):
     async def run():
         stopped = []
