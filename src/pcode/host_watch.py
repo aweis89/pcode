@@ -69,3 +69,5 @@ class HostWatch:
             return
         if load_preferences().get("desktop_notifications", "on") == "on":
             send(self._app.output, notification(f"pcode: {title} — {what}"))
+            # It goes out with the next repaint, which an idle editor may not have for long.
+            self._app.invalidate()

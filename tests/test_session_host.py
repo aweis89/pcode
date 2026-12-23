@@ -1531,6 +1531,7 @@ def test_switch_leaves_a_running_turn_in_its_host_and_comes_back_to_it(tmp_path,
                     await seen("Switched to session bbbb2222")
                     assert app.runtime.id == "bbbb2222"
                     assert host_a.busy, "switching away must not stop A's turn"
+                    app.host_watch.turns = {}  # Seen again: the watch goes on from here.
                     await until(lambda: "aaaa1111" in app.host_watch.turns)
                     pipe.send_text("hello b\r")
                     await seen("Echo: hello b")
@@ -3043,7 +3044,13 @@ def test_background_finish_notifies_once_per_turn(tmp_path, host_dir):
     output = StringIO()
     app = PreviewApp(console=Console(file=output, width=200), workspace=tmp_path)
     sent = []
-    app.host_watch.open(SimpleNamespace(output=SimpleNamespace(write_raw=sent.append)))
+    repainted = []
+    editor = SimpleNamespace(
+        output=SimpleNamespace(write_raw=sent.append),
+        # What is written waits for a repaint, which an idle editor has no other reason for.
+        invalidate=lambda: repainted.append(len(sent)),
+    )
+    app.host_watch.open(editor)
     watched = HostEntry("aaaa1111", 1, "m", "/", title="fix auth", turns=1, attached=1)
     unwatched = HostEntry("bbbb2222", 1, "m", "/", title="add tests", turns=2, outcome="failed")
     app.host_watch.announce(watched)
@@ -3056,6 +3063,7 @@ def test_background_finish_notifies_once_per_turn(tmp_path, host_dir):
         "\x1b]9;pcode: fix auth — finished\x07",
         "\x1b]9;pcode: add tests — failed\x07",
     ]
+    assert repainted == [1, 2]
 
 
 def test_notifications_cannot_break_out_of_their_escape(monkeypatch):
