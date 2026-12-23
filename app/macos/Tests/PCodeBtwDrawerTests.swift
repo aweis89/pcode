@@ -568,6 +568,23 @@ struct PCodeBtwDrawerTests {
     }
 
     @MainActor
+    @Test func answerFailingAsTheThreadStartsOverStillSaysWhy() {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = PCodeBtwAnswerStreamer()
+        let first = Self.aside("a")
+        var live = Self.aside("b", status: "running", answer: "Looking ", activity: "Responding…")
+        streamer.sync([first, live], docked: false, into: doc)
+        live.status = "failed"
+        live.error = "rate limited"
+        live.activity = ""
+        // Another order can't be synced row by row, so the thread is drawn afresh.
+        streamer.sync([live, first], docked: false, into: doc)
+        #expect(doc.rawItems.contains { $0.id == "btw-b-status" })
+    }
+
+    @MainActor
     @Test func answerSettlingAndFollowUpInOneUpdateKeepOrder() {
         let (hostView, window) = streamingDocument()
         defer { _ = window }

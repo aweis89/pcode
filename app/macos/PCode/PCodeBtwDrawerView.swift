@@ -278,6 +278,11 @@ final class PCodeBtwAnswerStreamer {
         textCount = 0
         beginText(of: id, in: document)
         feed(aside, reveal: reveal, into: document)
+        if !aside.isRunning {
+            // It ended in the update that started over: put back why, which `feed` took away.
+            PCodeTranscriptItemSync.apply(
+                rows(asides, docked: docked, bootDate: bootDate), to: document, preserving: Self.isStreamRow)
+        }
     }
 
     private func beginText(of id: String, in document: PCodeTranscriptDocumentView) {

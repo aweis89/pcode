@@ -904,6 +904,14 @@ class AgentRuntime:
             async for event in events:
                 if delivered and not partial:
                     quote_delivered()
+                if partial and (
+                    isinstance(event, FunctionToolCallEvent)
+                    or (isinstance(event, PartStartEvent) and not isinstance(event.part, TextPart))
+                ):
+                    # Some providers add text to a part that already ended, and no
+                    # second end follows: whatever comes next ends it.
+                    blocks.append(partial)
+                    partial = ""
                 if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                     partial += event.part.content
                     activity = "Responding…"

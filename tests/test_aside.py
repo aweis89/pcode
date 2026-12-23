@@ -692,6 +692,32 @@ def test_a_side_run_says_when_its_text_is_over(tmp_path):
     assert reports[-1] == ("Looking.\n\nDone.", "")
 
 
+def test_a_tool_call_ends_side_text_added_after_its_part_ended(tmp_path):
+    from pydantic_ai import (
+        FunctionToolCallEvent,
+        PartDeltaEvent,
+        PartEndEvent,
+        PartStartEvent,
+        TextPart,
+        TextPartDelta,
+        ToolCallPart,
+    )
+
+    async def events():
+        yield PartStartEvent(index=0, part=TextPart(content="Hello"))
+        yield PartEndEvent(index=0, part=TextPart(content="Hello"), next_part_kind="thinking")
+        yield PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="world"))
+        yield FunctionToolCallEvent(ToolCallPart("shell", {"command": "ls"}, tool_call_id="a"))
+
+    runtime = AgentRuntime(Agent(TestModel(), capabilities=[create_coder(tmp_path)]))
+    reports = []
+    asyncio.run(runtime._aside_answer(events(), lambda *report: reports.append(report)))
+    assert reports[-2:] == [
+        ("Hello\n\nworld", "Run shell · ls"),
+        ("Hello\n\nworld", ""),
+    ]
+
+
 def test_aside_browser_streams_the_answer_and_marks_it_read():
     from pcode.aside_ui import AsideBrowser
 
