@@ -87,6 +87,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     let typography: PCodeTypography
     let controller: PCodeLiveTranscriptController
     var bottomContentInset: CGFloat = 0
+    var topContentInset: CGFloat = 0
     var extraBottomScrollPadding: CGFloat = 0
     /// The session pane this transcript belongs to.
     weak var nativePane: PCodeSessionPane?
@@ -125,6 +126,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         }
         let scrollView = parked?.scrollView ?? PCodeTranscriptScrollView(typography: typography, theme: theme)
         scrollView.bottomContentInset = bottomContentInset
+        scrollView.topContentInset = topContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
         scrollView.transcriptDocumentView.following.holdsAtAnswers = true
         syncResultFooter(scrollView.transcriptDocumentView)
@@ -186,6 +188,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let typoID = ObjectIdentifier(typography)
 
         nsView.bottomContentInset = bottomContentInset
+        nsView.topContentInset = topContentInset
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
         nsView.isContentVisible = context.environment.pcodeWindowOnScreen
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
@@ -517,6 +520,12 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             guard let text = paneFor()?.composer.textView else { return false }
             return text.selectedRange().length > 0
         }
+        scrollView.onFindBarChange = { [weak controller] shown in controller?.findBarShown = shown }
+        // A new or parked view may come back with its bar the other way; not during a view update.
+        let finding = scrollView.isFindBarVisible
+        if controller.findBarShown != finding {
+            DispatchQueue.main.async { [weak controller] in controller?.findBarShown = finding }
+        }
         scrollView.canHandleFindShortcut = { [weak scrollView] in
             guard let scrollView,
                   !scrollView.isHiddenOrHasHiddenAncestor,
@@ -584,6 +593,8 @@ struct PCodeMainWindowTranscriptView: View {
     let sessionID: String?
     var hostID: String? = nil
     let bottomContentInset: CGFloat
+    /// What the plan drawer covers at the top of the transcript.
+    var topContentInset: CGFloat = 0
     /// The session pane: its composer owns the controller (to show prompts sent
     /// before the host attached).
     let nativePane: PCodeSessionPane
@@ -600,6 +611,7 @@ struct PCodeMainWindowTranscriptView: View {
         sessionID: String?,
         hostID: String? = nil,
         bottomContentInset: CGFloat,
+        topContentInset: CGFloat = 0,
         nativePane: PCodeSessionPane,
         surfaceBackground: NSColor? = nil,
         showsResultFooter: Bool = false
@@ -607,6 +619,7 @@ struct PCodeMainWindowTranscriptView: View {
         self.sessionID = sessionID
         self.hostID = hostID
         self.bottomContentInset = bottomContentInset
+        self.topContentInset = topContentInset
         self.nativePane = nativePane
         self.surfaceBackground = surfaceBackground
         self.showsResultFooter = showsResultFooter
@@ -667,6 +680,7 @@ struct PCodeMainWindowTranscriptView: View {
                 typography: typography,
                 controller: controller,
                 bottomContentInset: bottomContentInset,
+                topContentInset: topContentInset,
                 extraBottomScrollPadding: extraScrollPadding,
                 nativePane: nativePane,
                 showsResultFooter: showsResultFooter)

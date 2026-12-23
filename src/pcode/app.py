@@ -60,8 +60,6 @@ from pcode.preferences import (
     SYNTAX_THEMES,
     THINKING_KEYS,
     THINKING_MODES,
-    apply_effort,
-    apply_thinking,
     canonical,
     hints_preference,
     load_preferences,
@@ -167,7 +165,7 @@ def restore_signal_handler(loop, signum: int, previous) -> None:
 
 
 def _controller_attribute(name: str) -> property:
-    """A session attribute the terminal reads and sets on its controller."""
+    """A session attribute on the terminal's controller; the controller says which can be set."""
     return property(
         lambda self: getattr(self.controller, name),
         lambda self, value: setattr(self.controller, name, value),
@@ -270,25 +268,10 @@ class PreviewApp:
         self.host_watch = HostWatch(self.connection)
         self.chrome = TerminalChrome(self.transcript, self.activity, self.connection)
         self.controller.task_id = task_id
-        self.controller.session_effort = session_effort or None
-        self.model = model
-        self.controller.rate_limit_fallback_from = (
-            saved_session.info.rate_limit_fallback_from
-            if saved_session is not None and saved_session.info.model == model
-            else None
+        self.controller.effort.start_at(session_effort)
+        self.controller.session_model.start_on(
+            model, saved_session.info if saved_session is not None else None
         )
-        if saved_session is not None:
-            self.controller.restore_served_model(saved_session.info)
-        if (
-            saved_session is not None
-            and saved_session.info.model == model
-            and saved_session.info.team
-        ):
-            from pcode.teams import Team
-
-            self.controller.team = Team.from_dict(saved_session.info.team)
-        else:
-            self.controller.team = None
         self.initial_prompt = initial_prompt
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -311,9 +294,7 @@ class PreviewApp:
         self._attach_note: str | None = None
         agent = getattr(self.runtime, "agent", None)
         if agent is not None and model:
-            apply_effort(agent, model, self.controller.effort_for(model))
-        if agent is not None and model:
-            apply_thinking(agent, model, self.activity.thinking_mode)
+            self.controller.effort.tune(agent, model)
         if console is None:
             # The editor's own terminal, which the startup probe has measured.
             ascii_wanted = glyphs.wanted(glyph_setting, wide=ambiguous_wide())
@@ -416,7 +397,8 @@ class PreviewApp:
         """The session shown: `/attach` and a move into a host swap it."""
         return self.connection.controller
 
-    # The session's state, read and set through the controller that owns it.
+    # The session's state, through the controller that owns it. The model, its team and
+    # its fallback are read-only: `controller.session_model` changes them.
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
     rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
@@ -441,9 +423,6 @@ class PreviewApp:
 
     def adjust_effort(self, direction: int) -> None:
         self.controller.adjust_effort(direction)
-
-    def switch_model(self, model: str):
-        return self.controller.switch_model(model)
 
     # SessionView: what the controller shows. See pcode.controller.SessionView.
 

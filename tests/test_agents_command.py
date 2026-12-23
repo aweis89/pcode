@@ -243,7 +243,9 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         json.dumps({"version": 1, "mode": "auto", "models": ["openai-codex:gpt-5.4"]}) + "\n"
     )
     app, stream = _make_app(tmp_path, runtime=_runtime())
-    app.controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai-codex:gpt-5.4")
+    app.controller.session_model.set_team(
+        Team("duo", "anthropic:claude-opus-4-6", "openai-codex:gpt-5.4")
+    )
 
     asyncio.run(app.controller.run_command("/agents model"))
     text = stream.getvalue()
@@ -253,7 +255,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
     assert "inherit (global: auto)" in text
 
     # Disallowed route is skipped; fallback session model outside allowlist is shown as blocked.
-    app.controller.team = None
+    app.controller.session_model.set_team(None)
     (config_dir() / "implementation-routing.json").write_text(
         json.dumps({"version": 1, "mode": "auto", "models": ["openai:gpt-5"]}) + "\n"
     )
@@ -346,7 +348,9 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         agent_policy.set_session(saved.directory, "usage", "prefer")
         save_preferences(subagent_models="openai:gpt-5")
         app, stream = _make_app(tmp_path, runtime=_runtime(session=saved, worker_tokens=1_250))
-        app.controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5")
+        app.controller.session_model.set_team(
+            Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5")
+        )
         app.activity.workers.items.append(Worker(call_id="c1", agent="worker", task="check"))
 
         asyncio.run(app.controller.run_command("/agents status"))
@@ -484,7 +488,7 @@ def test_app_state_exposure_and_real_hosted_session(tmp_path):
                     session_id=saved.info.id,
                 )
                 host = SessionHost(entry, host_dir)
-                host.controller.model = "anthropic:claude-opus-4-6"
+                host.controller.session_model.start_on("anthropic:claude-opus-4-6")
                 host.controller.workspace = tmp_path
                 host.controller.runtime = _runtime(session=saved)
                 host.controller.startup_pending = False
@@ -573,7 +577,7 @@ def test_agents_model_save_pairs_with_the_lead(tmp_path):
         assert "same --save to unpair" in text
 
         # Team sessions refuse --save.
-        controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5")
+        controller.session_model.set_team(Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5"))
         asyncio.run(run("/agents model openai:gpt-5 --save"))
         assert "--save pairs a worker with one lead model" in stream.getvalue()
         assert agent_policy.pairing_for("anthropic:claude-opus-4-6") is None

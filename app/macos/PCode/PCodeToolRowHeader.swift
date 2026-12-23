@@ -656,7 +656,7 @@ final class PCodeDelegateModelBadgeView: NSButton {
         lastRunning = running
         iconView.image = Self.providerIcon(presentation)
         iconView.setAccessibilityLabel(presentation?.providerLabel)
-        labelView.stringValue = identity.shortName
+        labelView.stringValue = identity.displayName
         toolTip = identity.help
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)

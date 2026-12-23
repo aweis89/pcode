@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -330,7 +331,7 @@ def test_conductor_model_and_effort_preferences_stay_independent(
     view = _DummyView()
     controller = SessionController(view, Activity())
     controller.conductor_mode = True
-    controller.model = "antigravity:gemini-4-neon"
+    controller.session_model.start_on("antigravity:gemini-4-neon")
     controller.runtime = SimpleNamespace(
         agent=SimpleNamespace(model=TestModel(), model_settings={}),
     )
@@ -343,18 +344,18 @@ def test_conductor_model_and_effort_preferences_stay_independent(
 
     # Saving effort in Conductor writes conductor_effort, never overwriting regular effort.
     monkeypatch.setattr(
-        "pcode.controller.effort_setting",
+        "pcode.session_effort.effort_setting",
         lambda model, resolved=None: "antigravity_effort",
     )
     monkeypatch.setattr(
         "pcode.preferences.effort_setting",
         lambda model, resolved=None: "antigravity_effort",
     )
-    controller.effort("high")
+    controller.effort.set("high")
     prefs_after = load_preferences()
     assert prefs_after["effort"] == "low"
     assert prefs_after["conductor_effort"] == "high"
-    assert controller.effort_for("antigravity:gemini-4-neon") == "high"
+    assert controller.effort.for_model("antigravity:gemini-4-neon") == "high"
 
 
 @pytest.mark.anyio
@@ -1180,11 +1181,11 @@ async def test_start_session_model_effort_overrides_wait_and_open_pane(
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
             host.controller.task_id = kwargs.get("task_id")
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             host.controller.runtime = AgentRuntime(
                 agent,
                 session_factory=lambda: host.controller._create_session(kwargs["model"]),
@@ -1358,11 +1359,11 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
             host.controller.task_id = kwargs.get("task_id")
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             if fail_startup:
                 host.controller.startup_error = RuntimeError("bad api key")
             else:
@@ -1535,10 +1536,10 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
                 state="idle",
             )
             host = SessionHost(entry, directory=hosts_dir)
-            host.controller.model = kwargs["model"]
+            host.controller.session_model.start_on(kwargs["model"])
             host.controller.workspace = kwargs["workspace"]
             host.controller.session_dir = sessions_dir
-            host.controller.session_effort = kwargs.get("effort")
+            host.controller.effort.start_at(kwargs.get("effort"))
             host.controller.runtime = AgentRuntime(agent)
             active_hosts.append(host)
 
@@ -1773,3 +1774,33 @@ async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.Mon
     # Cross-profile absolute paths are refused.
     with pytest.raises(ToolFailed, match="different profile"):
         await detached_tools["create_task"](ctx, project=str(other), title="Cross profile")
+
+
+def test_reloading_extensions_rebuilds_the_conductors_own_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/reload` (and /trust or /subagents after it) must not hand it the coding agent."""
+    controller = SessionController(_DummyView(), Activity())
+    controller.conductor_mode = True
+    controller.workspace = tmp_path
+    controller.session_model.start_on("test:local")
+    loaded = SimpleNamespace(
+        capabilities=(), subagents=(), extensions=(), failed=(), disabled=(), report=lambda _: []
+    )
+    monkeypatch.setattr(controller, "_load_extensions", lambda *_args: loaded)
+    monkeypatch.setattr(controller, "register_extension_commands", lambda: None)
+    built: list[dict] = []
+
+    def create_agent(*_args, **kwargs):
+        built.append(kwargs)
+        return SimpleNamespace(model=TestModel(), model_settings={})
+
+    async def refresh_context() -> None:
+        pass
+
+    monkeypatch.setattr("pcode.agent.create_agent", create_agent)
+    controller.runtime = SimpleNamespace(
+        agent=None, replace_agent=lambda agent: None, refresh_context=refresh_context
+    )
+    asyncio.run(controller.reload_extensions())
+    assert built == [{"conductor_mode": True}]

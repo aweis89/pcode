@@ -143,25 +143,23 @@ struct PCodeInspectorPlanAndWrapTests {
         #expect(PCodePlanPlacement.visibleInlineSurface(inspectorOpen: true, activeTab: .files, mounted: [.activity]) == nil)
     }
 
-    @Test func floatingCardStepsAsideForTheInlinePlan() {
-        #expect(PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: true, inlineVisible: false))
-        #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: true, inlineVisible: true))
-        #expect(!PCodePlanPlacement.showsFloatingCard(pinned: false, cardFits: true, hasPlan: true, inlineVisible: false))
-        #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: false, hasPlan: true, inlineVisible: false))
-        #expect(!PCodePlanPlacement.showsFloatingCard(pinned: true, cardFits: true, hasPlan: false, inlineVisible: false))
+    @Test func planDrawerStepsAsideForTheInlinePlanAndFind() {
+        typealias P = PCodePlanPlacement
+        #expect(P.showsDrawer(open: true, hasPlan: true, inlineVisible: false, finding: false))
+        #expect(!P.showsDrawer(open: false, hasPlan: true, inlineVisible: false, finding: false))
+        #expect(!P.showsDrawer(open: true, hasPlan: false, inlineVisible: false, finding: false))
+        #expect(!P.showsDrawer(open: true, hasPlan: true, inlineVisible: true, finding: false))
+        #expect(!P.showsDrawer(open: true, hasPlan: true, inlineVisible: false, finding: true))
     }
 
-    @Test func planShortcutWorksOnTheInlinePlanAndFloatsOtherwise() {
+    @Test func planShortcutWorksOnTheInlinePlanElseTheDrawer() {
         typealias P = PCodePlanPlacement
-        // No inline plan: the usual card or popover.
-        #expect(P.toggleAction(inline: nil, inlineExpanded: true, floatingShown: false) == .floating)
-        // A popover still showing is hidden first, as before.
-        #expect(P.toggleAction(inline: .activity, inlineExpanded: true, floatingShown: true) == .floating)
+        #expect(P.toggleAction(inline: nil, inlineExpanded: true) == .drawer)
         // Activity: open a folded plan, fold an open one.
-        #expect(P.toggleAction(inline: .activity, inlineExpanded: false, floatingShown: false) == .revealInline(.activity))
-        #expect(P.toggleAction(inline: .activity, inlineExpanded: true, floatingShown: false) == .collapseInline)
+        #expect(P.toggleAction(inline: .activity, inlineExpanded: false) == .revealInline(.activity))
+        #expect(P.toggleAction(inline: .activity, inlineExpanded: true) == .collapseInline)
         // Files page: bring it into view.
-        #expect(P.toggleAction(inline: .files, inlineExpanded: true, floatingShown: false) == .revealInline(.files))
+        #expect(P.toggleAction(inline: .files, inlineExpanded: true) == .revealInline(.files))
     }
 
     @Test @MainActor func inspectorStateTracksTheVisibleInlinePlan() {

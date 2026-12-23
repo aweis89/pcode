@@ -54,11 +54,17 @@ struct PCodeBranchPRError: LocalizedError {
         /// app, or the work was merged.
         func isDue(checkout: String, now: Date = Date(), prompted: Bool = false) -> Bool {
             guard self.checkout == checkout else { return true }
-            // An open PR can change any minute, and one can be opened for a commit already
-            // pushed. A finished one rarely changes without a new commit.
-            let settled = pr?.state == .merged || pr?.state == .closed
-            let wait: TimeInterval = settled ? 300 : prompted ? 5 : pr == nil ? 60 : 30
-            return now.timeIntervalSince(attemptedAt) >= wait
+            return now.timeIntervalSince(attemptedAt) >= wait(for: pr?.state, prompted: prompted)
+        }
+    }
+
+    /// An open PR can change any minute, and one can be opened for a commit already
+    /// pushed. A finished one rarely changes without a new commit.
+    nonisolated static func wait(for state: PCodeBranchPR.State?, prompted: Bool) -> TimeInterval {
+        switch state {
+        case .merged, .closed: 300
+        case .open: prompted ? 5 : 30
+        case nil: prompted ? 5 : 60
         }
     }
 

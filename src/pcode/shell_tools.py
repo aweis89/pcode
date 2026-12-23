@@ -39,10 +39,10 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
-from pcode import change_events
+from pcode import change_events, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import BotShell
-from pcode.steering import steering_pending
+from pcode.steering import holding_back_results, steering_pending
 
 # Long enough for a real build or test suite, short enough that the tool call
 # returns before provider request timeouts and the conversation keeps its
@@ -178,6 +178,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 background=background,
                 purpose=purpose,
                 resource=resource,
+                pulls=session_prs.owner(command),
             )
             job.receipt = receipt
         except ValueError as exc:
@@ -212,7 +213,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
 
         Returns the job's output and exit status once it finishes, or a job
         handle again if the wait ends first. Use this when you need a
-        background job's result before you can continue.
+        background job's result before you can continue. Results of tools called
+        together arrive together, so call it on its own if you need another
+        tool's result sooner.
 
         Pass `until_output` to wait for readiness instead of exit: a server
         that never exits is ready when its log says so.
@@ -304,6 +307,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         stream = _OutputStream(job, ctx, matching=match is not None, from_tail=from_tail)
         matched = False
         released = False
+        holding_back = False
         generation = self._jobs.release_generation
         job.waiting = True
         try:
@@ -321,6 +325,9 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                     # become deliverable once MCP activation finishes.
                     if self._jobs.release_generation != generation or steering_pending(ctx):
                         released = True
+                        break
+                    if holding_back_results(ctx):
+                        holding_back = True
                         break
                     await anyio.sleep(_POLL_INTERVAL)
             await stream.drain()
@@ -343,6 +350,14 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 return self._handle(job, reason="Queued in the background.")
             if released:
                 reason = "The user sent a follow-up, so the wait ended; the command did not."
+            elif holding_back:
+                reason = (
+                    "The user sent a message recently and this wait was holding back your "
+                    "other results, so the wait ended; the command did not. Finish what the "
+                    f'user asked first. To wait again after that, call wait_for_job("{job.id}") '
+                    "with no other tool beside it"
+                    + (", passing the same until_output." if match is not None else ".")
+                )
             else:
                 reason = f"The wait ended after {format_duration(timeout)}, not the command."
             return self._handle(job, reason=f"{reason} It was not killed.")

@@ -166,6 +166,9 @@ struct PCodeSessionResults: Equatable {
         /// A change the existing review sheet can open (`showReview(sessionID:)`).
         var canReview = false
         var changes: LocalChanges?
+        /// Every pull request the session created, newest first. Never evidence of where
+        /// `changes` stand: they can be in other repositories.
+        var createdPRs: [CreatedPR] = []
 
         var branchSummary: String {
             if !branch.isEmpty && !base.isEmpty {
@@ -267,6 +270,7 @@ struct PCodeSessionResults: Equatable {
     ///     observed result. Nil where no command history is loaded (a closed session).
     ///   - mergeState: where `changes` stand against the branch they are meant for
     ///     (`PCodeGitDiffProvider.mergeState`).
+    ///   - createdPRs: the pull requests pcode saw the session create (`PCodeCreatedPRs`).
     static func build(
         tree: PCodeConversationTree,
         isRunning: Bool = false,
@@ -278,6 +282,7 @@ struct PCodeSessionResults: Equatable {
         head: String? = nil,
         changes: [PCodeFileDiff] = [],
         mergeState: PCodeMergeState? = nil,
+        createdPRs: [CreatedPR] = [],
         commands: [PCodeInspectorCommandItem]? = nil,
         trackedWork: [PCodeTrackedWorkItem] = []
     ) -> PCodeSessionResults {
@@ -292,7 +297,7 @@ struct PCodeSessionResults: Equatable {
         results.work = work(
             review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable,
             branchPR: branchPR, branchPRCheckedAt: branchPRCheckedAt, head: head,
-            changes: changes, mergeState: mergeState)
+            changes: changes, mergeState: mergeState, createdPRs: createdPRs)
         results.checks = checks(for: trackedWork, commands: commands)
         results.commandsLoaded = commands != nil
         return results
@@ -640,9 +645,11 @@ struct PCodeSessionResults: Equatable {
         branchPRCheckedAt: Date?,
         head: String?,
         changes: [PCodeFileDiff],
-        mergeState: PCodeMergeState?
+        mergeState: PCodeMergeState?,
+        createdPRs: [CreatedPR] = []
     ) -> Work? {
         var work = Work()
+        work.createdPRs = createdPRs
         if let review {
             work.branch = review.branch
             work.base = review.base
@@ -680,7 +687,9 @@ struct PCodeSessionResults: Equatable {
                 },
                 mergeState: mergeState)
         }
-        guard work.pullRequest != nil || work.changes != nil || work.canReview else { return nil }
+        guard work.pullRequest != nil || work.changes != nil || work.canReview || !createdPRs.isEmpty else {
+            return nil
+        }
         return work
     }
 

@@ -13,7 +13,7 @@ Choose a worker model in the **Workers** tab of the `⌘L` picker. For session o
 
 ## Live sub-agents, direct steering, and nesting
 
-When a session delegates work, every worker gets a live row in Activity with its task title, worker ID (`w1`, `w2`), elapsed timer, and non-default metadata: custom agent type, workspace mode (`isolated` or `shared`), live phase, and cross-provider model short name (for example `gemini-4-neon` or `gpt-6-astra` when a Claude session delegates to Antigravity or Codex). For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
+When a session delegates work, every worker gets a live row in Activity with its task title, worker ID (`w1`, `w2`), elapsed timer, and non-default metadata: custom agent type, workspace mode (`isolated` or `shared`), live phase, and the provider and model it runs on (for example `Antigravity: Neon 4` or `Codex: Astra 6.3` when a Claude session delegates to Antigravity or Codex). For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
 
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-light.png#only-light)
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-dark.png#only-dark)
@@ -74,12 +74,7 @@ When the agent creates a plan, a **Plan** section pins above the activity list a
 
 The progress bar weights steps by size (`S` = 1, `M` = 3, `L` = 8, unsized steps counted as `M`), credits an in-progress step at half its weight, and leaves cancelled steps out, while the `n/m` header stays a plain step count.
 
-Even with the inspector closed, the same `Plan n/m` meter sits above the composer. Click it or press `⇧⌘K` to pin the checklist in the right gutter beside the transcript (or as a popover on narrower panes).
-
-![Session with inspector closed and the docked Plan checklist card open in the right gutter](../assets/screenshots/app/plan-gutter-card-light.png#only-light)
-![Session with inspector closed and the docked Plan checklist card open in the right gutter](../assets/screenshots/app/plan-gutter-card-dark.png#only-dark)
-
-*Press ⇧⌘K (or click the Plan pill) to pin the checklist in the right gutter even while the inspector is closed.*
+Even with the inspector closed, the same `Plan n/m` meter sits above the composer. Click it or press `⇧⌘K` to pull the checklist down over the top of the transcript, lined up with the text. It lies over the oldest lines on screen (a conversation too short to fill the pane moves down below it) and stays open until you close it.
 
 ## Live status outside the inspector and journal replay
 

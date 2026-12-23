@@ -652,16 +652,20 @@ def test_btw_puts_a_bare_model_under_the_sessions_provider(monkeypatch):
         model="claude:claude-opus-5-5", runtime=FanOutRuntime(), console=Console(file=StringIO())
     )
     controller = app.controller
-    assert controller.qualified(SideTarget("claude-fable-5-2", "high")) == SideTarget(
+    assert controller.session_model.qualified(SideTarget("claude-fable-5-2", "high")) == SideTarget(
         "claude:claude-fable-5-2", "high"
     )
-    assert controller.qualified(SideTarget("anthropic:claude-fable-5-2")).model == (
+    assert controller.session_model.qualified(SideTarget("anthropic:claude-fable-5-2")).model == (
         "anthropic:claude-fable-5-2"
     )
     # Naming the conversation's own model bare takes its own, cache-sharing path.
     assert (
-        asyncio.run(controller.target_options(controller.qualified(SideTarget("claude-opus-5-5"))))
+        asyncio.run(
+            controller.session_model.target_options(
+                controller.session_model.qualified(SideTarget("claude-opus-5-5"))
+            )
+        )
         == {}
     )
-    asyncio.run(controller.target_options(SideTarget("claude:claude-fable-5-2")))
+    asyncio.run(controller.session_model.target_options(SideTarget("claude:claude-fable-5-2")))
     assert asked == [("claude:claude-fable-5-2", "claude:claude-opus-5-5")]

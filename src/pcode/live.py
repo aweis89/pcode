@@ -48,7 +48,7 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, StepPersis
 from pydantic_ai_harness.sub_agents import SubAgents
 from pydantic_ai_harness.tool_output_limits import ToolOutputLimits
 
-from pcode import change_events, retries, session_changes
+from pcode import change_events, retries, session_changes, session_prs
 from pcode.agent import SideModel, is_unknown_model, worker_toolsets
 from pcode.aside import SideReply
 from pcode.background_delegation import AbandonedDelegations
@@ -1863,6 +1863,8 @@ class AgentRuntime:
         unmarked = marked = context.history
         if send is not None:
             context.history = marked = mark_unanswered(context.history, self._last_turn())
+            # Kept when a failed request is resumed: it may carry the user's message.
+            context.held_results.reset()
         context.checkpoint = RequestCheckpoint()
         saved = self._open_session()
         run_id = str(uuid4())
@@ -2179,6 +2181,7 @@ class AgentRuntime:
                     ),
                     reminder=STEERING_REMINDER,
                     commit_messages=lambda messages: self._commit_steering(run_id, messages),
+                    held_results=context.held_results,
                 ),
             ]
             # Provider continuations send no prompt over ACP, so keep pcode's
@@ -2320,7 +2323,11 @@ class AgentRuntime:
             worker_toolsets([self.mcp.live()]),
             enabled_servers(self.mcp.servers, self.mcp.unavailable),
         ):
-            with continuation_ctx, change_events.capture(self.session, context.run_id):
+            with (
+                continuation_ctx,
+                change_events.capture(self.session, context.run_id),
+                session_prs.capture(self.session.directory if self.session else None),
+            ):
                 async with agent.run_stream_events(
                     content,
                     message_history=_for_run(history_for_run),

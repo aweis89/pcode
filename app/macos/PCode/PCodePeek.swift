@@ -138,10 +138,18 @@ struct PCodeWorkerIdentity: Equatable, Sendable {
     var lead = ""
     var reason = ""
 
-    var shortName: String { Self.shortName(model) }
+    var displayName: String { Self.displayName(model) }
     var help: String {
         [model, lead.isEmpty ? "" : "Delegated by \(lead)", reason]
             .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// The short name behind its provider (`Codex: Astra 6.3`), since several providers
+    /// serve the same model. The provider leads so truncation never hides it.
+    static func displayName(_ spec: String) -> String {
+        let name = shortName(spec)
+        guard let provider = PCodeAgentModelPresentation.parse(spec)?.providerLabel else { return name }
+        return "\(provider): \(name)"
     }
 
     static func shortName(_ spec: String) -> String {
@@ -167,12 +175,13 @@ struct PCodeWorkerActivity: Equatable {
         guard let first = workers.first else { return "" }
         let source = first.identity.lead.isEmpty ? lead : first.identity.lead
         var names: [String] = []
-        for worker in workers where !names.contains(worker.identity.shortName) {
-            names.append(worker.identity.shortName)
+        for worker in workers where !names.contains(worker.identity.displayName) {
+            names.append(worker.identity.displayName)
         }
         let models = names.prefix(2).joined(separator: " + ") + (names.count > 2 ? " + …" : "")
         let leadName = PCodeWorkerIdentity.shortName(source)
-        let route = leadName.isEmpty || leadName == models ? models : "\(leadName) → \(models)"
+        let sameModel = PCodeWorkerIdentity.displayName(source) == models
+        let route = leadName.isEmpty || sameModel ? models : "\(leadName) → \(models)"
         let detail = workers.count > 1 ? "\(workers.count) workers active" : first.purpose
         return detail.isEmpty ? route : "\(route) · \(detail)"
     }
@@ -2321,7 +2330,8 @@ struct PCodePeekOverlay: View {
                     } status: { showsWords in
                         if let sessionID = target.sessionID, !sessionID.isEmpty {
                             PCodeClosedWorkStatus(
-                                sessionID: sessionID, directory: target.directory, workspace: workspace,
+                                sessionID: sessionID, directory: target.directory,
+                                project: target.info?.normalizedProjectPath ?? target.directory, workspace: workspace,
                                 showsWords: showsWords, onShow: { peek.engage() })
                         }
                     }

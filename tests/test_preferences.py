@@ -28,13 +28,13 @@ def make_app(model="openai-codex:test"):
 
 def test_effort_persists_per_model_and_restores():
     app = make_app()
-    app.controller.effort("high")
+    app.controller.effort.set("high")
     assert load_preferences() == {"model": "openai-codex:test"}
     assert model_efforts() == {"openai-codex:test": "high"}
     assert make_app().current_effort() == "high"
     # Another model keeps its own effort: nothing saved means nothing applied.
     assert make_app("anthropic:claude-opus-4-5").runtime.agent.model_settings is None
-    make_app("anthropic:claude-opus-4-5").controller.effort("low")
+    make_app("anthropic:claude-opus-4-5").controller.effort.set("low")
     assert make_app("anthropic:claude-opus-4-5").runtime.agent.model_settings == {
         "anthropic_effort": "low"
     }
@@ -43,7 +43,7 @@ def test_effort_persists_per_model_and_restores():
     # A Claude model without effort control never gets the setting, saved or not.
     save_model_effort("anthropic:claude-haiku-4-5", "low")
     assert make_app("anthropic:claude-haiku-4-5").runtime.agent.model_settings is None
-    app.controller.effort("default")
+    app.controller.effort.set("default")
     assert make_app().current_effort() == "default"
     assert make_app("anthropic:claude-opus-4-5").current_effort() == "low"
 
@@ -51,7 +51,7 @@ def test_effort_persists_per_model_and_restores():
 def test_shared_effort_default_applies_only_to_models_without_their_own():
     save_preferences(effort="medium")
     assert make_app().current_effort() == "medium"
-    make_app().controller.effort("low")
+    make_app().controller.effort.set("low")
     assert make_app().current_effort() == "low"
     assert make_app("openai-codex:other").current_effort() == "medium"
 
@@ -60,12 +60,12 @@ def test_switch_persists_only_successful_selection(monkeypatch):
     save_preferences(model="openai-codex:old", effort="low")
     app = PreviewApp(console=Console(file=StringIO()))
     monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
-    asyncio.run(app.switch_model("openai-codex:new"))
+    asyncio.run(app.controller.session_model.switch("openai-codex:new"))
     assert load_preferences() == {"model": "openai-codex:new", "effort": "low"}
     assert app.current_effort() == "low"
     with patch("pcode.agent.create_agent", side_effect=ValueError("failed")):
         with pytest.raises(ValueError):
-            asyncio.run(app.switch_model("openai-codex:bad"))
+            asyncio.run(app.controller.session_model.switch("openai-codex:bad"))
     assert load_preferences()["model"] == "openai-codex:new"
     app.runtime.close()
 
@@ -94,7 +94,7 @@ def test_invalid_preferences_are_ignored(content):
 def test_save_failure_does_not_discard_selection():
     app = make_app()
     with patch("pcode.controller.save_preferences", side_effect=PermissionError):
-        app.controller.effort("high")
+        app.controller.effort.set("high")
     assert app.current_effort() == "high"
     assert "Could not save defaults" in app.transcript.console.file.getvalue()
 

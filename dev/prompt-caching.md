@@ -184,6 +184,24 @@ uncached token and a read a fraction of one; `/status` shows the split.
 `SessionInfo` gained defaulted fields, so a session written before this still
 loads.
 
+## What still rewrites a `claude:` session's cache
+
+Measured on 21-23 December 2026, when a rewritten token cost 25 times a cached
+one on Opus 5.6:
+
+- **Idle gaps over five minutes** are most of the cost. One-hour writes don't
+  fix it: priced over the same requests they came out about even for main
+  sessions and a third dearer for workers.
+- **Loading a deferred capability** adds its tools to the tool list, ahead of
+  the whole conversation.
+- **Text added late to the system prompt.** Pydantic AI explains mid-conversation
+  system messages there, by default from the first one on;
+  `default_framing_announcement="always"` in `ClaudeModel.profile` puts it in
+  the first request.
+- **History that comes back in another form.** After a request is prepared,
+  `request_context.messages` holds typed parts rendered as text. Continuing from
+  those matches no transcript; continue from `ctx.messages`.
+
 ## When compaction itself is too large
 
 Nothing upstream bounds the summary request: Harness caps each tool return but

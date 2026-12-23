@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The session's plan, pinned at the top of the Activity tab: a clean header (`Plan`,
 /// `3/6`, and a progress bar) over the full checklist (`PCodePlanStepList`, which the
-/// composer's plan card shares).
+/// plan drawer shares).
 ///
 /// The list is capped (`PCodePlanProgress.listCap`) and scrolls inside, with the step
 /// in flight kept in view, so a long plan never pushes the agents and commands away.
