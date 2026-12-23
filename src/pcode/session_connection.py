@@ -477,6 +477,8 @@ class SessionConnection:
         finally:
             if self._transit is State.REPLACING and not exiting:  # Not replaced.
                 self._transit = None
+                if self.runtime.lost:  # `host_closed` passed over it as expected.
+                    self.session_gone()
                 self._cancel_successor = False
                 self._release_typed()
 

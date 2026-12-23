@@ -1298,7 +1298,7 @@ async def test_steering_reaches_its_turn_after_a_pending_mcp_enable_was_cancelle
             stage.ctrl_c()
         stage.send("first")
         enabling = stage.hold("enabling docs")
-        async with stage.hold("streaming first"):
+        async with stage.hold("starting first"):  # Before it has looked for steering at all.
             stage.send("before", "steering")
             stage.command("/mcp enable docs")
             stage.send("after", "steering")

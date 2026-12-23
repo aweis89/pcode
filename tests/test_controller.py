@@ -7,8 +7,9 @@ from types import SimpleNamespace
 from turns import begin_turn
 
 from pcode.controller import SessionController
-from pcode.message_queue import MessageQueue
+from pcode.message_queue import Message, MessageQueue
 from pcode.queue_holds import HoldKind, QueueHolds
+from pcode.running_turn import Stop, Turns
 from pcode.ui import Activity
 
 
@@ -98,6 +99,39 @@ def test_steering_a_provider_has_leaves_the_panel_as_it_is_shown_and_no_other_li
     queue.put("again", "steering")
     queue.steering_shown(sent)
     assert activity.queued_prompts == ["again"]
+
+
+def test_two_like_messages_a_provider_has_leave_the_panel_one_at_a_time():
+    activity = panel()
+    queue = message_queue(activity)
+    queue.put("go on", "steering")
+    queue.put("go on", "steering")
+    first, second = queue.take_steering(keep_visible=True)
+    queue.steering_shown(first)
+    assert activity.queued_prompts == ["go on"]
+    queue.steering_shown(second)
+    assert activity.queued_prompts == []
+
+
+def test_a_turn_is_cancelled_once_and_ctrl_c_overrides_any_other_stop():
+    async def run():
+        turns = Turns()
+        turn = turns.take(Message("first", "queue"))
+        task = turns.run(asyncio.Event().wait())
+        assert turns.ask_to_stop(Stop.MOVE)
+        turns.cancel()
+        assert not turns.ask_to_stop(Stop.INTERRUPT) and turn.stop is Stop.MOVE
+        turns.cancel()  # Would interrupt what the first one is saving.
+        assert task.cancelling() == 1
+        assert turns.ask_to_stop(Stop.CTRL_C) and turn.stop is Stop.CTRL_C
+        await asyncio.gather(task, return_exceptions=True)
+        assert not turns.running
+        turns.end()
+        assert not turns.ask_to_stop(Stop.MOVE)
+        turns.settle()
+        await turns.settled()
+
+    asyncio.run(run())
 
 
 def test_a_message_dropped_as_it_became_ready_is_not_taken():
