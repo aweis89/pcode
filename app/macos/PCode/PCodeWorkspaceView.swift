@@ -850,11 +850,13 @@ private struct PCodeTerminalSpace: View {
 
 /// Inner inset around a shell terminal (Terminal space and bottom drawer) so its text lines
 /// up with the header's 10pt inset (with Ghostty's own `window-padding-x`) instead of running
-/// into the card's edges. The inset is filled with the terminal's background.
+/// into the card's edges. The inset is filled with the terminal's background, read from the
+/// config because the Peek drawer gives the panes in it a different surface color.
 private struct PCodeShellInset: ViewModifier {
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @EnvironmentObject private var ghostty: Ghostty.App
 
     func body(content: Content) -> some View {
+        let surfaceColors = PCodeSurfaceColors(ghostty.config)
         content
             .padding(PCodeShellDrawerLayout.surfaceInset)
             .background(surfaceColors.background.opacity(surfaceColors.backgroundOpacity))
