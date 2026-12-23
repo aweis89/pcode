@@ -641,6 +641,7 @@ class SessionController:
         # While the session moves to another process (`settle_for_handoff`).
         self._move_hold: Hold | None = None
         self._browser_pane_lock = asyncio.Lock()
+        self._pane_hold: Hold | None = None  # While the browser pane is switched.
         # The messages and slash commands still to run, and the message running.
         self.queue = MessageQueue(activity, self.holds)
         self.turns = Turns()
@@ -1420,7 +1421,7 @@ class SessionController:
         from pcode.browser import STATE
 
         async with self._browser_pane_lock:
-            with self.holds.take(HoldKind.COMMAND):
+            with self.holds.take(HoldKind.COMMAND) as self._pane_hold:
                 return await self._set_browser_pane_locked(bool(enabled), remote_profile, STATE)
 
     async def _set_browser_pane_locked(
@@ -1886,6 +1887,8 @@ class SessionController:
         for line in dropped_commands(typed):
             self.view.warning(line)
         self._drop_messages()
+        if self._pane_hold is not None:
+            self._pane_hold.release()  # As for a running command: it may be stuck.
 
     def cancel(self) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
