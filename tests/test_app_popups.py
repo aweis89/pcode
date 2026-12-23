@@ -327,7 +327,7 @@ def test_a_popup_without_a_command_or_a_tag_is_never_superseded(monkeypatch):
 def test_commands_carried_into_a_host_are_sent_in_the_generation_of_the_move(monkeypatch):
     app = make_app(runtime=Saved())
     full_screen_on(monkeypatch, app, "surface")
-    host, here = Mock(), []
+    host, here = Mock(runtime=SimpleNamespace(lost=False)), []
     app.connection.run_in_terminal = lambda text, tag: here.append((text, tag))
 
     async def shown():

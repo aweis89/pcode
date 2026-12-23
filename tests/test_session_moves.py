@@ -1455,7 +1455,6 @@ def test_a_switch_that_fails_to_leave_this_session_keeps_it_working(play):
     play(scenario)
 
 
-@bug("a host that goes as this terminal turns to it is shown as if it were still there")
 @pytest.mark.parametrize("command", [f"/attach {B}", "/detach"])
 def test_a_host_that_goes_before_it_is_shown_is_said_to_have_gone(play, command):
     async def scenario(stage):
@@ -1469,10 +1468,13 @@ def test_a_host_that_goes_before_it_is_shown_is_said_to_have_gone(play, command)
         stage.hosts[target].stop()
         await asyncio.wait_for(stage.gone[target].wait(), TIMEOUT)
         await stage.settled()
+        await stage.type("typed too late")
         hold.go()
         await stage.until(lambda: shows(app) == target)
         await stage.settled()
-        assert "has exited" in stage.shown()
+        assert stage.shown().count("has exited") == 1
+        if command == "/detach":  # Else the session left said what it dropped.
+            assert stage.fate("typed too late") == ["shown"] and not app.activity.busy
 
     play(scenario)
 

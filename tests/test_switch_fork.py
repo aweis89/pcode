@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.output import DummyOutput
@@ -423,6 +424,8 @@ def test_a_move_carries_what_was_typed_in_the_order_it_was_typed(tmp_path):
     sent, here = [], []
 
     class Host:
+        runtime = SimpleNamespace(lost=False)
+
         def submit(self, text, mode):
             sent.append((text, mode))
 

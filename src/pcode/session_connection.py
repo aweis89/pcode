@@ -611,7 +611,10 @@ class SessionConnection:
         Commands the terminal runs itself go in `commands`, for `_run_carried`.
         """
         for text, mode in previous.take_typed():
-            if mode != COMMAND_MODE:
+            if controller.runtime.lost and not runs_in_terminal(text):
+                # Gone again: released once that is shown, which names it.
+                self._waiting.append(("submit", text, mode))
+            elif mode != COMMAND_MODE:
                 controller.submit(text, mode)
             elif runs_in_terminal(text):
                 commands.append(text)
@@ -751,13 +754,15 @@ class SessionConnection:
             # Only now, while the terminal reads `running` from the new one:
             # the loop running this command ends once it has finished.
             self._retire(previous)
-        controller.on_closed = self.host_closed
         if self._cancel_successor:
             self._cancel_successor = False
             controller.cancel()  # Ahead of what was typed since.
         try:
             await self.terminal.show(controller, welcome, note, preserve_welcome=preserve_welcome)
         finally:
+            controller.on_closed = self.host_closed
+            if controller.runtime.lost:  # Already: nothing else would say so.
+                self.host_closed()
             self._release_typed()
 
     def run_controller(self, controller: SessionController) -> None:
