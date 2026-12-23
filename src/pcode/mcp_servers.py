@@ -572,7 +572,7 @@ class McpServers:
         model request. It keeps its status line and, should this fail, the
         messages queued behind it, which were not waiting on this change.
         """
-        self.controller.queue.mcp_started()
+        work = self.controller.queue.mcp_started()
         self.status = status
         self._enabling_defaults = enabling_defaults
         self._enabling_names = set(names)
@@ -597,14 +597,15 @@ class McpServers:
                 # One asked to stop saw to the queue then: what was sent since stays.
                 if not success and not task.cancelling() and not beside_turn:
                     self.controller.clear_queue()
-                self.task = None
+                if self.task is task:  # Else other work started beside it.
+                    self.task = None
+                    if not self.controller.turns.running:
+                        self.activity.status = ""
+                    self.status = ""
+                    self._enabling_defaults = False
+                    self._enabling_names.clear()
                 self.controller.refresh_busy()
-                if not self.controller.turns.running:
-                    self.activity.status = ""
-                self.status = ""
-                self._enabling_defaults = False
-                self._enabling_names.clear()
-                self.controller.queue.mcp_ended()
+                self.controller.queue.mcp_ended(work)
                 self.view.redraw()
                 self.view.session_changed()
 

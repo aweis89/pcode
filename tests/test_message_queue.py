@@ -1261,6 +1261,24 @@ async def test_steering_reaches_its_turn_after_a_pending_mcp_enable_was_cancelle
 
 
 @scenario
+async def test_messages_wait_for_all_mcp_work_and_run_once_the_last_is_done(docs_server):
+    """Servers on by default start after a resume, beside one the user turned on meanwhile."""
+    async with staged() as stage:
+        servers, first, second = stage.controller.mcp_servers, Hold(), Hold()
+        servers.start_task("one", first.wait(), status="", cancelled="")
+        servers.start_task("two", second.wait(), status="", cancelled="")
+        stage.send("next")
+        async with second:
+            async with first:
+                pass
+            await stage.turn_over()
+            assert stage.said == [] and stage.activity.busy
+            assert servers.task is not None
+        await stage.rest()
+        assert stage.said == ["next"]
+
+
+@scenario
 async def test_a_slow_commands_end_leaves_mcp_work_beside_it_busy(docs_server, monkeypatch):
     monkeypatch.setattr("pcode.usage.usage_report", lambda _target: ["usage"])
     async with staged() as stage:

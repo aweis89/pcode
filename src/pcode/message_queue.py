@@ -151,6 +151,14 @@ class QueuedCommand:
         return self.text.split(maxsplit=1)[0]
 
 
+@dataclass(eq=False)
+class McpWork:
+    """MCP servers being changed: when that was asked for, and its hold on messages."""
+
+    id: int
+    hold: Hold
+
+
 class Steer(str):
     """A steering message's text, carrying when the user sent it and its origin.
 
@@ -203,8 +211,9 @@ class MessageQueue:
         self._commands: list[QueuedCommand] = []
         # The command the command loop is running.
         self._running: QueuedCommand | None = None
-        # The MCP work under way: its hold, and the ID it was asked for at.
-        self._mcp: tuple[Hold, int] | None = None
+        # The MCP work under way. Usually one, but servers on by default can
+        # start beside one the user just turned on.
+        self._mcp: list[McpWork] = []
         # How many times the waiting commands were dropped.
         self.drops = 0
 
@@ -317,21 +326,20 @@ class MessageQueue:
         if self._running is not None:
             commands.append(self._running)
         asked = [command.id for command in commands if mcp_enable(command.text)]
-        if self._mcp is not None:
-            asked.append(self._mcp[1])
-        return min(asked, default=None)
+        return min([*asked, *(work.id for work in self._mcp)], default=None)
 
-    def mcp_started(self) -> None:
+    def mcp_started(self) -> McpWork:
         """MCP work holds messages back, and steering sent after it was asked for."""
         command = self._running
         asked_for = command is not None and mcp_enable(command.text)
         since = command.id if asked_for else next(self._ids)
-        self._mcp = (self._holds.take(HoldKind.MCP), since)
+        work = McpWork(since, self._holds.take(HoldKind.MCP))
+        self._mcp.append(work)
+        return work
 
-    def mcp_ended(self) -> None:
-        if self._mcp is not None:
-            self._mcp[0].release()
-            self._mcp = None
+    def mcp_ended(self, work: McpWork) -> None:
+        self._mcp.remove(work)
+        work.hold.release()
 
     # --- Slash commands ---
 
