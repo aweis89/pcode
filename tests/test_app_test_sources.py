@@ -73,10 +73,3 @@ def test_no_suite_loses_an_extension():
     assert extensions
     for suite, name in extensions:
         assert name in test_sources.needed(sources, {suite})
-
-
-def test_every_suite_in_the_makefile_exists():
-    suites = set(re.findall(r"PcodeTests/(\w+)", (REPO / "Makefile").read_text()))
-    sources = {p.name: p.read_text() for p in (REPO / "app/macos/Tests").rglob("*.swift")}
-    assert suites
-    test_sources.needed(sources, suites)

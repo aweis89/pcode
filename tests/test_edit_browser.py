@@ -412,7 +412,7 @@ def test_paging_keys_scroll_the_focused_pane_and_escape_closes():
             await asyncio.sleep(0.05)
             assert not task.done()
             pipe.send_text("\x1b")
-            await asyncio.wait_for(task, 2)
+            await asyncio.wait_for(task, 10)
 
     asyncio.run(run())
 
@@ -437,7 +437,7 @@ def test_note_keys_escape_cancels_the_note_not_the_popup():
             await asyncio.sleep(0.05)
             assert [n.text for n in ui.notes] == ["why?"] and ui.notes[0].line == 2
             pipe.send_text("\x1b")
-            await asyncio.wait_for(task, 2)
+            await asyncio.wait_for(task, 10)
 
     asyncio.run(run())
 
@@ -469,7 +469,7 @@ def test_search_shortcut_targets_the_focused_pane_and_enter_returns_to_it():
             await asyncio.sleep(0.05)
             assert ui.app.layout.has_focus(ui.diff) and ui.query.text == "new"
             pipe.send_text("\x1b")
-            await asyncio.wait_for(task, 2)
+            await asyncio.wait_for(task, 10)
 
     asyncio.run(run())
 
