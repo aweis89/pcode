@@ -197,6 +197,7 @@ struct PCodeBrowserNavigator: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 6)
+                        .quickBadge(.quick(.jump), in: workspace)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         .help("Drop tabs here to take them out of their folder, or a link to open it")

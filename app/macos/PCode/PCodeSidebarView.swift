@@ -55,7 +55,9 @@ struct PCodeSidebarView: View {
         if browserSidebarActive {
             PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
         } else {
-            PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
+            PCodeSidebarNewConversationButton(
+                workspace: workspace, project: workspace.selectedPane.map(workspace.projectName(for:))
+            ) {
                 workspace.newSession()
             }
         }
@@ -67,6 +69,7 @@ struct PCodeSidebarView: View {
                         .font(PCodeSidebarActionRow.labelFont)
                         .lineLimit(1)
                         .foregroundStyle(Color.primary.opacity(0.9))
+                        .quickBadge(.app(.toggleConductor), in: workspace)
                     Spacer()
                     if workspace.isConductorRunning {
                         Circle().fill(Color.accentColor).frame(width: 6, height: 6)
@@ -92,6 +95,7 @@ struct PCodeSidebarView: View {
                 .buttonStyle(.plain)
                 .help("Show all sessions")
                 .accessibilityLabel("Clear unread filter")
+                .quickBadge(.quick(.jump), in: workspace)
             } else if let title = PCodeSidebarProjectFilterControl.title(
                 projects: workspace.projectGroups, filter: workspace.activeProjectFilter) {
                 Button { workspace.setProjectFilter([]) } label: {
@@ -106,12 +110,14 @@ struct PCodeSidebarView: View {
                 .help("Show all projects")
                 .accessibilityLabel("Clear project filter")
                 .accessibilityValue(title)
+                .quickBadge(.quick(.jump), in: workspace)
             } else {
                 Text("Sessions")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
                     .accessibilityAddTraits(.isHeader)
+                    .quickBadge(.quick(.jump), in: workspace)
             }
             PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal)
             Spacer(minLength: 4)
