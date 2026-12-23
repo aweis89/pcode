@@ -202,8 +202,8 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     /// Style the model families we know (`claude-opus-5-5` → `Opus 5.5`, `gpt-6.3-astra`
-    /// → `GPT-6.3 Astra`, `gemini-3.8-flash` → `Gemini 3.8 Flash`) and keep any other ID
-    /// intact. The provider is drawn beside it, and the tooltip keeps the raw ID.
+    /// → `GPT-6.3 Astra`, `gemini-3.8-flash` → `Gemini 3.8 Flash`, `grok-4.7` → `Grok 4.7`)
+    /// and keep any other ID intact. The provider is drawn beside it, and the tooltip keeps the raw ID.
     static func modelLabel(_ name: String) -> String {
         if name.hasPrefix("gpt-"), name.dropFirst(4).first?.isNumber == true {
             let parts = name.split(separator: "-", maxSplits: 2)
@@ -222,7 +222,7 @@ struct PCodeNativeSessionPaneContent: View {
             else { return name }
             return "\(family.capitalized) \(parts.dropFirst().joined(separator: "."))"
         }
-        if name.hasPrefix("gemini-"), name.dropFirst(7).first?.isNumber == true {
+        if name.hasPrefix("grok-") || (name.hasPrefix("gemini-") && name.dropFirst(7).first?.isNumber == true) {
             let words = name.split(separator: "-").map { word in
                 word.first?.isNumber == true ? String(word) : word.capitalized
             }

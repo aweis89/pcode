@@ -14,7 +14,7 @@ enum PCodeComposerCompaction {
         let pair = id.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
         let aliases = ["openai-codex": "Codex", "openai": "OpenAI", "claude": "Claude",
                        "anthropic": "Anthropic", "google": "Google", "google-cloud": "Vertex",
-                       "bedrock": "Bedrock", "antigravity": "AGY"]
+                       "bedrock": "Bedrock", "antigravity": "AGY", "grok": "Grok"]
         guard let first = pair.first, let alias = aliases[String(first)] else { return id }
         return alias + id.dropFirst(first.count)
     }

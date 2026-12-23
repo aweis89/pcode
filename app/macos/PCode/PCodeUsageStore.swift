@@ -893,8 +893,8 @@ struct PCodeUsageBaseline: Equatable, Codable {
     }
 }
 
-/// App-wide cache of subscription quota percentages (`claude`, `openai-codex`, `antigravity`)
-/// for the title-bar usage gauge and the Plan Usage panel.
+/// App-wide cache of subscription quota percentages (`claude`, `openai-codex`, `antigravity`,
+/// `grok`) for the title-bar usage gauge and the Plan Usage panel.
 ///
 /// One fetch per provider serves every pane using that provider, with disk caching for
 /// instant startup, recent-provider tracking for the title-bar gauge, and TTL /
@@ -930,7 +930,7 @@ final class PCodeUsageStore: ObservableObject {
     /// only providers with a window that moved appear here.
     @Published private(set) var estimatedUsageByProvider: [String: PCodeProviderUsage] = [:]
 
-    nonisolated static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
+    nonisolated static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity", "grok"]
     static let supportedProviders: Set<String> = Set(orderedProviders)
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
@@ -1113,6 +1113,7 @@ final class PCodeUsageStore: ObservableObject {
         case "claude": return "Claude Code"
         case "openai-codex": return "Codex"
         case "antigravity": return "Antigravity"
+        case "grok": return "Grok Build"
         default: return provider
         }
     }
@@ -1122,6 +1123,7 @@ final class PCodeUsageStore: ObservableObject {
         case "claude": return "Claude"
         case "openai-codex": return "Codex"
         case "antigravity": return "AGY"
+        case "grok": return "Grok"
         default: return provider
         }
     }

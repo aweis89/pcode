@@ -484,17 +484,17 @@ struct PCodeHostStateTests {
             })
         let t0 = Date(timeIntervalSince1970: 5_000)
         store.refreshAll(directory: "/tmp", force: false, now: t0)
-        #expect(fetches == ["claude", "openai-codex", "antigravity"])
+        #expect(fetches == ["claude", "openai-codex", "antigravity", "grok"])
         #expect(store.errorByProvider["claude"] == "Not logged in")
 
         // Non-forced refresh within TTL/backoff does nothing.
         store.refreshAll(directory: "/tmp", force: false, now: t0.addingTimeInterval(10))
-        #expect(fetches.count == 3)
+        #expect(fetches.count == 4)
 
-        // Forced refresh refetches all three and clears the error once Claude succeeds.
+        // Forced refresh refetches them all and clears the error once Claude succeeds.
         failClaude = false
         store.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(10))
-        #expect(fetches.count == 6)
+        #expect(fetches.count == 8)
         #expect(store.errorByProvider["claude"] == nil)
         #expect(store.windows(forProvider: "claude").map(\.usedPercent) == [20])
 
@@ -684,20 +684,21 @@ struct PCodeHostStateTests {
             })
 
         // Canonical order when nothing is hidden.
-        #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
+        #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity", "grok"])
 
         // Hidden providers leave the panel; the rest keep canonical order.
         store.toggleHidden("claude")
-        #expect(store.popoverProviders == ["openai-codex", "antigravity"])
+        #expect(store.popoverProviders == ["openai-codex", "antigravity", "grok"])
         store.toggleHidden("openai-codex")
-        #expect(store.popoverProviders == ["antigravity"])
+        #expect(store.popoverProviders == ["antigravity", "grok"])
 
         // Unhiding restores the provider to its canonical slot.
         store.toggleHidden("claude")
-        #expect(store.popoverProviders == ["claude", "antigravity"])
+        #expect(store.popoverProviders == ["claude", "antigravity", "grok"])
 
         store.toggleHidden("claude")
         store.toggleHidden("antigravity")
+        store.toggleHidden("grok")
         #expect(store.popoverProviders.isEmpty)
 
         // Email persists across store reloads.
@@ -849,6 +850,10 @@ struct PCodeHostStateTests {
         #expect(PCodeUsageStore.isLoggedOutError(signedOut))
         #expect(message("\u{1B}[31mdirenv: error .envrc is blocked.\u{1B}[0m\n") == "direnv: error .envrc is blocked.")
         #expect(message("\u{1B}[0m\n") == nil)
+        // Without the Grok CLI or its login, Grok stays out of the popover too.
+        #expect(PCodeUsageStore.isLoggedOutError("No Grok login; run /login grok."))
+        #expect(PCodeUsageStore.isLoggedOutError(
+            "Grok Build CLI (grok) is not installed: https://docs.grok.com/build Then run /login grok."))
     }
 
     @Test func monthlySpendWindowDecodesFormatsAndCalculatesPace() throws {
@@ -1013,7 +1018,7 @@ struct PCodeHostStateTests {
             cacheKey: "legacy-cache",
             fetcher: { _, _, done in done(.failure("offline")) }
         )
-        #expect(reloaded.popoverProviders == ["claude", "antigravity"])
+        #expect(reloaded.popoverProviders == ["claude", "antigravity", "grok"])
     }
 
     @Test func usageDrawerGrowsWithTheMargin() {

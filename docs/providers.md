@@ -309,8 +309,8 @@ sessions on other providers can delegate to `grok:` models.
 - pcode runs Grok without permission prompts, as it does its own tools. pcode's
   guardrails don't cover Grok's built-in tools.
 - Questions and plans arrive as text in the answer, and you reply in the prompt.
-- `/usage` doesn't show Grok Build limits, and pcode profiles share one Grok
-  sign-in.
+- pcode profiles share one Grok sign-in, so `/usage` shows the same Grok limits in
+  every profile.
 - Idle processes stop after `antigravity_idle_minutes`, which covers both CLIs.
 
 ## Model-only HTTP proxy

@@ -366,7 +366,7 @@ struct PCodeUsageEstimateTests {
 
         // Seed both claude and openai-codex, then hide openai-codex.
         store.refreshAll(directory: "/tmp", force: true, now: t0)
-        #expect(fetchedProviders.count == 3)
+        #expect(fetchedProviders.count == PCodeUsageStore.orderedProviders.count)
         store.toggleHidden("openai-codex")
         fetchedProviders.removeAll()
 

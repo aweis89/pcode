@@ -343,6 +343,73 @@ def test_antigravity_usage_errors(monkeypatch, tmp_path):
         usage.antigravity_usage()
 
 
+GROK_BODY = {
+    "status": "ok",
+    "plan": "Team",
+    "period": "monthly",
+    "usedPercent": 8.777,
+    "resetsAt": "2027-01-19T16:14:40Z",
+    "payAsYouGo": {"mode": "limited", "usedCents": 0, "limitCents": 1000},
+    "partialFailure": None,
+}
+GROK_RESET = datetime(2027, 1, 19, 16, 14, 40, tzinfo=UTC).timestamp()
+
+
+def test_grok_summary_and_lines():
+    plan = {"key": "monthly", "label": "mo", "used_percent": 9, "reset_at": GROK_RESET}
+    assert usage.grok_summary(GROK_BODY) == {"provider": "grok", "windows": [plan]}
+    assert usage.grok_lines(GROK_BODY, now=GROK_RESET - 3600) == [
+        "Plan: Team",
+        "Monthly: 9% used, resets in 1h",
+        "Pay-as-you-go: $0.00 of $10.00",
+    ]
+
+    # Pay-as-you-go gets its own bar once some of it is spent.
+    spent = {**GROK_BODY, "payAsYouGo": {"usedCents": 250, "limitCents": 1000}}
+    assert usage.grok_summary(spent)["windows"][1] == {
+        "key": "extra_usage",
+        "label": "extra",
+        "used_percent": 25,
+        "used_amount": 2.5,
+        "limit_amount": 10.0,
+        "currency": "USD",
+        "reset_at": GROK_RESET,
+    }
+
+    managed = {"status": "managedByTeam"}
+    assert usage.grok_summary(managed) == {"provider": "grok", "windows": []}
+    assert usage.grok_lines(managed) == ["Usage limits are managed by your team."]
+    assert usage.grok_lines({}) == ["No limits reported for this login."]
+
+
+def test_grok_usage_runs_the_cli_without_api_keys(monkeypatch, tmp_path):
+    monkeypatch.setenv("XAI_API_KEY", "synthetic-key")
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps(GROK_BODY))
+    grok = _script(
+        tmp_path / "grok",
+        f'echo "[$XAI_API_KEY]|$*" > "$(dirname "$0")/call"\ncat "{payload}"\n',
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda _: grok)
+    assert usage.grok_usage_summary()["windows"][0]["used_percent"] == 9
+    assert (tmp_path / "call").read_text().strip() == "[]|--no-auto-update usage --json"
+
+
+def test_grok_usage_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(usage.shutil, "which", lambda _: None)
+    with pytest.raises(usage.UsageUnavailable, match="not installed.*run /login grok"):
+        usage.grok_usage()
+
+    for body, message in (
+        ('echo "Error: Not signed in. To authenticate:" >&2; exit 1', "No Grok login; run /login"),
+        ('echo "Error: too old" >&2; exit 1', r"failed \(exit 1\): Error: too old"),
+    ):
+        grok = _script(tmp_path / "grok", body + "\n")
+        monkeypatch.setattr(usage.shutil, "which", lambda _, grok=grok: grok)
+        with pytest.raises(usage.UsageUnavailable, match=message):
+            usage.grok_usage()
+
+
 def test_report_keeps_going_when_one_provider_fails(monkeypatch):
     def broken():
         raise usage.UsageUnavailable("No Claude Code login.")
@@ -350,6 +417,7 @@ def test_report_keeps_going_when_one_provider_fails(monkeypatch):
     monkeypatch.setattr(usage, "claude_usage", broken)
     monkeypatch.setattr(usage, "codex_usage", lambda: ["Plan: plus"])
     monkeypatch.setattr(usage, "antigravity_usage", lambda: ["Gemini Models (5h): 10% used"])
+    monkeypatch.setattr(usage, "grok_usage", lambda: ["Monthly: 9% used"])
     assert usage.usage_report() == [
         "Claude Code",
         "  No Claude Code login.",
@@ -357,6 +425,8 @@ def test_report_keeps_going_when_one_provider_fails(monkeypatch):
         "  Plan: plus",
         "Antigravity",
         "  Gemini Models (5h): 10% used",
+        "Grok Build",
+        "  Monthly: 9% used",
     ]
 
 
@@ -403,6 +473,7 @@ def test_usage_command_defaults_to_current_provider_and_accepts_arguments(monkey
         ("antigravity:gemini-4-neon", "/usage", "antigravity"),
         ("claude:claude-sonnet-5", "/usage", "claude"),
         ("openai-codex:gpt-5", "/usage", "openai-codex"),
+        ("grok:grok-4.7", "/usage", "grok"),
         ("anthropic:claude-sonnet-5", "/usage", None),
         ("antigravity:gemini-4-neon", "/usage all", None),
         ("antigravity:gemini-4-neon", "/usage claude", "claude"),
@@ -413,7 +484,7 @@ def test_usage_command_defaults_to_current_provider_and_accepts_arguments(monkey
         app.handle(command)
         assert f"Report:{expected or 'all'}" in buffer.getvalue()
 
-    assert seen == ["antigravity", "claude", "openai-codex", None, None, "claude"]
+    assert seen == ["antigravity", "claude", "openai-codex", "grok", None, None, "claude"]
 
     buffer = StringIO()
     runtime = SimpleNamespace(agent=SimpleNamespace(model=None), history=[])
@@ -421,7 +492,7 @@ def test_usage_command_defaults_to_current_provider_and_accepts_arguments(monkey
         model="antigravity:gemini-4-neon", runtime=runtime, console=Console(file=buffer)
     )
     app.handle("/usage bogus")
-    assert "Usage: /usage [claude|openai-codex|antigravity|all]" in buffer.getvalue()
+    assert "Usage: /usage [claude|openai-codex|antigravity|grok|all]" in buffer.getvalue()
 
 
 def test_duration():

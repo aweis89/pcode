@@ -1,6 +1,6 @@
-"""`/usage`: plan limits and spend for the Claude Code, Codex, and Antigravity logins.
+"""`/usage`: plan limits and spend for the Claude Code, Codex, Antigravity, and Grok logins.
 
-All three come from the logins pcode already runs on, so no admin key is involved:
+They all come from the logins pcode already runs on, so no admin key is involved:
 
 - Claude: Claude Code's own `/usage`, run headless (`claude -p /usage`). The
   CLI answers from its own login; pcode never reads Claude Code's token.
@@ -9,6 +9,7 @@ All three come from the logins pcode already runs on, so no admin key is involve
   refreshes it on a 401, and never writes the Codex CLI's `auth.json`.
 - Antigravity: `agy -p /usage --output-format json`, run headless. The CLI
   answers from its own login without a model turn.
+- Grok: `grok usage --json`, which also answers from the CLI's own login.
 """
 
 import asyncio
@@ -44,11 +45,14 @@ CLAUDE_USAGE_TIMEOUT = 30
 CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
 ANTIGRAVITY_USAGE_TIMEOUT = 15
+GROK_USAGE_ARGS = ("--no-auto-update", "usage", "--json")
+# It starts Grok's background service first, which alone takes about 5 seconds.
+GROK_USAGE_TIMEOUT = 25
 ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
 # The CLI's report continues with a local breakdown of what drove usage.
 CLAUDE_BREAKDOWN_HEADING = "What's contributing"
 CODEX_WINDOW_LABELS = {5 * 3600: "Session (5h)", 7 * 86400: "Weekly"}
-USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity")
+USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity", "grok")
 
 
 class UsageUnavailable(Exception):
@@ -73,6 +77,7 @@ def usage_report(provider: str | None = None) -> list[str]:
         ("claude", "Claude Code", claude_usage),
         ("openai-codex", "Codex", codex_usage),
         ("antigravity", "Antigravity", antigravity_usage),
+        ("grok", "Grok Build", grok_usage),
     )
     if provider is None or provider == "all":
         sources = all_sources
@@ -1018,6 +1023,115 @@ def antigravity_lines(data: dict, now: float | None = None) -> list[str]:
     return ["No limits reported for this login."]
 
 
+# Grok Build
+
+_GROK_WINDOWS = {"weekly": ("weekly", "wk"), "monthly": ("monthly", "mo")}
+
+
+def _fetch_grok_data() -> dict:
+    """Run `grok usage --json` and return the parsed payload."""
+    from pcode.grok import COMMAND, GROK
+
+    executable = shutil.which(COMMAND)
+    if executable is None:
+        raise UsageUnavailable(f"{GROK.install_hint} Then run /login grok.")
+    try:
+        result = subprocess.run(
+            [executable, *GROK_USAGE_ARGS],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=GROK_USAGE_TIMEOUT,
+            cwd=tempfile.gettempdir(),
+            env=GROK.env(),
+        )
+    except subprocess.TimeoutExpired:
+        raise UsageUnavailable("Grok Build CLI did not answer in time.") from None
+    except OSError as error:
+        raise UsageUnavailable(f"Could not run Grok Build CLI ({type(error).__name__}).") from None
+    if result.returncode and "not signed in" in result.stderr.lower():
+        raise UsageUnavailable("No Grok login; run /login grok.")
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or result.returncode:
+        detail = result.stderr.strip().splitlines()[:1]
+        reason = f": {detail[0]}" if detail else ""
+        raise UsageUnavailable(f"`grok usage` failed (exit {result.returncode}){reason}.")
+    return data
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _grok_spend(data: dict) -> tuple[float, float] | None:
+    """Pay-as-you-go dollars used and their limit, or None without a limit."""
+    extra = data.get("payAsYouGo")
+    if not isinstance(extra, dict):
+        return None
+    used, limit = _finite_number(extra.get("usedCents")), _finite_number(extra.get("limitCents"))
+    if used is None or limit is None or limit <= 0:
+        return None
+    return used / 100, limit / 100
+
+
+def grok_summary(data: dict) -> dict:
+    """Structured plan window, plus pay-as-you-go once some of it is spent."""
+    windows: list[dict] = []
+    used = _finite_number(data.get("usedPercent"))
+    period = str(data.get("period") or "limit")
+    reset_at = _iso_timestamp(data.get("resetsAt"))
+    if used is not None:
+        key, label = _GROK_WINDOWS.get(period, (period, period))
+        windows.append({"key": key, "label": label, "used_percent": _clamp_percent(used)})
+    spend = _grok_spend(data)
+    if spend is not None and spend[0] > 0:
+        windows.append(
+            {
+                "key": "extra_usage",
+                "label": "extra",
+                "used_percent": _clamp_percent(spend[0] / spend[1] * 100),
+                "used_amount": spend[0],
+                "limit_amount": spend[1],
+                "currency": "USD",
+            }
+        )
+    if reset_at is not None:
+        for window in windows:
+            window["reset_at"] = reset_at
+    return {"provider": "grok", "windows": windows}
+
+
+def grok_usage_summary() -> dict:
+    return grok_summary(_fetch_grok_data())
+
+
+def grok_usage() -> list[str]:
+    return grok_lines(_fetch_grok_data())
+
+
+def grok_lines(data: dict, now: float | None = None) -> list[str]:
+    now = time.time() if now is None else now
+    if data.get("status") == "managedByTeam":
+        return ["Usage limits are managed by your team."]
+    lines: list[str] = []
+    used = _finite_number(data.get("usedPercent"))
+    if used is not None:
+        label = str(data.get("period") or "limit").capitalize()
+        lines.append(percent_line(label, used, _iso_timestamp(data.get("resetsAt")), now))
+    if spend := _grok_spend(data):
+        lines.append(f"Pay-as-you-go: ${spend[0]:.2f} of ${spend[1]:.2f}")
+    if not lines:
+        return ["No limits reported for this login."]
+    plan = data.get("plan")
+    return [f"Plan: {plan}", *lines] if isinstance(plan, str) and plan else lines
+
+
 def _clamp_percent(value: float) -> int:
     return round(max(0.0, min(100.0, float(value))))
 
@@ -1028,6 +1142,7 @@ def usage_summary(provider: str) -> dict:
         "claude": claude_usage_summary,
         "openai-codex": codex_usage_summary,
         "antigravity": antigravity_usage_summary,
+        "grok": grok_usage_summary,
     }
     fetch = sources.get(provider)
     if fetch is None:

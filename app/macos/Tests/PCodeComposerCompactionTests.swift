@@ -15,6 +15,7 @@ struct PCodeComposerCompactionTests {
     @Test func compactLabelsKeepProvidersAndProfilesDistinct() {
         #expect(Compaction.providerLabel("openai-codex@work") == "Codex@work")
         #expect(Compaction.providerLabel("claude") == "Claude")
+        #expect(Compaction.providerLabel("grok") == "Grok")
         #expect(Compaction.providerLabel("anthropic") == "Anthropic")
         #expect(Compaction.providerLabel("custom-provider") == "custom-provider")
         let levels = ["default", "low", "medium", "high", "xhigh", "persistent", "other"]

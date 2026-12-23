@@ -177,6 +177,7 @@ struct PCodeComposerTests {
         #expect(PCodeNativeSessionPaneContent.modelLabel("claude-3-5-sonnet-20241022") == "claude-3-5-sonnet-20241022")
         #expect(PCodeNativeSessionPaneContent.modelLabel("gemini-3.1-pro-preview") == "Gemini 3.1 Pro Preview")
         #expect(PCodeNativeSessionPaneContent.modelLabel("gemini-helium") == "gemini-helium")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("grok-4.7") == "Grok 4.7")
         // The provider stays beside the short name: `claude` and `anthropic` serve the same model.
         let display = PCodeNativeSessionPaneContent.modelPillDisplay(model: "anthropic:claude-opus-5-5", team: nil)
         #expect(display?.provider == "anthropic" && display?.model == "Opus 5.5")

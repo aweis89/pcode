@@ -1293,9 +1293,9 @@ class SessionController:
             Command(
                 "/usage",
                 "Plan limits and spend (current provider, or claude / openai-codex / "
-                "antigravity / all)",
+                "antigravity / grok / all)",
                 self.usage,
-                ("claude", "openai-codex", "antigravity", "all"),
+                ("claude", "openai-codex", "antigravity", "grok", "all"),
                 group="Inspect",
             ),
         )
