@@ -433,7 +433,7 @@ final class PCodeDictation: ObservableObject {
             watch?.rebase(to: text)
             return
         }
-        let offer = watch?.update(text)
+        let offer = watch?.update(text, isName: PCodeSpeechPreferences.shared.isName)
         // Typing somewhere else leaves a fix just made on offer; reworking the same words
         // replaces or withdraws it.
         if offer == nil, watch?.movedOn == true { return }
@@ -466,8 +466,7 @@ final class PCodeDictation: ObservableObject {
         let prefs = PCodeSpeechPreferences.shared
         switch suggestion.offer {
         case .pair(let heard, let meant):
-            let contextual = PCodeSpeechPreferences.isOrdinary(heard)
-            prefs.addCorrection(heard: heard, meant: meant, contextual: contextual)
+            let contextual = prefs.learn(heard: heard, meant: meant)
             watchSession?.showToast(contextual
                 ? "Will write “\(meant)” for “\(heard)” when it fits."
                 : "Will write “\(meant)” for “\(heard)”.")

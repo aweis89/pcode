@@ -40,6 +40,24 @@ enum PCodeSpeechCleanup {
         """
     }
 
+    /// What to tell the model about the learned corrections whose heard words are in `raw`.
+    /// Without this it almost never proposes them: an ordinary word looks right to it.
+    static func instructions(for corrections: [PCodeSpeechCorrection], in raw: String) -> String {
+        let heard = " " + PCodeSpeechGuard.tokens(raw).map(\.key).joined(separator: " ") + " "
+        let said = corrections.filter { correction in
+            let words = PCodeSpeechGuard.tokens(correction.heard).map(\.key).joined(separator: " ")
+            return correction.contextual && heard.contains(" " + words + " ")
+        }
+        guard let first = said.first else { return "" }
+        let pairs = said.map { "\"\($0.heard)\" for \"\($0.meant)\"" }.joined(separator: ", ")
+        return """
+         For this speaker the recogniser often writes ordinary words where they said a name: \(pairs). Write the \
+        name when the words are used like the name of a product, project or tool ("in \(first.heard)", "the \
+        \(first.heard) app", "restart \(first.heard)"). Keep the ordinary words when they are used in their \
+        ordinary sense, or are part of another name.
+        """
+    }
+
     struct Cleaned {
         /// The model's rewrite.
         let suggested: String
@@ -64,7 +82,7 @@ enum PCodeSpeechCleanup {
         guard case .available = SystemLanguageModel.default.availability else { return nil }
         var seen = Set<String>()
         let spelled = (terms + corrections.map(\.meant)).filter { seen.insert($0.lowercased()).inserted }
-        let instructions = instructions(terms: spelled)
+        let instructions = instructions(terms: spelled) + instructions(for: corrections, in: raw)
         let rewrite: String? = await PCodeDeadline.run(seconds: timeout) {
             let session = LanguageModelSession(instructions: instructions)
             return try? await session.respond(to: "Dictated text: \(raw)").content
@@ -475,7 +493,10 @@ struct PCodeDictationWatch: Equatable {
     }
 
     /// Takes the draft's new text and returns what to offer, if anything.
-    mutating func update(_ current: String) -> Offer? {
+    ///
+    /// `isName` says whether a word is a name rather than an ordinary word, which is what
+    /// tells "code" → "pcode" (misheard) from "able" → "unable" (a change of mind).
+    mutating func update(_ current: String, isName: (String) -> Bool = { _ in false }) -> Offer? {
         movedOn = false
         // An edit away from the word being fixed starts a fresh comparison, so two
         // corrections in a row are two offers, not one long rewrite.
@@ -539,11 +560,23 @@ struct PCodeDictationWatch: Equatable {
         }
         // A rephrase ("fix" → "repair") or a longer or shorter form ("able" → "unable",
         // "repo" → "repos") is the user changing their words, not fixing a mishearing.
+        // Unless the longer form is a name the recogniser cut short ("code" → "pcode").
         guard !heardKey.hasPrefix(meantKey), !heardKey.hasSuffix(meantKey),
-              !meantKey.hasPrefix(heardKey), !meantKey.hasSuffix(heardKey),
+              !(meantKey.hasPrefix(heardKey) || meantKey.hasSuffix(heardKey))
+                || (Self.isLonger(meantKey, than: heardKey) && isName(meant)),
               PCodeSpeechGuard.soundsAlike(heardKey, meantKey, tolerance: 2)
         else { return nil }
         return .pair(heard: heard, meant: meant)
+    }
+
+    /// Whether `name` adds a few letters to `heard` that aren't an ordinary ending or
+    /// beginning: the dictionary doesn't know every "redeploy" and "repos".
+    private static func isLonger(_ name: String, than heard: String) -> Bool {
+        let added = name.hasPrefix(heard) ? String(name.dropFirst(heard.count)) : String(name.dropLast(heard.count))
+        let affixes: Set<String> = [
+            "s", "es", "d", "ed", "r", "er", "ers", "ing", "ly", "y", "al", "un", "re", "pre", "non", "sub", "de", "dis",
+        ]
+        return added.count <= 3 && !affixes.contains(added)
     }
 
     /// Accept the draft as it is now: the next comparison starts from here.

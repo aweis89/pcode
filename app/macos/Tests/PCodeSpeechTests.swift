@@ -594,6 +594,47 @@ struct PCodeSpeechTests {
         #expect(type(&watch, edited) == nil)
     }
 
+    @Test @MainActor func namesCutShortAreOffered() {
+        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        func offer(_ draft: String, _ edited: String) -> PCodeDictationWatch.Offer? {
+            var watch = self.watch(draft, from: 0)
+            return watch.update(edited, isName: prefs.isName)
+        }
+        #expect(offer("restart code now", "restart pcode now") == .pair(heard: "code", meant: "pcode"))
+        #expect(offer("log in to cloud now", "log in to gcloud now") == .pair(heard: "cloud", meant: "gcloud"))
+        #expect(offer("open the git page", "open the GitHub page") == .pair(heard: "git", meant: "GitHub"))
+        // Another form of the same word is a change of mind.
+        for (draft, edited) in [
+            ("we are able to", "we are unable to"), ("clone the repo now", "clone the repos now"),
+            ("then deploy it", "then redeploy it"), ("open pcode now", "open code now"),
+        ] {
+            #expect(offer(draft, edited) == nil)
+        }
+    }
+
+    @Test @MainActor func learnedNamesJoinTheCustomTerms() {
+        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        #expect(!prefs.learn(heard: "Calendarly", meant: "Calendly"))
+        #expect(prefs.learn(heard: "clot opus", meant: "Claude Sonnet"))
+        prefs.learn(heard: "Gosti", meant: "Ghostty")  // already on the built-in list
+        prefs.learn(heard: "gidelines", meant: "guidelines")  // an ordinary word
+        #expect(prefs.customTerms == ["Calendly", "Claude Sonnet"])
+        #expect(prefs.corrections.count == 4)
+    }
+
+    /// The model is told only about learned pairs whose ordinary words were just said.
+    @Test func theModelHearsAboutTheCorrectionsItNeeds() {
+        let corrections = [
+            PCodeSpeechCorrection(heard: "code", meant: "pcode", contextual: true),
+            PCodeSpeechCorrection(heard: "get up", meant: "GitHub", contextual: true),
+            PCodeSpeechCorrection(heard: "Shezmoi", meant: "chezmoi", contextual: false),
+        ]
+        let told = PCodeSpeechCleanup.instructions(for: corrections, in: "Restart code, then open Shezmoi.")
+        #expect(told.contains("\"code\" for \"pcode\""))
+        #expect(!told.contains("GitHub") && !told.contains("chezmoi"))
+        #expect(PCodeSpeechCleanup.instructions(for: corrections, in: "Get the build up.").isEmpty)
+    }
+
     @Test func respellingsAreOfferedAsTerms() {
         var spaced = watch("use git hub now", from: 0)
         #expect(type(&spaced, "use github now", "use GitHub now") == .term("GitHub"))

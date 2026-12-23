@@ -90,6 +90,26 @@ final class PCodeSpeechPreferences: ObservableObject {
         }
     }
 
+    /// Whether `text` is a name rather than ordinary words: it is on the list, isn't in the
+    /// dictionary, or has a capital or digit inside it.
+    func isName(_ text: String) -> Bool {
+        if terms().contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) { return true }
+        return !Self.isOrdinary(text)
+            || text.split(separator: " ").contains { $0.dropFirst().contains(where: \.isUppercase) && $0 != $0.uppercased() }
+            || text.contains(where: \.isNumber)
+    }
+
+    /// Remembers a fix the user made to dictated text. A name also joins Custom terms, so the
+    /// other ways it can be misheard are caught too. True when the swap depends on context.
+    @discardableResult
+    func learn(heard: String, meant: String) -> Bool {
+        let contextual = Self.isOrdinary(heard)
+        addCorrection(heard: heard, meant: meant, contextual: contextual)
+        let gainedCapital = heard.first?.isLowercase == true && meant.first?.isUppercase == true
+        if isName(meant) || gainedCapital, !terms().contains(meant) { addTerm(meant) }
+        return contextual
+    }
+
     /// The keys of the words in `heard` that aren't in the dictionary, leaving out "2nd",
     /// "and/or" and other tokens that aren't plain letters. Main thread.
     static func unknownWords(in heard: String, locale: Locale = .current) -> Set<String> {
