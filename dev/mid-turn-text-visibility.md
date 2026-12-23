@@ -47,8 +47,44 @@ everything the run found.
   warned the agent two requests before the cap instead; removing the cap made
   that unnecessary.
 
+## The reminder was not enough: `message_user` (December 2026)
+
+Over 1,130 mid-turn messages in saved sessions, about two thirds of those sent to
+Claude models (Opus 5.5 and 5.6, Fable 5.2) were followed by tool calls with no
+visible text; GPT-6.3 did this 5% of the time. Most of the Claude responses held a
+second thinking block right before the first call, a short summary written to the
+user.
+
+That is documented: on these models a note longer than a sentence or two before
+a tool call comes back as a `thinking` block with only a summary of it, and with
+`display: "summarized"` nothing tells it from reasoning
+([progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates/reference)).
+"Answer in visible text, then resume" asked for exactly the text that gets hidden.
+
+Tool arguments come back whole, so the main agent has a `message_user` tool
+(`pcode.user_messages`) and the reminder names it:
+
+- **It is text, not a tool row.** `UserMessageStream` turns the streaming call into
+  `TextDelta` and `Message` events with `phase: "to_user"`, so the terminal, the
+  journal and resume treat it like any reply. It lands before the rows of the calls
+  beside it, which only start once the response ends.
+- **Pcode.app never folds it.** Its rows carry `PCodeNarration.toUserMarker` in their
+  message ID, live and on replay. Peek lists it with the earlier replies, and the
+  final answer leads.
+- **It is not limited to answers.** The model may send anything worth knowing now.
+  The final reply is a recap for someone coming back later, and may repeat it.
+- **Side questions and workers don't use it.** A side answer is itself the message
+  (`AsideGuard` refuses the call, so the tool list and cache stay the same), and a
+  worker reports to its parent.
+
+Tried and rejected: a length limit in the reminder (works, but rests on a threshold
+the provider can move), a text-only answer that pcode resumes from (it can't tell an
+answer from a finished turn), waits that refuse until the user is answered (the
+answer was hidden all the same), and showing the last thinking block (it can be
+reasoning).
+
 ## Not done
 
-The model can still ignore the reminder; nothing checks that a steered question
-got a visible answer. If it keeps happening, a check at turn end could compare
-steering messages against the text written after them.
+The model still chooses to call the tool; nothing checks that a question was
+answered. `antigravity:` runs its own loop and gets neither the tool nor the
+reminder.

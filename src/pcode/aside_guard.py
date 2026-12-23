@@ -42,6 +42,7 @@ from pcode.claude_sdk.workspace import disable_keep_warm_wrapper
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.conversation_ids import base_conversation
 from pcode.tool_display import PLAN_TOOLS
+from pcode.user_messages import MESSAGE_USER
 
 # Reading the plan is how a side question learns what the turn is doing.
 PLAN_READS = frozenset({"read_plan", "get_available_tasks"})
@@ -74,7 +75,10 @@ CONDUCTOR_TOOLS = (
 TASK_MUTATING_TOOLS = frozenset({"task_create", "task_update", "task_delete"})
 HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS
 NOTIFY_TOOLS = frozenset({"notify_user"})
-REFUSED_TOOLS = (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS
+# A side answer is itself the message; the main transcript is not its to write in.
+REFUSED_TOOLS = (
+    (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS | {MESSAGE_USER}
+)
 # Cap live self-round-trips (`send_to_host(target='self', wait=True)` and
 # `ask_host(target='self')`) per side turn so autonomous two-way discussions stay bounded.
 MAX_SELF_ROUND_TRIPS = 6
