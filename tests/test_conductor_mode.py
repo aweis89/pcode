@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1773,3 +1774,33 @@ async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.Mon
     # Cross-profile absolute paths are refused.
     with pytest.raises(ToolFailed, match="different profile"):
         await detached_tools["create_task"](ctx, project=str(other), title="Cross profile")
+
+
+def test_reloading_extensions_rebuilds_the_conductors_own_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/reload` (and /trust or /subagents after it) must not hand it the coding agent."""
+    controller = SessionController(_DummyView(), Activity())
+    controller.conductor_mode = True
+    controller.workspace = tmp_path
+    controller.session_model.start_on("test:local")
+    loaded = SimpleNamespace(
+        capabilities=(), subagents=(), extensions=(), failed=(), disabled=(), report=lambda _: []
+    )
+    monkeypatch.setattr(controller, "_load_extensions", lambda *_args: loaded)
+    monkeypatch.setattr(controller, "register_extension_commands", lambda: None)
+    built: list[dict] = []
+
+    def create_agent(*_args, **kwargs):
+        built.append(kwargs)
+        return SimpleNamespace(model=TestModel(), model_settings={})
+
+    async def refresh_context() -> None:
+        pass
+
+    monkeypatch.setattr("pcode.agent.create_agent", create_agent)
+    controller.runtime = SimpleNamespace(
+        agent=None, replace_agent=lambda agent: None, refresh_context=refresh_context
+    )
+    asyncio.run(controller.reload_extensions())
+    assert built == [{"conductor_mode": True}]

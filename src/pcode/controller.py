@@ -4363,6 +4363,7 @@ class SessionController:
             self.advisor.name = saved_advisor()
             self.advisor._native.clear()
         loaded = await asyncio.to_thread(self._load_extensions)
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         # Construct first, so a failure leaves the previous agent in place.
         agent = await asyncio.to_thread(
             create_agent,
@@ -4371,6 +4372,7 @@ class SessionController:
             loaded.capabilities,
             loaded.subagents,
             self.advisor,
+            **agent_kwargs,
         )
         self.effort.tune(agent, self.model)
         self.extensions = loaded
