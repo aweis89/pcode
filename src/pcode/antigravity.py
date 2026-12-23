@@ -52,6 +52,7 @@ from typing import Any
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
     BinaryContent,
+    CompactionPart,
     DataCapabilityPart,
     ModelMessage,
     ModelRequest,
@@ -2036,6 +2037,8 @@ def _replay_entries(
                 text = _asked_blocks(blocks)
                 if text.strip():
                     entries.append(f"[User]\n{_clip(text)}")
+            elif isinstance(part, CompactionPart) and (part.content or "").strip():
+                entries.append(f"[Summary of the conversation before this]\n{part.content}")
             elif isinstance(part, TextPart) and part.content.strip():
                 entries.append(f"[Assistant]\n{part.content}")
             elif isinstance(part, (NativeToolCallPart, ToolCallPart)):

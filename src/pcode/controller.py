@@ -3721,14 +3721,16 @@ class SessionController:
         """The token cap automatic compaction honors right now, if any."""
         if not getattr(self.runtime, "auto_compact", False):
             return None
-        return getattr(self.runtime, "auto_compact_limit", None)
+        from pcode.compaction import DEFAULT_COMPACT_AT
+
+        return getattr(self.runtime, "auto_compact_limit", None) or DEFAULT_COMPACT_AT
 
     def autocompact_state(self) -> str:
         from pcode.context_usage import compact_tokens
 
         if not getattr(self.runtime, "auto_compact", False):
             return "off"
-        cap = self.compact_cap()
+        cap = getattr(self.runtime, "auto_compact_limit", None)
         return f"on at {compact_tokens(cap)}" if cap else "on (auto threshold)"
 
     def continue_turn(self, argument: str, *, before_queue: bool = False) -> None:

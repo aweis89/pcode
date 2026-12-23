@@ -895,7 +895,7 @@ SETTINGS = {
         None,
         token_count=True,
         description="Compact automatically by this many context tokens (e.g. 200k), even if "
-        "the window has more room; unset uses about 90% of the window",
+        "the window has more room; unset uses 400k, or about 90% of a smaller window",
     ),
     "autocompact_in_context": Setting(
         "on",

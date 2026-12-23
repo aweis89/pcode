@@ -164,6 +164,11 @@ class RequestCheckpoint(AbstractCapability):
         self.emitted_output = False
         return request_context
 
+    def retake(self, messages) -> None:
+        """Hold `messages` instead: the request was compacted after it was captured."""
+        self._messages = _checkpoint(messages, None)
+        self._exposed = False
+
     async def wrap_model_request(self, ctx, *, request_context, handler):
         response = await handler(request_context)
         # Answered: resending this request would replay what it started.

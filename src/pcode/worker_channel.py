@@ -202,6 +202,8 @@ class WorkerHandle:
     activity: str = ""
     running_tools: list[str] = field(default_factory=list)
     tool_calls: int = 0
+    # What this run spent on responses its compactions dropped, and on compacting.
+    dropped_tokens: int = 0
 
     @property
     def running(self) -> bool:
@@ -222,6 +224,7 @@ class WorkerHandle:
         self.activity = activity
         self.running_tools = []
         self.tool_calls = 0
+        self.dropped_tokens = 0
 
     def mark_progress(self) -> None:
         self.progressed_at = monotonic()

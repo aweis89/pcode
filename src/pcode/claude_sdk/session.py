@@ -19,6 +19,7 @@ from pcode.claude_sdk.cli import CLI_ENV
 from pcode.claude_sdk.errors import (
     ClaudeConnectionError,
     ClaudeHTTPError,
+    ClaudeOverflowError,
     ClaudeProcessError,
     ClaudeStartError,
 )
@@ -704,6 +705,9 @@ class ClaudeSession:
         if kind == "server_error" and not result.api_error_status:
             return ClaudeConnectionError(self.config.model, text)
         status = result.api_error_status or ERROR_STATUS.get(kind or "")
+        if "prompt is too long" in text.lower():
+            body = {"type": "error", "error": {"type": "invalid_request_error", "message": text}}
+            return ClaudeOverflowError(status or 400, self.config.model, body)
         if status:
             body = {"type": "error", "error": {"type": kind or result.subtype, "message": text}}
             retry_after = (

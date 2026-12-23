@@ -551,6 +551,21 @@ Never use synthetic agent runs to install summaries or overwrite original snapsh
 Keep tests for immediate restart, branch isolation, failure/cancellation, safe tool
 pairs, mid-tool-loop compaction, and stale usage anchors after rewriting history.
 
+`compaction_carry.py` puts one request right after every summary: the user's messages, then
+a note of facts. Its texts are marked in `TextContent.metadata`, since merged requests lose
+theirs, and the next compaction takes them apart again. pcode's own notices are told from the
+user's words by how they start (`_PCODE_TEXT`): add the opening of any new notice there.
+
+`AutoCompaction.compact_history` answers only `context_overflow`, which core raises for a
+`ModelContextWindowExceededError`; the Claude CLI's "Prompt is too long" becomes one in
+`ClaudeSession._result_error` (checked live with a request over a 1M window). Every other
+compaction goes through `before_model_request`.
+
+`make compaction-report` lists how past compactions were made and what they cost.
+`make compaction-report ARGS='--check claude:claude-opus-5-6'` runs a made-up task with
+planted facts through three compactions on each path and reports any that were lost. Run it
+after changing a summary prompt or what is kept: Opus 5.6 kept all 10 on both paths.
+
 `claude:` compacts in context by forking the CLI transcript. `session_pool.one_shot(warm_only=True)`
 makes a request that would replay the history as text raise `NoWarmTranscript`, which is not a
 `ModelAPIError` so no retry or fallback model resends it. Measured with the CLI on a 57k-token
