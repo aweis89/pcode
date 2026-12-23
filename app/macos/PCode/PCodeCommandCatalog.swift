@@ -409,8 +409,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand("/tools", "Show shell commands and jobs in the Inspector", group: "Inspect", handling: .native),
         PCodeCommand("/diffs", "Show changed files as diffs in the Inspector", group: "Inspect", handling: .native),
         PCodeCommand(
-            "/agents", "Inspect sub-agents, or set delegation and worker model",
-            arguments: ["status", "off", "auto", "prefer", "inherit", "model"], freeArguments: true,
+            "/agents", "Inspect sub-agents, or set this session's workers",
+            arguments: ["status", "off", "auto", "prefer", "inherit", "model", "effort"], freeArguments: true,
             group: "Inspect", handling: .native),
         PCodeCommand("/links", "Pick a URL from this conversation and open it", group: "Inspect", handling: .native),
         PCodeCommand("/copy", "Copy a response, or a quote or code block from it", group: "Inspect", handling: .native),

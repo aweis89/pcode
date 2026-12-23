@@ -100,8 +100,6 @@ struct PCodeAgentsSettingsPane: View {
     @State private var showAdvanced = false
     @State private var showLegacyTeams = false
     @State private var selectedTeamProfileID: UUID = PCodeProfile.defaultID
-    @State private var newPairingLead = ""
-    @State private var newPairingWorker = ""
 
     private enum Field { case tokenBudget, allowedModel }
     @FocusState private var focusedField: Field?
@@ -179,27 +177,15 @@ struct PCodeAgentsSettingsPane: View {
         )
     }
 
-    /// The Default row's tag for an explicit `"model": "same"` (specs always hold a `:`).
-    private static let sameAsLeadTag = "same"
-
-    /// The Default row: `""` is Automatic (key cleared: the lead, or quota spill when it's on),
-    /// `sameAsLeadTag` writes `"same"` (always the lead), anything else is a spec.
+    /// The Default Workers menu: `""` is Same as lead, anything else a spec. An effort set for
+    /// another model goes with it.
     private var defaultWorkerBinding: Binding<String> {
         Binding(
-            get: {
-                let settings = store.settings
-                switch settings.model {
-                case .fixed(let spec): return spec
-                case .same where settings.hasExplicitModel: return Self.sameAsLeadTag
-                case .same, .auto: return ""
-                }
-            },
-            set: { tag in
-                switch tag {
-                case "": store.clearModel()
-                case Self.sameAsLeadTag: store.setModel(.same)
-                default: store.setModel(.fixed(tag), knownProviders: knownProviders)
-                }
+            get: { store.settings.model.fixedSpec ?? "" },
+            set: { spec in
+                guard spec != store.settings.model.fixedSpec ?? "" else { return }
+                store.setModel(spec.isEmpty ? .same : .fixed(spec), knownProviders: knownProviders)
+                store.setWorkerEffort("default")
             }
         )
     }
@@ -241,7 +227,7 @@ struct PCodeAgentsSettingsPane: View {
         }
         .formStyle(.grouped)
         // A grouped Form may not mount offscreen rows until after the scroll request.
-        // Open both levels from the form itself, even with a long list of worker pairings.
+        // Open both levels from the form itself, even with a long form.
         .settingsDisclosure("agents.advanced", isExpanded: $showAdvanced)
         .settingsDisclosure("agents.advanced.teams", isExpanded: $showLegacyTeams)
         .onAppear {
@@ -312,13 +298,10 @@ struct PCodeAgentsSettingsPane: View {
     }
 
     private func modelMenu(
-        _ selection: Binding<String>, placeholder: String, extra: [String], sameAsLead: Bool = false
+        _ selection: Binding<String>, placeholder: String, extra: [String]
     ) -> some View {
         Picker(placeholder, selection: selection) {
             Text(placeholder).tag("")
-            if sameAsLead {
-                Text("Same as lead").tag(Self.sameAsLeadTag)
-            }
             Divider()
             ForEach(choices(including: extra), id: \.self) { spec in
                 Text(choiceLabel(spec)).tag(spec)
@@ -332,100 +315,45 @@ struct PCodeAgentsSettingsPane: View {
     private var workerModelsSection: some View {
         Section {
             LabeledContent {
-                modelMenu(
-                    defaultWorkerBinding, placeholder: "Automatic",
-                    extra: [store.settings.model.fixedSpec ?? ""], sameAsLead: true)
+                HStack(spacing: 6) {
+                    modelMenu(
+                        defaultWorkerBinding, placeholder: "Same as lead",
+                        extra: [store.settings.model.fixedSpec ?? ""])
+                    if store.settings.model.fixedSpec.map(PCodeAgentSettings.takesWorkerEffort) ?? true {
+                        workerEffortMenu
+                    }
+                }
             } label: {
                 PCodeSettingLabel(
-                    "Default",
+                    "Workers",
                     detail: store.settings.fixedModelOutsideAllowedList
                         ? "Not in Allowed Worker Models, so workers will be blocked until it's allowed."
-                        : "Workers for any lead without a pairing below. Automatic uses the lead, "
-                            + "or quota spill when it's on; Same as lead skips quota spill.",
+                        : "The model and effort sub-agents use. Same as lead follows each session's own model.",
                     detailColor: store.settings.fixedModelOutsideAllowedList ? .orange : .secondary)
             }
             .settingsAnchor("agents.workerModels")
-
-            ForEach(pairingLeads, id: \.self) { lead in
-                // A pairing back to the lead itself is "Same as lead", never `X → X`.
-                let stored = store.settings.workers[lead] ?? lead
-                let worker = stored == lead ? "" : stored
-                HStack(spacing: 6) {
-                    Text(choiceLabel(lead))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(lead)
-                    Image(systemName: "arrow.right")
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("workers use")
-                    Spacer(minLength: 4)
-                    modelMenu(
-                        Binding(
-                            get: { worker },
-                            set: { store.setPairing(lead: lead, worker: $0.isEmpty ? nil : $0) }),
-                        placeholder: "Same as lead",
-                        extra: [worker])
-                    if PCodeAgentSettings.takesWorkerEffort(worker.isEmpty ? lead : worker) {
-                        workerEffortMenu(lead: lead)
-                    }
-                    Button { store.removePairing(lead: lead) } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Remove pairing")
-                    .accessibilityLabel("Remove pairing for \(lead)")
-                }
-            }
-
-            HStack(spacing: 6) {
-                modelMenu($newPairingLead, placeholder: "Lead…", extra: [newPairingLead])
-                Image(systemName: "arrow.right")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                modelMenu($newPairingWorker, placeholder: "Workers…", extra: [newPairingWorker])
-                Spacer(minLength: 4)
-                Button("Add") {
-                    store.setPairing(lead: newPairingLead, worker: newPairingWorker)
-                    newPairingLead = ""
-                    newPairingWorker = ""
-                }
-                .disabled(newPairingLead.isEmpty || newPairingWorker.isEmpty || newPairingLead == newPairingWorker)
-            }
         } header: {
-            Text("Worker Models")
+            Text("New Sessions")
         } footer: {
             Text(
-                "Pair a lead with the model its sub-agents use, here or from the Workers tab in the "
-                    + "\(PCodeShortcutAction.modelHint) model picker. A pairing matches the exact model first, then "
-                    + "the same model from any provider. Effort sets how hard those workers think; Auto "
-                    + "uses the worker model's own. Override the model per session with /agents model.")
+                "Sessions already open keep the workers they have. Change one session's from "
+                    + "\(PCodeShortcutAction.modelHint) → Workers, or with /agents model.")
                 .settingsFooter()
         }
     }
 
-    /// Leads with a pairing or a worker effort of their own (a `"default"` pin alone is neither).
-    private var pairingLeads: [String] {
-        let efforts = store.settings.workerEfforts.filter { $0.value != "default" }.keys
-        return Set(store.settings.workers.keys).union(efforts).sorted()
-    }
-
-    /// The effort `lead`'s workers run at: Auto (the worker model's own) or a level.
-    private func workerEffortMenu(lead: String) -> some View {
-        let stored = store.settings.workerEfforts[lead]
-        let effort = stored == "default" ? nil : stored
-        return Picker("", selection: Binding(
-            get: { effort ?? "" },
-            set: { store.setWorkerEffort(lead: lead, effort: $0.isEmpty ? nil : $0) }
+    private var workerEffortMenu: some View {
+        Picker("", selection: Binding(
+            get: { store.settings.workerEffort }, set: { store.setWorkerEffort($0) }
         )) {
-            Text("Auto").tag("")
             ForEach(PCodeAgentSettings.workerEffortLevels, id: \.self) { level in
                 Text(PCodeComposerCompaction.effortName(level)).tag(level)
             }
         }
         .labelsHidden()
         .fixedSize()
-        .help("Thinking effort for workers when \(lead) leads")
-        .accessibilityLabel("Worker effort for \(lead)")
+        .help("Thinking effort for workers in new sessions")
+        .accessibilityLabel("Worker effort")
     }
 
     private var advancedSection: some View {
@@ -456,8 +384,7 @@ struct PCodeAgentsSettingsPane: View {
             Text("Quota Spill")
         } footer: {
             Text(
-                "Only used when nothing else picked the worker: a session override, a pairing, or the "
-                    + "Default above come first. Picks the pool model with the most quota to spare; "
+                "Only used by sessions whose workers are Same as lead. Picks the pool model with the most quota to spare; "
                     + "list order breaks ties.")
                 .settingsFooter()
         }

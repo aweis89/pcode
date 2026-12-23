@@ -96,9 +96,10 @@ same card sets the model's [reasoning effort](#reasoning-effort).
   as in `review this diff $openai-codex:gpt-5.6-sol+high`) or a bare `+effort`
   word anywhere in your prompt. That turn runs on the override and the next
   prompt returns to the session's model.
-- A model picked via `/model` becomes your saved default in
-  `preferences.json`, and effort is saved per model. `-m`/`--model` and
-  `--continue` override for one launch without changing saved defaults;
+- `/model` and `/effort` change this session only. Add `--save` to start new
+  sessions that way too (`/model --save` saves what the session uses now); effort
+  is saved per model. The first model you pick becomes the default by itself.
+  `-m`/`--model` and `--continue` never change saved defaults;
   `pcode config unset KEY` resets a default.
 
 ## Fallback chains, sub-agents, and advisor
@@ -121,9 +122,8 @@ You can also set profile-wide **Rate-Limit Backups** with
 different ways:
 
 - [Sub-agents](subagents.md) let you configure delegation usage (`off`, `auto`,
-  `prefer`) and worker model independently: pair a worker with each lead model (the ⌘L
-  **Workers** row or `/agents model SPEC --save`), set a default in
-  **Settings → Agents**, or override one session with `/agents`. Pcode does not route workers across providers without opt-in.
+  `prefer`) and worker model independently: pick a session's workers with `⌘L` → **Workers** or
+  `/agents model SPEC`, and the default for new sessions in **Settings → Agents**. Pcode does not route workers across providers without opt-in.
 - [`/advisor`](model-teams.md#advisor) keeps one model driving and lets it
   consult a stronger model only when stuck (zero advisor tokens until asked).
 
@@ -135,9 +135,9 @@ supported for compatibility. See [Sub-agents](subagents.md) and
 
 For OpenAI/Codex, Anthropic, Claude Code, Gemini, Antigravity, and Grok Build models,
 `Ctrl+N` raises effort and `Ctrl+P` lowers it, or run
-`/effort low|medium|high|xhigh` (`/effort default` clears the override). Each
-model remembers its own level, and changes apply from the next request
-(mid-turn too).
+`/effort low|medium|high|xhigh` (`/effort default` clears the override). Changes
+apply from the next request (mid-turn too) and to this session only; add `--save`
+to make the level that model's default.
 
 On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
 `/effort persistent` or `/persistent on` to let Astra manage its reasoning

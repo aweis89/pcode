@@ -188,6 +188,15 @@ struct PCodeSessionSeedTests {
         #expect(resumed.context == "24k/200k")
         #expect(resumed.effort == "xhigh")
 
+        // The effort picked in the session beats the saved one, for the model it was picked on.
+        let picked = try decodeSessionInfo([
+            "id": "saved-2", "workspace": workspace.path, "updated": "2026-12-01T00:00:00Z", "turns": 2,
+            "model": "anthropic:claude-sonnet-4-6", "effort": "low",
+        ])
+        #expect(PCodeSessionSeed.load(
+            directory: workspace.path, projectPath: workspace.path, info: picked, configDir: cfg,
+            environment: [:], isFolderTrusted: { _ in true }).effort == "low")
+
         // Deleted worktree directory falls back to projectPath for trust and .pcode/preferences.json.
         let missingWorktree = root.appendingPathComponent("deleted-worktree").path
         let fallbackSeed = PCodeSessionSeed.load(

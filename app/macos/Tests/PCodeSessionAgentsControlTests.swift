@@ -3,8 +3,8 @@ import Testing
 @testable import Pcode
 
 /// Focused tests for sub-agent worker selection in the composer: policy resolution order,
-/// lead → worker pairings, the model pill's worker label, the status-only Agents pill,
-/// the ⌘L Workers tab helpers, saved session directory safety, and host decoding.
+/// the model pill's worker label, the status-only Agents pill,
+/// the ⌘L card's Workers list, saved session directory safety, and host decoding.
 extension PCodeComposerTests {
     private func io(global: [String: Any] = [:], sessions: [URL: [String: Any]] = [:]) -> PCodeSessionAgentSettingsIO {
         PCodeSessionAgentSettingsIO(read: { directory in
@@ -24,130 +24,70 @@ extension PCodeComposerTests {
     private static let opus = "claude:claude-opus-5-5"
     private static let neon = "antigravity:gemini-4-neon"
 
-    @Test func workerResolutionFollowsSessionPairingGlobalSpillLeadOrder() {
+    @Test func workerResolutionIsTheSessionsPickThenSpillThenLead() {
         let lead = Self.fable
-        // (d) Nothing chose: quota spill when it has a route, else the lead.
-        let bare = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: [:], sessionRaw: [:])
-        #expect(bare.effectiveWorker(lead: lead) == PCodeEffectiveWorker(spec: lead, source: .lead))
-        #expect(bare.effectiveWorker(lead: lead, spillRoute: Self.neon)
-            == PCodeEffectiveWorker(spec: Self.neon, source: .quotaSpill))
-        // Global `auto` is no choice, so it falls through to spill too.
-        let globalAuto = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": "auto"], sessionRaw: [:])
-        #expect(globalAuto.effectiveWorker(lead: lead, spillRoute: Self.neon).source == .quotaSpill)
-        // An explicit global `same` is a choice: the lead, never spill.
-        let globalSame = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": "same"], sessionRaw: [:])
-        #expect(globalSame.effectiveWorker(lead: lead, spillRoute: Self.neon)
-            == PCodeEffectiveWorker(spec: lead, source: .globalDefault))
-        #expect(PCodeSessionAgents.pillWorker(policy: globalSame, lead: lead, team: nil, spillRoute: Self.neon) == nil)
-
-        // A pairing back to the lead itself acts like `same`: the lead, beating global and spill.
-        let selfPinned = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["model": Self.neon, "workers": [lead: lead]], sessionRaw: [:])
-        #expect(selfPinned.effectiveWorker(lead: lead, spillRoute: "google:x")
-            == PCodeEffectiveWorker(spec: lead, source: .lead))
-        // ...but only for that exact lead: another provider's same model still gets a real worker.
-        let agLead = "antigravity:claude-fable-5-2"
-        #expect(selfPinned.effectiveWorker(lead: agLead)
-            == PCodeEffectiveWorker(spec: lead, source: .pairing(lead: lead)))
-
-        // (c) A global spec beats spill.
-        let global = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": Self.neon], sessionRaw: [:])
-        #expect(global.effectiveWorker(lead: lead, spillRoute: "google:x")
-            == PCodeEffectiveWorker(spec: Self.neon, source: .globalDefault))
-
-        // (b) A pairing beats the global spec.
-        let paired = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["model": Self.neon, "workers": [lead: Self.opus]], sessionRaw: [:])
-        #expect(paired.effectiveWorker(lead: lead, spillRoute: "google:x")
-            == PCodeEffectiveWorker(spec: Self.opus, source: .pairing(lead: lead)))
-        // Another lead doesn't match the pairing.
-        #expect(paired.effectiveWorker(lead: Self.opus).source == .globalDefault)
-
-        // (a) A session override beats everything; `same` means the lead; `auto` is no choice.
-        let sessionFixed = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["workers": [lead: Self.opus]], sessionRaw: ["model": Self.neon])
-        #expect(sessionFixed.effectiveWorker(lead: lead)
-            == PCodeEffectiveWorker(spec: Self.neon, source: .sessionOverride))
+        for same in [[:], ["model": "same"], ["model": "auto"]] {
+            let policy = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: same, sessionRaw: [:])
+            #expect(policy.effectiveWorker(lead: lead) == PCodeEffectiveWorker(spec: lead, source: .lead))
+            #expect(policy.effectiveWorker(lead: lead, spillRoute: Self.neon)
+                == PCodeEffectiveWorker(spec: Self.neon, source: .quotaSpill))
+        }
+        // A fixed default beats spill, whatever leads.
+        let global = PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: ["model": Self.neon, "worker_effort": "low"], sessionRaw: [:])
+        for lead in [Self.fable, Self.opus] {
+            #expect(global.effectiveWorker(lead: lead, spillRoute: "google:x")
+                == PCodeEffectiveWorker(spec: Self.neon, source: .globalDefault))
+        }
+        #expect(global.workers == PCodeWorkerChoice(model: .fixed(Self.neon), effort: "low"))
+        // The session's own beats the default, and doesn't borrow the default model's effort.
+        let session = PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: ["model": Self.neon, "worker_effort": "low"], sessionRaw: ["model": Self.opus])
+        #expect(session.effectiveWorker(lead: lead) == PCodeEffectiveWorker(spec: Self.opus, source: .session))
+        #expect(session.workers.effort == "default")
         let sessionSame = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["workers": [lead: Self.opus]], sessionRaw: ["model": "same"])
-        #expect(sessionSame.effectiveWorker(lead: lead)
-            == PCodeEffectiveWorker(spec: lead, source: .sessionOverride))
-        let sessionAuto = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["workers": [lead: Self.opus]], sessionRaw: ["model": "auto"])
-        #expect(sessionAuto.effectiveWorker(lead: lead).source == .pairing(lead: lead))
-
-        // Pairings live only in the global file.
-        let sessionPairing = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: [:], sessionRaw: ["workers": [lead: Self.opus]])
-        #expect(sessionPairing.workers.isEmpty)
-        #expect(sessionPairing.effectiveWorker(lead: lead).source == .lead)
-    }
-
-    @Test func pairingMatchesExactSpecFirstThenModelNameAcrossProviders() {
-        let workers = [
-            "claude:claude-fable-5-2": Self.opus,
-            "antigravity:claude-fable-5-2": Self.neon,
-            "chain:fast": Self.opus,
-        ]
-        #expect(PCodeAgentSettings.pairedWorker(for: "claude:claude-fable-5-2", in: workers) == Self.opus)
-        #expect(PCodeAgentSettings.pairedWorker(for: "antigravity:claude-fable-5-2", in: workers) == Self.neon)
-        // No exact entry: same model from another provider (deterministically the first key).
-        #expect(PCodeAgentSettings.pairingKey(for: "claude@work:claude-fable-5-2", in: workers)
-            == "antigravity:claude-fable-5-2")
-        #expect(PCodeAgentSettings.pairedWorker(for: "claude:claude-opus-5-5", in: workers) == nil)
-        // Chains only match exactly.
-        #expect(PCodeAgentSettings.pairedWorker(for: "chain:fast", in: workers) == Self.opus)
-        #expect(PCodeAgentSettings.pairedWorker(for: "x:fast", in: workers) == nil)
-        // Invalid entries are dropped on read.
-        let parsed = PCodeAgentSettings.parseWorkers([
-            Self.fable: Self.opus, "team:duo": Self.opus, Self.opus: "same", Self.neon: 3,
-        ])
-        #expect(parsed == [Self.fable: Self.opus])
+            globalRaw: ["model": Self.neon], sessionRaw: ["model": "same"])
+        #expect(sessionSame.effectiveWorker(lead: lead).source == .lead)
+        // A pick shows before the host has saved it.
+        let picked = global.with(PCodeWorkerChoice(model: .fixed(Self.opus), effort: "high"))
+        #expect(picked.effectiveWorker(lead: lead) == PCodeEffectiveWorker(spec: Self.opus, source: .session))
+        #expect(global.with(nil) == global)
     }
 
     @Test func loadPolicyReadsSessionOverridesOnlyFromSavedSessionDirectory() throws {
         let sessionDir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: sessionDir) }
         let reader = io(
-            global: ["usage": "prefer", "workers": [Self.fable: Self.opus], "max_concurrent": 5],
+            global: ["usage": "prefer", "model": Self.opus, "max_concurrent": 5],
             sessions: [sessionDir.standardizedFileURL: ["model": "same", "usage": "off"]])
         let loaded = PCodeSessionAgents.loadPolicy(sessionDirectory: sessionDir, io: reader)
         #expect(loaded.effectiveUsage == .off)
-        #expect(loaded.sessionModelOverride == .same)
-        #expect(loaded.workers == [Self.fable: Self.opus])
+        #expect(loaded.workers.model == .same && loaded.workersAreOwn)
         #expect(loaded.maxConcurrent == 5)
-        #expect(loaded.hasSessionOverride)
 
         let missing = sessionDir.appendingPathComponent("missing", isDirectory: true)
         let global = PCodeSessionAgents.loadPolicy(sessionDirectory: missing, io: reader)
         #expect(global.effectiveUsage == .prefer)
-        #expect(global.sessionModelOverride == nil)
-        #expect(!global.hasSessionOverride)
+        #expect(global.workers.model == .fixed(Self.opus) && !global.workersAreOwn)
     }
 
     @Test func modelPillShowsLeadArrowWorkerOnlyWhenWorkerDiffers() {
-        let paired = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["workers": [Self.fable: Self.opus]], sessionRaw: [:])
-        let worker = PCodeSessionAgents.pillWorker(policy: paired, lead: Self.fable, team: nil, spillRoute: nil)
-        #expect(worker == PCodeEffectiveWorker(spec: Self.opus, source: .pairing(lead: Self.fable)))
+        let fixed = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": Self.opus], sessionRaw: [:])
+        let worker = PCodeSessionAgents.pillWorker(policy: fixed, lead: Self.fable, team: nil, spillRoute: nil)
+        #expect(worker == PCodeEffectiveWorker(spec: Self.opus, source: .globalDefault))
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: Self.fable, team: nil, worker: worker)
                 == PCodeComposerModelPillDisplay(provider: "claude", model: "Fable 5.2", isTeam: false, worker: "Opus 5.5"))
         let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
             model: Self.fable, team: nil, rateLimitFallbackFrom: "", interactive: false, worker: worker)
         #expect(tooltip.contains("Workers: \(Self.opus)"))
-        #expect(tooltip.contains("paired with Fable 5.2"))
+        #expect(tooltip.contains("your default for new sessions"))
 
         // Same as lead: no worker label, the plain provider pill.
         let bare = PCodeSessionAgentPolicySnapshot.default
         #expect(PCodeSessionAgents.pillWorker(policy: bare, lead: Self.fable, team: nil, spillRoute: nil) == nil)
-        let sessionSame = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["workers": [Self.fable: Self.opus]], sessionRaw: ["model": "same"])
-        #expect(PCodeSessionAgents.pillWorker(policy: sessionSame, lead: Self.fable, team: nil, spillRoute: nil) == nil)
-        // A pairing back to the lead itself shows nothing either.
-        let selfPaired = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["model": Self.neon, "workers": [Self.fable: Self.fable]], sessionRaw: [:])
-        #expect(PCodeSessionAgents.pillWorker(policy: selfPaired, lead: Self.fable, team: nil, spillRoute: nil) == nil)
+        // Workers set to the lead's own model show nothing either.
+        #expect(PCodeSessionAgents.pillWorker(policy: fixed, lead: Self.opus, team: nil, spillRoute: nil) == nil)
 
         // Quota spill and session overrides say where they came from.
         let spill = PCodeSessionAgents.pillWorker(policy: bare, lead: Self.fable, team: nil, spillRoute: Self.neon)
@@ -155,12 +95,12 @@ extension PCodeComposerTests {
         #expect(PCodeSessionAgents.sourceDescription(spill!).contains("Quota spill"))
         let session = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: [:], sessionRaw: ["model": Self.neon])
         let sessionWorker = PCodeSessionAgents.pillWorker(policy: session, lead: Self.fable, team: nil, spillRoute: nil)
-        #expect(sessionWorker?.source == .sessionOverride)
-        #expect(PCodeSessionAgents.sourceDescription(sessionWorker!).contains("/agents"))
+        #expect(sessionWorker?.source == .session)
+        #expect(PCodeSessionAgents.sourceDescription(sessionWorker!).contains("this session"))
 
-        // A model team names its own worker; the pairing label never replaces it.
+        // A model team names its own worker; the worker label never replaces it.
         let team = PCodeModelTeamInfo(name: "duo", lead: Self.fable, worker: Self.neon)
-        #expect(PCodeSessionAgents.pillWorker(policy: paired, lead: Self.fable, team: team, spillRoute: nil) == nil)
+        #expect(PCodeSessionAgents.pillWorker(policy: fixed, lead: Self.fable, team: team, spillRoute: nil) == nil)
     }
 
     @Test func agentsPillIsHiddenWhenIdleAndCountsActiveWorkers() {
@@ -182,114 +122,121 @@ extension PCodeComposerTests {
         #expect(passive?.tooltip.contains("click") == false)
     }
 
-    @Test func modelPickerWorkersRowHelpers() {
-        // Lead: the highlighted plain spec, else the current model; teams have no Workers choice.
-        #expect(PCodeModelPickerWorkers.lead(highlighted: Self.opus, current: Self.fable) == Self.opus)
-        #expect(PCodeModelPickerWorkers.lead(highlighted: nil, current: Self.fable) == Self.fable)
-        #expect(PCodeModelPickerWorkers.lead(highlighted: "team:duo", current: Self.fable) == nil)
-
-        // Choices: same provider first, catalog order kept, no lead, no teams, no duplicates.
-        let catalog = ["team:duo", Self.neon, Self.fable, "claude:claude-sonnet-5", Self.opus, Self.neon]
-        #expect(PCodeModelPickerWorkers.choices(lead: Self.fable, catalog: catalog)
-            == ["claude:claude-sonnet-5", Self.opus, Self.neon])
-        #expect(PCodeModelPickerWorkers.provider("claude@work:claude-opus-5-5") == "claude")
-
-        // Current: nil (Same) unless a pairing applies and differs from the lead.
-        #expect(PCodeModelPickerWorkers.current(lead: Self.fable, workers: [:]) == nil)
-        #expect(PCodeModelPickerWorkers.current(lead: Self.fable, workers: [Self.fable: Self.fable]) == nil)
-        #expect(PCodeModelPickerWorkers.current(lead: Self.fable, workers: [Self.fable: Self.opus]) == Self.opus)
-
-        // A pick saves nil for Same (or the lead typed), a spec for a model or chain; teams can't.
-        #expect(PCodeModelPickerWorkers.worker(picked: PCodeModelPickerWorkers.sameID, lead: Self.fable) == .success(nil))
-        #expect(PCodeModelPickerWorkers.worker(picked: Self.fable, lead: Self.fable) == .success(nil))
-        #expect(PCodeModelPickerWorkers.worker(picked: Self.opus, lead: Self.fable) == .success(Self.opus))
-        #expect(PCodeModelPickerWorkers.worker(picked: "chain:fast", lead: Self.fable) == .success("chain:fast"))
-        #expect(PCodeModelPickerWorkers.worker(picked: "team:duo", lead: Self.fable)
-            == .failure(.init(spec: "team:duo")))
+    @MainActor private func openCard(on model: String, team: PCodeModelTeamInfo? = nil)
+        -> (PCodePicker, PCodeComposerSession, () -> [String?])
+    {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "test-workers-list",
+            seed: PCodeSessionSeed(model: model, team: team, effort: "medium"))
+        final class Box { var answers: [String?] = [] }
+        let box = Box()
+        let picker = PCodeNativeCommands.chooseModel(
+            values: ["team:duo", Self.fable, Self.neon, Self.opus], providers: ["claude", "antigravity", "team"],
+            current: model,
+            context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { box.answers.append($0) }
+        return (picker, session, { box.answers })
     }
 
-    @MainActor @Test func modelPickerWorkersTabListsSearchesAndSaves() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = PCodeAgentSettingsStore(directory: dir, environment: [:])
-        let models = ["team:duo", Self.fable, Self.neon, Self.opus]
-        var answers: [String?] = []
-        let picker = PCodeNativeCommands.chooseModel(
-            values: models, providers: ["claude", "antigravity", "team"], current: Self.fable,
-            context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { answers.append($0) }
-        defer { picker.cancel() }
+    @MainActor @Test func workersListSetsTheSessionsWorkersWhateverIsHighlighted() {
+        let (picker, session, answers) = openCard(on: Self.fable)
+        defer { session.stop() }
         picker.query = "opus"
         #expect(picker.current?.id == Self.opus)
 
-        // Workers for the highlighted lead: Same (checked, as nothing is paired) first, then the
-        // lead's provider, never the lead or a team; a fresh search.
-        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
-        #expect(picker.layerTag == Self.opus)
-        #expect(picker.query.isEmpty)
-        #expect(picker.rows.map(\.id) == [PCodeModelPickerWorkers.sameID, Self.fable, Self.neon])
-        #expect(picker.rows.map(\.marker) == ["current", "", ""])
-        #expect(picker.current?.id == PCodeModelPickerWorkers.sameID)
+        // Same as lead means the session's lead, not the row that was highlighted.
+        PCodeModelPickerWorkers.toggle(picker: picker, session: session)
+        #expect(picker.layerTag == PCodeModelPickerWorkers.tag && picker.query.isEmpty)
+        #expect(picker.rows.map(\.id) == [PCodeModelPickerWorkers.sameID, Self.fable, Self.neon, Self.opus])
+        #expect(picker.current?.id == PCodeModelPickerWorkers.sameID && picker.current?.marker == "current")
+        #expect(picker.current?.detail == "Now Fable 5.2")
 
-        // Search works as on the Model tab; a team typed in is refused and the tab stays.
-        picker.query = "neon"
-        #expect(picker.rows.map(\.id) == [Self.neon])
+        // A team typed in is refused and the list stays.
         picker.query = "team:other"
         picker.accept()
-        #expect(picker.layerTag == Self.opus && picker.status.contains("can't run workers"))
+        #expect(picker.layerTag != nil && picker.status.contains("can't run workers"))
 
-        // A pick saves the pairing and goes back to the Model tab as it was, picking no lead.
+        // A pick sets this session's workers, leaves its lead alone and closes the card.
         picker.query = "neon"
         picker.accept()
-        #expect(store.settings.workers[Self.opus] == Self.neon)
-        #expect(picker.layerTag == nil)
-        #expect(picker.query == "opus" && picker.current?.id == Self.opus)
-        #expect(answers.isEmpty)
-
-        // Back on Workers the saved one is checked and highlighted; Esc goes back, then closes.
-        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
-        #expect(picker.current?.id == Self.neon && picker.current?.marker == "current")
-        #expect(picker.rows.first?.marker == "")
-        picker.escape()
-        #expect(picker.layerTag == nil && answers.isEmpty)
-
-        // A team names its own worker: no Workers tab for it.
-        picker.query = "duo"
-        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
-        #expect(picker.layerTag == nil)
+        #expect(session.workers == PCodeWorkerChoice(model: .fixed(Self.neon)))
+        #expect(session.state.model == Self.fable && session.pendingModel == nil)
+        #expect(session.pendingChoiceCommands == ["/agents model \(Self.neon)"])
+        #expect(answers() == [nil])
     }
 
-    @MainActor @Test func modelPickerWorkersSearchKeepsTheLeadsProviderFirst() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = PCodeAgentSettingsStore(directory: dir, environment: [:])
-        let agyOpus = "antigravity:claude-opus-5-5"
-        let picker = PCodeNativeCommands.chooseModel(
-            values: [Self.fable, Self.opus, Self.neon, agyOpus], providers: ["claude", "antigravity", "team"],
-            current: Self.fable,
-            context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { _ in }
-        defer { picker.cancel() }
-        // The session is on Claude, but the lead being paired is on Antigravity.
-        picker.query = "neon"
-        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
-        #expect(picker.layerTag == Self.neon)
+    @MainActor @Test func escapeGoesBackToTheLeadListAsItWas() {
+        let (picker, session, answers) = openCard(on: Self.fable)
+        defer {
+            picker.cancel()
+            session.stop()
+        }
         picker.query = "opus"
-        #expect(picker.rows.map(\.id) == [agyOpus, Self.opus])
-        // The effort chords' path: the effort shows on the checked row and footer value, the
-        // search and highlighted row stay, and it is saved for the lead.
-        PCodeModelPickerWorkers.stepEffort(up: true, picker: picker, store: store)
-        #expect(store.settings.workerEfforts[Self.neon] == "high")
-        #expect(picker.query == "opus" && picker.current?.id == agyOpus)
-        picker.query = "same"
-        #expect(picker.current?.detail.contains("High effort") == true)
-        PCodeModelPickerWorkers.setEffort(nil, picker: picker, store: store)
-        #expect(store.settings.workerEfforts[Self.neon] == nil)
-        #expect(picker.current?.detail.contains("effort") == false)
-        // A refused pick's message goes once the search changes.
-        picker.query = "team:x"
-        picker.accept()
-        #expect(!picker.status.isEmpty)
-        picker.query = "team:"
-        #expect(picker.status.isEmpty)
+        PCodeModelPickerWorkers.toggle(picker: picker, session: session)
+        picker.escape()
+        #expect(picker.layerTag == nil && picker.query == "opus" && picker.current?.id == Self.opus)
+        #expect(answers().isEmpty)
+    }
+
+    @MainActor @Test func aTeamHasNoWorkersToSet() {
+        let (picker, session, _) = openCard(
+            on: Self.fable, team: PCodeModelTeamInfo(name: "duo", lead: Self.fable, worker: Self.neon))
+        defer {
+            picker.cancel()
+            session.stop()
+        }
+        PCodeModelPickerWorkers.toggle(picker: picker, session: session)
+        #expect(picker.layerTag == nil)
+        #expect(PCodeModelPickerRoles.value(.workers, session: session) == PCodeSessionAgents.shortModelName(Self.neon))
+    }
+
+    @MainActor @Test func optionReturnAlsoSavesTheWorkersForNewSessions() {
+        let (picker, session, _) = openCard(on: Self.fable)
+        defer { session.stop() }
+        PCodeModelPickerWorkers.toggle(picker: picker, session: session)
+        picker.query = "neon"
+        session.acceptForNewSessions(picker)
+        #expect(session.pendingChoiceCommands == ["/agents model \(Self.neon) --save"])
+        // An ordinary pick after it is the session's alone again.
+        session.selectWorkers(.same)
+        #expect(session.pendingChoiceCommands.last == "/agents model same")
+        session.saveForNewSessions(.lead)
+        #expect(session.pendingChoiceCommands.last == "/model --save")
+    }
+
+    @MainActor @Test func aNewWorkerModelDropsTheOldOnesEffort() {
+        let (picker, session, _) = openCard(on: Self.fable)
+        defer {
+            picker.cancel()
+            session.stop()
+        }
+        session.selectWorkers(.fixed(Self.opus))
+        session.setWorkerEffort("high")
+        #expect(PCodeModelPickerRoles.value(.workers, session: session) == "Opus 5.5 · High")
+        #expect(PCodeModelPickerRoles.value(.lead, session: session) == "Fable 5.2 · Medium")
+        session.selectWorkers(.fixed(Self.neon))
+        #expect(session.workers.effort == "default")
+        // Once the host has saved the pick, the file is what shows.
+        let saved = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: [:], sessionRaw: ["model": Self.neon])
+        session.takeAgentsPolicy(saved)
+        #expect(session.pickedWorkers == nil && session.workers.model == .fixed(Self.neon))
+    }
+
+    @MainActor @Test func defaultsRowComparesTheSessionWithNewOnes() {
+        let (picker, session, _) = openCard(on: Self.fable)
+        defer {
+            picker.cancel()
+            session.stop()
+        }
+        var defaults = PCodeNewSessionDefaults(model: Self.opus, effort: "medium")
+        #expect(defaults.differ(from: session, role: .lead))
+        #expect(defaults.summary(.lead) == "Opus 5.5 · Medium")
+        defaults.take(from: session, role: .lead)
+        #expect(!defaults.differ(from: session, role: .lead))
+        #expect(!defaults.differ(from: session, role: .workers))
+        session.selectWorkers(.fixed(Self.neon))
+        #expect(defaults.differ(from: session, role: .workers))
+        #expect(defaults.summary(.workers) == "Same as lead")
     }
 
     @Test func savedSessionDirectoryResolutionRejectsUnsavedSymlinksAndTraversal() throws {

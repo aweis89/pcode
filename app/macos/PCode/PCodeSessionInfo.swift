@@ -30,6 +30,8 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let rateLimitFallbackFrom: String?
     /// Model that last answered when the provider swapped `model` for another.
     let servedModel: String?
+    /// The `/effort` picked in this session, for `model`; nil follows the saved one.
+    let effort: String?
     /// Model team active for this session (`{"name", "lead", "worker"}`), if any.
     let team: PCodeModelTeamInfo?
     /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
@@ -49,7 +51,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let updatedDate: Date?
 
     private enum CodingKeys: String, CodingKey {
-        case id, workspace, created, updated, name, title, turns, model, team, context, status, project
+        case id, workspace, created, updated, name, title, turns, model, effort, team, context, status, project
         case rateLimitFallbackFrom = "rate_limit_fallback_from"
         case servedModel = "served_model"
         case forkedFrom = "forked_from"
@@ -71,6 +73,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
             .flatMap { $0.isEmpty ? nil : $0 }
         servedModel = (try c.decodeIfPresent(String.self, forKey: .servedModel))
             .flatMap { $0.isEmpty ? nil : $0 }
+        effort = try? c.decodeIfPresent(String.self, forKey: .effort)
         team = try? c.decodeIfPresent(PCodeModelTeamInfo.self, forKey: .team)
         context = (try c.decodeIfPresent(String.self, forKey: .context))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -103,6 +106,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
         model = row.model
         rateLimitFallbackFrom = row.rateLimitFallbackFrom
         servedModel = row.servedModel
+        effort = row.effort
         team = row.team
         context = row.context
         status = row.status
@@ -471,7 +475,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 8
+        static let indexVersion = 9
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -498,6 +502,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
             let model: String?
             let rateLimitFallbackFrom: String?
             let servedModel: String?
+            let effort: String?
             let team: PCodeModelTeamInfo?
             let context: String?
             let status: String
@@ -520,6 +525,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
                 model = info.model
                 rateLimitFallbackFrom = info.rateLimitFallbackFrom
                 servedModel = info.servedModel
+                effort = info.effort
                 team = info.team
                 context = info.context
                 status = info.status

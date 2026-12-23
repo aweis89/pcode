@@ -288,7 +288,9 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
                 "openai:gpt-custom",
             ):
                 await controller.run_command(f"/agents model {spec}")
-                assert controller.session_state()["agents"]["model"] == spec
+                assert controller.session_state()["agents"]["model"] == (
+                    "same" if spec == "auto" else spec
+                )
 
             for bad in ("bare-name", "team:duo", "chain:nope", "same extra"):
                 await controller.run_command(f"/agents model {bad}")
@@ -299,17 +301,17 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
                 "version": 1,
                 "usage": "prefer",
             }
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
 
             # allowed_models rejects unlisted specs while allowing listed specs and keywords.
             agent_policy.set_global("allowed_models", ["openai:gpt-5"])
             await controller.run_command("/agents model anthropic:claude-opus-4-6")
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-5"
             # `auto` clears the session override, the same as inherit.
             await controller.run_command("/agents model auto")
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
             assert controller.session_state()["agents"]["sources"]["model"] == "global"
             assert "model" not in json.loads((saved.directory / "agents.json").read_text())
 

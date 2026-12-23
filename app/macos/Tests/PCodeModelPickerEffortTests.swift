@@ -18,7 +18,7 @@ struct PCodeModelPickerEffortTests {
 
     private final class Answers { var all: [String?] = [] }
 
-    private func open(model: String, effort: String, store: PCodeAgentSettingsStore? = nil)
+    private func open(model: String, effort: String)
         -> (PCodeModelPickerEffort, Answers)
     {
         let session = PCodeComposerSession(
@@ -28,7 +28,7 @@ struct PCodeModelPickerEffortTests {
         let picker = PCodeNativeCommands.chooseModel(
             values: [Self.opus, Self.fable, Self.haiku, "chain:fast"], providers: ["claude", "chain"], current: model,
             context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { answers.all.append($0) }
-        return (PCodeModelPickerEffort(picker: picker, session: session, store: store ?? .shared), answers)
+        return (PCodeModelPickerEffort(picker: picker, session: session), answers)
     }
 
     @Test func effortIsTheCheckedModelsWhateverIsHighlighted() {
@@ -146,41 +146,24 @@ struct PCodeModelPickerEffortTests {
         #expect(effort.picker.columnIndex == nil)
     }
 
-    @Test func theWorkersTabSetsItsLeadsWorkerEffort() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = PCodeAgentSettingsStore(directory: dir, environment: [:])
-        let (effort, answers) = open(model: Self.opus, effort: "medium", store: store)
-        defer {
-            effort.picker.cancel()
-            effort.session.stop()
-        }
-        effort.picker.query = "fable"
-        PCodeModelPickerWorkers.toggle(picker: effort.picker, store: store)
+    @Test func theWorkersListSetsTheWorkersEffort() {
+        let (effort, answers) = open(model: Self.opus, effort: "medium")
+        defer { effort.session.stop() }
+        effort.session.selectWorkers(.fixed(Self.fable))
+        PCodeModelPickerWorkers.toggle(picker: effort.picker, session: effort.session)
         #expect(effort.model == Self.fable && effort.current == "default")
-        #expect(effort.levels == ["default"] + PCodeAgentSettings.workerEffortLevels)
+        #expect(effort.levels == PCodeAgentSettings.workerEffortLevels)
 
-        effort.select("low")
-        #expect(store.settings.workerEfforts[Self.fable] == "low" && effort.current == "low")
-        effort.select("default")
-        #expect(store.settings.workerEfforts[Self.fable] == nil)
+        // The chords leave the card open and the lead's effort alone.
+        effort.step(up: true)
+        #expect(effort.current == "high" && effort.picker.columnIndex == nil && answers.all.isEmpty)
+        #expect(effort.session.pendingEffort == nil)
 
-        // From the keyboard, the arrows stay in the column, so Return can't pick a worker next.
+        // From the column, Return sets it and closes the card, as for the lead.
         _ = effort.handle(right, caretAtEnd: true)
         _ = effort.handle(down, caretAtEnd: true)
         _ = effort.handle(enter, caretAtEnd: true)
-        #expect(store.settings.workerEfforts[Self.fable] == "low" && effort.picker.columnIndex == 1)
-        effort.step(up: true)
-        #expect(effort.current == "medium" && effort.picker.columnIndex == 2)
-        effort.picker.columnIndex = nil
-        effort.step(up: true)
-        #expect(effort.current == "high" && effort.picker.columnIndex == nil)
-        // The card stays open, and the session's own effort is untouched.
-        #expect(answers.all.isEmpty && effort.picker.layerTag == Self.fable)
+        #expect(effort.session.workers.effort == "xhigh" && answers.all == [nil])
         #expect(effort.session.pendingEffort == nil)
-
-        store.setPairing(lead: Self.fable, worker: "chain:fast")
-        #expect(effort.levels.isEmpty)
     }
 }

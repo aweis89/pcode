@@ -22,7 +22,6 @@ struct PCodeSessionSeed: Equatable {
         "model_providers",
         "advisor_model",
         "subagent_models",
-        "manager_worker_model",
         "team",
     ]
     private static let userOnlySettings: Set<String> = [
@@ -38,7 +37,6 @@ struct PCodeSessionSeed: Equatable {
         "model",
         "advisor_model",
         "subagent_models",
-        "manager_worker_model",
         "team",
         "effort",
     ]
@@ -110,6 +108,7 @@ struct PCodeSessionSeed: Equatable {
         let servedModel = (info?.model == model) ? (info?.servedModel ?? "") : ""
         let effort = resolveEffort(
             forModel: model,
+            picked: info?.model == model ? info?.effort : nil,
             userPrefs: userPrefs,
             projectPrefs: projectPrefs,
             mergedPrefs: merged,
@@ -262,6 +261,7 @@ struct PCodeSessionSeed: Equatable {
 
     private static func resolveEffort(
         forModel model: String,
+        picked: String? = nil,
         userPrefs: [String: Any],
         projectPrefs: [String: Any],
         mergedPrefs: [String: Any],
@@ -270,6 +270,7 @@ struct PCodeSessionSeed: Equatable {
         guard !model.isEmpty else { return "" }
         guard supportsEffort(model: model) else { return "n/a" }
 
+        if let picked, validEfforts.contains(picked) { return picked }
         var efforts = extractModelEfforts(userPrefs)
         if projectTrusted {
             for (k, v) in extractModelEfforts(projectPrefs) {

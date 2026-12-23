@@ -1,66 +1,54 @@
 import AppKit
 import SwiftUI
 
-/// What the effort column of the composer's model card lists, and what a pick does.
-/// On the Model tab it is the session's own effort: always the checked model's, never the
-/// highlighted one's, which the pointer changes on its way to the column. On the Workers
-/// tab it is the effort workers run at when that tab's lead leads.
+/// What the effort column of the composer's model card lists, and what a pick does: the effort
+/// of the session's lead, or of its workers on the Workers list. Always the checked model's,
+/// never the highlighted one's, which the pointer changes on its way to the column.
 @MainActor
 struct PCodeModelPickerEffort {
     let picker: PCodePicker
     let session: PCodeComposerSession
-    var store: PCodeAgentSettingsStore = .shared
 
-    /// The session's model, or the lead the Workers tab is for.
-    var model: String { picker.layerTag ?? session.state.model }
+    private var forWorkers: Bool { picker.layerTag != nil }
+
+    /// The model whose effort this is.
+    var model: String {
+        let lead = session.state.model
+        return forWorkers ? session.workers.model.fixedSpec ?? lead : lead
+    }
 
     /// The levels to choose from, low to high after `default`; empty when effort can't be set.
     var levels: [String] {
-        if let lead = picker.layerTag {
-            guard PCodeModelPickerWorkers.takesEffort(lead: lead, store: store) else { return [] }
-            return ["default"] + PCodeAgentSettings.workerEffortLevels
+        if forWorkers {
+            return PCodeAgentSettings.takesWorkerEffort(model) ? PCodeAgentSettings.workerEffortLevels : []
         }
         guard PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort) != nil else { return [] }
         return PCodeEffortPopover.options(model: model).map(\.id)
     }
 
     var current: String? {
-        if let lead = picker.layerTag {
-            return PCodeModelPickerWorkers.effort(lead: lead, store: store) ?? "default"
-        }
-        return PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort)?.lowercased()
+        forWorkers
+            ? session.workers.effort
+            : PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort)?.lowercased()
     }
 
     func select(_ level: String) {
         guard levels.contains(level) else { return }
-        if picker.layerTag != nil {
-            keepingColumn {
-                PCodeModelPickerWorkers.setEffort(level == "default" ? nil : level, picker: picker, store: store)
-            }
-            return
-        }
-        let changed = level != current
+        let changed = level != current, forWorkers = forWorkers
         // Closed first: a host waiting on this picker hears "cancelled" before the change.
         picker.cancel()
-        if changed { session.setEffort(level) }
+        guard changed else { return }
+        if forWorkers { session.setWorkerEffort(level) } else { session.setEffort(level) }
     }
 
     /// The effort chords (⌥⌘N / ⌥⌘P), which leave the card open.
     func step(up: Bool) {
-        keepingColumn {
-            if picker.layerTag != nil {
-                PCodeModelPickerWorkers.stepEffort(up: up, picker: picker, store: store)
-            } else {
-                session.adjustEffort(up ? 1 : -1)
-            }
-        }
-    }
-
-    /// Saving a worker effort rebuilds the list, which takes the arrows back: return them to
-    /// the column if they were there.
-    private func keepingColumn(_ change: () -> Void) {
         let inColumn = picker.columnIndex != nil
-        change()
+        if !forWorkers {
+            session.adjustEffort(up ? 1 : -1)
+        } else if !levels.isEmpty {
+            session.setWorkerEffort(PCodeAgentSettings.steppedWorkerEffort(session.workers.effort, up: up))
+        }
         if inColumn { moveToCurrent() }
     }
 
@@ -72,6 +60,11 @@ struct PCodeModelPickerEffort {
     /// The search field's keys: → past the end of the search moves into the column, and ← or
     /// Esc back; in the column the arrows move and Return picks. True when it took the key.
     func handle(_ selector: Selector, caretAtEnd: Bool) -> Bool {
+        if selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) {
+            // ⌥Return: the highlighted model, for new sessions too.
+            session.acceptForNewSessions(picker)
+            return true
+        }
         let levels = levels
         guard let index = picker.columnIndex else {
             guard selector == #selector(NSResponder.moveRight(_:)), caretAtEnd, !levels.isEmpty else { return false }
@@ -100,7 +93,6 @@ struct PCodeModelPickerEffort {
 struct PCodeModelPickerEffortColumn: View {
     @ObservedObject var picker: PCodePicker
     @ObservedObject var session: PCodeComposerSession
-    @ObservedObject private var store = PCodeAgentSettingsStore.shared
 
     static let width: CGFloat = 150
 
@@ -108,12 +100,12 @@ struct PCodeModelPickerEffortColumn: View {
     @Namespace private var highlightNamespace
 
     var body: some View {
-        let effort = PCodeModelPickerEffort(picker: picker, session: session, store: store)
+        let effort = PCodeModelPickerEffort(picker: picker, session: session)
         let levels = effort.levels
         VStack(alignment: .leading, spacing: 6) {
             heading(model: effort.model)
             if levels.isEmpty {
-                Text(picker.layerTag == nil ? "This model has no effort setting" : "Chain members keep their own effort")
+                Text(effort.model.hasPrefix("chain:") ? "Chain members keep their own effort" : "This model has no effort setting")
                     .cardFont(.detail)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -157,7 +149,7 @@ struct PCodeModelPickerEffortColumn: View {
                     .cardFont(.body, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if !workers, let chords = PCodeShortcutAction.effortHint {
+                if let chords = PCodeShortcutAction.effortHint {
                     Text(chords)
                         .cardFont(.monoCaption, weight: .medium)
                         .foregroundStyle(.tertiary)
@@ -165,8 +157,7 @@ struct PCodeModelPickerEffortColumn: View {
                 }
             }
             if !model.isEmpty {
-                let name = PCodeSessionAgents.shortModelName(model)
-                Text(workers ? "When \(name) leads" : name)
+                Text(PCodeSessionAgents.shortModelName(model))
                     .cardFont(.detail)
                     .foregroundStyle(.secondary)
             }
@@ -209,21 +200,16 @@ struct PCodeModelPickerEffortColumn: View {
 }
 
 extension View {
-    /// The effort chords while a model picker has the keyboard: its Workers tab's lead, or
-    /// `session`'s own effort on the Model tab (nil leaves them to the app there).
-    func modelPickerEffortChords(_ picker: PCodePicker, session: PCodeComposerSession? = nil) -> some View {
+    /// The effort chords while the model card has the keyboard: the list on show's effort.
+    func modelPickerEffortChords(_ picker: PCodePicker, session: PCodeComposerSession) -> some View {
         onAppear { [weak session] in
             picker.onKey = { [weak picker, weak session] event in
-                guard let picker, picker.layerTag != nil || session != nil else { return false }
+                guard let picker, let session else { return false }
                 return MainActor.assumeIsolated {
                     let shortcuts = PCodeShortcutStore.shared
                     let up = shortcuts.matches(.effortUp, event)
                     guard up || shortcuts.matches(.effortDown, event) else { return false }
-                    if let session {
-                        PCodeModelPickerEffort(picker: picker, session: session).step(up: up)
-                    } else {
-                        PCodeModelPickerWorkers.stepEffort(up: up, picker: picker)
-                    }
+                    PCodeModelPickerEffort(picker: picker, session: session).step(up: up)
                     return true
                 }
             }

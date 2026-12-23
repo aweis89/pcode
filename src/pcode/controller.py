@@ -26,6 +26,7 @@ from pcode import agent_policy, claude_notices
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
 from pcode.advisor import record as record_advisor
+from pcode.agents_commands import AgentsCommands
 from pcode.aside import (
     EFFORT_MARK,
     MODEL_MARK,
@@ -183,12 +184,6 @@ AGENTS_ACTIONS = {
     "effort": "Show or set this session's worker effort: LEVEL [--save]",
     "status": "Show effective sub-agent policy and worker model",
 }
-AGENTS_USAGE = (
-    "Usage: /agents [off | auto | prefer | inherit | model [same|inherit|MODEL] [--save] | "
-    "effort [LEVEL] [--save] | status]"
-)
-AGENTS_MODEL_USAGE = "Usage: /agents model [same | inherit | MODEL] [--save]"
-AGENTS_EFFORT_USAGE = "Usage: /agents effort [default | low | medium | high | xhigh] [--save]"
 
 
 # The fields of `Activity` the session sets. Everything else in it is derived
@@ -824,6 +819,7 @@ class SessionController:
       adoption, the model that answered, and what a `$MODEL` target runs on.
     - `effort` (`pcode.session_effort.SessionEffort`): the effort it runs at,
       `/effort` and `/persistent`.
+    - `agents_commands` (`pcode.agents_commands.AgentsCommands`): `/agents`.
     - `model_commands` (`pcode.model_commands.ModelCommands`): the `/model`
       picker and its catalog, `/team` and `/chain`; `model_completions`
       completes their arguments, here and in an attached terminal.
@@ -875,6 +871,7 @@ class SessionController:
         self.session_model = SessionModel(self)
         self.effort = SessionEffort(self)
         self.model_commands = ModelCommands(self)
+        self.agents_commands = AgentsCommands(self)
         self.model_completions = ModelCompletions(self)
         # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
@@ -1057,7 +1054,7 @@ class SessionController:
                 "/agents",
                 "Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / "
                 "model [same|inherit|MODEL] / effort [LEVEL] / status",
-                self.manage_agents,
+                self.agents_commands.run,
                 tuple(AGENTS_ACTIONS),
                 free_arguments=True,
                 argument_descriptions=AGENTS_ACTIONS,
@@ -3879,226 +3876,6 @@ class SessionController:
         lines.append("Turn one on or off with /extensions on|off NAME. Ask pcode to write one.")
         self.view.note("\n".join(lines))
 
-    def _set_session_agent_policy(self, **changes: str | None) -> agent_policy.AgentPolicy:
-        """Write (or clear, with None) keys in this session's `agents.json`."""
-        clearing = all(value is None for value in changes.values())
-        directory = self._session_directory_for_policy(create=not clearing)
-        if directory is None:
-            if clearing:
-                return agent_policy.load_policy(None)
-            raise ValueError(
-                "Session sub-agent overrides require a saved session "
-                "(saving is disabled; edit global agents.json instead)."
-            )
-        try:
-            policy = agent_policy.update_session(directory, changes)
-        except OSError as error:
-            raise ValueError(f"Could not save sub-agent settings: {error}") from error
-        self.view.session_changed()
-        return policy
-
-    def _set_workers(self, *, save: bool, **changes: str) -> agent_policy.AgentPolicy:
-        """Change this session's workers; `save` also makes them the default for new ones."""
-        directory = self._session_directory_for_policy(create=bool(changes))
-        if save and directory is None:
-            # Nothing of this session's is saved, so it follows the default.
-            policy = agent_policy.load_policy(None)
-        elif changes:
-            policy = self._set_session_agent_policy(**changes)
-        else:
-            policy = agent_policy.load_policy(directory)
-        if save:
-            chosen = {key: getattr(policy, key) for key in agent_policy.WORKER_KEYS} | changes
-            try:
-                agent_policy.update_global(chosen)
-            except OSError as error:
-                raise ValueError(f"Could not save the default workers: {error}") from error
-            self.view.session_changed()
-        return policy
-
-    def _effective_worker(self) -> agent_policy.EffectiveWorkerModel:
-        return agent_policy.effective_worker_model(
-            self._policy_session_model(),
-            directory=self._session_directory_for_policy(create=False),
-            team=self.team,
-        )
-
-    def _workers_note(self, *, saved: bool) -> None:
-        """Say what new workers run on now, and which sessions that reaches."""
-        eff = self._effective_worker()
-        if eff.source == "off":
-            workers = "off (delegation is off)"
-        else:
-            workers = eff.model or "the session's model"
-            if eff.policy.model != workers:
-                workers += f" ({eff.reason})"
-            if eff.policy.worker_effort != "default":
-                workers += f", {eff.policy.worker_effort} effort"
-            if not eff.allowed:
-                self.view.warning(eff.blocked_reason)
-        from pcode.session_model import scope
-
-        self.view.note(f"Workers: {workers}. {scope(saved)}")
-
-    def _show_agents_model(self) -> None:
-        """Show current worker model policy, effective target, and options."""
-        eff = self._effective_worker()
-        pol = eff.policy
-        effective = (
-            "none (delegation off)"
-            if eff.source == "off"
-            else f"{eff.model or 'session model'} ({eff.reason})"
-            + (f" — blocked: {eff.blocked_reason}" if not eff.allowed else "")
-        )
-        default = agent_policy.load_policy(None)
-        lines = [
-            f"Sub-agent worker model: {pol.model} ({pol.sources.get('model', 'default')})",
-            f"  Worker effort: {pol.worker_effort}",
-            f"  Effective: {effective}",
-            f"  New sessions: {default.model}",
-        ]
-        if pol.invalid_allowed_models:
-            lines.append("  Allowed models: malformed (delegation blocked until fixed)")
-        elif pol.allowed_models:
-            lines.append(f"  Allowed models: {', '.join(pol.allowed_models)}")
-        same_detail = f" ({self.model})" if self.model else ""
-        lines.append(f"  Options: same{same_detail} | inherit (global: {default.model}) | MODEL")
-        lines.append(f"  Add {SAVE_FLAG} to use the choice for new sessions too.")
-        lines.append(f"  {AGENTS_MODEL_USAGE}")
-        self.view.note("\n".join(lines))
-
-    def _show_agents_status(self) -> None:
-        """Show effective sub-agent policy, overrides, routing, and config paths."""
-        directory = self._session_directory_for_policy(create=False)
-        worker_tokens = getattr(self.runtime, "worker_tokens", None)
-        spent = (
-            worker_tokens()
-            if callable(worker_tokens) and getattr(self.runtime, "agent", None) is not None
-            else None
-        )
-        active = sum(1 for w in self.activity.workers.items if w.running) or None
-        lines = [
-            agent_policy.format_policy_status(
-                self._policy_session_model(),
-                directory=directory,
-                team=self.team,
-                spent_tokens=spent,
-                active_workers=active,
-            )
-        ]
-        if legacy := subagent_models():
-            lines.append(f"Legacy /subagents list: {', '.join(legacy)}")
-        session_cfg = (
-            agent_policy.session_policy_path(directory)
-            if directory is not None
-            else "(not saved yet)"
-        )
-        lines.extend(
-            [
-                f"Global config: {agent_policy.global_policy_path()}",
-                f"Session config: {session_cfg}",
-                "Overrides: /agents off|auto|prefer|inherit · "
-                "/agents model same|inherit|MODEL [--save] · /agents effort LEVEL [--save]",
-            ]
-        )
-        self.view.note("\n".join(lines))
-
-    async def manage_agents(self, argument: str) -> None:
-        """`/agents` controls (`off|auto|prefer|inherit`, `model`, `effort`, `status`)."""
-        tokens = argument.split()
-        action = tokens[0].lower() if tokens else "status"
-        if action == "status":
-            if len(tokens) > 1:
-                raise ValueError("Usage: /agents status")
-            self._show_agents_status()
-            return
-        if action in agent_policy.USAGE_VALUES:
-            if len(tokens) != 1:
-                raise ValueError(AGENTS_USAGE)
-            self._set_session_agent_policy(usage=action)
-            self.view.note(
-                f"Sub-agents for this session: {action}. "
-                "Use /agents inherit to follow global settings."
-            )
-            return
-        if action == "inherit":
-            if len(tokens) != 1:
-                raise ValueError("Usage: /agents inherit")
-            eff = self._set_session_agent_policy(usage=None)
-            self.view.note(f"Sub-agents for this session: inherit (effective: {eff.usage}).")
-            return
-        if action not in ("model", "effort"):
-            raise ValueError(AGENTS_USAGE)
-        save = SAVE_FLAG in tokens[1:]
-        values = [token for token in tokens[1:] if token != SAVE_FLAG]
-        if len(values) > 1:
-            raise ValueError(AGENTS_MODEL_USAGE if action == "model" else AGENTS_EFFORT_USAGE)
-        if not values:
-            if save:
-                self._set_workers(save=True)
-                self._workers_note(saved=True)
-            else:
-                self._show_agents_model()
-            return
-        if action == "effort":
-            self._set_workers(save=save, worker_effort=values[0])
-            self._workers_note(saved=save)
-            return
-        # `auto` was "no choice at this layer", which is just clearing the override.
-        if values[0].lower() in ("inherit", "auto"):
-            if save:
-                raise ValueError(f"Use /agents model same|MODEL {SAVE_FLAG} to set the default.")
-            policy = self._set_session_agent_policy(model=None, worker_effort=None)
-            self.view.note(
-                f"Workers in this session follow the default for new sessions ({policy.model})."
-            )
-            return
-        spec = values[0].lower() if values[0].lower() == "same" else None
-        spec = spec or self._agents_worker_spec(values[0])
-        # The effort was for the model it was set on.
-        current = agent_policy.load_policy(self._session_directory_for_policy(create=False))
-        effort = current.worker_effort if spec == current.model else "default"
-        self._set_workers(save=save, model=spec, worker_effort=effort)
-        if spec != "same":
-            await self._warn_unknown_worker(spec)
-        self._workers_note(saved=save)
-
-    def _keep_workers(self, before: agent_policy.AgentPolicy) -> None:
-        """After /new, stay on the workers picked here, as the lead and its effort do."""
-        default = agent_policy.load_policy(None)
-        changes = {key: getattr(before, key) for key in agent_policy.WORKER_KEYS}
-        if before.invalid_model or changes == {key: getattr(default, key) for key in changes}:
-            return
-        with suppress(ValueError):
-            self._set_session_agent_policy(**changes)
-
-    def _agents_worker_spec(self, raw: str) -> str:
-        """Validate a worker model for `/agents model`; a bare name takes the session provider."""
-        from pcode.fallback_chains import get_chain, is_chain_spec, parse_chain_name
-        from pcode.models import qualify_model
-
-        session = self._policy_session_model()
-        spec = agent_policy.validate_policy_value("model", qualify_model(raw, session))
-        if spec in agent_policy.MODEL_MODES:
-            raise ValueError(AGENTS_MODEL_USAGE)
-        if is_chain_spec(spec) and get_chain(parse_chain_name(spec) or "") is None:
-            raise ValueError(f"Unknown fallback chain: {spec}. List with /chain.")
-        current = agent_policy.load_policy(self._session_directory_for_policy(create=False))
-        allowed_ok, _, blocked_reason = agent_policy.check_model_allowed(
-            current, spec, session=session
-        )
-        if not allowed_ok:
-            raise ValueError(blocked_reason)
-        return spec
-
-    async def _warn_unknown_worker(self, spec: str) -> None:
-        from pcode.fallback_chains import is_chain_spec
-
-        if not is_chain_spec(spec) and "@" not in spec and self.model:
-            known = set(await asyncio.to_thread(self.model_suggestions))
-            if known and spec not in known:
-                self.view.warning(f"Not in the /model catalog, so check the spelling: {spec}")
-
     def agents_completions(self, argument: str):
         """Tab completions for `/agents model` and `/agents effort`."""
         from prompt_toolkit.completion import Completion
@@ -4769,7 +4546,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.clear_auth_failure()
         self.session_model.conversation_ended()
-        self._keep_workers(workers)
+        self.agents_commands.keep_workers(workers)
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
             self.view.note(
@@ -4810,7 +4587,7 @@ class SessionController:
         self.activity.turn_outcome = ""
         self.clear_auth_failure()
         self.session_model.conversation_ended()
-        self._keep_workers(workers)
+        self.agents_commands.keep_workers(workers)
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")

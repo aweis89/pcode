@@ -51,23 +51,17 @@ says so.
 
 New setups should configure `token_budget` and `model` in
 [Settings → Agents](app/settings.md#agents) (`agents.json`) or via `/agents`.
-The legacy preferences remain supported. The token budget applies when
-`token_budget` in `agents.json` is unset; the worker model applies only when no
-session override, [worker pairing](subagents.md#how-the-worker-model-is-chosen),
-global worker model, or quota spill picked one:
+The legacy token budget preference applies when `token_budget` in `agents.json`
+is unset:
 
 ```sh
-pcode config set manager_token_budget 2000000                     # stop delegating after ~2M worker tokens
-pcode config set manager_worker_model anthropic:claude-sonnet-5   # default model for workers
+pcode config set manager_token_budget 2000000   # stop delegating after ~2M worker tokens
 ```
 
 Once the budget runs out, the manager stops launching new workers, finishes with
-what it has, and tells you so you can raise the cap if needed. Both settings are
+what it has, and tells you so you can raise the cap if needed. The setting is
 read on each delegation with no reload required (see
 [configuration](configuration.md#tools-and-sub-agents)).
-
-When you use `/manager` on top of a legacy [model team](model-teams.md#model-teams),
-the team's worker model takes precedence over `manager_worker_model`.
 
 ## Commands
 
