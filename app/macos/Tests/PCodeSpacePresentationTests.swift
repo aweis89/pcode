@@ -484,6 +484,49 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.pickerCandidates.contains { $0.path == PCodePaths.normalize(NSHomeDirectory()) })
     }
 
+    @Test @MainActor func sidebarSwipeSwitchesSpacesWhenMultipleExistElseSurfaces() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let registry = workspace.browserRegistry
+        let personal = registry.activeSpaceID
+        workspace.presentedSpaceID = personal
+        defer {
+            workspace.resources.spacePresentations[personal] = nil
+            registry.stop()
+        }
+
+        let marker = PCodeSwipeMarker.workspace(workspace)
+
+        // Single Space: sidebar swipe falls back to switching workspace surfaces.
+        #expect(registry.spaces.count == 1)
+        let initialSurface = workspace.spaceLayout.focused
+        marker.scrub(0.6, false)
+        #expect(workspace.spaceSwipe.amount != 0)
+        #expect(workspace.spaceSwipe.spaceAmount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.spaceSwipe.amount == 0)
+        #expect(workspace.spaceLayout.focused != initialSurface)
+
+        // Add a second Space: sidebar swipe now prioritizes switching Spaces.
+        let work = registry.addSpace(name: "Work").id
+        defer { workspace.resources.spacePresentations[work] = nil }
+        workspace.activateSpace(personal)
+        workspace.activateSurface(.sessions)
+        #expect(workspace.activeSpaceID == personal)
+
+        marker.scrub(0.6, false)
+        #expect(workspace.spaceSwipe.spaceAmount == 0.6)
+        #expect(workspace.spaceSwipe.amount == 0)
+        marker.scrub(0.8, true)
+        #expect(workspace.spaceSwipe.spaceAmount == 0)
+        #expect(workspace.activeSpaceID == work)
+        #expect(workspace.spaceLayout.focused == .sessions)
+
+        // Swiping back returns to Personal.
+        marker.scrub(-0.8, true)
+        #expect(workspace.activeSpaceID == personal)
+    }
+
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {
         let data = Data(#"{"left":"terminal","right":"terminal","focused":"board","maximized":true}"#.utf8)
         let layout = try JSONDecoder().decode(PCodeSpaceLayout.self, from: data)

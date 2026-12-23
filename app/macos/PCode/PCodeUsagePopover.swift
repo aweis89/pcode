@@ -13,16 +13,36 @@ enum PCodeUsageStyle {
         return .onTrack
     }
 
-    // The excess can be only a few pixels wide. Repeat its warning on the value,
-    // using darker inks in light mode so small text stays legible over the fill.
+    // Refined warning inks that stay crisp on both light and dark card surfaces.
     static func warningInk(for window: PCodeUsageWindow, now: Date, scheme: ColorScheme) -> Color? {
         switch pace(for: window, now: now) {
         case .wellOver:
-            return scheme == .dark ? Color(red: 1, green: 0.55, blue: 0.52) : Color(red: 0.68, green: 0.05, blue: 0.08)
+            return scheme == .dark
+                ? Color(red: 0.98, green: 0.46, blue: 0.44)
+                : Color(red: 0.75, green: 0.14, blue: 0.16)
         case .over:
-            return scheme == .dark ? .orange : Color(red: 0.55, green: 0.28, blue: 0)
+            return scheme == .dark
+                ? Color(red: 0.98, green: 0.68, blue: 0.28)
+                : Color(red: 0.68, green: 0.36, blue: 0.02)
         case .onTrack: return nil
         }
+    }
+
+    static func warningFillGradient(for pace: PCodeUsagePace, scheme: ColorScheme) -> LinearGradient {
+        let dark = scheme == .dark
+        let colors: [Color] = switch pace {
+        case .wellOver:
+            dark
+                ? [Color(red: 0.94, green: 0.36, blue: 0.35), Color(red: 1.0, green: 0.48, blue: 0.45)]
+                : [Color(red: 0.80, green: 0.19, blue: 0.20), Color(red: 0.90, green: 0.28, blue: 0.28)]
+        case .over:
+            dark
+                ? [Color(red: 0.93, green: 0.56, blue: 0.18), Color(red: 0.99, green: 0.70, blue: 0.28)]
+                : [Color(red: 0.80, green: 0.44, blue: 0.05), Color(red: 0.92, green: 0.56, blue: 0.12)]
+        case .onTrack:
+            [.clear, .clear]
+        }
+        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
     }
 
     static func relativeUpdatedText(from date: Date?, now: Date) -> String? {
@@ -114,6 +134,7 @@ struct PCodeTitleBarCompactSummary: Equatable {
 struct PCodeUsageMeter {
     let used: Double
     let tick: Double?
+    let pace: PCodeUsagePace
     let warningStart: Double
     let warningColor: Color
 
@@ -121,6 +142,7 @@ struct PCodeUsageMeter {
         used = window.fillRatio
         tick = window.evenPacePercent(now: now).map { $0 / 100 }
         let pace = PCodeUsageStyle.pace(for: window, now: now)
+        self.pace = pace
         if pace == .onTrack {
             warningColor = .clear
             warningStart = used
@@ -134,29 +156,79 @@ struct PCodeUsageMeter {
 private struct UsageTrack: View {
     let window: PCodeUsageWindow
     let now: Date
+    let isActivePlan: Bool
+    let trackHeight: CGFloat
+    let haloColor: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.pcodeCardStyle) private var cardStyle
+
+    private var accentColor: Color {
+        cardStyle?.palette.accent.color ?? Color.accentColor
+    }
 
     var body: some View {
         let meter = PCodeUsageMeter(window, now: now)
+        let isDark = colorScheme == .dark
+        let overPace = meter.pace != .onTrack
+        let baseOpacity: Double = overPace
+            ? (isDark ? 0.42 : 0.36)
+            : (isActivePlan ? (isDark ? 0.90 : 0.85) : (isDark ? 0.62 : 0.56))
+        let baseFill = LinearGradient(
+            colors: [accentColor.opacity(baseOpacity * 0.82), accentColor.opacity(baseOpacity)],
+            startPoint: .leading,
+            endPoint: .trailing)
+
         GeometryReader { geo in
             let width = geo.size.width
-            let end = meter.used > 0 ? max(2, width * meter.used) : 0
+            let end = meter.used > 0 ? max(trackHeight, width * meter.used) : 0
             let split = meter.warningStart == meter.used ? end : width * meter.warningStart
+            let excessWidth = max(0, end - split)
+
             ZStack(alignment: .leading) {
-                Color.primary.opacity(0.07)
-                Color.blue.opacity(0.82).frame(width: split)
-                meter.warningColor
-                    .opacity(0.90)
-                    .frame(width: max(0, end - split)).offset(x: split)
-            }
-            .clipShape(Capsule())
-            .overlay(alignment: .leading) {
-                if let tick = meter.tick {
-                    Capsule().fill(Color.primary.opacity(0.8))
-                        .frame(width: 1.5, height: geo.size.height + 4)
-                        .offset(x: max(0, min(width - 1.5, width * tick - 0.75)))
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.095 : 0.08))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.primary.opacity(isDark ? 0.06 : 0.055), lineWidth: 0.5))
+
+                if split > 0 {
+                    Rectangle()
+                        .fill(baseFill)
+                        .frame(width: split)
+                }
+
+                if excessWidth > 0, overPace {
+                    Rectangle()
+                        .fill(PCodeUsageStyle.warningFillGradient(for: meter.pace, scheme: colorScheme))
+                        .frame(width: excessWidth)
+                        .offset(x: split)
                 }
             }
+            .frame(height: trackHeight)
+            .clipShape(Capsule(style: .continuous))
+            .overlay(alignment: .leading) {
+                if let tick = meter.tick {
+                    let markerWidth: CGFloat = 2
+                    let markerHeight = trackHeight + 3
+                    let tickX = max(1, min(width - markerWidth - 1, width * tick - markerWidth / 2))
+                    let tickInk: Color = overPace
+                        ? Color.primary.opacity(isDark ? 0.94 : 0.88)
+                        : Color.primary.opacity(isDark ? 0.58 : 0.48)
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(haloColor)
+                            .frame(width: markerWidth + 2, height: markerHeight + 2)
+                        Capsule(style: .continuous)
+                            .fill(tickInk)
+                            .frame(width: markerWidth, height: markerHeight)
+                    }
+                    .offset(x: tickX - 1)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
         }
+        .frame(height: trackHeight + 5)
         .accessibilityHidden(true)
     }
 }
@@ -213,25 +285,26 @@ struct PCodeTitleBarUsageButton: View {
     }
 }
 
-/// The drawer hangs from the title bar into the trailing margin beside the transcript
-/// column, growing with that margin but never filling it, so it can stay open: only rows
-/// that overhang the column run under it.
+/// The panel rests cleanly inset inside the trailing margin beside the transcript
+/// column, growing with that margin without crowding the prose so it can stay open.
 enum PCodeUsagePanelLayout {
     struct Placement: Equatable {
         let width: CGFloat
         let maxBodyHeight: CGFloat
-        /// How much larger than at `minWidth` the text and bars are drawn.
+        /// Gentle scale factor across panel widths: keeps type crisp while letting bars grow.
         let scale: CGFloat
     }
 
-    static let minWidth: CGFloat = 104
-    static let maxWidth: CGFloat = 260
-    static let maxScale: CGFloat = 1.4
+    static let minWidth: CGFloat = 128
+    static let maxWidth: CGFloat = 236
+    static let maxScale: CGFloat = 1.12
+    /// Inset from the chat canvas's top and trailing edges so the card floats concentrically.
+    static let edgeInset: CGFloat = 10
     /// How much of the margin the panel takes; the rest keeps it clear of the text.
     static let marginFraction: CGFloat = 0.85
     static let bottomInset: CGFloat = 14
-    /// The meter list's own vertical padding.
-    static let chromeHeight: CGFloat = 14
+    /// Header height plus list padding above the scrolling body.
+    static let chromeHeight: CGFloat = 34
     static let minBodyHeight: CGFloat = 60
 
     /// The empty space right of a `proseWidth` column centered in a `columnWidth` session.
@@ -246,7 +319,7 @@ enum PCodeUsagePanelLayout {
         let width = totalWidth > 0 ? min(totalWidth, fitted) : minWidth
         let growth = max(0, width - minWidth) / (maxWidth - minWidth)
         let effectiveHeight = totalHeight > 0 ? totalHeight : 600
-        let maxBodyHeight = max(minBodyHeight, effectiveHeight - bottomInset - chromeHeight)
+        let maxBodyHeight = max(minBodyHeight, effectiveHeight - edgeInset - bottomInset - chromeHeight)
         return Placement(width: width, maxBodyHeight: maxBodyHeight, scale: 1 + growth * (maxScale - 1))
     }
 }
@@ -259,73 +332,72 @@ struct PCodeUsageCard: View {
     let placement: PCodeUsagePanelLayout.Placement
     let dismiss: () -> Void
 
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
-
-    /// Continues the title bar: its color, flush to its bottom and the window's right edge,
-    /// with only the bottom-leading corner rounded.
+    /// A quiet docked card inset cleanly inside the top-right corner of the pane,
+    /// sharing `PCodeFloatingCard`'s palette and elevation language.
     var body: some View {
-        let panel = PCodeUsagePopoverView(
+        let style = PCodeCardStyle.current(ghostty.config)
+        let palette = style.palette
+        let radius: CGFloat = 11
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let isDark = palette.colorScheme == .dark
+        let fill = palette.fill(.docked).color
+        let shadow = PCodeFloatingCard.shadow(isLight: palette.isLight, elevation: .docked)
+        let borderGradient = LinearGradient(
+            colors: isDark
+                ? [Color.white.opacity(0.115), Color.white.opacity(0.05)]
+                : [Color.black.opacity(0.085), Color.black.opacity(0.11)],
+            startPoint: .top,
+            endPoint: .bottom)
+
+        PCodeUsagePopoverView(
             usageStore: usageStore,
             activeModel: activeModel,
             directory: directory,
             placement: placement,
+            surfaceColor: fill,
             dismiss: dismiss)
-        let style = PCodeCardStyle.current(ghostty.config)
-        let palette = style.palette
-        let radius = PCodeFloatingCard.cornerRadius
-        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius)
-        let isDark = palette.colorScheme == .dark
-        panel
             .environment(\.pcodeCardStyle, style)
             .foregroundStyle(palette.foreground.color, palette.secondary.color, palette.tertiary.color)
-            .background(PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background)))
+            .background(fill)
             .clipShape(shape)
-            // Hairline only where it meets the content, never against the title bar.
             .overlay(
-                PCodeBottomLeadingEdge(radius: radius)
-                    .stroke(PCodeChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
+                shape
+                    .strokeBorder(borderGradient, lineWidth: 1)
                     .allowsHitTesting(false))
-            .shadow(color: .black.opacity(isDark ? 0.22 : 0.07), radius: 6, x: -1, y: 2)
+            .background(
+                shape
+                    .fill(fill)
+                    .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, x: 0, y: shadow.y))
             .environment(\.colorScheme, palette.colorScheme)
     }
 }
 
-/// The leading and bottom edges of a rect whose bottom-leading corner is rounded: the
-/// border of a panel hanging from the title bar against the window's trailing edge.
-private struct PCodeBottomLeadingEdge: Shape {
-    let radius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let inset = rect.insetBy(dx: 0.5, dy: 0.5)
-        var path = Path()
-        path.move(to: CGPoint(x: inset.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: inset.minX, y: inset.maxY - radius))
-        path.addArc(tangent1End: CGPoint(x: inset.minX, y: inset.maxY),
-                    tangent2End: CGPoint(x: inset.minX + radius, y: inset.maxY), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX, y: inset.maxY))
-        return path
-    }
-}
-
-/// Slim plan usage meters: per plan, a name and one thin bar per limit window, in the
-/// style of the composer's context meter. Pace, budget, forecast and reset details live
-/// in each row's tooltip; refresh, profile and provider choices in the context menu.
+/// Slim plan usage meters: per plan, a name and one refined bar per limit window with
+/// under/over even-pace markers. Pace, budget, forecast and reset details live in each
+/// row's tooltip; refresh, profile and provider choices in the header and context menu.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
     /// Redraw the close hint when the user rebinds its shortcut.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.pcodeCardStyle) private var cardStyle
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     let activeModel: String
     let directory: String
     let placement: PCodeUsagePanelLayout.Placement
+    let surfaceColor: Color
     let dismiss: () -> Void
 
     private var scale: CGFloat { placement.scale }
+    private var isDark: Bool { colorScheme == .dark }
+    private var accentColor: Color { cardStyle?.palette.accent.color ?? Color.accentColor }
 
     @State private var clock = Date()
     @State private var isHovered = false
+    @State private var hoveredRowID: String?
+    @State private var refreshHovered = false
+    @State private var closeHovered = false
     @AppStorage("pcode.usageShowAntigravityClaudeGPT") private var showAntigravityClaudeGPT = false
     @AppStorage("PCodeUsagePinnedProfile") private var pin = ""
     private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
@@ -361,67 +433,116 @@ struct PCodeUsagePopoverView: View {
 
     private struct Plan: Identifiable {
         let id: String
+        let provider: String
         let title: String
         let windows: [PCodeUsageWindow]
         let isActive: Bool
+        let isStale: Bool
+        let isLoading: Bool
+        let error: String?
+        let email: String?
+        let isPlaceholder: Bool
     }
 
-    /// One plan per provider, except Antigravity's per-family quota groups.
-    private func plans(for provider: String, usage: PCodeProviderUsage) -> [Plan] {
-        let providerActive = followsSession && provider == PCodeUsageStore.provider(forModel: activeModel)
-        let name = PCodeUsageStore.shortName(for: provider)
-        guard provider == "antigravity", let groups = usage.groups, !groups.isEmpty else {
-            return [Plan(id: provider, title: name, windows: usage.windows, isActive: providerActive)]
-        }
-        let activeGroup = providerActive ? usage.group(forModel: activeModel)?.id : nil
-        // The session's own quota group shows even while Claude / GPT groups are folded away.
-        let shown = groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT || $0.id == activeGroup }
-        return shown.map { group in
-            // "Gemini models" -> "AGY Gemini": the suffix only costs width.
-            let family = group.name.replacingOccurrences(
-                of: #"\s+models?$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            return Plan(id: "\(provider)/\(group.id)", title: "\(name) \(family)",
-                 windows: group.windows, isActive: group.id == activeGroup)
+    /// Flat list of rendered plans across visible providers, so dividers and spacing stay
+    /// consistent even when Antigravity splits into multiple quota groups.
+    private var visiblePlans: [Plan] {
+        providers.flatMap { provider -> [Plan] in
+            let stale = usageStore.isStale(provider: provider, profileID: profile.id, now: clock)
+            let isLoading = loading.contains(provider)
+            let providerError = error(provider)
+            if let usage = bucket.usageByProvider[provider] {
+                let providerActive = followsSession && provider == PCodeUsageStore.provider(forModel: activeModel)
+                let name = PCodeUsageStore.shortName(for: provider)
+                let email = bucket.emailByProvider[provider] ?? usage.displayEmail
+                if provider == "antigravity", let groups = usage.groups, !groups.isEmpty {
+                    let activeGroup = providerActive ? usage.group(forModel: activeModel)?.id : nil
+                    let shown = groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT || $0.id == activeGroup }
+                    return shown.map { group in
+                        let family = group.name.replacingOccurrences(
+                            of: #"\s+models?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                        return Plan(
+                            id: "\(provider)/\(group.id)",
+                            provider: provider,
+                            title: "\(name) \(family)",
+                            windows: group.windows,
+                            isActive: group.id == activeGroup,
+                            isStale: stale,
+                            isLoading: isLoading,
+                            error: providerError,
+                            email: email,
+                            isPlaceholder: false)
+                    }
+                }
+                return [Plan(
+                    id: provider,
+                    provider: provider,
+                    title: name,
+                    windows: usage.windows,
+                    isActive: providerActive,
+                    isStale: stale,
+                    isLoading: isLoading,
+                    error: providerError,
+                    email: email,
+                    isPlaceholder: false)]
+            }
+            return [Plan(
+                id: provider,
+                provider: provider,
+                title: PCodeUsageStore.shortName(for: provider),
+                windows: [],
+                isActive: false,
+                isStale: false,
+                isLoading: isLoading,
+                error: providerError,
+                email: nil,
+                isPlaceholder: true)]
         }
     }
 
     var body: some View {
-        let list = VStack(alignment: .leading, spacing: 7 * scale) {
-            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
-                Label(profile.name, systemImage: pinnedProfile == nil ? "person.crop.circle" : "pin.fill")
-                    .font(.system(size: 9 * scale, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
-            }
-            let providers = providers
-            if providers.isEmpty {
-                if usageStore.popoverProviders.isEmpty {
-                    caption("All plans hidden")
-                        .help("Right-click to show providers again.")
-                } else {
-                    caption("No plan usage")
-                        .help("No shown provider is signed in. Log in with /login, or right-click to show hidden providers.")
-                }
-            }
-            ForEach(providers, id: \.self) { provider in
-                providerSection(provider)
-            }
-        }
-        .padding(.horizontal, 8 * scale)
-        .padding(.vertical, 7)
-        .frame(width: placement.width, alignment: .leading)
+        let plans = visiblePlans
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            PCodeCardDivider()
+                .opacity(0.75)
 
-        ScrollView(.vertical) { list }
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if plans.isEmpty {
+                        if usageStore.popoverProviders.isEmpty {
+                            caption("All plans hidden")
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .help("Right-click to show providers again.")
+                        } else {
+                            caption("No plan usage")
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .help("No shown provider is signed in. Log in with /login, or right-click to show hidden providers.")
+                        }
+                    } else {
+                        ForEach(Array(plans.enumerated()), id: \.element.id) { index, plan in
+                            if index > 0 && !plan.isActive && !plans[index - 1].isActive {
+                                PCodeCardDivider()
+                                    .opacity(0.6)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                            } else if index > 0 {
+                                Spacer().frame(height: 6)
+                            }
+                            planSection(plan)
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
+                .frame(width: placement.width, alignment: .leading)
+            }
             .scrollIndicators(.never)
             .frame(maxHeight: placement.maxBodyHeight)
             .fixedSize(horizontal: false, vertical: true)
-        .overlay(alignment: .topTrailing) {
-            // Faded rather than removed, so VoiceOver can still reach it.
-            closeButton
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered)
         }
+        .frame(width: placement.width, alignment: .leading)
         .onHover { isHovered = $0 }
         .contextMenu { menu }
         .onAppear { refresh() }
@@ -437,19 +558,100 @@ struct PCodeUsagePopoverView: View {
         }
     }
 
-    private var closeButton: some View {
-        Button(action: dismiss) {
-            Image(systemName: "xmark")
-                .font(.system(size: 7.5, weight: .bold))
+    private var header: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "gauge.medium")
+                .font(.system(size: 9.5 * scale, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+
+            Text("USAGE")
+                .font(.system(size: 9.5 * scale, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+
+            if profile.id != PCodeProfile.defaultID || pinnedProfile != nil {
+                HStack(spacing: 3) {
+                    if pinnedProfile != nil {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 7.5 * scale, weight: .semibold))
+                    }
+                    Text(profile.name)
+                        .font(.system(size: 9.5 * scale, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 .foregroundStyle(.secondary)
-                .frame(width: 15, height: 15)
-                .background(Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09)))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06)))
+                .help(pinnedProfile == nil ? "Usage for \(profile.name)" : "Pinned to \(profile.name)")
+            }
+
+            Spacer(minLength: 4)
+
+            if !loading.isEmpty {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.55)
+                    .frame(width: 14, height: 14)
+                    .help("Updating usage…")
+            } else {
+                headerIconButton(
+                    symbol: "arrow.clockwise",
+                    hovered: $refreshHovered,
+                    help: refreshHelp,
+                    accessibilityLabel: "Refresh Plan Usage"
+                ) { refresh(force: true) }
+                .opacity(isHovered ? 1 : 0.35)
+            }
+
+            headerIconButton(
+                symbol: "xmark",
+                hovered: $closeHovered,
+                help: PCodeShortcutAction.usage.help("Close"),
+                accessibilityLabel: "Close Plan Usage",
+                action: dismiss)
+            .opacity(isHovered ? 1 : 0.35)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .animation(.easeOut(duration: 0.14), value: isHovered)
+    }
+
+    private var refreshHelp: String {
+        if let updated = PCodeUsageStyle.relativeUpdatedText(
+            from: bucket.lastUpdatedByProvider.values.max(), now: clock) {
+            return "Refresh (\(updated))"
+        }
+        return "Refresh usage"
+    }
+
+    private func headerIconButton(
+        symbol: String,
+        hovered: Binding<Bool>,
+        help: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(hovered.wrappedValue ? .primary : .secondary)
+                .frame(width: 17, height: 17)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(hovered.wrappedValue ? (isDark ? 0.14 : 0.10) : 0)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .padding(4)
-        .help(PCodeShortcutAction.usage.help("Close"))
-        .accessibilityLabel("Close Plan Usage")
+        .onHover { hovered.wrappedValue = $0 }
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
     }
 
     @ViewBuilder private var menu: some View {
@@ -484,96 +686,143 @@ struct PCodeUsagePopoverView: View {
 
     private func caption(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 9.5 * scale))
+            .font(.system(size: 10 * scale))
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
             .help(text)
     }
 
-    @ViewBuilder
-    private func providerSection(_ provider: String) -> some View {
-        let stale = usageStore.isStale(provider: provider, profileID: profile.id, now: clock)
-        let isLoading = loading.contains(provider)
-        let error = error(provider)
-        if let usage = bucket.usageByProvider[provider] {
-            ForEach(plans(for: provider, usage: usage)) { plan in
-                VStack(alignment: .leading, spacing: 4 * scale) {
-                    planHeader(plan.title, isActive: plan.isActive, isLoading: isLoading,
-                               error: error, email: bucket.emailByProvider[provider] ?? usage.displayEmail)
-                    if plan.windows.isEmpty {
-                        caption("No limits reported")
-                    }
+    private func planSection(_ plan: Plan) -> some View {
+        let content = VStack(alignment: .leading, spacing: 5) {
+            planHeader(plan)
+            if plan.isPlaceholder {
+                caption(plan.error ?? (plan.isLoading ? "Checking usage…" : "No usage data yet"))
+            } else if plan.windows.isEmpty {
+                caption("No limits reported")
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(plan.windows) { window in
-                        meterRow(window, stale: stale)
+                        meterRow(window, plan: plan)
                     }
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                planHeader(PCodeUsageStore.shortName(for: provider), isActive: false,
-                           isLoading: isLoading, error: nil, email: nil)
-                caption(error ?? (isLoading ? "Checking usage…" : "No usage data yet"))
+        }
+
+        return Group {
+            if plan.isActive {
+                content
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(accentColor.opacity(isDark ? 0.095 : 0.065))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(accentColor.opacity(isDark ? 0.20 : 0.16), lineWidth: 0.75)))
+                    .padding(.horizontal, 6)
+            } else {
+                content
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 1)
             }
         }
     }
 
-    private func planHeader(_ title: String, isActive: Bool, isLoading: Bool, error: String?, email: String?)
-        -> some View
-    {
-        HStack(spacing: 4) {
-            if isActive {
-                Circle().fill(Color.accentColor).frame(width: 4.5 * scale, height: 4.5 * scale)
+    private func planHeader(_ plan: Plan) -> some View {
+        HStack(spacing: 5) {
+            if plan.isActive {
+                Circle()
+                    .fill(accentColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .shadow(color: accentColor.opacity(isDark ? 0.55 : 0.35), radius: 2.5, x: 0, y: 0)
                     .accessibilityLabel("Active")
             }
-            Text(title)
-                .font(.system(size: 9.5 * scale, weight: .semibold))
-                .foregroundStyle(isActive ? Color.primary.opacity(0.85) : Color.secondary)
+            Text(plan.title)
+                .font(.system(size: 11 * scale, weight: .semibold))
+                .foregroundStyle(plan.isActive ? Color.primary.opacity(0.96) : Color.primary.opacity(0.76))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if isLoading {
-                ProgressView().controlSize(.mini).scaleEffect(0.5).frame(width: 8, height: 8)
-            } else if let error {
+            Spacer(minLength: 4)
+            if let error = plan.error, !plan.isPlaceholder {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 8 * scale))
+                    .font(.system(size: 8.5 * scale))
                     .foregroundStyle(.secondary)
                     .help("Refresh failed: \(error)")
             }
         }
-        .help(email ?? title)
+        .help(plan.email ?? plan.title)
     }
 
-    private func meterRow(_ window: PCodeUsageWindow, stale: Bool) -> some View {
+    private func meterRow(_ window: PCodeUsageWindow, plan: Plan) -> some View {
+        let rowID = "\(plan.id):\(window.id)"
+        let rowHovered = hoveredRowID == rowID
         let warning = PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme)
-        let tooltip = window.meterTooltip(now: clock, stale: stale)
-        let label = Text(window.meterLabel).foregroundStyle(.secondary)
+        let tooltip = window.meterTooltip(now: clock, stale: plan.isStale)
+        let label = Text(window.meterLabel)
+            .font(.system(size: 10 * scale, weight: .medium))
+            .foregroundStyle(.secondary)
         let value = Text(window.titleBarValue(verbose: false))
-            .fontWeight(.semibold)
-            .foregroundStyle(warning ?? .primary)
-        return VStack(alignment: .leading, spacing: 2.5 * scale) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    label
-                    value
-                    Spacer(minLength: 2)
-                    if let left = window.meterTimeLeft(now: clock) {
-                        Text(left).foregroundStyle(.tertiary)
-                    }
-                }
-                HStack(spacing: 4) {
-                    label
-                    value
-                    Spacer(minLength: 0)
-                }
-                value
-            }
-            .font(.system(size: 9.5 * scale, weight: .medium).monospacedDigit())
-            .lineLimit(1)
-            UsageTrack(window: window, now: clock).frame(height: 3 * scale)
+            .font(.system(size: 10 * scale, weight: .semibold).monospacedDigit())
+            .foregroundStyle(warning ?? Color.primary.opacity(plan.isActive ? 0.94 : 0.86))
+        let timeLeft = window.meterTimeLeft(now: clock)
+        let haloColor: Color = if plan.isActive, let palette = cardStyle?.palette {
+            palette.fill(.docked).mixed(with: palette.accent, isDark ? 0.095 : 0.065).color
+        } else {
+            surfaceColor
         }
-        .opacity(stale ? 0.65 : 1)
-        // On the whole row: the thin bar alone is too thin a hover target.
+
+        return VStack(alignment: .leading, spacing: 2.5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    HStack(spacing: 3.5) {
+                        label
+                        if let timeLeft {
+                            Text("·")
+                                .font(.system(size: 9.5 * scale))
+                                .foregroundStyle(.quaternary)
+                            Text(timeLeft)
+                                .font(.system(size: 9.5 * scale, weight: .regular).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    value
+                }
+                HStack(spacing: 4) {
+                    label
+                    Spacer(minLength: 4)
+                    value
+                }
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    value
+                }
+            }
+            .lineLimit(1)
+
+            UsageTrack(
+                window: window,
+                now: clock,
+                isActivePlan: plan.isActive,
+                trackHeight: 4.5 * scale,
+                haloColor: haloColor)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.primary.opacity(rowHovered ? (isDark ? 0.055 : 0.045) : 0)))
+        .padding(.horizontal, -4)
+        .opacity(plan.isStale ? 0.65 : 1)
         .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = rowID
+            } else if hoveredRowID == rowID {
+                hoveredRowID = nil
+            }
+        }
         .help(tooltip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(window.popoverLabel)

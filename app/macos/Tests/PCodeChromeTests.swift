@@ -83,6 +83,10 @@ struct PCodeChromeTests {
                                           resetAt: now.timeIntervalSince1970 + 9000)
             return PCodeUsageMeter(window, now: now)
         }
+        #expect(meter(54).pace == .onTrack)
+        #expect(meter(55).pace == .over)
+        #expect(meter(65).pace == .wellOver)
+        #expect(meter(100).pace == .wellOver)
         #expect(meter(54).warningColor == .clear)
         #expect(meter(55).warningColor == .orange)
         #expect(meter(65).warningColor == .red)

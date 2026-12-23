@@ -420,13 +420,15 @@ struct PCodeSpaceBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func preview(_ amount: CGFloat) -> PCodeSpace? {
-        guard abs(amount) >= 0.5 else { return nil }
-        return registry.adjacentSpace(amount > 0 ? 1 : -1, from: workspace.activeSpaceID)
+        guard let step = PCodeSwipeMarker.spaceStep(amount) else { return nil }
+        return registry.adjacentSpace(step, from: workspace.activeSpaceID)
     }
 
     var body: some View {
         let active = workspace.activeSpace
-        let shown = preview(swipe) ?? active
+        let previewSpace = preview(swipe)
+        let shown = previewSpace ?? active
+        let previewing = previewSpace != nil && previewSpace?.id != active.id
         HStack(spacing: 6) {
             if showsArchive {
                 Button { showingArchive.toggle() } label: {
@@ -453,6 +455,7 @@ struct PCodeSpaceBar: View {
                 spaceMenu(active, chooseWindowTarget: true)
             } label: {
                 Text(shown.name).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(previewing ? shown.tint : Color.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .menuStyle(.borderlessButton)
@@ -476,12 +479,12 @@ struct PCodeSpaceBar: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .frame(height: 24)
-        .background(PCodeSwipeMarker(kind: .browser, owner: workspace, scrub: { amount, ended in
-            if ended {
-                swipe = 0
-                if let next = preview(amount) { workspace.switchSpace(next.id) }
-            } else { swipe = amount }
-        }))
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(shown.tint.opacity(previewing ? 0.14 : 0))
+                .padding(.horizontal, -4))
+        .background(PCodeSwipeMarker.browserSpace(workspace))
+        .onReceive(workspace.spaceSwipe.$spaceAmount) { swipe = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown.id)
     }
 

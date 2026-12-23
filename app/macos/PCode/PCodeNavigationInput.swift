@@ -7,6 +7,19 @@ import WebKit
 /// even if switching spaces puts a different control under the pointer.
 struct PCodeSidebarSwipe {
     enum Outcome: Equatable { case reveal, dismiss, unchanged }
+    /// What a horizontal sidebar swipe switches: Spaces when the user has more than one,
+    /// falling back to workspace surfaces (Sessions, Browser, Board, Terminal) otherwise.
+    enum Target: Equatable { case spaces, surfaces }
+
+    static func target(spaceCount: Int) -> Target {
+        spaceCount > 1 ? .spaces : .surfaces
+    }
+
+    /// Direction step (+1 next, -1 previous) once a Space swipe passes the commit threshold.
+    static func spaceStep(_ amount: CGFloat) -> Int? {
+        guard abs(amount) >= 0.5 else { return nil }
+        return amount > 0 ? 1 : -1
+    }
     private(set) var horizontal: Bool?
     private(set) var distance: CGFloat = 0
 
@@ -161,7 +174,10 @@ extension PCodeWorkspace {
 }
 
 final class PCodeSpaceSwipeProgress: ObservableObject {
+    /// Live scrub progress for switching workspace surfaces (Sessions, Browser, Board, Terminal).
     @Published var amount: CGFloat = 0
+    /// Live scrub progress for switching Spaces (Personal, Work, ...).
+    @Published var spaceAmount: CGFloat = 0
 }
 
 struct PCodeSwipeMarker: NSViewRepresentable {
@@ -171,22 +187,68 @@ struct PCodeSwipeMarker: NSViewRepresentable {
     var setOpen: (Bool) -> Void = { _ in }
     var scrub: (CGFloat, Bool) -> Void = { _, _ in }
 
+    /// Sidebar swipe: prioritizes switching Spaces when multiple exist, falling back to
+    /// switching surfaces (Sessions, Browser, Board, Terminal) when there is only one Space.
     static func workspace(_ workspace: PCodeWorkspace) -> Self {
         Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
-            let spaces = PCodeSurface.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
-            guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
+            switch PCodeSidebarSwipe.target(spaceCount: workspace.browserRegistry.spaces.count) {
+            case .spaces:
                 workspace.spaceSwipe.amount = 0
-                return
-            }
-            if ended {
-                workspace.spaceSwipe.amount = 0
-                if let next = PCodeSidebarSwipe.destination(amount, from: spaces[index], in: spaces) {
-                    workspace.activateSurface(next)
-                }
-            } else {
-                workspace.spaceSwipe.amount = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
+                Self.scrubSpace(workspace, amount: amount, ended: ended)
+            case .surfaces:
+                workspace.spaceSwipe.spaceAmount = 0
+                Self.scrubSurface(workspace, amount: amount, ended: ended)
             }
         })
+    }
+
+    /// Always switches surfaces (used on the compact title-bar surface switcher).
+    static func surfaces(_ workspace: PCodeWorkspace) -> Self {
+        Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
+            Self.scrubSurface(workspace, amount: amount, ended: ended)
+        })
+    }
+
+    /// Direction step (+1 next, -1 previous) once a Space swipe passes the commit threshold.
+    static func spaceStep(_ amount: CGFloat) -> Int? {
+        PCodeSidebarSwipe.spaceStep(amount)
+    }
+
+    /// Always switches Spaces (used on the bottom Space strip).
+    static func browserSpace(_ workspace: PCodeWorkspace) -> Self {
+        Self(kind: .browser, owner: workspace, scrub: { amount, ended in
+            Self.scrubSpace(workspace, amount: amount, ended: ended)
+        })
+    }
+
+    @MainActor
+    private static func scrubSurface(_ workspace: PCodeWorkspace, amount: CGFloat, ended: Bool) {
+        let spaces = PCodeSurface.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
+        guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
+            workspace.spaceSwipe.amount = 0
+            return
+        }
+        if ended {
+            workspace.spaceSwipe.amount = 0
+            if let next = PCodeSidebarSwipe.destination(amount, from: spaces[index], in: spaces) {
+                workspace.activateSurface(next)
+            }
+        } else {
+            workspace.spaceSwipe.amount = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
+        }
+    }
+
+    @MainActor
+    private static func scrubSpace(_ workspace: PCodeWorkspace, amount: CGFloat, ended: Bool) {
+        if ended {
+            workspace.spaceSwipe.spaceAmount = 0
+            if let step = PCodeSidebarSwipe.spaceStep(amount),
+               let next = workspace.browserRegistry.adjacentSpace(step, from: workspace.activeSpaceID) {
+                workspace.switchSpace(next.id)
+            }
+        } else {
+            workspace.spaceSwipe.spaceAmount = amount
+        }
     }
 
     func makeNSView(context: Context) -> PCodeSwipeRegion { PCodeSwipeRegion() }
@@ -195,6 +257,22 @@ struct PCodeSwipeMarker: NSViewRepresentable {
         view.kind = kind
         view.setOpen = setOpen
         view.scrub = scrub
+    }
+}
+
+/// Subtle horizontal follow while two-finger scrubbing between Spaces in the sidebar.
+/// Isolated in its own modifier so live scroll deltas never re-evaluate the sidebar list.
+struct PCodeSpaceSwipeOffset: ViewModifier {
+    @ObservedObject var swipe: PCodeSpaceSwipeProgress
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let offset = reduceMotion ? 0 : -swipe.spaceAmount * 10
+        content
+            .offset(x: offset)
+            .clipped()
+            .animation(reduceMotion || swipe.spaceAmount != 0 ? nil : .spring(response: 0.24, dampingFraction: 0.85),
+                       value: offset)
     }
 }
 

@@ -128,6 +128,21 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
     }
 
+    @Test func sidebarSwipePrioritizesSpacesWhenMultipleExist() {
+        #expect(PCodeSidebarSwipe.target(spaceCount: 0) == .surfaces)
+        #expect(PCodeSidebarSwipe.target(spaceCount: 1) == .surfaces)
+        #expect(PCodeSidebarSwipe.target(spaceCount: 2) == .spaces)
+        #expect(PCodeSidebarSwipe.target(spaceCount: 5) == .spaces)
+
+        #expect(PCodeSidebarSwipe.spaceStep(0) == nil)
+        #expect(PCodeSidebarSwipe.spaceStep(0.49) == nil)
+        #expect(PCodeSidebarSwipe.spaceStep(-0.49) == nil)
+        #expect(PCodeSidebarSwipe.spaceStep(0.5) == 1)
+        #expect(PCodeSidebarSwipe.spaceStep(1.0) == 1)
+        #expect(PCodeSidebarSwipe.spaceStep(-0.5) == -1)
+        #expect(PCodeSidebarSwipe.spaceStep(-1.0) == -1)
+    }
+
     /// The space-dot bar's `visibleRect` spans the whole unclipped sidebar; it must
     /// only claim swipes over itself, or sidebar swipes switch Spaces instead of tabs.
     @MainActor @Test func spaceBarSwipeRegionOnlyClaimsItsOwnBounds() throws {

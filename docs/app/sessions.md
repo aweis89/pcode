@@ -15,7 +15,7 @@ Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or
 
 If you already used Browser Spaces, they're now available across all four surfaces. They keep their order, names, icons, colours, tabs, favourites, and new-tab profiles. Each starts with **All Projects**, so no projects disappear on upgrade.
 
-Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers over the footer. Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
+Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers on the sidebar (when you have only one Space, swiping the sidebar switches surfaces instead). Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
 
 With the sidebar hidden, use **Window > Spaces** to create, edit, or switch Spaces, or choose **Open Space in New Window** from the same menu.
 

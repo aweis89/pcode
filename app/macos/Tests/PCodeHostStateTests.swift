@@ -1031,7 +1031,7 @@ struct PCodeHostStateTests {
         let tight = Layout.resolve(detailSize: size, margin: 40)
         #expect(tight.width == Layout.minWidth)
         #expect(tight.scale == 1)
-        #expect(tight.maxBodyHeight == 600 - Layout.bottomInset - Layout.chromeHeight)
+        #expect(tight.maxBodyHeight == 600 - Layout.edgeInset - Layout.bottomInset - Layout.chromeHeight)
 
         let roomy = Layout.resolve(detailSize: size, margin: 200)
         #expect(roomy.width == 170)
