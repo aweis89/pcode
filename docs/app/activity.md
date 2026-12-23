@@ -76,11 +76,6 @@ The progress bar weights steps by size (`S` = 1, `M` = 3, `L` = 8, unsized steps
 
 Even with the inspector closed, the same `Plan n/m` meter sits above the composer. Click it or press `⇧⌘K` to pull the checklist down over the top of the transcript, lined up with the text. It lies over the oldest lines on screen (a conversation too short to fill the pane moves down below it) and stays open until you close it.
 
-![Session with inspector closed and the Plan checklist open at the top of the transcript](../assets/screenshots/app/plan-drawer-light.png#only-light)
-![Session with inspector closed and the Plan checklist open at the top of the transcript](../assets/screenshots/app/plan-drawer-dark.png#only-dark)
-
-*Press ⇧⌘K (or click the Plan pill) to show the checklist even while the inspector is closed.*
-
 ## Live status outside the inspector and journal replay
 
 You do not need to keep Activity open to track a session or inspect past work.

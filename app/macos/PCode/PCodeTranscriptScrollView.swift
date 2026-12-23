@@ -524,7 +524,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             let clamped = max(0, newValue)
             guard abs(clamped - topContentInsetValue) > 0.5 else { return }
             topContentInsetValue = clamped
-            applyContentInsets()
+            applyTopInset()
         }
     }
 
@@ -551,19 +551,32 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         }
     }
 
+    private func applyTopInset() {
+        automaticallyAdjustsContentInsets = false
+        transcriptDocumentView.withInsetAdjustmentSuppressed {
+            let origin = contentView.bounds.origin
+            contentInsets.top = topContentInsetValue
+            // AppKit moves the content along with its top inset; keep the lines on screen where
+            // they are, but leave no gap above the first one once the inset is gone.
+            contentView.scroll(to: NSPoint(x: origin.x, y: max(-topContentInsetValue, origin.y)))
+            reflectScrolledClipView(contentView)
+        }
+        needsLayout = true
+        // Rows that fill the pane keep their bottom, and any glide to it, as they were.
+        let filled = transcriptDocumentView.layoutEngine.totalHeight + contentInsets.bottom
+        if transcriptDocumentView.following.followsBottom, filled < contentView.bounds.height {
+            transcriptDocumentView.repinToBottomForInsetChange()
+        } else {
+            transcriptDocumentView.wakeRevealIfVisible()
+        }
+        transcriptDocumentView.refreshJumpToBottomVisibility()
+    }
+
     private func applyContentInsets() {
         let totalBottom = bottomContentInsetValue + extraBottomScrollPaddingValue
         automaticallyAdjustsContentInsets = false
         transcriptDocumentView.withInsetAdjustmentSuppressed {
-            let origin = contentView.bounds.origin
-            let topChanged = abs(contentInsets.top - topContentInsetValue) > 0.5
             contentInsets = NSEdgeInsets(top: topContentInsetValue, left: 0, bottom: totalBottom, right: 0)
-            // AppKit moves the content along with its top inset; keep the reader's lines where
-            // they are, but leave no gap above the first one once the inset is gone.
-            if topChanged, !transcriptDocumentView.following.followsBottom {
-                contentView.scroll(to: NSPoint(x: origin.x, y: max(-topContentInsetValue, origin.y)))
-                reflectScrolledClipView(contentView)
-            }
             scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomContentInsetValue, right: 0)
         }
         needsLayout = true
@@ -1031,7 +1044,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         let viewport = contentView.frame
         let side: CGFloat = 28
         let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
-        let y = isFlipped ? viewport.minY + 12 : viewport.maxY - side - 12
+        let top = topContentInsetValue + 12
+        let y = isFlipped ? viewport.minY + top : viewport.maxY - side - top
         returnToPreviousButton.frame = CGRect(x: x, y: y, width: side, height: side)
     }
 

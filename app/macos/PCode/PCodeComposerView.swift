@@ -77,7 +77,7 @@ struct PCodeNativeSessionPaneContent: View {
     /// until the drawer closes, so a short transcript below it is never pulled up.
     @State private var planDrawerInset: CGFloat = 0
     /// The plan the inspector shows inline (Activity, or the Files page before the first
-    /// edit), mirrored from `pane.inspectorState`; the floating copies defer to it.
+    /// edit), mirrored from `pane.inspectorState`; the drawer defers to it.
     @State private var inspectorInlinePlan: PCodeInlinePlanSurface?
     /// An open `/btw` card hides the inspector, and the inline plan with it.
     @State private var btwHidesInspector = false
@@ -194,6 +194,7 @@ struct PCodeNativeSessionPaneContent: View {
             || status.starting
             || PCodeMCPState.stripShowsIndicator(
                 session.mcpState, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
+            || !session.state.plan.isEmpty
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
             || status.queued > 0
@@ -363,6 +364,9 @@ struct PCodeNativeSessionPaneContent: View {
             let showsPlanDrawer = workerID == nil && interactive && !peekResult && PCodePlanPlacement.showsDrawer(
                 open: session.planDrawerOpen, hasPlan: !session.state.plan.isEmpty,
                 inlineVisible: inlinePlan != nil, finding: findBarShown)
+            // A pane made shorter caps the drawer lower than it has been.
+            let drawerLimit = PCodePlanDrawerLayout.listMaxHeight(transcriptHeight: transcriptHeight)
+                .map { $0 + PCodePlanDrawerLayout.chromeHeight } ?? 0
             let hideComposer = overviewHidesComposer
             let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
@@ -388,7 +392,7 @@ struct PCodeNativeSessionPaneContent: View {
                                 sessionID: pane.sessionID,
                                 hostID: session.hostID,
                                 bottomContentInset: 0,
-                                topContentInset: showsPlanDrawer ? planDrawerInset : 0,
+                                topContentInset: showsPlanDrawer ? min(planDrawerInset, drawerLimit) : 0,
                                 nativePane: pane,
                                 surfaceBackground: surfaceBackground,
                                 showsResultFooter: showsResult)
