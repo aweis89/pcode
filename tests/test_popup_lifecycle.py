@@ -11,8 +11,9 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
-from pcode.app import PreviewApp, _PopupSuperseded
+from pcode.app import PreviewApp
 from pcode.commands import Command
+from pcode.popups import PopupSuperseded
 from pcode.runtime import Message
 from pcode.ui import TerminalOutput, create_prompt
 
@@ -26,7 +27,7 @@ def test_popup_restores_transcript_after_terminal_release(monkeypatch, outcome, 
     modal_input = Mock()
     modal_input.close.side_effect = lambda: events.append("close input")
     factory = Mock(return_value=modal_input)
-    monkeypatch.setattr("pcode.app.StartupInput", factory)
+    monkeypatch.setattr("pcode.popups.StartupInput", factory)
     session = SimpleNamespace(app=SimpleNamespace(input=editor_input, output=None))
 
     async def run():
@@ -50,12 +51,12 @@ def test_popup_restores_transcript_after_terminal_release(monkeypatch, outcome, 
             assert not lock.locked()
             events.append("replay")
 
-        monkeypatch.setattr("pcode.app.suspended_editor", suspend)
+        monkeypatch.setattr("pcode.popups.suspended_editor", suspend)
         monkeypatch.setattr(app.transcript, "regenerate", regenerate)
-        output = SimpleNamespace(lock=lock, flush=flush)
+        app.output, app.prompt_session = SimpleNamespace(lock=lock, flush=flush), session
 
         async def popup():
-            async with app.popup(output, session) as inp:
+            async with app.popups.open() as inp:
                 assert inp.input is (modal_input if separate_input else editor_input)
                 assert lock.locked()
                 events.append("dialog")
@@ -88,21 +89,21 @@ def test_popup_restores_transcript_after_terminal_release(monkeypatch, outcome, 
 
 def test_superseded_popup_does_not_touch_terminal(monkeypatch):
     app = PreviewApp(console=Console(file=StringIO()))
-    app._popup_generation = 1
-    app._command_popup_generation = 0
-    output = SimpleNamespace(flush=AsyncMock())
+    app.popups._generation = 1
+    app.popups.command_started(0)
+    app.output = SimpleNamespace(flush=AsyncMock())
     regenerate = Mock()
     monkeypatch.setattr(app.transcript, "regenerate", regenerate)
 
     async def run():
-        with pytest.raises(_PopupSuperseded):
-            async with app.popup(output, None):
+        with pytest.raises(PopupSuperseded):
+            async with app.popups.open():
                 pytest.fail("A stale request must never open its popup")
 
     asyncio.run(run())
-    output.flush.assert_not_called()
+    app.output.flush.assert_not_called()
     regenerate.assert_not_called()
-    assert app._popup_generation == 1
+    assert app.popups.stamp() == 1
 
 
 @pytest.mark.parametrize("timing", ["batch", "startup", "handoff"])

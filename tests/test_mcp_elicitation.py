@@ -184,7 +184,7 @@ def test_terminal_dismiss_only_matches_current_token(monkeypatch):
     app = PreviewApp()
     app.output = object()
     app.prompt_session = SimpleNamespace(app=SimpleNamespace(style=None))
-    app.popup = popup
+    app.popups.open = popup
 
     async def run():
         pending = asyncio.create_task(app.mcp_confirm("sample", "Read?", "current"))

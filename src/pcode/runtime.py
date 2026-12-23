@@ -286,6 +286,12 @@ Event = (
 )
 
 
+def in_host(runtime) -> bool:
+    """Whether `runtime` runs in a session host, with this terminal attached to it."""
+    # `is True`: a Mock runtime in tests answers every attribute.
+    return getattr(runtime, "remote", False) is True
+
+
 class PreviewRuntime:
     def __init__(self) -> None:
         self.turns = 0

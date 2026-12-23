@@ -355,7 +355,7 @@ SAVE_FLAG = "--save"
 ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 
 # One queued command: the queue generation it was sent in, its text, whether
-# the session was idle when it was sent, the popup generation the terminal
+# the session was idle when it was sent, the popup stamp the terminal
 # stamped on it, and when it was sent (ISO 8601, UTC, as a message's).
 QueuedCommand = tuple[int, str, bool, object, str]
 

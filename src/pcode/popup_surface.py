@@ -1,7 +1,7 @@
 """Where a popup draws: today's full screen, or a native overlay (`popup_view`).
 
 Every popup is a prompt_toolkit `Application` given an input and an output.
-`App.popup` yields a `PopupSurface` holding both, from one of two places:
+`pcode.popups.Popups.open` yields a `PopupSurface` holding both, from one of two places:
 
 - The full screen (`popup_view popup`, or wherever an overlay can't open):
   the editor is suspended and the popup takes pcode's own terminal, and the
@@ -219,7 +219,7 @@ class PopupSurface:
     # The overlay's AppSession, whose `app` is the popup once it runs.
     session: AppSession | None = field(default=None, repr=False)
     native: "_NativePicker | None" = field(default=None, repr=False)
-    # For a native surface (`App.popup`): the full screen, as an async context
+    # For a native surface (`Popups.open`): the full screen, as an async context
     # manager yielding a surface, taken while the popup is still held; and
     # what to do when the native picker fails.
     full_screen: Callable[[], Any] | None = field(default=None, repr=False)
