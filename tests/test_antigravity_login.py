@@ -269,7 +269,7 @@ def test_controller_login_antigravity_uses_read_secret_and_resets_model(monkeypa
     assert prompt == "Code: "
     assert "https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc" in detail
     assert (tmp_path / "code").read_text().strip() == "pasted-code-123"
-    assert len(app.controller.prompts) == 0
+    assert app.controller.queue.waiting == []
     model.reset.assert_called_once_with()
     assert "Signed in to Antigravity." in buffer.getvalue()
     assert "pasted-code-123" not in buffer.getvalue()

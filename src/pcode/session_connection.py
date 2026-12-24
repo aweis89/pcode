@@ -32,15 +32,15 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from pcode.controller import (
+from pcode.activity import BusySource
+from pcode.controller import SessionController, runs_in_terminal
+from pcode.error_report import error_message
+from pcode.message_queue import (
     COMMAND_MODE,
     HANDOFF_TAG,
-    MODEL_COMMANDS,
-    SessionController,
-    mcp_enable,
-    runs_in_terminal,
+    starts_work,
+    tell_dropped,
 )
-from pcode.error_report import error_message
 from pcode.runtime import in_host
 
 if TYPE_CHECKING:
@@ -243,7 +243,7 @@ class SessionConnection:
             self.not_sent([text])
         elif self._hold_typed():
             self._waiting.append(("submit", text, mode))
-            self.activity.busy = True
+            self._show_waiting()
         else:
             self.controller.submit(text, mode)
 
@@ -258,9 +258,7 @@ class SessionConnection:
             self.not_sent([text])
         elif hold:
             self._waiting.append(("command", text, tag))
-            if text.split(maxsplit=1)[0] in MODEL_COMMANDS or mcp_enable(text):
-                # As in-process: Ctrl+C now cancels it, not the draft.
-                self.activity.busy = True
+            self._show_waiting()
         else:
             self.controller.command(text, tag)
 
@@ -269,7 +267,7 @@ class SessionConnection:
 
         Before a first host answers, that is only what was typed ahead for it. While
         the session changes process, it is also the turn the next one is to
-        continue: a session here notes that itself (`handoff_interrupted`).
+        continue: a session here notes that itself (`Turns.to_continue`).
         """
         replacing = self.state is State.REPLACING
         if replacing:
@@ -285,13 +283,16 @@ class SessionConnection:
         commands = [text for kind, text, _ in self._waiting if kind == "command"]
         prompts = len(self._waiting) - len(commands)
         self._waiting.clear()
-        if any(mcp_enable(text) for text in commands):
-            self.transcript.warning("Pending MCP enable command cancelled.")
-        if any(text.split()[0] in MODEL_COMMANDS for text in commands):
-            self.transcript.warning("Pending model command cancelled.")
+        tell_dropped(commands, warning=self.transcript.warning, note=self.transcript.note)
         if prompts:
             self.transcript.flash(f"Cleared {prompts} queued message(s).")
-        self.activity.busy = False
+        self._show_waiting()
+
+    def _show_waiting(self) -> None:
+        """Read as busy while what waits is work: as in-process, Ctrl+C then
+        cancels it, not the draft."""
+        work = any(kind == "submit" or starts_work(text) for kind, text, _ in self._waiting)
+        self.activity.set_busy(BusySource.TYPED, work)
 
     @property
     def typed_ahead(self) -> bool:
@@ -304,13 +305,14 @@ class SessionConnection:
         if self.state is State.LOST:
             if waiting:
                 self.not_sent([text for _, text, _ in waiting])
-                self.activity.busy = False
+                self._show_waiting()
             return
         for kind, text, detail in waiting:
             if kind == "command":
                 self.command(text, detail)
             else:
                 self.submit(text, detail)
+        self._show_waiting()
 
     def not_sent(self, texts: list[str], why: str = "no session is running to take it") -> None:
         """Name what was typed and will reach no model, so it can be sent again."""
@@ -384,6 +386,7 @@ class SessionConnection:
         if self._waiting:
             self.not_sent([text for _, text, _ in self._waiting], "this terminal is exiting")
             self._waiting.clear()
+            self._show_waiting()
         if self.state is State.REPLACING:
             if self.exit is not Exit.STOP_HOST:  # Else stopped to be replaced from here.
                 self.exit = Exit.DETACH
@@ -445,10 +448,15 @@ class SessionConnection:
             self.transcript.warning(
                 f"The session host {runtime.id} has exited. /attach picks another;{session}"
             )
-        self.activity.busy = False
+        self.session_gone()
         if self.activity.startup_label:
             self.activity.finish_startup(ok=False)
         self.terminal.redraw()
+
+    def session_gone(self) -> None:
+        """The host shown has stopped: whatever it was last busy with, it no longer is."""
+        self.activity.set_busy(BusySource.SESSION, False)
+        self.activity.set_busy(BusySource.SENT, False)
 
     @contextmanager
     def replacing_host(self) -> Iterator[None]:
@@ -468,6 +476,8 @@ class SessionConnection:
         finally:
             if self._transit is State.REPLACING and not exiting:  # Not replaced.
                 self._transit = None
+                if self.runtime.lost:  # `host_closed` passed over it as expected.
+                    self.session_gone()
                 self._cancel_successor = False
                 self._release_typed()
 
@@ -504,10 +514,10 @@ class SessionConnection:
             and controller.running
             and not self.hosted
             # One at a time; one Ctrl+C dropped with the queue no longer counts.
-            and self._move_queued != controller.prompts.generation
+            and self._move_queued != controller.queue.drops
             and self._can_move_now()
         ):
-            self._move_queued = controller.prompts.generation
+            self._move_queued = controller.queue.drops
             # Through the command queue, so it waits for any command running now.
             # The tag tells it from a `/detach` typed meanwhile (see run_command).
             controller.command("/detach", HANDOFF_TAG)
@@ -565,7 +575,7 @@ class SessionConnection:
         # Both before the host starts: it takes the session's lock, and adopts
         # jobs while it boots.
         # A title still being asked for would be written beside the host's own.
-        stopped = previous.handoff_interrupted
+        stopped = previous.turns.to_continue
         await previous.names.stop_naming()
         released = jobs.release(saved.info.id) if jobs is not None else None
         saved.close()
@@ -624,7 +634,7 @@ class SessionConnection:
         # meanwhile waits for `controller.start`. Only commands this terminal
         # runs itself wait for the end: `/detach` or `/attach` means the session
         # in its host, which is not shown until then.
-        interrupted = previous.handoff_interrupted
+        interrupted = previous.turns.to_continue
         if interrupted:
             controller.continue_interrupted()
         commands: list[str] = []
@@ -651,10 +661,11 @@ class SessionConnection:
 
         Commands the terminal runs itself go in `commands`, for `_run_carried`.
         """
-        for text, mode in previous.take_typed():
+        for text, mode in previous.queue.take_typed():
             if controller.runtime.lost and not runs_in_terminal(text):
                 # Gone again: released once that is shown, which names it.
                 self._waiting.append(("submit", text, mode))
+                self._show_waiting()
             elif mode != COMMAND_MODE:
                 controller.submit(text, mode)
             elif runs_in_terminal(text):
@@ -678,14 +689,6 @@ class SessionConnection:
             return
         for text in commands:
             self.run_in_terminal(text, self.popups.stamp())
-
-    @staticmethod
-    def _retire(previous: SessionController) -> None:
-        """The session left `previous` for a host: it runs nothing more here,
-        and nothing waits on it to."""
-        previous.running = False
-        previous.superseded = True
-        previous.handoff_idle.set()
 
     # Turning to another controller
 
@@ -759,7 +762,7 @@ class SessionConnection:
                 if handed_over:
                     # Cancelled (a quit) or failed: the host has the session all the same.
                     self._carry_typed(previous, controller, commands)
-                    self._retire(previous)
+                    previous.retire()
                     self.transcript.warning(
                         f"This session carries on in the background host {controller.id}; "
                         f"reattach with: pcode --attach {controller.id}"
@@ -798,7 +801,7 @@ class SessionConnection:
         if isinstance(previous, SessionController):
             # Only now, while the terminal reads `running` from the new one:
             # the loop running this command ends once it has finished.
-            self._retire(previous)
+            previous.retire()
         if self._cancel_successor:
             self._cancel_successor = False
             controller.cancel()  # Ahead of what was typed since.

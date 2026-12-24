@@ -209,6 +209,28 @@ def test_a_turn_over_its_request_budget_ends_visibly(tmp_path, host_dir):
         remote_profile.activate(None)
 
 
+def test_a_refused_shell_command_says_so_and_leaves_the_terminal_idle(tmp_path, host_dir):
+    remote_profile.activate(RemoteProfile())
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Reader())
+        try:
+            terminal, view, _ = await attach(host)
+            terminal.submit("ls", "shell")
+            assert terminal.activity.busy
+            await until(lambda: not terminal.activity.busy)
+            warnings = [args[0] for name, args, _ in view.calls if name == "warning"]
+            assert warnings == ["Not run: Shell mode is off in a remote session."]
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    try:
+        asyncio.run(run())
+    finally:
+        remote_profile.activate(None)
+
+
 def test_a_turn_past_its_wall_clock_is_stopped_with_a_warning(tmp_path, host_dir):
     remote_profile.activate(RemoteProfile(turn_minutes=0.002))
 

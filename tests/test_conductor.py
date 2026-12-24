@@ -601,7 +601,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
 
                     sent = await send(ctx, "h-steer", "long turn")
                     assert sent["status"] == "sent"
-                    while not controller.turn_running():
+                    while not controller.turns.running:
                         await asyncio.sleep(0.02)
 
                     submitted = []
@@ -609,7 +609,7 @@ def test_send_to_host_steers_running_turn_and_waits_for_it(tmp_path):
                     real_submit, real_turn_ended = controller.submit, controller.turn_ended
 
                     def record_submit(text, mode, **kwargs):
-                        submitted.append((mode, controller.turn_running()))
+                        submitted.append((mode, controller.turns.running))
                         real_submit(text, mode, **kwargs)
 
                     def record_turn_ended(success):
@@ -937,7 +937,7 @@ def test_a_message_from_the_user_ends_waits_on_other_sessions(tmp_path):
                         )
                         assert sent["status"] == "still_running"
                         assert "user sent a follow-up" in sent["note"]
-                        assert host.controller.turn_running()
+                        assert host.controller.turns.running
 
                         # Arrives during the wait.
                         pending.clear()
@@ -951,7 +951,7 @@ def test_a_message_from_the_user_ends_waits_on_other_sessions(tmp_path):
                     assert ended["timed_out"] is False
                     assert "user sent a follow-up" in ended["note"]
                     assert [h["host_id"] for h in ended["still_running"]] == ["slow2"]
-                    assert host.controller.turn_running()
+                    assert host.controller.turns.running
 
                     # Without a message, the same turn is waited for to its end.
                     pending.clear()

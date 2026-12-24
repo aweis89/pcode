@@ -226,9 +226,9 @@ class SessionModel:
         # Read before the agent is built: the turn can end, or another start,
         # while it is.
         previous, borrowed = self.model, self._turn_target
-        running = self.controller.turn_running()
+        running = self.controller.turns.running
         await self.activate(model, save=save)
-        if running and self.controller.turn_running() and self.model != previous:
+        if running and self.controller.turns.running and self.model != previous:
             self.view.note(
                 f"This turn stays on {borrowed.model or previous}; the next one uses {model}."
                 if borrowed is not None

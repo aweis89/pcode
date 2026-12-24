@@ -385,8 +385,9 @@ def test_the_session_state_says_whether_the_model_takes_images(monkeypatch):
 
 
 def test_ctrl_v_pastes_an_image_and_runs_even_before_the_agent_is_ready():
-    from pcode.controller import FRONTEND_COMMANDS, TERMINAL_COMMANDS
+    from pcode.controller import TERMINAL_COMMANDS
     from pcode.keymap import default_target
+    from pcode.message_queue import FRONTEND_COMMANDS
 
     # As in Claude Code and Codex; edit diffs moved to Ctrl+Z.
     assert default_target("v") == "/paste-image"

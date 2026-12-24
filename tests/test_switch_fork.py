@@ -344,7 +344,7 @@ def test_new_with_a_prompt_starts_a_background_session(tmp_path):
 
 
 def test_the_move_into_a_host_waits_for_an_idle_session(tmp_path):
-    from pcode.controller import HANDOFF_TAG
+    from pcode.message_queue import HANDOFF_TAG
 
     saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
     app = app_with(Busy(saved))
@@ -382,7 +382,7 @@ def test_a_handoff_dropped_with_the_queue_is_queued_again(tmp_path):
     try:
         app.connection.queue_idle_move()
         # Ctrl+C: the queued /detach is never dispatched.
-        app.controller.prompts.clear()
+        app.controller.clear_queue()
         app.connection.queue_idle_move()
         assert queued == ["/detach", "/detach"]
     finally:
@@ -406,14 +406,14 @@ def test_a_pending_handoff_holds_back_leaving_while_a_side_question_runs(tmp_pat
 
 
 def test_the_handoff_is_not_carried_to_the_host_as_typed(tmp_path):
-    from pcode.controller import HANDOFF_TAG
+    from pcode.message_queue import HANDOFF_TAG
 
     saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
     app = app_with(Busy(saved))
     try:
         app.controller.command("/detach", HANDOFF_TAG)
         app.controller.command("/status")
-        assert app.controller.take_typed() == [("/status", "command")]
+        assert app.controller.queue.take_typed() == [("/status", "command")]
     finally:
         saved.close()
 

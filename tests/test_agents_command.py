@@ -500,7 +500,7 @@ def test_app_state_exposure_and_real_hosted_session(tmp_path):
                 host.controller.workspace = tmp_path
                 host.controller.runtime = _runtime(session=saved)
                 host.controller.startup_pending = False
-                host.controller.ready.set()
+                host.controller.open_queue()
                 await host.serve()
                 host.push_state()
                 host.start()

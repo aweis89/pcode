@@ -31,6 +31,7 @@ from test_session_host import host_dir as host_dir
 from pcode.app import PreviewApp
 from pcode.controller import SessionController
 from pcode.host_protocol import host_log_path
+from pcode.queue_holds import HoldKind
 from pcode.remote import HostError, HostLaunch, request_host
 from pcode.session_connection import Exit, State
 from pcode.sessions import SavedSession, is_open
@@ -76,7 +77,7 @@ def shows(app) -> str:
 
 def held_here(app) -> bool:
     """Whether a session in this process is stopped for a move, holding its queue back."""
-    return not app.controller.handoff_idle.is_set()
+    return app.controller.holds.held(HoldKind.MOVE)
 
 
 def waiting_here(app) -> list[str]:

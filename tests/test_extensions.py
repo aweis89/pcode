@@ -319,7 +319,7 @@ def test_extension_command_text_becomes_a_prompt(tmp_path):
     # Its own turn whatever the send mode: steered into a running turn, it
     # would skip what the command set up for the next one.
     sent = []
-    app.controller.prompts.put = lambda text, mode: sent.append((text, mode))
+    app.controller.queue.put = lambda text, mode: sent.append((text, mode))
     asyncio.run(app.controller.follow_up())
     assert sent == [("first line\nsecond line", "queue")]
     assert app.controller.skill_queued is False

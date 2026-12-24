@@ -107,7 +107,7 @@ class AppRestart:
         deadline = time.monotonic() + timeout
         while (
             getattr(runtime, "session", None) is None
-            and (self.activity.queued_prompts or controller.turn_running())
+            and (self.activity.queued_prompts or controller.turns.running)
             and time.monotonic() < deadline
         ):
             await asyncio.sleep(0.05)
@@ -121,7 +121,7 @@ class AppRestart:
                 connection.exit = Exit.DETACH  # Not `stop_host_on_exit`'s stop.
         elif isinstance(controller, SessionController):
             # A move that failed holds the queue: it must not start a turn on the way out.
-            controller.handoff_idle.clear()
+            controller.hold_for_move()
         controller.running = False
         session = self._prompt()
         future = session.app.future if session is not None else None

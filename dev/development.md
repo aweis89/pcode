@@ -96,6 +96,16 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
   `session_effort.py` (`SessionEffort`) says at which effort it runs. `model_commands.py`
   is the `/model` picker, `/team` and `/chain`; `model_completions.py` completes their
   arguments in the session's process and in an attached terminal.
+- What runs next, and when: `message_queue.py` (`MessageQueue`) keeps the waiting messages
+  and slash commands in the order sent, found by ID and never by their words;
+  `running_turn.py` (`Turns`) is the one message being worked on, from taken to settled,
+  with why it was asked to stop; `queue_holds.py` (`QueueHolds`) is what holds messages
+  back, where each kind of work releases only the hold it took. The controller runs them
+  (`consume`, `consume_commands`). What waits is dropped once, as a stop is asked for: work
+  that unwinds afterwards leaves alone what was sent since. `SessionController.refresh_busy`
+  works out whether the session is busy, after each change; an attached terminal keeps its
+  own reasons apart from what its host said (`BusySource`).
+  `tests/test_queue_owners.py` fails if anything else writes one of these.
 - `src/pcode/commands.py`: registry shared by dispatch, help, and completion.
 - `src/pcode/file_refs.py`: cached workspace file listing behind `@` completion.
 - `src/pcode/inspection.py`: bounded inspection projection and lazy journal index.

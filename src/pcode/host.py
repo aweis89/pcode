@@ -41,7 +41,7 @@ from pathlib import Path
 from pcode import remote_profile
 from pcode.activity import NOTICE_SECONDS
 from pcode.activity import ActivityState as Activity
-from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
+from pcode.controller import INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.event_loop import new_event_loop
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
@@ -64,6 +64,8 @@ from pcode.host_protocol import (
     write_entry,
 )
 from pcode.jobs import registry as job_registry
+from pcode.message_queue import COMMAND_MODE
+from pcode.queue_holds import HoldKind
 from pcode.rpc import Peer, broadcast
 from pcode.runtime import (
     ChildPlan,
@@ -567,7 +569,12 @@ class _Client:
         if mode == "shell" and remote_profile.active() is not None:
             # A `!command` runs outside the sandbox; an unattended host takes none,
             # whoever connects (its own model's commands cannot connect at all).
-            raise PermissionError("Shell mode is off in a remote session.")
+            # Said here, as nobody waits for the error; and the state, unchanged so
+            # not sent by itself, or the terminal would go on reading as busy.
+            refusal = "Shell mode is off in a remote session."
+            self.peer.notify("warning", f"Not run: {refusal}")
+            self.peer.notify("state", {"busy": self.host.activity.busy})
+            raise PermissionError(refusal)
         self.host.touch(self)
         self.host.controller.submit(text, mode)
 
@@ -623,9 +630,9 @@ class _Client:
         controller = self.host.controller
         compaction, mcp = run.work
         if controller.compact_task not in (None, compaction):
-            await controller.compact_idle.wait()
+            await controller.holds.until_free(HoldKind.HISTORY)
         if controller.mcp_servers.task not in (None, mcp):
-            await controller.mcp_idle.wait()
+            await controller.holds.until_free(HoldKind.MCP)
         return True
 
     def become_headless(self) -> None:
@@ -1406,7 +1413,7 @@ class SessionHost:
         controller = self.controller
         for loop in (controller.consume, controller.consume_commands, controller.watch_jobs):
             self._run_loop(loop)
-        controller.ready.set()
+        controller.open_queue()
         # A resumed conversation restored its plan before anything was sent.
         self.refresh_plan()
         self.refresh_session_context()
@@ -1892,7 +1899,7 @@ class SessionHost:
         try:
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
                 if controller.startup_pending:
-                    await controller.ready.wait()
+                    await controller.holds.until_free(HoldKind.STARTUP)
                 if controller.startup_error is not None:
                     raise RuntimeError(
                         f"Agent startup failed: {error_message(controller.startup_error)}"
@@ -2316,13 +2323,10 @@ class SessionHost:
         """The remote profile's wall clock ran out: stop the turn and say why."""
         self._turn_clock = None
         controller = self.controller
-        task = controller.live_task
-        if task is None or task.done():
+        if not controller.turns.running:
             return
         self.view.warning(remote_profile.BUDGET.expire())
-        # As Ctrl+C does: commands the turn is waiting on stop with it.
-        controller.set_cancel_policy("stop")
-        task.cancel()
+        controller.stop_turn()
 
     def turn_finished(self) -> None:
         if self._turn_clock is not None:
@@ -2362,7 +2366,7 @@ class SessionHost:
         jobs = getattr(controller.runtime, "jobs", None)
         work = (
             (self.busy, "a turn or command is running"),
-            (not controller.command_idle.is_set(), "a command is running"),
+            (controller.holds.held(HoldKind.COMMAND), "a command is running"),
             # A job outlives its host, but its finish would wake nobody. Not one
             # adopted from an exited pcode: it never wakes this session, and
             # stopping leaves it for the next pcode to adopt. Counting it let a
@@ -2447,7 +2451,7 @@ class SessionHost:
         print(f"restarting mid-work as {self.successor}", file=sys.stderr, flush=True)
         try:
             interrupted = await controller.settle_for_handoff()
-            typed = controller.take_typed()
+            typed = controller.queue.take_typed()
             # A command is its sender's, and that terminal goes with this host:
             # the successor names them rather than running them for nobody.
             commands = [text for text, mode in typed if mode == COMMAND_MODE]
@@ -2490,8 +2494,8 @@ class SessionHost:
             return
         # Typed before anything a terminal sent while this host started.
         for text, mode in reversed(messages):
-            controller.prompts.put(text, mode, first=True)
-            controller.activity.busy = True
+            controller.queue.put(text, mode, first=True)
+        controller.refresh_busy()
         if carry.get("continue"):
             controller.continue_interrupted()
 

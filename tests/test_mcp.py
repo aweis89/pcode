@@ -15,6 +15,7 @@ from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.profiles import ModelProfile
 from rich.console import Console
+from turns import begin_turn
 
 from pcode.app import PreviewApp
 from pcode.commands import SlashCompleter
@@ -287,16 +288,17 @@ def test_changes_go_ahead_beside_a_running_turn(tmp_path):
     controller = app.controller
 
     async def run():
-        turn = asyncio.create_task(asyncio.Event().wait())
-        controller.live_task = turn
+        controller.open_queue()
+        turn = begin_turn(controller)
         app.activity.busy = True
         app.activity.status = "Running shell…"
-        controller.prompts.put("earlier", "steering")
+        controller.queue.put("earlier", "steering")
         controller.command("/mcp enable docs")
-        controller.prompts.put("use docs", "steering")
+        controller.queue.put("use docs", "steering")
         assert controller.has_steering()
-        controller.command_started("/mcp enable docs")
-        await controller.run_command("/mcp enable docs")
+        command = await controller.queue.next_command()
+        await controller.run_command(command.text)
+        controller.queue.command_finished(command)
         assert controller.mcp_servers.task is not None
         # Steering sent after the enable waits for it, so it arrives with the
         # server's tools; what was sent before is not held up.
