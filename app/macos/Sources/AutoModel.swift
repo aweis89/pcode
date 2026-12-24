@@ -20,9 +20,12 @@ struct AutoPickInfo: Codable, Hashable, Sendable {
 
     /// The picker row's second line: what it would run on now, and what that plan has left.
     var rowDetail: String {
-        model == Self.spec
-            ? "Picks by what each subscription has left"
-            : "Now \(NativeSessionPaneContent.modelLabel(SessionMetadataDisplay.splitModel(model).name)) · \(reason)"
+        guard model != Self.spec else { return "Picks by what each subscription has left" }
+        let name = NativeSessionPaneContent.modelLabel(SessionMetadataDisplay.splitModel(model).name)
+        // "Codex: 70% left (5h); passed over …" is "70% left (5h)" here: the row is narrow,
+        // and the pill's tooltip and `/auto` have the rest.
+        let left = reason.prefix { $0 != ";" }
+        return "Now \(name) · \(left.firstIndex(of: ":").map { left[left.index($0, offsetBy: 2)...] } ?? left)"
     }
 
     /// The model pill's tooltip for a session on `running`.

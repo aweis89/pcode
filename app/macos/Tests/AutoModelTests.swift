@@ -63,7 +63,7 @@ struct AutoModelTests {
             ["auto", Self.opus], providers: ["claude"], current: "auto", auto: AutoPickInfo.decode(Self.pick))
         let row = try #require((list["items"] as? [[String: Any]])?.first)
         #expect(row["label"] as? String == "Auto")
-        #expect(row["detail"] as? String == "Now GPT-6.3 Astra · Codex: 70% left (5h)")
+        #expect(row["detail"] as? String == "Now GPT-6.3 Astra · 70% left (5h)")
         #expect(row["marker"] as? String == "current")
     }
 

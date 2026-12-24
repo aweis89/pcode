@@ -125,6 +125,12 @@ struct ComposerModelPillLabel: View {
         effort.map { 5 + ComposerToolbarLayout.textWidth("· \($0)", size: 12) } ?? 0
     }
 
+    /// The default effort is called "Auto" as well, which beside "Auto · Model" reads as the same thing twice.
+    private func hidesEffort(_ effort: String) -> Bool {
+        display.isAuto && [ComposerCompaction.effortName("default"), ComposerCompaction.effortBadge("default")]
+            .contains(effort)
+    }
+
     var body: some View {
         HStack(spacing: aboveEditor ? 5 : 3.5) {
             if isFallback {
@@ -167,7 +173,7 @@ struct ComposerModelPillLabel: View {
                 .truncationMode(.tail)
                 .layoutPriority(1)
             // Before the worker: it is the lead's.
-            if let effort {
+            if let effort, !hidesEffort(effort) {
                 Text("· \(effort)")
                     .font(.system(size: aboveEditor ? 12 : 11, weight: .medium))
                     .foregroundStyle(.secondary)
