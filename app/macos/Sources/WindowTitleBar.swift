@@ -1079,6 +1079,8 @@ private struct SessionTitleControls: View {
     private enum Row { case closed, hovering, pinned }
     @State private var row = Row.closed
     @State private var hoverOpen: Task<Void, Never>?
+    /// When the row, or a card hanging from the same button, last closed.
+    @State private var rowClosedAt = Date.distantPast
     @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
 
     private var access: String { session.sandboxState.label }
@@ -1181,7 +1183,8 @@ private struct SessionTitleControls: View {
         .accessibilityHint("Shows access, thinking, side thread and MCP")
         .onHover { hovering in
             hoverOpen?.cancel()
-            guard hovering, row == .closed else { return }
+            // A closing card uncovers the button, which reads as the pointer arriving on it.
+            guard hovering, row == .closed, Date().timeIntervalSince(rowClosedAt) > 0.4 else { return }
             hoverOpen = Task { @MainActor in
                 // Not for a pointer on its way past, and never over a card already open.
                 try? await Task.sleep(for: .milliseconds(120))
@@ -1208,7 +1211,10 @@ private struct SessionTitleControls: View {
         }
         .onChange(of: sandboxShown || mcpShown) { _, shown in
             // Their cards hang from the same button.
-            if shown { row = .closed }
+            if shown { row = .closed } else { rowClosedAt = Date() }
+        }
+        .onChange(of: row) { _, row in
+            if row == .closed { rowClosedAt = Date() }
         }
     }
 

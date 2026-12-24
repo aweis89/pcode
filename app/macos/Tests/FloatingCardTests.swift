@@ -434,6 +434,40 @@ struct FloatingCardTests {
         controller.close(animated: false, notify: false)
     }
 
+    @MainActor
+    @Test func hoverCardWatchesThePointerByItself() async {
+        let (window, anchor) = makeHostWindow()
+        defer { window.orderOut(nil) }
+        // Read each time: the window moves onto a display as it appears.
+        func anchorRect() -> NSRect { window.convertToScreen(anchor.convert(anchor.bounds, to: nil)) }
+        let controller = FloatingCardController()
+        controller.anchor = anchor
+        controller.options = .init(edge: .below, alignment: .trailing, hover: true)
+        controller.pointerLocation = { NSPoint(x: anchorRect().midX, y: anchorRect().midY) }
+        // Not by sleeping: another test's card would get in and close this one.
+        func wait(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        let row = AnyView(Text("Row").frame(width: 200, height: 26))
+        controller.update(content: row)
+        await drainMainQueue()
+        wait(0.6)
+        #expect(controller.isOpen)
+
+        controller.pointerLocation = { NSPoint(x: anchorRect().midX, y: anchorRect().maxY + 200) }
+        for _ in 0..<60 where controller.isOpen { wait(0.05) }
+        #expect(!controller.isOpen)
+
+        // Pinned by its owner rather than a click: it stays too.
+        controller.close(animated: false, notify: false)
+        controller.options.hover = true
+        controller.update(content: row)
+        await drainMainQueue()
+        controller.options.hover = false
+        controller.update(content: row)
+        wait(0.7)
+        #expect(controller.isOpen)
+        controller.close(animated: false, notify: false)
+    }
+
     @Test func paletteEdgeCasesHandleEmptyPaletteAndCustomStyle() {
         let bareDark = PickTheme.Base(
             background: ThemeRGB(red: 0.08, green: 0.09, blue: 0.10),

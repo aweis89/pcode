@@ -991,6 +991,8 @@ final class FloatingCardController: ObservableObject {
     /// Runs while a hover card is open.
     private var pointerTimer: Timer?
     private var pointerLeftAt: Date?
+    /// Replaced in tests.
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private let model = FloatingCardModel()
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
@@ -1046,6 +1048,13 @@ final class FloatingCardController: ObservableObject {
             refreshStyle()
             if isOpen {
                 reposition(deferModelUpdates: true)
+                // The owner pinned it itself (its button's action, as from VoiceOver).
+                if pointerTimer != nil, !options.hover {
+                    stopWatchingPointer()
+                    DispatchQueue.main.async { [weak self] in
+                        if let self, self.isOpen { self.panel?.makeKey() }
+                    }
+                }
                 return
             }
             guard !showPending else { return }
@@ -1135,13 +1144,14 @@ final class FloatingCardController: ObservableObject {
             parent.addChildWindow(panel, ordered: .above)
         }
         panel.orderFront(nil)
-        if options.hover { watchPointer() } else { panel.makeKey() }
+        if !options.hover { panel.makeKey() }
         panel.displayIfNeeded()
         let reduceMotion = Motion.appKitReduceMotion
         withAnimation(Motion.popover(isOpen: true, reduceMotion: reduceMotion)) {
             model.shown = true
         }
         installMonitors(parent: parent)
+        if options.hover { watchPointer() }
     }
 
     /// Closes the card. `notify` reports it to the owner (a click outside, Esc),
@@ -1334,12 +1344,20 @@ final class FloatingCardController: ObservableObject {
     /// tracking areas see the pointer cross from one to the other.
     private func watchPointer() {
         pointerLeftAt = nil
-        pointerTimer?.invalidate()
+        stopWatchingPointer()
         let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pointerCheck(at: NSEvent.mouseLocation, now: Date()) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pointerCheck(at: self.pointerLocation(), now: Date())
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         pointerTimer = timer
+    }
+
+    private func stopWatchingPointer() {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
     }
 
     /// Closes a hover card the pointer left. Not private so tests can move the pointer.
@@ -1362,15 +1380,13 @@ final class FloatingCardController: ObservableObject {
     /// Turns a hover card into an ordinary one: it takes the keyboard and stays.
     private func pin() {
         options.hover = false
-        pointerTimer?.invalidate()
-        pointerTimer = nil
+        stopWatchingPointer()
         panel?.makeKey()
         onPin?()
     }
 
     private func removeMonitors() {
-        pointerTimer?.invalidate()
-        pointerTimer = nil
+        stopWatchingPointer()
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
         observers.forEach(NotificationCenter.default.removeObserver)
