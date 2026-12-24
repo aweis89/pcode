@@ -67,7 +67,7 @@ final class Workspace: ObservableObject {
     @Published var selected: UUID? {
         didSet {
             if selected != oldValue {
-                pendingSplit = nil
+                pendingSplit = []
                 sessionSplit.select(selected)
                 sidebarList.holdSelectionInToDo()
             }
@@ -81,8 +81,8 @@ final class Workspace: ObservableObject {
         }
     }
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
-    /// The saved session a split is waiting on while its old host exits.
-    var pendingSplit: String?
+    /// The saved sessions a split is waiting on while their old hosts exit.
+    var pendingSplit = Set<String>()
 
     /// Only the main pane hosts the overview. Promote an interactive secondary pane
     /// through normal selection, but never switch sessions for a background request.
@@ -990,7 +990,7 @@ final class Workspace: ObservableObject {
             if pane !== selectedPane || showingBoard || showingGlobalBrowser {
                 select(pane)
             }
-            pendingSplit = nil
+            pendingSplit = []
             if var split = location.split, split.contains(pane.id) {
                 split.select(pane.id)
                 split.retain { id in
@@ -1813,8 +1813,9 @@ final class Workspace: ObservableObject {
         var split = SessionSplit()
         split.select(first.id)
         members.dropFirst().forEach { split.open($0.id) }
-        replaceSplit(with: split)
+        // First, so nothing else is selected (or recorded for Back) as the draft goes.
         select(first)
+        replaceSplit(with: split)
         syncWatchedTaskProjects()
         saveOpen()
         members.forEach { $0.composer.submitPrompt(prompt) }
@@ -2230,7 +2231,17 @@ final class Workspace: ObservableObject {
     }
 
     @MainActor
-    func openAlongside(_ target: PeekTarget) {
+    func openAlongside(_ target: PeekTarget) { openAlongside([target]) }
+
+    /// Several at once: each keeps its place while another's old host is still exiting.
+    @MainActor
+    func openAlongside(_ targets: [PeekTarget]) {
+        pendingSplit = []
+        targets.forEach(openOneAlongside)
+    }
+
+    @MainActor
+    private func openOneAlongside(_ target: PeekTarget) {
         let project = target.paneID.flatMap { id in panes.first { $0.id == id } }.map { projectPath(for: $0) }
             ?? target.info?.normalizedProjectPath
         // A session from another Space can't join this one's split; opening it goes there.
@@ -2239,7 +2250,7 @@ final class Workspace: ObservableObject {
         if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
-        pendingSplit = target.sessionID
+        if let sessionID = target.sessionID { pendingSplit.insert(sessionID) }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             addSessionColumn(pane)
         } else {
@@ -2275,7 +2286,7 @@ final class Workspace: ObservableObject {
 
     func cancelPendingSelection() {
         pendingSelection.settle()
-        pendingSplit = nil
+        pendingSplit = []
         pendingWakes.removeAll()
     }
 
@@ -2308,7 +2319,7 @@ final class Workspace: ObservableObject {
                 let key = Unread.key(sessionID: sessionID, paneID: nil)
                 let clicked = workspace.pendingSelection.rowKey == key
                 defer { workspace.pendingSelection.settle(key) }
-                let wanted = forSplit ? workspace.pendingSplit == sessionID : workspace.peek.target?.sessionID == sessionID
+                let wanted = forSplit ? workspace.pendingSplit.contains(sessionID) : workspace.peek.target?.sessionID == sessionID
                 guard clicked || wanted else { return }
                 let latest = workspace.resources.sessionHistory.historyByID[sessionID] ?? info
                 guard let pane = workspace.open(latest, select: clicked) else { return }
@@ -3865,7 +3876,7 @@ final class Workspace: ObservableObject {
     func choose(_ row: SidebarRow) {
         HangWatchdog.shared.record(.sidebarClick)
         navigator.supersede()
-        pendingSplit = nil
+        pendingSplit = []
         if case .pane(let pane) = row, pane.id == selected { return select(pane) }
         let key = row.key
         pendingSelection.choose(key) { [weak self] in

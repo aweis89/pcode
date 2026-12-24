@@ -61,6 +61,13 @@ enum ModelComparison {
 }
 
 extension ComposerSession {
+    /// Whether the next prompt goes to several models. The added models stay put when the
+    /// draft moves to a model that can't be compared, so that alone mustn't block a send.
+    var isComparing: Bool {
+        state.team == nil && ModelComparison.canCompare(state.model)
+            && ModelComparison.models(lead: state.model, added: comparedModels).count > 1
+    }
+
     /// The draft, cleared from this composer because every compared model is getting it;
     /// nil when it isn't a prompt.
     func takeDraftForAll() -> String? {
@@ -100,7 +107,13 @@ extension Workspace {
     }
 
     @MainActor func showComparison(of pane: SessionPane) {
-        comparisonMembersOffSplit(pane).prefix(ModelComparison.maxModels - 1).forEach { openAlongside($0) }
+        let missing = Array(comparisonMembersOffSplit(pane).prefix(ModelComparison.maxModels - 1))
+        // Unrelated columns make room, or a full split would drop one member for another.
+        let members = Set(comparisonMembers(of: pane).map(\.id))
+        var split = sessionSplit
+        split.retain(members.contains)
+        replaceSplit(with: split)
+        openAlongside(missing)
     }
 
     /// Send the focused draft to every model in its comparison, this once.

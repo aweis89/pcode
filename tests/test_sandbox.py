@@ -1215,15 +1215,22 @@ def test_a_comparison_sessions_shell_cannot_change_the_project(repo, tmp_path, r
     assert not (repo / "no").exists() and (tmp_path / "yes").exists()
 
 
-def test_a_comparison_session_refuses_tools_that_act_elsewhere(read_only):
-    for tool in (
-        "send_to_host",
-        "ask_host",
-        "start_session",
-        "task_worktree",
-        "mcp_call",
-        "mcp_mail_send",
-    ):
-        assert sandbox.read_only_refusal(tool)
-    for tool in ("read_file", "shell", "mcp_search", "delegate_task"):
+def test_a_comparison_session_allows_only_known_tools(read_only):
+    # A tool nobody listed is refused: it may write from this process, past the sandbox.
+    for tool in ("send_to_host", "mcp_call", "work_type_propose", "gui_launch", "brand_new"):
+        assert "can't change files" in sandbox.read_only_refusal(tool)
+    for tool in ("read_file", "shell", "delegate_task"):
         assert sandbox.read_only_refusal(tool) is None
+
+
+def test_a_comparison_sessions_workers_get_no_worktree(read_only, monkeypatch):
+    from pcode import isolated_delegation
+
+    monkeypatch.setattr(
+        isolated_delegation,
+        "load_preferences",
+        lambda: {"worktree": "on", "worker_isolation": "on"},
+    )
+    assert not isolated_delegation.isolation_enabled()
+    monkeypatch.setattr(sandbox, "READ_ONLY", False)
+    assert isolated_delegation.isolation_enabled()

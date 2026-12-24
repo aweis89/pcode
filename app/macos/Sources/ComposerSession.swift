@@ -1579,9 +1579,9 @@ final class ComposerSession: ObservableObject {
             showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
             return false
         }
-        if !comparedModels.isEmpty, let onCompare,
-           ModelComparison.isPrompt(text, catalog: completion.catalog) {
-            return onCompare(text)
+        if ModelComparison.isPrompt(text, catalog: completion.catalog) {
+            if isComparing, let onCompare { return onCompare(text) }
+            comparedModels = []
         }
         pendingPromptAfterReset = nil
         noteUserSubmit(

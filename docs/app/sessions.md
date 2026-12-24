@@ -70,7 +70,7 @@ Each column has its own editor, so you can follow up with one model as usual. Th
 | **Build on This** | Copies the focused session into its own worktree, where the model can start on the work. The comparison stays as it was. |
 | **Show Side by Side** | Brings back the comparison's other sessions when they aren't all on screen. |
 
-**Compared sessions are read-only.** They share your checkout, so none of them can change its files, even with the sandbox off. They can read, search and run commands, and write only to temp and cache directories. They can't use MCP servers or start or message other sessions. Commands can still reach the network. For changes, use **Build on This**.
+**Compared sessions are read-only.** They share your checkout, so none of them can change its files, even with the sandbox off. They can read, search and run commands, and write only to temp and cache directories. They can't use MCP servers or start or message other sessions, and `/new` is off: open a new session instead. Commands can still reach the network. For changes, use **Build on This**.
 
 Antigravity, Grok and model teams can't be compared: Antigravity and Grok bring their own file tools, which Pcode can't hold to read-only. Each model's usage counts separately, and a discussion round sends every answer to every other model.
 

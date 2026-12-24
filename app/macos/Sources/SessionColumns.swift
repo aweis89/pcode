@@ -255,7 +255,12 @@ extension Workspace {
 
     /// Show `pane` in a new column, leaving focus where it is.
     @MainActor func addSessionColumn(_ pane: SessionPane) {
-        pendingSplit = nil
+        // The rest of the same request may still be waiting; anything else is out of date.
+        if let sessionID = pane.sessionID, pendingSplit.contains(sessionID) {
+            pendingSplit.remove(sessionID)
+        } else {
+            pendingSplit = []
+        }
         guard includesProject(projectPath(for: pane)) else { return }
         if let owner = otherOwner(of: pane) { return WorkspaceController.focus(owner) }
         if sessionSplit.contains(pane.id) { return focusSessionColumn(pane) }

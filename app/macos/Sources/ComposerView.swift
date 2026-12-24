@@ -1104,7 +1104,7 @@ struct DraftProjectControls: View {
             .help("\(workspace.projectPath(for: pane))\n" + ShortcutAction.openProject.help("Choose project"))
             .layoutPriority(1)
             // Compared models share the checkout they read, so there is none to choose.
-            if session.canChooseWorktree, session.comparedModels.isEmpty {
+            if session.canChooseWorktree, !session.isComparing {
                 Menu {
                     Picker("Checkout", selection: $session.worktreeChoice) {
                         Text("Project Default").tag(ComposerSession.WorktreeChoice.automatic)

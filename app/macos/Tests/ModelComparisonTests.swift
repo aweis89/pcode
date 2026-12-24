@@ -39,6 +39,20 @@ struct ModelComparisonTests {
             .contains("--comparison"))
     }
 
+    /// Added models outlive a change of the draft's own model, which must still be sendable.
+    @Test @MainActor func onlyAComparableDraftGoesToSeveralModels() {
+        for (model, compares) in [
+            ("claude:opus", true), ("openai:a", false), ("grok:x", false), ("auto", false),
+        ] {
+            let session = ComposerSession(
+                directory: FileManager.default.temporaryDirectory.path,
+                resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef",
+                seed: SessionSeed(model: model))
+            session.comparedModels = ["openai:a"]
+            #expect(session.isComparing == compares, "\(model)")
+        }
+    }
+
     @Test func savedSessionsKeepTheirComparison() throws {
         let json = """
             {"id": "s", "workspace": "/tmp", "updated": "2026-01-01T00:00:00Z", "turns": 1, "comparison": "c"}

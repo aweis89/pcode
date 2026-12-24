@@ -44,24 +44,36 @@ READ_ONLY_REASON = (
     "This session compares models, so it can't change files. "
     "To build on an answer, fork the session."
 )
-# Tools that would change something from outside the write policy: other sessions,
-# unsandboxed commands, shared state, and MCP servers, which run outside the sandbox.
-READ_ONLY_BLOCKED = frozenset(
+# The only tools a read-only session may call. A list of what is allowed, not of what
+# isn't: many tools write from this process, where neither the file guard nor the OS
+# sandbox sees them, and a new one must not slip through. Left out on purpose: MCP
+# servers and unsandboxed commands (no write policy), other sessions (which can edit),
+# and saved sessions (a sibling's answer to the same prompt would be the best match).
+READ_ONLY_TOOLS = frozenset(
     {
-        "run_unsandboxed",
-        "start_session",
-        "ask_host",
-        "send_to_host",
-        "stop_host",
-        "request_conductor",
-        "task_worktree",
-        "schedule_create",
-        "schedule_update",
-        "schedule_delete",
-        "task_create",
-        "task_update",
-        "task_delete",
-        "mcp_call",
+        # Files. Writes are still checked by path, for scratch files in temp.
+        *("read_file", "list_files", "grep", "write_file", "edit_file", "create_directory"),
+        *("find_files", "search_files", "list_directory", "file_info"),
+        *("read_tool_result", "grep_tool_result"),
+        # Commands, inside the OS sandbox.
+        *("shell", "list_jobs", "job_output", "wait_for_job", "stop_job"),
+        *("start_command", "check_command", "stop_command"),
+        # Research.
+        *("web_search", "get_page", "web_fetch", "fetch_url", "run_code"),
+        *("load_capability", "search_tools", "skill", "inventory_agent_context"),
+        *("search_pcode_docs", "read_pcode_docs"),
+        # The plan, workers (which run under the same policy) and the user.
+        *("write_plan", "read_plan", "add_task", "add_subtask", "remove_task"),
+        *("update_task_status", "update_task_statuses", "set_dependency", "get_available_tasks"),
+        *(
+            "delegate_task",
+            "manage_worker",
+            "review_worker",
+            "ask_parent",
+            "advisor",
+            "exit_plan_mode",
+        ),
+        *("message_user", "notify_user", "compact_context"),
     }
 )
 _BASE_ROOTS_CACHE: dict[tuple[str, bool], list[Path]] = {}
@@ -82,10 +94,8 @@ def set_read_only(read_only: bool) -> None:
 
 def read_only_refusal(tool: str) -> str | None:
     """Why a read-only session may not call `tool`; None when it may."""
-    if READ_ONLY and (
-        tool in READ_ONLY_BLOCKED or tool.startswith("mcp_") and tool != "mcp_search"
-    ):
-        return READ_ONLY_REASON
+    if READ_ONLY and tool not in READ_ONLY_TOOLS:
+        return f"`{tool}` isn't available here. {READ_ONLY_REASON}"
     return None
 
 

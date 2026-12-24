@@ -42,8 +42,8 @@ READ_ONLY_INSTRUCTIONS = (
     "The user is comparing models: other sessions are answering the same prompt, and you "
     "can't see their answers unless the user sends them. This session is read-only. Read, "
     "search and run commands freely, but the project can't be changed (only temp and cache "
-    "directories are writable), and tools that reach other sessions or MCP servers are "
-    "refused. When asked for a change, describe it or show the code instead."
+    "directories are writable), and tools that act outside this session, such as MCP servers, "
+    "are refused. When asked for a change, describe it or show the code instead."
 )
 
 
