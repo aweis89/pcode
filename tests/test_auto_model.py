@@ -307,7 +307,7 @@ async def test_saving_the_choice_in_use_does_not_pick_again(session, plans):
     app = session()
     await app.controller.model_commands.select("auto")
     plans.left["claude"] = 1
-    auto_model._cache_path().unlink()
+    auto_model.forget_usage(CLAUDE)
     await app.controller.model_commands.select("--save")
     assert app.controller.model == CLAUDE
     assert default_startup_model() == "auto"
@@ -320,7 +320,7 @@ async def test_a_new_conversation_picks_again(session, plans):
     await app.controller.model_commands.select("auto")
     assert app.controller.model == CLAUDE
     plans.left["claude"] = 3
-    auto_model._cache_path().unlink()
+    auto_model.forget_usage(CLAUDE)
     await app.controller.start_new("")
     assert app.controller.model == CODEX
 
