@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from pcode.queue_holds import HoldKind
+
 if TYPE_CHECKING:
     from pcode.controller import SessionController
 
@@ -73,6 +75,7 @@ class AuthRetry:
             and self.awaits(login_source)
             and not controller.working()
             and not controller.queue.busy
+            and not controller.holds.held(HoldKind.BRANCH)
             and controller.logins.task is None
         )
 

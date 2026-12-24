@@ -463,6 +463,8 @@ class SideQuestions:
             raise ValueError("Merging into the conversation waits for the running turn")
         if action == "merge" and self.controller.holds.held(HoldKind.BRANCH):
             raise ValueError("The conversation is already changing branch; try again in a moment")
+        if action == "merge" and self.controller.holds.held(HoldKind.MOVE):
+            raise ValueError("The session is moving to another process; try again once it has")
         follows = self.asides.follows(thread)
         root = self.asides.thread(thread)[0]
         tree = getattr(self.runtime, "tree", None)
@@ -481,6 +483,9 @@ class SideQuestions:
         `ValueError` says why it cannot be yet.
         """
         if action == "merge":
+            self.check_bridge(thread)
+            # Not beside a slash command, which may be swapping the conversation.
+            await self.controller.holds.until_free(HoldKind.COMMAND)
             await self.merge_thread(thread)
         elif action == "summary":
             self.start_summary(Bridge(thread, "summary", instructions))

@@ -650,7 +650,6 @@ class SessionController:
         self._stalled_since: float | None = None
         self._stall_reported = False
         self.compact_task: asyncio.Task | None = None
-        # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
         # MCP work: the change in progress, and what is known of each server.
         self.mcp_servers = McpServers(self)
         # The watched job's output tail, as last pinned in the live panel.
@@ -4419,6 +4418,8 @@ class SessionController:
             raise ValueError("/tree is unavailable while working or messages are queued.")
         if self.holds.held(HoldKind.BRANCH):
             raise ValueError("The conversation is already changing branch; try again in a moment.")
+        if self.holds.held(HoldKind.MOVE):
+            raise ValueError("The session is moving to another process; try again once it has.")
         with self.holds.take(HoldKind.BRANCH):
             draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()

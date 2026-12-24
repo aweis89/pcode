@@ -1149,6 +1149,30 @@ async def test_a_move_waits_for_a_side_thread_merge():
 
 
 @scenario
+async def test_no_branch_change_starts_in_a_session_that_is_moving():
+    async with staged() as stage:
+        await stage.controller.settle_for_handoff()
+        with pytest.raises(ValueError, match="moving to another process"):
+            stage.controller.side_questions.check_bridge("thread")
+        with pytest.raises(ValueError, match="moving to another process"):
+            await stage.controller.navigate_tree("node")
+        stage.controller.resume_here()
+
+
+@scenario
+async def test_a_side_thread_merge_waits_for_a_running_command():
+    async with staged() as stage:
+        merging = Hold()
+        merging.go()
+        async with staged_command(stage):
+            async with side_thread_merge(stage.controller, merging):
+                await stage.turn_over()
+                assert not merging.reached.is_set()
+                stage.ctrl_c()  # Gives up on the command, so the merge goes ahead.
+        assert merging.reached.is_set()
+
+
+@scenario
 async def test_the_conversation_changes_branch_one_at_a_time():
     async with staged() as stage:
         switching = Hold()
@@ -1159,6 +1183,9 @@ async def test_the_conversation_changes_branch_one_at_a_time():
                 stage.controller.side_questions.check_bridge("thread")
             with pytest.raises(ValueError, match="already changing branch"):
                 await stage.controller.navigate_tree("other")
+            stage.activity.turn_outcome = "failed"
+            stage.activity.failed_auth_provider = "claude"
+            assert not stage.controller.auth_retry.possible("claude")
         await tree
 
 
