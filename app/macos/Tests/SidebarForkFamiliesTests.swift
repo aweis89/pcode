@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+@testable import Pcode
+
+@Suite
+struct SidebarForkFamiliesTests {
+    private typealias Row = SidebarRowList.FolderRow
+
+    private static func info(_ id: String, from parent: String? = nil) -> SessionInfo {
+        let fork = parent.map { ",\"forked_from\":\"\($0)\"" } ?? ""
+        let json = """
+        {"id":"\(id)","workspace":"/tmp/proj","updated":"2027-01-15T07:00:00+00:00","title":"Title \(id)","turns":1\(fork)}
+        """
+        // swiftlint:disable:next force_try
+        return try! JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
+    }
+
+    private static func row(_ id: String, from parent: String? = nil, project: String = "~/proj") -> Row {
+        (row: .recent(info(id, from: parent)), folder: "proj", folderPath: project)
+    }
+
+    private static func facts(_ infos: [SessionInfo] = []) -> SidebarRowFacts {
+        SidebarRowFacts(historyByID: Dictionary(uniqueKeysWithValues: infos.map { ($0.id, $0) }))
+    }
+
+    private static func layout(_ rows: [Row], known: [SessionInfo] = []) -> [String] {
+        SidebarForkFamilies([(.todo, rows)], facts: facts(known)).nested(rows).map { item in
+            String(repeating: ">", count: item.nesting?.depth ?? 0) + (item.entry.row.sessionID ?? "")
+        }
+    }
+
+    @Test func familyStandsWhereItsFirstMemberWouldWithForksUnderTheParent() {
+        #expect(Self.layout([
+            Self.row("a"), Self.row("fork2", from: "parent"), Self.row("b"),
+            Self.row("parent"), Self.row("fork1", from: "parent"), Self.row("sub", from: "fork1"), Self.row("c"),
+        ]) == ["a", "parent", ">fork2", ">fork1", ">>sub", "b", "c"])
+    }
+
+    @Test func rowsWithoutForksKeepTheirOrder() {
+        let rows = [Self.row("a"), Self.row("b"), Self.row("c")]
+        #expect(Self.layout(rows) == ["a", "b", "c"])
+        #expect(SidebarForkFamilies([(.todo, rows)], facts: Self.facts()).link(for: rows[0].row) == nil)
+    }
+
+    /// The parent may be done, or archived and so unknown: its forks still belong together.
+    @Test func siblingsOfAnAbsentParentStaySideBySide() {
+        #expect(Self.layout([
+            Self.row("one", from: "gone"), Self.row("other"), Self.row("two", from: "gone"),
+        ]) == ["one", "two", "other"])
+    }
+
+    @Test func aForkNestsUnderItsNearestAncestorInTheSection() {
+        #expect(Self.layout(
+            [Self.row("grandchild", from: "child"), Self.row("other"), Self.row("parent")],
+            known: [Self.info("child", from: "parent")]
+        ) == ["parent", ">grandchild", "other"])
+    }
+
+    @Test func aForkInAnotherProjectIsNotNested() {
+        #expect(Self.layout([Self.row("parent"), Self.row("fork", from: "parent", project: "~/else")])
+            == ["parent", "fork"])
+    }
+
+    @Test func sessionsForkedInALoopAreAllListed() {
+        let ids = Self.layout([Self.row("a", from: "b"), Self.row("b", from: "a"), Self.row("tail", from: "b")])
+        #expect(Set(ids.map { $0.replacingOccurrences(of: ">", with: "") }) == ["a", "b", "tail"])
+        #expect(ids.count == 3)
+        let rows = [Self.row("a", from: "b"), Self.row("b", from: "a"), Self.row("tail", from: "b")]
+        let link = SidebarForkFamilies([(.todo, rows)], facts: Self.facts()).link(for: rows[0].row)
+        #expect(link?.family.count == 3)
+    }
+
+    @Test func relativesInOtherSectionsLinkBothWays() throws {
+        let parent = Self.row("parent"), near = Self.row("near", from: "parent")
+        let running = Self.row("running", from: "near"), done = Self.row("done", from: "parent")
+        let families = SidebarForkFamilies(
+            [(.todo, [parent, near]), (.running, [running]), (.done, [done])],
+            facts: Self.facts(), selectedKey: running.row.key)
+
+        let parentLink = try #require(families.link(for: parent.row))
+        #expect(parentLink.parent == nil)
+        // The running fork is counted by the row it came from, and a finished one by none.
+        #expect(parentLink.forks.isEmpty)
+        #expect(parentLink.isRelatedToSelection)
+        #expect(parentLink.family.map(\.id) == ["parent", "near", "running", "done"])
+        #expect(parentLink.family.map(\.depth) == [0, 1, 2, 1])
+        #expect(parentLink.family.map(\.status) == ["To Do", "To Do", "Running", "Done"])
+
+        let nearLink = try #require(families.link(for: near.row, isNested: true))
+        #expect(nearLink.parent == nil)
+        #expect(nearLink.forks.map(\.id) == ["running"])
+
+        let runningLink = try #require(families.link(for: running.row))
+        #expect(runningLink.parent?.title == "Title near")
+        #expect(!runningLink.isRelatedToSelection)
+        #expect(families.link(for: done.row)?.parent?.id == "parent")
+    }
+
+    @Test func aParentThatIsNotListedIsStillNamed() {
+        let fork = Self.row("fork", from: "old")
+        let link = SidebarForkFamilies([(.todo, [fork])], facts: Self.facts([Self.info("old")])).link(for: fork.row)
+        #expect(link?.parent?.title == "Title old")
+        // An archived one can't be opened from here, so it isn't offered.
+        #expect(SidebarForkFamilies([(.todo, [fork])], facts: Self.facts()).link(for: fork.row) == nil)
+    }
+
+    @Test func recentLinksForksWithoutMovingThem() {
+        let fork = Self.row("fork", from: "parent"), parent = Self.row("parent")
+        let families = SidebarForkFamilies([(nil, [fork, parent])], facts: Self.facts())
+        #expect(families.link(for: fork.row)?.parent?.id == "parent")
+        #expect(families.link(for: parent.row)?.forks.map(\.id) == ["fork"])
+    }
+}

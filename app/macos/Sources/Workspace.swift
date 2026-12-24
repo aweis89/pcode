@@ -3844,6 +3844,16 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// Go from a sidebar row to the session it was forked from, or to one of its forks.
+    func openForkRelative(_ sessionID: String) {
+        if let row = sidebarList.rows.first(where: { $0.sessionID == sessionID }) {
+            choose(row)
+        } else {
+            openSessionByID(sessionID)
+        }
+        sidebarList.revealSelection()
+    }
+
     /// Next/Previous Unread: the next unread session after the selected one, in sidebar
     /// order (the filter's order while it is on), wrapping around.
     func selectUnread(forward: Bool) {
