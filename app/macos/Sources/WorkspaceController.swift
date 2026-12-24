@@ -356,7 +356,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         }
         guard let pane = workspace.selectedPane else { return }
         // A split gives up one column at a time; its session keeps running in the sidebar.
-        if workspace.sessionSplit.isSplit {
+        if workspace.runningGrid != nil {
+            MainActor.assumeIsolated { workspace.removeFromRunningGrid(pane) }
+        } else if workspace.sessionSplit.isSplit {
             MainActor.assumeIsolated { workspace.closeFocusedColumn() }
         } else {
             workspace.requestClose(pane)

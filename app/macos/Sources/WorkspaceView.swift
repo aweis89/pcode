@@ -604,7 +604,7 @@ struct WorkspaceView: View {
             joinsSidebar: sidebar.visible
                 && (!workspace.spaceLayout.isSplit || workspace.spaceLayout.left == .sessions),
             resolveLivePane: { paneID in
-                guard !workspace.sessionSplit.contains(paneID) else { return nil }
+                guard !workspace.hasSessionPlace(paneID) else { return nil }
                 return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
             },
             onForkFromTurn: { target, turnID, turnNumber, excerpt in
@@ -640,7 +640,13 @@ struct WorkspaceView: View {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         ZStack {
-                            if workspace.selectedPane != nil {
+                            if let grid = workspace.runningGrid, workspace.selectedPane != nil {
+                                RunningGridView(
+                                    workspace: workspace, grid: grid,
+                                    covered: conductorIsOverlay || workspace.showingDirectoryPicker
+                                        || workspace.showingQuickAddTask)
+                                if !workspace.sessionSearch.isActive { peekOverlay() }
+                            } else if workspace.selectedPane != nil {
                                 SessionColumns(
                                     workspace: workspace,
                                     width: totalWidth - (conductorIsSplit

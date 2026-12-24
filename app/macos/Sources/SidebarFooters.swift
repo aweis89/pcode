@@ -141,6 +141,7 @@ struct RunningFooter<Content: View>: View {
     let count: Int
     /// The selected row's key when it lives inside Running, else `nil`.
     let selectedRowKey: String?
+    let workspace: Workspace
     @ViewBuilder var content: () -> Content
     @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
     @State private var hovering = false
@@ -164,6 +165,7 @@ struct RunningFooter<Content: View>: View {
                     Text("Running")
                     Text(count, format: .number).monospacedDigit()
                     Spacer(minLength: 0)
+                    Color.clear.frame(width: RunningGridButton.width, height: 1)
                     Image(systemName: collapsed ? "chevron.up" : "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                 }
@@ -178,6 +180,10 @@ struct RunningFooter<Content: View>: View {
             .help(collapsed ? "Show running sessions" : "Hide running sessions")
             .accessibilityLabel("Running, \(count) sessions")
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+            .overlay(alignment: .trailing) {
+                // Left of the disclosure arrow, in the room the label leaves for it.
+                RunningGridButton(workspace: workspace).padding(.trailing, 32)
+            }
             if !collapsed {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) { content() }
@@ -194,6 +200,28 @@ struct RunningFooter<Content: View>: View {
         .onChange(of: selectedRowKey) { _, key in
             if key != nil { collapsed = false }
         }
+    }
+}
+
+/// Shows every running session at once, or goes back to the sessions that were open.
+struct RunningGridButton: View {
+    static let width: CGFloat = 20
+    @ObservedObject var workspace: Workspace
+    @State private var hovering = false
+
+    var body: some View {
+        let open = workspace.runningGrid != nil
+        Button { workspace.toggleRunningGrid() } label: {
+            Image(systemName: open ? "square.grid.2x2.fill" : "square.grid.2x2")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(open ? Color.accentColor : hovering ? Color.primary.opacity(0.9) : .secondary)
+                .frame(width: Self.width, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(open ? "Close the grid (Esc)" : "Show all running sessions")
+        .accessibilityLabel(open ? "Close running sessions grid" : "Show all running sessions")
     }
 }
 

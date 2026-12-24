@@ -530,7 +530,7 @@ private struct SidebarSessionList: View, Equatable {
         let selectedRunningKey = selectedKey.flatMap { key in
             running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
         }
-        return RunningFooter(count: liveCount, selectedRowKey: selectedRunningKey) {
+        return RunningFooter(count: liveCount, selectedRowKey: selectedRunningKey, workspace: workspace) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
                     flatSections(running, now: now, showsHeaders: false)
@@ -1006,6 +1006,9 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         .allowsHitTesting(kind != .todo)
         .accessibilityLabel("\(kind.title), \(count) sessions")
         .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
+        .overlay(alignment: .trailing) {
+            if kind == .running { RunningGridButton(workspace: workspace).padding(.trailing, 4) }
+        }
     }
 
     var body: some View {
@@ -1297,7 +1300,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             onDone: markDone,
             onHoverChange: { hovering in
                 // On screen already, so there is nothing to Peek at: point out its column instead.
-                let inSplit = workspace.sessionSplit.contains(pane.id)
+                let inSplit = workspace.hasSessionPlace(pane.id)
                 if !hovering {
                     workspace.columnSpotlight.hide(pane.id, .hovered)
                 } else if inSplit {

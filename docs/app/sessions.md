@@ -55,6 +55,19 @@ Each session's name and status sit in the title bar, right above it. When the co
 
 Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
+### Watch every running session
+
+Click the grid button on the sidebar's **Running** line to see up to six running sessions at once. They sit side by side while there's room, then in two rows. Each tile follows its session live. Click one to give it the message editor.
+
+| To | Do this |
+| --- | --- |
+| Open a session from the grid | Double-click its name, or click the arrows beside it |
+| Focus the next or previous tile | `⌃⌘]` / `⌃⌘[` |
+| Take a tile out | `⌘W`, or the `×` beside its name. The session keeps running. |
+| Go back to the sessions you had open | `Esc`, or the grid button again |
+
+A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Choosing a session that isn't in the grid closes it.
+
 ## Work side by side
 
 Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.

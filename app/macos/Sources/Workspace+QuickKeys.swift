@@ -141,7 +141,7 @@ extension Workspace {
     }
 
     private func canFocusPane(_ offset: Int) -> Bool {
-        if spaceLayout.focused == .sessions, sessionSplit.neighbour(offset) != nil { return true }
+        if spaceLayout.focused == .sessions, sessionNeighbour(offset) != nil { return true }
         guard spaceLayout.isSplit else { return false }
         return spaceLayout.focused != (offset < 0 ? spaceLayout.left : spaceLayout.right)
     }

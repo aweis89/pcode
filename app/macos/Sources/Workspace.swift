@@ -80,6 +80,8 @@ final class Workspace: ObservableObject {
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
         }
     }
+    /// Every running session at once, over the split, while it is open (`RunningGrid`).
+    @Published var runningGrid: RunningGrid?
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
     /// The saved session a split is waiting on while its old host exits.
     var pendingSplit: String?
@@ -716,7 +718,7 @@ final class Workspace: ObservableObject {
     private func hibernateIdlePanes(now: Date) {
         guard !restarting, hasRestored else { return }
         let after = Self.hibernateMinutes * 60
-        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
+        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + ($0.runningGrid?.tiles ?? []) + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
         for pane in panes {
             if mounted.contains(pane.id) || otherOwner(of: pane) != nil {
                 pane.lastShownAt = now
@@ -758,7 +760,7 @@ final class Workspace: ObservableObject {
             // Still out of sight, still quiet, and still this session: nothing
             // changed while the request was out.
             let stillIdle = !self.restarting && pane.id != self.selected && pane.id != self.peek.target?.paneID
-                && !self.sessionSplit.contains(pane.id) && self.otherOwner(of: pane) == nil
+                && !self.hasSessionPlace(pane.id) && self.otherOwner(of: pane) == nil
                 && Date().timeIntervalSince(pane.lastShownAt) >= after
                 && pane.work?.isQuiet == true && pane.sessionID == sessionID
             guard stillIdle, let index = self.panes.firstIndex(where: { $0 === pane }) else {
@@ -2314,14 +2316,14 @@ final class Workspace: ObservableObject {
             peek.dismiss(restoreFocus: false)
             let target = owner ?? revealProject(projectPath(for: pane))
             if owner != nil { WorkspaceController.focus(target) }
-            if !target.sessionSplit.contains(pane.id) {
+            if !target.hasSessionPlace(pane.id) {
                 target.select(pane)
             } else if target.spaceLayout.focused != .sessions || !target.isShowingColumn(pane.id) {
                 target.select(pane)
             }
             return target
         }
-        guard sessionSplit.contains(pane.id) else {
+        guard hasSessionPlace(pane.id) else {
             peek.promoteToLive(peekTarget(for: pane))
             return self
         }
@@ -3441,7 +3443,7 @@ final class Workspace: ObservableObject {
             }
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
                 guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
-                if self.selectedPane !== pane, self.sessionSplit.contains(pane.id) {
+                if self.selectedPane !== pane, self.hasSessionPlace(pane.id) {
                     // Navigating in an unfocused column focuses it. Selection records the split for Back.
                     self.select(pane)
                     return
@@ -3974,7 +3976,7 @@ final class Workspace: ObservableObject {
 
     @MainActor
     private func peekTarget(preferringLive pane: SessionPane) -> PeekTarget? {
-        if !sessionSplit.contains(pane.id), otherOwner(of: pane) == nil { return peekTarget(for: pane) }
+        if !hasSessionPlace(pane.id), otherOwner(of: pane) == nil { return peekTarget(for: pane) }
         return info(for: pane).map { peekTarget(for: $0) }
     }
 
@@ -4039,6 +4041,10 @@ final class Workspace: ObservableObject {
                 return target.select(pane, recordHistory: recordHistory)
             }
         }
+        // Choosing a session the grid doesn't show leaves it, for the split underneath.
+        if let runningGrid, !runningGrid.contains(pane.id) {
+            MainActor.assumeIsolated { closeRunningGrid() }
+        }
         waitingForSceneRestore = false
         HangWatchdog.shared.record(selected == pane.id ? .reselectBegin : .selectBegin)
         defer { HangWatchdog.shared.record(.selectEnd) }
@@ -4090,6 +4096,7 @@ final class Workspace: ObservableObject {
         // Selection has already moved, so `close` leaves it alone; and a pane `close`
         // removed first is no longer `selectedPane` when it selects the next one.
         if let previous, previous !== pane, !sessionSplit.contains(previous.id),
+           runningGrid?.returnSplit.contains(previous.id) != true,
            BlankPane.shouldDiscardOnDeselect(
                isBlank: previous.isBlank,
                hasDraft: previous.hasDraft,
@@ -4165,7 +4172,7 @@ final class Workspace: ObservableObject {
             return owner.close(pane, stopHost: stopHost, preserveLayout: preserveLayout)
         }
         // In a split, closing the focused session moves on to the column beside it.
-        let neighbourID = sessionSplit.remove(pane.id)
+        let neighbourID = runningGrid?.remove(pane.id) ?? sessionSplit.remove(pane.id)
         peek.clearHover(paneID: pane.id)
         resources.taskBoard.forgetTakenTasks(paneID: pane.id)
         sidebarList.releasePosition(of: Unread.key(sessionID: pane.sessionID, paneID: pane.id))

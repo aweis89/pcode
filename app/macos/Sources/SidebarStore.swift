@@ -528,6 +528,13 @@ final class SidebarStore: ObservableObject {
         return SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky)
     }
 
+    /// Every session with a turn running, first started first: the Running section, whatever
+    /// the sidebar is grouped by.
+    var runningRows: [SidebarRow] {
+        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil)
+            .first { $0.kind == .running }?.entries.map(\.row) ?? []
+    }
+
     /// Visual display items for `group` as this window lays it out. `collapsedParents`
     /// overrides the forks collapsed here, and then lists quiet forks in full.
     func folderDisplayItems(

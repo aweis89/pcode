@@ -245,6 +245,7 @@ extension Workspace {
     /// Show `pane` in a new column, leaving focus where it is.
     @MainActor func addSessionColumn(_ pane: SessionPane) {
         pendingSplit = nil
+        closeRunningGrid()
         guard includesProject(projectPath(for: pane)) else { return }
         if let owner = otherOwner(of: pane) { return WorkspaceController.focus(owner) }
         if sessionSplit.contains(pane.id) { return focusSessionColumn(pane) }
@@ -326,7 +327,7 @@ extension Workspace {
 
     /// ⌃⌘[ and ⌃⌘]: the next session column that way, then the next surface.
     @MainActor func focusPane(_ offset: Int) {
-        if spaceLayout.focused == .sessions, let id = sessionSplit.neighbour(offset),
+        if spaceLayout.focused == .sessions, let id = sessionNeighbour(offset),
            let pane = panes.first(where: { $0.id == id }) {
             focusSessionColumn(pane)
         } else if spaceLayout.isSplit, let right = spaceLayout.right {

@@ -170,6 +170,7 @@ extension Workspace {
     }
 
     func reconcileSpaceMembership() {
+        MainActor.assumeIsolated { closeRunningGrid() }
         sidebarList.setProjectFilter(sidebarList.projectFilter.filter(includesProject))
         sidebarList.publishPages()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
@@ -221,7 +222,7 @@ extension Workspace {
     func presentation(for pane: SessionPane) -> Workspace {
         let windows = presentations
         if let owner = windows.first(where: {
-            $0.selected == pane.id || $0.sessionSplit.contains(pane.id)
+            $0.selected == pane.id || $0.hasSessionPlace(pane.id)
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
@@ -273,9 +274,12 @@ extension Workspace {
     func saveSpacePresentation() {
         guard let id = presentedSpaceID, !restoringSpace, !waitingForSceneRestore, !restarting else { return }
         var state = SpacePresentation()
-        state.selection = selectedPane.map(SpacePane.init)
-        if sessionSplit.isSplit {
-            state.columns = splitPanes.map(SpacePane.init)
+        // The running grid is a passing view: what it was opened over is what comes back.
+        let split = runningGrid?.returnSplit ?? sessionSplit
+        let savedPanes = split.paneIDs.compactMap { id in panes.first { $0.id == id } }
+        state.selection = (savedPanes.first { $0.id == split.focusedPaneID } ?? selectedPane).map(SpacePane.init)
+        if split.isSplit {
+            state.columns = savedPanes.map(SpacePane.init)
         }
         state.shellDrawerVisible = shellDrawerVisible
         state.layout = spaceLayout
@@ -304,6 +308,7 @@ extension Workspace {
     /// This is also the switch-away path. Releasing the presentation must not
     /// call close(pane), tear down a tab, or start a second session watcher.
     func detachSpacePresentation() {
+        MainActor.assumeIsolated { closeRunningGrid() }
         saveSpacePresentation()
         MainActor.assumeIsolated {
             endSessionSearch()
