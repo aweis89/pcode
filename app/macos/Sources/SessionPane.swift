@@ -45,11 +45,34 @@ final class SessionPane: ObservableObject, Identifiable {
     /// relaunched pane starts with a clean allowlist.
     var guiSandboxKey: String { id.uuidString }
 
+    /// The hidden Chrome this session shares with its agent (`/browser live`).
+    @Published private(set) var liveBrowser: LiveBrowser?
+
+    /// The host's browser to show. The same one again (a reconnect) keeps the page as it is.
+    @MainActor
+    func openLiveBrowser(_ params: [String: Any]) -> [String: Any] {
+        guard let chrome = (params["chrome"] as? String).flatMap(URL.init(string:)),
+              let control = (params["control"] as? String).flatMap(URL.init(string:)),
+              [chrome, control].allSatisfy({ $0.scheme == "ws" && $0.host() == "127.0.0.1" }) else {
+            return ["ok": false, "error": "Not a live browser on this Mac."]
+        }
+        if liveBrowser?.matches(chrome: chrome, control: control) != true {
+            liveBrowser?.close()
+            let browser = LiveBrowser(chrome: chrome, control: control)
+            browser.onPicked = { [weak self] draft in self?.composer.insert(draft) }
+            liveBrowser = browser
+            browser.open()
+        }
+        if params["reveal"] as? Bool == true { inspectorState.selectTab(.live) }
+        return ["ok": true]
+    }
+
     /// The pane is going away: stop answering its host's browser and GUI requests, and
     /// quit (or rescue) the apps it launched on the GUI Sandbox.
     func detachAgentHandlers() {
         composer.onBrowserAction = nil
         composer.onGUIAction = nil
+        MainActor.assumeIsolated { liveBrowser?.close() }
         let key = guiSandboxKey
         MainActor.assumeIsolated { GUISandbox.shared.endSession(key) }
     }
@@ -646,6 +669,10 @@ final class SessionPane: ObservableObject, Identifiable {
             Task { @MainActor in
                 guard let self else {
                     completion(["ok": false, "error": "Session closed"])
+                    return
+                }
+                if action == "live_open" {
+                    completion(self.openLiveBrowser(params))
                     return
                 }
                 if action != "open" && action != "cancel_handoff",
