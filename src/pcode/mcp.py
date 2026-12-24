@@ -606,7 +606,7 @@ def _named_toolset() -> type:
                 status = getattr(transport, "failed_status", None)
                 # An OAuth failure has its own cause; the endpoint's 401 is just
                 # the challenge that started the flow.
-                if find_cause(error, _from_packages(OAUTH_PACKAGES)) is not None:
+                if auth_failure(error) is not None:
                     status = None
                 challenge = getattr(transport, "oauth_challenge", False)
                 message = _connect_failure(self.server, self.config, status, challenge, error)
@@ -631,11 +631,9 @@ def _named_toolset() -> type:
                     result = {"error": error.message}
                 else:
                     # Surface a failed sign-in rather than retrying a closed session.
+                    # `IsolatedServer` turns it into this one call's failure.
                     failure = getattr(auth, "failure", None)
-                    if (
-                        failure is None
-                        or find_cause(failure, _from_packages(OAUTH_PACKAGES)) is None
-                    ):
+                    if failure is None or auth_failure(failure) is None:
                         raise
                     raise failure from error
             else:
@@ -890,6 +888,11 @@ def find_cause(error: BaseException, kind) -> BaseException | None:
     return None
 
 
+def auth_failure(error: BaseException) -> BaseException | None:
+    """The OAuth failure behind `error`, if that is what it was."""
+    return find_cause(error, _from_packages(OAUTH_PACKAGES))
+
+
 def registration_message(error: BaseException) -> str | None:
     """Only expose a status code, never the SDK's response text or wrapper."""
     if "mcp.client.auth.exceptions" not in sys.modules:
@@ -955,13 +958,16 @@ def _isolated() -> type:
     Real `MCPToolset` servers connect lazily: `get_tools()` and `catalog()`
     serve cached schemas without spawning or handshaking, and the underlying
     server is entered only on a catalog miss or on the first tool call in the
-    turn. An HTTP server is closed when the run exits; a stdio server is held by
-    `MCPState` for the session, since spawning one costs seconds and memory.
+    turn. A failed OAuth sign-in, whether connecting or in a call, fails the call
+    with `ToolFailed`: only the user can fix it, so retrying must neither be
+    suggested nor spend the retry budget that would end the turn. An HTTP server
+    is closed when the run exits; a stdio server is held by `MCPState` for the
+    session, since spawning one costs seconds and memory.
     """
     import asyncio
     from dataclasses import dataclass, field
 
-    from pydantic_ai.exceptions import ModelRetry
+    from pydantic_ai.exceptions import ModelRetry, ToolFailed
     from pydantic_ai.toolsets import WrapperToolset
 
     from pcode.mcp_proxy import (
@@ -979,6 +985,8 @@ def _isolated() -> type:
         _entered: bool = field(default=False, init=False, compare=False, repr=False)
         _closed: bool = field(default=False, init=False, compare=False, repr=False)
         _failed_this_turn: bool = field(default=False, init=False, compare=False, repr=False)
+        # What is wrong with the sign-in, once that is why it failed this turn.
+        _auth_message: str = field(default="", init=False, compare=False, repr=False)
         _synced_live_catalog: bool = field(default=False, init=False, compare=False, repr=False)
         _reconnected_this_turn: bool = field(default=False, init=False, compare=False, repr=False)
         _enter_lock: asyncio.Lock = field(
@@ -991,15 +999,50 @@ def _isolated() -> type:
             default=None, init=False, compare=False, repr=False
         )
 
-        async def ensure_connected(
-            self, *, raise_on_error: bool = False, raise_on_auth_error: bool = False
-        ) -> bool:
+        def _fail(self, error: Exception) -> None:
+            """Give up on this server for the rest of the turn."""
+            self._failed_this_turn = True
+            if auth_failure(error) is not None:
+                self._auth_message = self.state.auth_failed(self.server, error, self.wrapped)
+            else:
+                self.state.connect_failed(self.server, error)
+
+        def unavailable_error(self) -> ModelRetry | ToolFailed:
+            """What a call to this server raises while it is unavailable."""
+            if self._auth_message:
+                return ToolFailed(
+                    f"{self._auth_message} Do not retry calls to this server; "
+                    "tell the user what it needs."
+                )
+            return ModelRetry(
+                self.state.unavailable.get(
+                    self.server, f"MCP server '{self.server}' failed to connect."
+                )
+            )
+
+        @contextlib.contextmanager
+        def _failing_only_this_call(self):
+            """A sign-in that fails during a call costs that call, not the turn.
+
+            It also closes the MCP session, so the server is done for this turn.
+            """
+            try:
+                yield
+            except ModelRetry:
+                raise
+            except Exception as error:
+                if auth_failure(error) is None:
+                    raise
+                self._fail(error)
+                raise self.unavailable_error() from error
+
+        async def ensure_connected(self, *, raise_on_error: bool = False) -> bool:
             async with self._enter_lock:
                 if self._closed:
                     if raise_on_error:
                         raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
                     return False
-                if self._entered:
+                if self._entered and not self._auth_message:
                     if not (self._session_held and _stdio_dead(self.wrapped)):
                         return True
                     self._entered = False
@@ -1007,18 +1050,11 @@ def _isolated() -> type:
                     # The subprocess died. Respawn it once per turn, not on every
                     # retry of a call that keeps crashing it.
                     if self._reconnected_this_turn:
-                        self._failed_this_turn = True
-                        self.state.connect_failed(
-                            self.server, ConnectionError("the server process exited")
-                        )
+                        self._fail(ConnectionError("the server process exited"))
                     self._reconnected_this_turn = True
                 if self._failed_this_turn:
                     if raise_on_error:
-                        raise ModelRetry(
-                            self.state.unavailable.get(
-                                self.server, f"MCP server '{self.server}' failed to connect."
-                            )
-                        )
+                        raise self.unavailable_error()
                     return False
                 try:
                     if not self._session_held:
@@ -1026,14 +1062,9 @@ def _isolated() -> type:
                     elif not await self.state.hold(self.server, self.wrapped):
                         self._closed = True  # Disabled while connecting.
                 except Exception as error:  # CancelledError is not an Exception.
-                    if (raise_on_error or raise_on_auth_error) and find_cause(
-                        error, _from_packages(OAUTH_PACKAGES)
-                    ):
-                        raise
-                    self._failed_this_turn = True
-                    self.state.connect_failed(self.server, error)
+                    self._fail(error)
                     if raise_on_error:
-                        raise ModelRetry(self.state.unavailable[self.server]) from error
+                        raise self.unavailable_error() from error
                     return False
                 if self._closed:
                     if raise_on_error:
@@ -1085,9 +1116,7 @@ def _isolated() -> type:
             text = getattr(raw_inst, "content", raw_inst)
             return text if isinstance(text, str) and text.strip() else None
 
-        async def catalog(
-            self, ctx, *, refresh: bool = False, raise_on_auth_error: bool = False
-        ) -> ServerCatalog | None:
+        async def catalog(self, ctx, *, refresh: bool = False) -> ServerCatalog | None:
             async with self._catalog_lock:
                 if self._failed_this_turn or self._closed:
                     return None
@@ -1095,16 +1124,13 @@ def _isolated() -> type:
                     cached = self.state.get_cached_catalog(self.server, toolset=self.wrapped)
                     if cached is not None:
                         return cached
-                if not await self.ensure_connected(raise_on_auth_error=raise_on_auth_error):
+                if not await self.ensure_connected():
                     return None
                 raw = _raw_toolset(self.wrapped)
                 try:
                     tools = await raw.get_tools(ctx)
                 except Exception as error:
-                    if raise_on_auth_error and find_cause(error, _from_packages(OAUTH_PACKAGES)):
-                        raise
-                    self._failed_this_turn = True
-                    self.state.connect_failed(self.server, error)
+                    self._fail(error)
                     return None
                 instructions = await self._server_instructions(ctx, raw)
                 self._raw_tools_cache = tools
@@ -1122,9 +1148,11 @@ def _isolated() -> type:
             if mcp_ts is not None:
                 td = cached_tool.to_tool_def(name=raw_name, defer_loading=False)
                 target = mcp_ts.tool_for_tool_def(td, ctx=ctx)
-                return await raw.call_tool(raw_name, tool_args, ctx, target)
+                with self._failing_only_this_call():
+                    return await raw.call_tool(raw_name, tool_args, ctx, target)
             if self._raw_tools_cache is None or raw_name not in self._raw_tools_cache:
-                self._raw_tools_cache = await raw.get_tools(ctx)
+                with self._failing_only_this_call():
+                    self._raw_tools_cache = await raw.get_tools(ctx)
             target = self._raw_tools_cache.get(raw_name)
             if target is None:
                 self.state.invalidate_catalog(self.server, toolset=self.wrapped)
@@ -1132,13 +1160,16 @@ def _isolated() -> type:
                     f"MCP server {self.server!r} has no tool named {raw_name!r}. "
                     f"Call mcp_search(server={self.server!r}) to inspect its tools."
                 )
-            return await raw.call_tool(raw_name, tool_args, ctx, target)
+            with self._failing_only_this_call():
+                return await raw.call_tool(raw_name, tool_args, ctx, target)
 
         async def get_tools(self, ctx):
-            if self._failed_this_turn or self._closed:
+            if self._closed or (self._failed_this_turn and not self._auth_message):
                 return {}
             mcp_ts = _mcp_toolset(self.wrapped)
-            if not self._entered and mcp_ts is not None:
+            # Tools stay listed after a failed sign-in: calling one again then says
+            # why it fails, where a missing tool would cost a retry.
+            if (not self._entered or self._auth_message) and mcp_ts is not None:
                 cached = self.state.get_cached_catalog(self.server, toolset=self.wrapped)
                 if cached is not None:
                     prefix = _toolset_prefix(self.wrapped)
@@ -1150,13 +1181,12 @@ def _isolated() -> type:
                         t = mcp_ts.tool_for_tool_def(td, ctx=ctx)
                         synthesized[public_name] = replace(t, toolset=self.wrapped)
                     return synthesized
-            if not self._entered and not await self.ensure_connected():
+            if self._failed_this_turn or not (self._entered or await self.ensure_connected()):
                 return {}
             try:
                 tools = await self.wrapped.get_tools(ctx)
             except Exception as error:
-                self._failed_this_turn = True
-                self.state.connect_failed(self.server, error)
+                self._fail(error)
                 return {}
             if mcp_ts is not None and not self._synced_live_catalog:
                 prefix = _toolset_prefix(self.wrapped)
@@ -1177,7 +1207,8 @@ def _isolated() -> type:
         async def call_tool(self, name, tool_args, ctx, tool):
             await self.ensure_connected(raise_on_error=True)
             try:
-                return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+                with self._failing_only_this_call():
+                    return await self.wrapped.call_tool(name, tool_args, ctx, tool)
             except ModelRetry as error:
                 if _looks_like_unknown_tool(error):
                     self.state.invalidate_catalog(self.server, toolset=self.wrapped)
@@ -1317,6 +1348,10 @@ class MCPState:
         # safe to show (fixed text and an exception type, nothing the server
         # sent). Cleared by the next successful connection, retried on next turn.
         self.unavailable: dict[str, str] = {}
+        # Servers whose saved sign-in no longer works, with the challenge (if any)
+        # that showed it. Kept until the next successful enable, which answers that
+        # challenge, so the user is told once rather than on every call.
+        self.needs_sign_in: dict[str, str | None] = {}
         # In-memory tool catalogs for enabled servers; shared by parent, workers,
         # and /btw within the session so each server is listed at most once.
         self._catalogs: dict[str, Any] = {}
@@ -1396,6 +1431,38 @@ class MCPState:
         self.close()
         await asyncio.gather(*self._releasing)
 
+    def auth_failed(self, name: str, error: BaseException, toolset: Any) -> str:
+        """Note `toolset`'s failed OAuth sign-in, telling the user once.
+
+        Returns what is wrong with it.
+        """
+        from pcode.mcp_oauth import SignInRequired
+
+        sign_in = find_cause(error, SignInRequired) is not None
+        if sign_in:
+            message = (
+                f"MCP server '{name}' needs a browser sign-in (the saved one is missing, "
+                f"expired or revoked): run `/mcp enable {name}`."
+            )
+        else:
+            reason = registration_message(error) or (
+                f"OAuth sign-in failed ({type(auth_failure(error)).__name__}). To start over, "
+                f"run `/mcp logout {name}`, then `/mcp enable {name}`."
+            )
+            message = f"MCP server '{name}' is unavailable. {reason}"
+        if _mcp_toolset(self.enabled.get(name)) is not _mcp_toolset(toolset):
+            return message  # Disabled or signed in again since: not news.
+        if sign_in:
+            told = name in self.needs_sign_in
+            auth = getattr(mcp_transport(toolset), "auth", None)
+            self.needs_sign_in[name] = getattr(auth, "challenge", None)
+        else:
+            told = self.unavailable.get(name) == message
+        self.unavailable[name] = message
+        if not told:
+            self.on_connect_failure(name, error)
+        return message
+
     def connect_failed(self, name: str, error: BaseException) -> None:
         self.unavailable[name] = (
             f"MCP server '{name}' failed to connect ({type(error).__name__}); "
@@ -1455,7 +1522,7 @@ class MCPState:
             mcp_tools = await mcp_ts.list_tools()
             instructions = getattr(mcp_ts, "instructions", None)
         except Exception as error:
-            if find_cause(error, _from_packages(OAUTH_PACKAGES)) is not None:
+            if auth_failure(error) is not None:
                 raise
             return
         self.store_catalog(
@@ -1489,7 +1556,9 @@ class MCPState:
         # initializes the server and completes native auth without a model call.
         # Publish it only after successful login AND connection cleanup, retaining
         # the same OAuth object (and its loaded tokens) for subsequent turns.
-        if getattr(mcp_transport(toolset), "auth", None) is not None:
+        if (auth := getattr(mcp_transport(toolset), "auth", None)) is not None:
+            if challenge := self.needs_sign_in.get(name):
+                auth.replay_challenge = challenge
             try:
                 async with toolset:
                     await self._warm_catalog(name, toolset)
@@ -1501,6 +1570,7 @@ class MCPState:
                 if (sign_in := find_cause(error, SignInRequired)) is not None:
                     raise sign_in from error
                 raise
+        self.needs_sign_in.pop(name, None)
         self.enabled[name] = toolset
         if description:
             self.descriptions[name] = description

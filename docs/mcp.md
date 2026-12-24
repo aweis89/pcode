@@ -58,6 +58,7 @@ Add `"auth": "oauth"` for browser-based OAuth with no separate auth tool:
 `/mcp enable my-service` opens your browser if sign-in is needed (no model request required; needs a local loopback callback). Queued prompts wait for sign-in and clear if it is cancelled.
 
 - Tokens are saved owner-only in `~/.config/pcode/mcp-credentials.json` (per [profile](#profiles) for non-default profiles), keyed by server URL, and refresh silently across sessions.
+- If a saved sign-in expires or is revoked mid-conversation, only calls to that server fail; the turn and other servers carry on. pcode warns you once, and `/mcp enable NAME` (or **Sign In** in Pcode.app) signs in again.
 - Do not combine `"auth": "oauth"` with an `Authorization` header (use `headers` alone for static bearer tokens).
 - `/mcp logout NAME` deletes pcode's stored token and disables the server (revoke access on the service itself if needed).
 

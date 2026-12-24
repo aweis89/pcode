@@ -667,12 +667,9 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
             raise ModelRetry(f"MCP server {server_name!r} is not available.")
         _, wrapper = entry
 
-        catalog = await wrapper.catalog(ctx, raise_on_auth_error=True)
+        catalog = await wrapper.catalog(ctx)
         if catalog is None:
-            reason = live.state.unavailable.get(
-                server_name, f"MCP server '{server_name}' failed to connect."
-            )
-            raise ModelRetry(reason)
+            raise wrapper.unavailable_error()
 
         raw_name = tool.strip()
         by_name = catalog.by_name()
@@ -684,12 +681,9 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
 
         # Stale disk cache recovery: refresh once if a tool isn't in a cached catalog.
         if raw_name not in by_name and catalog.from_cache:
-            refreshed = await wrapper.catalog(ctx, refresh=True, raise_on_auth_error=True)
+            refreshed = await wrapper.catalog(ctx, refresh=True)
             if refreshed is None:
-                reason = live.state.unavailable.get(
-                    server_name, f"MCP server '{server_name}' failed to connect."
-                )
-                raise ModelRetry(reason)
+                raise wrapper.unavailable_error()
             catalog = refreshed
             by_name = catalog.by_name()
             if raw_name not in by_name and raw_name.startswith(prefix):

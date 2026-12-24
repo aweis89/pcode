@@ -238,6 +238,12 @@ class LoopbackOAuth(OAuth):
         # `NamedServer.call_tool`). Shared by concurrent calls, so never cleared on
         # entry or on read.
         self.failure: Exception | None = None
+        # The endpoint's last 401 challenge, which names the scopes to ask for.
+        self.challenge: str | None = None
+        # A challenge an earlier toolset could not answer without a browser. Some
+        # servers (Google's) let anyone initialize and list tools and only refuse
+        # tool calls, so connecting alone would never start the sign-in again.
+        self.replay_challenge: str | None = None
 
     async def _exchange_token_authorization_code(
         self, auth_code: str, code_verifier: str
@@ -303,6 +309,8 @@ class LoopbackOAuth(OAuth):
                         response = yield (
                             outgoing if outgoing is request else self._registration_method(outgoing)
                         )
+                        if outgoing is request:
+                            response = self._challenged(request, response)
                         try:
                             outgoing = await flow.asend(response)
                         except OAuthRegistrationError:
@@ -313,6 +321,17 @@ class LoopbackOAuth(OAuth):
                             ) from None
                 except StopAsyncIteration:
                     pass
+
+    def _challenged(self, request: httpx2.Request, response: httpx2.Response) -> httpx2.Response:
+        """Note the endpoint's challenge, or replay one if it let us in without a token."""
+        if response.status_code == 401:
+            self.challenge = response.headers.get("WWW-Authenticate")
+        elif (
+            self.replay_challenge and response.is_success and "Authorization" not in request.headers
+        ):
+            challenge, self.replay_challenge = self.replay_challenge, None
+            return httpx2.Response(401, headers={"WWW-Authenticate": challenge}, request=request)
+        return response
 
     async def _discover_before_refresh(self):
         """Find the real token endpoint before refreshing tokens loaded from disk.

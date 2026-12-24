@@ -55,6 +55,14 @@ class McpServers:
     def runtime(self):
         return self.controller.runtime
 
+    def _sign_in_needed(self, name: str) -> bool:
+        """Whether enabling stopped at a sign-in, or an enabled server's stopped working."""
+        state = getattr(self.runtime, "mcp", None)
+        return name in self._needs_sign_in or (
+            name in (getattr(state, "enabled", None) or {})
+            and name in getattr(state, "needs_sign_in", ())
+        )
+
     def arguments(self) -> tuple[str, ...]:
         from pcode.mcp import configured_servers, default_servers
 
@@ -123,6 +131,8 @@ class McpServers:
                     )
                 elif source == "profile":
                     status += " (default off for this profile)"
+                if self._sign_in_needed(name):
+                    status += f", needs sign-in: /mcp enable {name}"
                 self.view.note(f"{name}: {status}")
             if not names and not enabled:
                 self.view.note("No MCP servers configured. Add an mcpServers object here.")
@@ -153,7 +163,7 @@ class McpServers:
             return
         action, name = parts
         if action == "enable":
-            if name not in enabled:
+            if name not in enabled or self._sign_in_needed(name):
                 self.start_enable(name, save=save)
                 return
             self.view.note(f"MCP '{name}' is already enabled.")
@@ -211,7 +221,7 @@ class McpServers:
             return
         if enabled:
             # Retrying an enabled server whose latest connection failed re-enables it cleanly.
-            if name in state.enabled:
+            if name in state.enabled and not self._sign_in_needed(name):
                 unavailable = getattr(state, "unavailable", None)
                 if unavailable and name in unavailable:
                     state.disable(name)
@@ -321,6 +331,7 @@ class McpServers:
         enabling_names = set(self._enabling_names)
         servers = []
         for name in sorted(configured.keys() | enabled_map.keys()):
+            sign_in = self._sign_in_needed(name)
             raw = configured.get(name)
             is_dict = isinstance(raw, dict)
             default_on, default_source = default_state(raw, name, overrides)
@@ -344,8 +355,11 @@ class McpServers:
                     "description": description,
                     "oauth": oauth,
                     "enabling": name in enabling_names,
-                    "needs_sign_in": name in self._needs_sign_in,
-                    "error": self._errors.get(name) or unavailable_map.get(name) or "",
+                    "needs_sign_in": sign_in,
+                    # The client words a needed sign-in itself, and offers it.
+                    "error": self._errors.get(name)
+                    or ("" if sign_in else unavailable_map.get(name))
+                    or "",
                     "configured": name in configured,
                 }
             )
@@ -368,6 +382,11 @@ class McpServers:
         self._errors.clear()
 
     def start_enable(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
+        if name in self.runtime.mcp.enabled:
+            # Its sign-in stopped working. Only a new toolset may open a browser; until
+            # that succeeds the server is off, and still says what it needs.
+            self._needs_sign_in.add(name)
+            self.runtime.mcp.disable(name)
         if not quiet:
             self.view.note(
                 f"Enabling MCP '{name}'. OAuth sign-in happens now if needed; "
