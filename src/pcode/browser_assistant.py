@@ -632,9 +632,10 @@ def main(argv: Sequence[str] = ()) -> int:
     os.chdir(Path.home())
     model = args.model
     if model is None:
-        from pcode.preferences import default_startup_model
+        from pcode.preferences import default_startup_model, load_preferences
 
-        model = default_startup_model()
+        # Auto may choose a model that cannot run here (`side_model`), so not that.
+        model = default_startup_model({**load_preferences(), "auto_model": "off"})
 
     async def run() -> None:
         loop = asyncio.get_running_loop()

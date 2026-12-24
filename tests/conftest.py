@@ -191,6 +191,17 @@ def plenty_of_memory(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_plan_usage(monkeypatch):
+    """Auto must not run the developer's own CLIs to see what their plans have left."""
+    from pcode import auto_model
+
+    def unavailable(provider):
+        raise auto_model.UsageUnavailable("not read in tests")
+
+    monkeypatch.setattr(auto_model, "usage_summary", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def isolated_preferences(monkeypatch, tmp_path, request):
     """Tests must neither consume nor overwrite the user's saved defaults."""
     monkeypatch.delenv("PCODE_CONFIG_DIR", raising=False)

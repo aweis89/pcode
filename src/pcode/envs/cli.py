@@ -251,7 +251,10 @@ def attach(args: argparse.Namespace) -> int:
 
     env = registry.load(args.name)
     prefs = load_preferences()
-    model = args.model or (None if args.resume else default_startup_model(prefs))
+    # Auto weighs this machine's logins, so the environment gets the saved model itself.
+    model = args.model or (
+        None if args.resume else default_startup_model({**prefs, "auto_model": "off"})
+    )
     workspace = Path.cwd()
 
     async def prepare():

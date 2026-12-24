@@ -1,0 +1,388 @@
+"""`auto`: choose a session's model from the user's subscriptions, by what each has left.
+
+`auto` is not a model. Picking it with /model (or `-m`, or a saved default)
+resolves it once to a real `provider:model`, which the session then runs on:
+switching later would throw its prompt cache away, so only a new conversation
+picks again. `SessionModel` keeps the `AutoPick` beside the model it chose, so
+every surface can say that the model was picked, and why.
+
+The order is the `auto_model_order` setting, else the saved default model followed by
+one model for each other subscription. The first with `RESERVE_PERCENT` left in
+every limit of its plan wins; with none, whichever has the most left.
+
+Usage comes from `pcode.usage`, which can take seconds per provider, so what was
+last read is kept on disk (percentages and reset times only) and shared by every
+session of the profile, and by Pcode.app's own usage reads.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from pcode.usage import USAGE_PROVIDERS, UsageUnavailable, duration, usage_summary
+
+logger = logging.getLogger(__name__)
+
+AUTO = "auto"
+RESERVE_PERCENT = 20
+# How long a reading decides without being read again, and how long it is worth
+# showing (or deciding by, when the provider does not answer).
+FRESH_SECONDS = 300
+KEEP_SECONDS = 3600
+WAIT_SECONDS = 10.0
+
+DEFAULT_MODELS = {
+    "claude": "claude:claude-opus-latest",
+    "openai-codex": "openai-codex:gpt-astra-latest",
+    "antigravity": "antigravity:gemini-4-neon",
+    "grok": "grok:grok-4.7",
+}
+_NAMES = {
+    "claude": "Claude",
+    "openai-codex": "Codex",
+    "antigravity": "Antigravity",
+    "grok": "Grok",
+}
+_WINDOWS = {"5h": "5h", "weekly": "weekly", "monthly": "monthly"}
+
+
+def is_auto(spec: str | None) -> bool:
+    return spec == AUTO
+
+
+# --- What each plan has left ---
+
+
+@dataclass(frozen=True)
+class Budget:
+    """What a subscription has left in its tightest limit."""
+
+    provider: str
+    left: int | None = None
+    window: str = ""
+    reset_at: float | None = None
+    # A provider with no plan to run out of (an API key).
+    unlimited: bool = False
+    error: str = ""
+
+    @property
+    def rank(self) -> tuple[int, int]:
+        """Greater is better, for when no plan has room.
+
+        An unknown plan may not even be signed in, so it only beats an empty one.
+        """
+        if self.has_room:
+            return 3, 0
+        if self.left is None:
+            return 1, 0
+        return (2, self.left) if self.left > 0 else (0, 0)
+
+    @property
+    def has_room(self) -> bool:
+        return self.unlimited or (self.left is not None and self.left >= RESERVE_PERCENT)
+
+    def text(self, now: float | None = None) -> str:
+        if self.unlimited:
+            return "no plan limit"
+        if self.left is None:
+            return "usage unknown"
+        now = time.time() if now is None else now
+        text = f"{self.left}% left"
+        if self.window:
+            text += f" ({self.window})"
+        if not self.has_room and self.reset_at is not None and self.reset_at > now:
+            text += f", resets in {duration(self.reset_at - now)}"
+        return text
+
+
+def _cache_path() -> Path:
+    from pcode.antigravity import _state_dir
+    from pcode.profiles import active_profile_id
+
+    return _state_dir() / f"usage-{active_profile_id()}.json"
+
+
+def _load_usage(path: Path | None = None) -> dict[str, dict]:
+    try:
+        data = json.loads((path or _cache_path()).read_text())
+    except OSError, ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if isinstance(value, dict)}
+
+
+def _write_usage(provider: str, entry: dict, path: Path) -> None:
+    from filelock import FileLock, Timeout
+
+    from pcode.preferences import write_json
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(path) + ".lock", timeout=5):
+            data = _load_usage(path)
+            # A provider that did not answer keeps its last reading, still dated then.
+            data[provider] = {**data.get(provider, {}), **entry}
+            write_json(path, data)
+    except (OSError, Timeout) as error:
+        logger.warning("Could not keep %s usage: %s", provider, error)
+
+
+def record_usage(provider: str, summary: dict, path: Path | None = None) -> None:
+    """Keep a `usage_summary`'s limits (never its account) for the next pick."""
+    now = time.time()
+    entry = {
+        "at": now,
+        "tried": now,
+        "error": "",
+        "windows": summary.get("windows") or [],
+        "groups": summary.get("groups") or [],
+    }
+    _write_usage(provider, entry, path or _cache_path())
+
+
+def _read(provider: str, path: Path) -> None:
+    try:
+        summary = usage_summary(provider)
+    except UsageUnavailable as error:
+        _write_usage(provider, {"tried": time.time(), "error": str(error)}, path)
+    except Exception as error:  # noqa: BLE001 - an unreadable plan must not stop a session.
+        logger.warning("Could not read %s usage: %s", provider, error)
+        _write_usage(
+            provider, {"tried": time.time(), "error": f"{type(error).__name__} reading usage"}, path
+        )
+    else:
+        record_usage(provider, summary, path)
+
+
+def _number(value) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _is_fresh(entry: dict | None, now: float) -> bool:
+    return entry is not None and 0 <= now - _number(entry.get("tried")) < FRESH_SECONDS
+
+
+def _windows(spec: str, entry: dict) -> list[dict]:
+    """The limits `spec` counts against; Antigravity has a set per model family."""
+    from pcode.implementation_routing import _antigravity_family
+
+    groups = [group for group in entry.get("groups") or () if isinstance(group, dict)]
+    windows = entry.get("windows")
+    if groups:
+        family = _antigravity_family(spec)
+        for group in groups:
+            if _antigravity_family(str(group.get("name") or "")) == family:
+                windows = group.get("windows")
+                break
+    return [window for window in windows or () if isinstance(window, dict)]
+
+
+def budget_for(spec: str, usage: dict[str, dict], now: float | None = None) -> Budget:
+    now = time.time() if now is None else now
+    head = spec.partition(":")[0]
+    provider, _, profile = head.partition("@")
+    if provider not in USAGE_PROVIDERS:
+        return Budget(provider, unlimited=True)
+    if profile and profile != "default":
+        # The reading is the default login's, which says nothing about this one.
+        return Budget(provider, error="Usage is only read for the default account.")
+    entry = usage.get(provider)
+    if entry is None:
+        return Budget(provider)
+    error = str(entry.get("error") or "")
+    if now - _number(entry.get("at")) > KEEP_SECONDS:
+        return Budget(provider, error=error)
+    tightest: Budget | None = None
+    for window in _windows(spec, entry):
+        used = window.get("used_percent")
+        # Pay-as-you-go on top of a plan is not the plan running out.
+        if window.get("key") == "extra_usage" or used is None:
+            continue
+        reset_at = _number(window.get("reset_at")) or None
+        left = 100 if reset_at is not None and reset_at <= now else round(100 - _number(used))
+        if tightest is None or tightest.left is None or left < tightest.left:
+            key = str(window.get("key") or "")
+            tightest = Budget(
+                provider,
+                left=max(0, min(100, left)),
+                window=_WINDOWS.get(key, key),
+                reset_at=reset_at,
+            )
+    return tightest or Budget(provider, error=error or "No limits reported.")
+
+
+# --- The order ---
+
+
+def subscriptions(providers: Iterable[str]) -> list[str]:
+    """The subscription providers among `providers`."""
+    providers = set(providers)
+    return [provider for provider in USAGE_PROVIDERS if provider in providers]
+
+
+def is_offered(providers: Iterable[str]) -> bool:
+    """Whether pickers list Auto: there is something to choose between."""
+    return len(subscriptions(providers)) > 1
+
+
+def custom_order() -> list[str]:
+    from pcode.preferences import load_preferences
+
+    names = load_preferences().get("auto_model_order", "").split(",")
+    return list(dict.fromkeys(name.strip() for name in names if name.strip()))
+
+
+def model_order(providers: Iterable[str]) -> list[str]:
+    """Every model Auto considers, best first, `-latest` names resolved."""
+    from pcode.models import resolve_latest
+    from pcode.preferences import load_preferences
+
+    if custom := custom_order():
+        return list(dict.fromkeys(resolve_latest(name) for name in custom))
+    order = []
+    own = str(load_preferences().get("model") or "").strip()
+    own_provider = own.partition(":")[0].partition("@")[0]
+    if ":" in own and own_provider in USAGE_PROVIDERS:
+        order.append(own)
+    order += [DEFAULT_MODELS[name] for name in subscriptions(providers) if name != own_provider]
+    return [resolve_latest(name) for name in order]
+
+
+# --- The pick ---
+
+
+@dataclass(frozen=True)
+class Candidate:
+    model: str
+    budget: Budget
+    # False when its provider is not set up here, so it is never picked.
+    available: bool = True
+
+
+@dataclass(frozen=True)
+class AutoPick:
+    """The model Auto chose, and why."""
+
+    model: str
+    reason: str
+
+    def as_dict(self) -> dict[str, str]:
+        """What a session manifest records (`SessionInfo.auto`)."""
+        return {"model": self.model, "reason": self.reason}
+
+    @classmethod
+    def from_dict(cls, data) -> AutoPick | None:
+        if not isinstance(data, dict):
+            return None
+        model, reason = data.get("model"), data.get("reason")
+        if not isinstance(model, str) or not model or not isinstance(reason, str):
+            return None
+        return cls(model, reason)
+
+
+def decide(candidates: list[Candidate], now: float | None = None) -> AutoPick | None:
+    """The first candidate with room, else the one with the most left; None without any."""
+    usable = [candidate for candidate in candidates if candidate.available]
+    if not usable:
+        return None
+    # `max` keeps the first of equals, so the order breaks ties.
+    best = max(usable, key=lambda candidate: candidate.budget.rank)
+    name = _NAMES.get(best.budget.provider, best.budget.provider)
+    reason = f"{name}: {best.budget.text(now)}"
+    if not best.budget.has_room:
+        if len(usable) > 1:
+            known = best.budget.left is not None
+            reason += "; no plan has more left" if known else "; no other plan has any left"
+        return AutoPick(best.model, reason)
+    passed = usable[: usable.index(best)]
+    if passed:
+        skipped = ", ".join(
+            f"{candidate.model.partition(':')[2]} ({candidate.budget.text(now)})"
+            for candidate in passed
+        )
+        reason += f"; passed over {skipped}"
+    return AutoPick(best.model, reason)
+
+
+def candidates(providers: set[str] | None = None) -> list[Candidate]:
+    """The order with what each plan had left when last read. Does not wait for any."""
+    if providers is None:
+        providers = _active_providers()
+    usage, now = _load_usage(), time.time()
+    return [
+        Candidate(
+            model,
+            budget_for(model, usage, now),
+            model.partition(":")[0].partition("@")[0] in providers,
+        )
+        for model in model_order(providers)
+    ]
+
+
+def _active_providers() -> set[str]:
+    from pcode.models import active_providers
+
+    return active_providers(None)
+
+
+def refresh(found: list[Candidate]) -> dict[str, threading.Thread]:
+    """Start reading each usable plan whose last reading is old, beside the caller."""
+    path = _cache_path()
+    usage, now = _load_usage(path), time.time()
+    readers: dict[str, threading.Thread] = {}
+    for candidate in found:
+        provider = candidate.budget.provider
+        if (
+            not candidate.available
+            or candidate.budget.unlimited
+            or provider in readers
+            or _is_fresh(usage.get(provider), now)
+        ):
+            continue
+        # Daemons: a CLI that never answers must not hold pcode open.
+        readers[provider] = threading.Thread(target=_read, args=(provider, path), daemon=True)
+        readers[provider].start()
+    return readers
+
+
+def survey(*, wait: float = WAIT_SECONDS, enough: bool = False) -> list[Candidate]:
+    """The candidates with current budgets, waiting up to `wait` seconds in all. Blocks.
+
+    `enough` stops at the first in order that has room, since none after it matters.
+    """
+    providers = _active_providers()
+    found = candidates(providers)
+    readers = refresh(found)
+    deadline = time.monotonic() + wait
+    for candidate in found:
+        if reader := readers.get(candidate.budget.provider):
+            reader.join(max(0.0, deadline - time.monotonic()))
+        if enough and candidate.available:
+            if budget_for(candidate.model, _load_usage()).has_room:
+                break
+    return candidates(providers)
+
+
+def pick() -> AutoPick:
+    """Choose the model for a session that starts now. Blocks for up to `WAIT_SECONDS`."""
+    if (chosen := decide(survey(enough=True))) is None:
+        raise ValueError(
+            "Auto found no signed-in subscription to choose from. Run /login, "
+            "or pick a model with /model."
+        )
+    return chosen
+
+
+def preview(providers: set[str]) -> dict[str, str] | None:
+    """The picker's Auto row: what it would choose by the last readings; None to leave it out."""
+    if not is_offered(providers):
+        return None
+    chosen = decide(candidates(providers))
+    return chosen.as_dict() if chosen is not None else None
