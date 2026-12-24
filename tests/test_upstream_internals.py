@@ -71,6 +71,8 @@ OWN_HELPERS = {
     },
     "pcode.teams.TeamCapability": {"_fallback_slots", "_policy", "_slots"},
     "pcode.agent.SandboxFileGuard": {"_active_workspace"},
+    "pcode.mcp_live.LiveServers": {"_proxy", "_sync"},
+    "pcode.mcp_live.ServerTools": {"_connects", "_gave_up", "_give_up"},
     "pcode.antigravity.AcpModel": {
         "_apply_effort",
         "_arm_expiry",
