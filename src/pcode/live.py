@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -506,9 +507,11 @@ class AgentRuntime:
                 paths.extend(capability.instruction_paths())
         return paths
 
-    def _mcp_connect_failed(self, name: str, error: BaseException) -> None:
+    def _mcp_connect_failed(self, mcp: MCPState, name: str, error: BaseException) -> None:
         """One server is down; the turn continues with every other tool."""
-        text = self.mcp.statuses[name].error
+        if mcp is not self.mcp:
+            return  # A run the last conversation left behind.
+        text = mcp.statuses[name].error
         saved = self.session
         path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
         if path is not None:
@@ -535,7 +538,7 @@ class AgentRuntime:
         if (previous := getattr(self, "mcp", None)) is not None:
             previous.close()
         self.mcp = MCPState()
-        self.mcp.on_connect_failure = self._mcp_connect_failed
+        self.mcp.on_connect_failure = partial(self._mcp_connect_failed, self.mcp)
 
     # The active branch's turn state, under the names callers already use.
     @property

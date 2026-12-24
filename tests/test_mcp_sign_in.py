@@ -241,6 +241,16 @@ def test_sign_in_needed_to_connect_costs_only_its_calls(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_run_left_by_the_last_conversation_says_nothing_in_the_new_one(monkeypatch):
+    app, runtime, output = _app(False, [])
+    old = runtime.mcp
+    runtime.reset()
+    before = output.getvalue()
+    old.connect_failed("mail", ConnectionError("gone"))
+    assert output.getvalue() == before
+    assert runtime.mcp.unavailable == {}
+
+
 def test_other_oauth_failures_cost_only_the_call_and_keep_their_cause(monkeypatch):
     async def run():
         provider = DeadSignInProvider()
@@ -303,6 +313,8 @@ def test_browser_sign_in_denied_during_a_call_costs_only_the_call(monkeypatch, d
         await _turn(runtime)
         assert [part.outcome for part in returned] == ["success", "success"] * ROUNDS
         assert not _mcp(app, "mail")["needs_sign_in"]
+        # So turning it off and on has no old refusal to answer in a browser.
+        assert runtime.mcp.statuses["mail"].challenge is None
 
     asyncio.run(run())
 

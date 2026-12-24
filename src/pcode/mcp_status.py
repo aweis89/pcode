@@ -23,6 +23,10 @@ class ServerStatus:
         self.error = ""
         self.needs_sign_in = False
 
+    def signed_in(self) -> None:
+        self.needs_sign_in = False
+        self.challenge = None
+
     def failed(self, error: str) -> None:
         self.error = error
         self.needs_sign_in = False

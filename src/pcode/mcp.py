@@ -954,7 +954,8 @@ def _isolated() -> type:
                 raise self.unavailable_error() from error
             else:
                 # Another session may have signed in, or a refresh failed only briefly.
-                self.state.statuses[self.server].needs_sign_in = False
+                if self.state.is_current(self.server, self.wrapped):
+                    self.state.statuses[self.server].signed_in()
 
         async def ensure_connected(self, *, raise_on_error: bool = False) -> bool:
             async with self._enter_lock:
@@ -991,7 +992,8 @@ def _isolated() -> type:
                         raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
                     return False
                 self._entered = True
-                self.state.statuses[self.server].error = ""
+                if self.state.is_current(self.server, self.wrapped):
+                    self.state.statuses[self.server].error = ""
                 return True
 
         @property
@@ -1286,6 +1288,11 @@ class MCPState:
         """Enabled servers that failed when last used, and why. Retried each turn."""
         return {name: error for name in self.enabled if (error := self.statuses[name].error)}
 
+    def is_current(self, name: str, toolset: Any) -> bool:
+        """Whether `toolset` is still what is enabled under `name`: a call begun before
+        it was turned off or signed in again says nothing about the server now."""
+        return _mcp_toolset(self.enabled.get(name)) is _mcp_toolset(toolset)
+
     async def hold(self, name: str, toolset: Any) -> bool:
         """Connect a stdio server once for the session, reconnecting a dead one.
 
@@ -1369,8 +1376,8 @@ class MCPState:
                 f"run `/mcp logout {name}`, then `/mcp enable {name}`."
             )
             message = f"MCP server '{name}' is unavailable. {reason}"
-        if _mcp_toolset(self.enabled.get(name)) is not _mcp_toolset(toolset):
-            return message  # Disabled or signed in again since: not news.
+        if not self.is_current(name, toolset):
+            return message
         status = self.statuses[name]
         if sign_in:
             told = status.needs_sign_in
