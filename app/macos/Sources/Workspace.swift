@@ -1786,6 +1786,47 @@ final class Workspace: ObservableObject {
         return pane
     }
 
+    /// Ask the models `draft` names the same `prompt`: a read-only session each, side by
+    /// side, in place of the draft. False leaves the draft as it was.
+    @MainActor func startComparison(from draft: SessionPane, prompt: String) -> Bool {
+        let source = draft.composer
+        let models = ModelComparison.models(lead: source.state.model, added: source.comparedModels)
+        guard source.state.team == nil, ModelComparison.canCompare(source.state.model), models.count > 1 else {
+            source.showToast("Comparing needs two different models that can run read-only.")
+            return false
+        }
+        let id = UUID().uuidString.lowercased()
+        let members = models.compactMap { model in
+            makePane(
+                directory: draft.directory, projectPath: projectPath(for: draft), sessionID: nil,
+                allowHomeFallback: false, model: model, comparisonID: id)
+        }
+        guard members.count == models.count, let first = members.first else {
+            members.forEach { $0.composer.stop() }
+            return false
+        }
+        if source.state.effort != first.composer.state.effort { first.composer.setEffort(source.state.effort) }
+        members.reversed().forEach { member in
+            adopt(member)
+            panes.insert(member, at: 0)
+        }
+        var split = SessionSplit()
+        split.select(first.id)
+        members.dropFirst().forEach { split.open($0.id) }
+        replaceSplit(with: split)
+        select(first)
+        syncWatchedTaskProjects()
+        saveOpen()
+        members.forEach { $0.composer.submitPrompt(prompt) }
+        source.comparedModels = []
+        // Its composer is still handling this send.
+        DispatchQueue.main.async { [weak self, weak draft] in
+            guard let self, let draft, draft.isBlank, !draft.hasDraft else { return }
+            self.close(draft)
+        }
+        return true
+    }
+
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
@@ -4302,7 +4343,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -4336,7 +4378,8 @@ final class Workspace: ObservableObject {
             model: model,
             effort: effort,
             initialInfo: initialInfo,
-            draftSource: resolvedDir == directory ? draftSource : nil
+            draftSource: resolvedDir == directory ? draftSource : nil,
+            comparisonID: comparisonID
         )
     }
 
@@ -4352,7 +4395,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let savedInfo = initialInfo
@@ -4393,7 +4437,9 @@ final class Workspace: ObservableObject {
         let session = ComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
             existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath,
-            seed: seed)
+            seed: seed,
+            // A fork leaves the comparison: it is where work on an answer starts.
+            comparisonID: comparisonID ?? (fork == nil ? savedInfo?.comparison : nil))
         let pane = SessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
@@ -4402,6 +4448,10 @@ final class Workspace: ObservableObject {
         session.onSessionReported = { [weak owner = serviceOwner, weak pane] sessionID, hostID in
             guard let owner, let pane else { return }
             owner.presentation(for: pane).sessionReported(pane, sessionID: sessionID, hostID: hostID)
+        }
+        session.onCompare = { [weak owner = serviceOwner, weak pane] prompt in
+            guard let owner, let pane else { return false }
+            return MainActor.assumeIsolated { owner.presentation(for: pane).startComparison(from: pane, prompt: prompt) }
         }
         session.onCloseRequested = { [weak owner = serviceOwner, weak pane] in
             guard let owner, let pane else { return }

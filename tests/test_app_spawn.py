@@ -76,6 +76,15 @@ def test_fresh_composer_checkout_choice(
     assert spawn.call_args.kwargs["no_worktree"] is no_worktree
 
 
+def test_comparison_is_forwarded(monkeypatch, capsys, tmp_path, host_dir):
+    with fake_spawn() as spawn:
+        code, _ = run(
+            monkeypatch, capsys, "-C", str(tmp_path), "--comparison", "abc", "--no-worktree"
+        )
+    assert code == 0
+    assert spawn.call_args.kwargs["comparison"] == "abc"
+
+
 def test_replacing_eager_host_during_setup_does_not_orphan_checkout(tmp_path, host_dir):
     from pcode.preferences import preferences_path
 

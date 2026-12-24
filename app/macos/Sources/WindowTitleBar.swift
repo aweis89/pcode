@@ -1070,7 +1070,7 @@ private struct SessionTitleControls: View {
     @State private var mcpShown = false
     @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
 
-    private var access: String { session.sandboxState.enabled ? "Sandbox" : "Full access" }
+    private var access: String { session.sandboxState.label }
     private var shield: String {
         if session.sandboxState.locked { return "lock.shield.fill" }
         return session.sandboxState.enabled ? "checkmark.shield" : "shield.slash"

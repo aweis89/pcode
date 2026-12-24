@@ -859,6 +859,7 @@ def spawn_host(
     worktree=None,
     no_worktree: bool = False,
     sandbox: bool | None = None,
+    comparison: str | None = None,
     fork: bool = False,
     fork_turn: str | None = None,
     fork_keep_turn: bool = False,
@@ -932,6 +933,8 @@ def spawn_host(
         argv.append("--worktree")
     if profile is None and sandbox is not None:
         argv.append("--sandbox" if sandbox else "--no-sandbox")
+    if comparison:
+        argv += ["--comparison", comparison]
     if conductor:
         argv.append("--conductor")
         if conductor_profile:

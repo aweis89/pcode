@@ -53,6 +53,9 @@ class SessionInfo(BaseModel):
     title: str | None = None
     # The session this one was copied from (`--fork`, `/fork`); /resume nests it there.
     forked_from: str | None = None
+    # The comparison this session belongs to: sessions with the same ID answer the same
+    # prompts on different models, and none may change files (`sandbox.READ_ONLY`).
+    comparison: str | None = None
     # The /advisor choice made in this session ("" for off), restored on resume
     # and by a host; None leaves the resuming process's choice (or the default).
     advisor: str | None = None
@@ -1130,6 +1133,10 @@ class SavedSession(SessionJournal):
         path = resolve_session(selector, root, workspace)
         if fork:
             session = cls.fork(path, turn_id=fork_turn, edit_running=not fork_keep_turn)
+            if session.info.comparison:
+                # Forking an answer is how work on it starts: a session of its own.
+                session.info.comparison = None
+                session.save_info(touch=False)
             session.fork_requested = True
             return session
         try:

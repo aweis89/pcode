@@ -23,6 +23,17 @@ struct SessionColumns: View {
     var body: some View {
         let shown = workspace.sessionColumns(in: width)
         let columnWidth = SessionSplit.columnWidth(count: shown.count, in: width, gap: Self.gap)
+        VStack(spacing: 0) {
+            if let pane = workspace.selectedPane, pane.composer.comparisonID != nil {
+                let members = workspace.comparisonMembers(of: pane)
+                ComparisonBar(workspace: workspace, pane: pane, members: members)
+                    .id(members.map(\.id))
+            }
+            columns(shown, columnWidth: columnWidth)
+        }
+    }
+
+    private func columns(_ shown: [SessionSplit.Column], columnWidth: CGFloat) -> some View {
         HStack(spacing: Self.gap) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, column in
                 if let pane = workspace.panes.first(where: { $0.id == column.paneID }) {

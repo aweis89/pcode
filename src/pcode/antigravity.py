@@ -540,6 +540,14 @@ class Connection:
     async def start(self) -> dict:
         from importlib.metadata import PackageNotFoundError, version
 
+        from pcode import sandbox
+
+        if sandbox.READ_ONLY:
+            # Its own file and shell tools never pass pcode's write policy.
+            raise AcpError(
+                f"{self.backend.label} runs its own tools, which a read-only comparison "
+                "can't hold back. Pick another model."
+            )
         try:
             pcode_version = version("pcode")
         except PackageNotFoundError:

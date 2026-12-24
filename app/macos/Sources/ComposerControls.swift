@@ -469,7 +469,7 @@ struct SandboxPopover: View {
                     ? "lock.shield.fill"
                     : (sandbox.enabled ? "checkmark.shield.fill" : "shield.slash"),
                 iconColor: sandbox.enabled ? .green : nil,
-                title: sandbox.enabled ? "Sandbox Active" : "Full Access"
+                title: sandbox.readOnly ? "Read-Only" : sandbox.enabled ? "Sandbox Active" : "Full Access"
             ) {
                 if let badge = backendBadge {
                     CardBadge(text: badge)
@@ -477,7 +477,9 @@ struct SandboxPopover: View {
             }
 
             Text(
-                sandbox.enabled
+                sandbox.readOnly
+                    ? "Comparing models: nothing in the project can be changed. Fork the session to build on its answer."
+                    : sandbox.enabled
                     ? "Writes limited to workspace, caches & temp; credential files unreadable; network open."
                     : "File tools and shell commands run without filesystem restrictions."
             )
@@ -500,7 +502,7 @@ struct SandboxPopover: View {
                         Text("Sandbox this session")
                             .cardFont(.body, weight: .medium)
                         if sandbox.locked {
-                            Text("Locked on by remote profile")
+                            Text(sandbox.readOnly ? "Locked on while comparing models" : "Locked on by remote profile")
                                 .cardFont(.detail)
                                 .foregroundStyle(.secondary)
                         }

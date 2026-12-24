@@ -105,6 +105,10 @@ extension ComposerSession {
         // Carry the mode, never a branch or path from the old project. The setter
         // ignores overrides in linked checkouts and outside Git.
         destination.worktreeChoice = worktreeChoice
+        if destination.comparedModels.isEmpty {
+            destination.comparedModels = comparedModels
+            comparedModels = []
+        }
         guard let textView, BlankPane.hasDraft(textView.string) else { return }
         let selection = textView.selectedRange()
         destination.replaceText(with: textView.string)

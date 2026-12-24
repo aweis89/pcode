@@ -590,6 +590,8 @@ class SessionController:
         # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
+        # The model comparison this session is part of (`SessionInfo.comparison`).
+        self.comparison: str | None = None
         self.conductor_context: dict[str, object] | None = None
         self._saved_session = None
         self.resuming = False
@@ -1346,6 +1348,13 @@ class SessionController:
         self.extensions = loaded
         self.runtime.replace_agent(agent)
         self.register_extension_commands()
+
+    def set_comparison(self, comparison: str | None) -> None:
+        """Join a comparison, which makes the session read-only; None leaves it."""
+        from pcode import sandbox
+
+        self.comparison = comparison or None
+        sandbox.set_read_only(self.comparison is not None)
 
     def set_sandbox(self, enabled: bool) -> None:
         """Toggle the sandbox for this session without changing the saved default."""
@@ -3603,6 +3612,9 @@ class SessionController:
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
         self._pin_workers(session)
+        if self.comparison:
+            session.info.comparison = self.comparison
+            session.save_info(touch=False)
         if self.rate_limit_fallback_from or self.team or self.effort.recorded:
             session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
             self._record_settings(session.info)
@@ -4255,6 +4267,7 @@ class SessionController:
         if target != self.workspace:
             self._switch_workspace(target, extensions)
         self.runtime = runtime
+        self.set_comparison(saved.info.comparison)
         self.mcp_servers.clear_status()
         if adopt_advisor(self.advisor, saved.info):
             self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")

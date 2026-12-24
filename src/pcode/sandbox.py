@@ -37,6 +37,33 @@ from pcode.preferences import config_dir, load_preferences, update_preferences
 # re-imports the extension.
 SESSION_GRANTS: list[Path] = []
 SESSION_ENABLED: bool | None = None
+# Set for a comparison session (`SessionInfo.comparison`): several models answer the
+# same prompt in one checkout, so none of them may change it.
+READ_ONLY = False
+READ_ONLY_REASON = (
+    "This session compares models, so it can't change files. "
+    "To build on an answer, fork the session."
+)
+# Tools that would change something from outside the write policy: other sessions,
+# unsandboxed commands, shared state, and MCP servers, which run outside the sandbox.
+READ_ONLY_BLOCKED = frozenset(
+    {
+        "run_unsandboxed",
+        "start_session",
+        "ask_host",
+        "send_to_host",
+        "stop_host",
+        "request_conductor",
+        "task_worktree",
+        "schedule_create",
+        "schedule_update",
+        "schedule_delete",
+        "task_create",
+        "task_update",
+        "task_delete",
+        "mcp_call",
+    }
+)
 _BASE_ROOTS_CACHE: dict[tuple[str, bool], list[Path]] = {}
 
 
@@ -45,6 +72,26 @@ def is_locked() -> bool:
     from pcode import remote_profile
 
     return remote_profile.active() is not None
+
+
+def set_read_only(read_only: bool) -> None:
+    """Whether this process's session may change files at all."""
+    global READ_ONLY
+    READ_ONLY = bool(read_only)
+
+
+def read_only_refusal(tool: str) -> str | None:
+    """Why a read-only session may not call `tool`; None when it may."""
+    if READ_ONLY and (
+        tool in READ_ONLY_BLOCKED or tool.startswith("mcp_") and tool != "mcp_search"
+    ):
+        return READ_ONLY_REASON
+    return None
+
+
+def shell_sandboxed(config: dict) -> bool:
+    """Whether shell commands run under the OS sandbox; `shell_sandbox: false` opts out."""
+    return READ_ONLY or is_locked() or config.get("shell_sandbox", True) is not False
 
 
 def default_enabled() -> bool:
@@ -63,7 +110,7 @@ def default_enabled() -> bool:
 def is_enabled() -> bool:
     """Whether the sandbox is active for this session right now."""
     global SESSION_ENABLED
-    if is_locked():
+    if is_locked() or READ_ONLY:
         return True
     if SESSION_ENABLED is None:
         # Freeze the session's initial mode once, so changing the default for
@@ -78,6 +125,8 @@ def set_session_enabled(enabled: bool) -> bool:
     global SESSION_ENABLED
     if is_locked() and not enabled:
         raise PermissionError("Sandbox is locked on in a remote session.")
+    if READ_ONLY and not enabled:
+        raise PermissionError(READ_ONLY_REASON)
     SESSION_ENABLED = bool(enabled)
     return is_enabled()
 
@@ -167,7 +216,7 @@ def status_dict(workspace: Path, *, mcp_state=None) -> dict:
     project_list: list[str] = []
     try:
         config = load_config()
-        shell_sandbox = True if locked else (config.get("shell_sandbox", True) is not False)
+        shell_sandbox = shell_sandboxed(config)
         global_list = [str(real(entry)) for entry in (config.get("write") or [])]
         p_grants = project_grants(workspace, config=config)
         project_list = [str(path) for path in p_grants]
@@ -182,7 +231,8 @@ def status_dict(workspace: Path, *, mcp_state=None) -> dict:
     return {
         "enabled": enabled,
         "default_enabled": default_on,
-        "locked": locked,
+        "locked": locked or READ_ONLY,
+        "read_only": READ_ONLY,
         "backend": shell_backend,
         "shell_sandbox": shell_sandbox,
         "writable": writable,
@@ -406,6 +456,12 @@ def base_roots(workspace: Path) -> list[Path]:
         roots = [workspace, *remote_git(workspace)[0]]
     else:
         roots = [workspace, real(repo_scope(workspace))]
+    return _unique([*roots, *scratch_roots()])
+
+
+def scratch_roots() -> list[Path]:
+    """Temp, cache and package directories: writable whatever the project."""
+    roots = []
     temp = real(tempfile.gettempdir())
     roots += [temp, real("/tmp"), real("/var/tmp")]
     # macOS keeps a per-user cache dir (`.../C`) beside `$TMPDIR` (`.../T`).
@@ -600,6 +656,13 @@ class Policy:
         base_list = list(base)
         private_read, private_write = _private_metadata_paths(base_list)
         home = config_dir()
+        write = [*base_list, *(real(entry) for entry in (config.get("write") or [])), *grants]
+        read_only: list[Path] = []
+        if READ_ONLY:
+            # Protected as well as left out: a checkout can sit inside a scratch directory.
+            scratch = scratch_roots()
+            read_only = [root for root in write if root not in scratch]
+            write = scratch
         deny = config.get("deny_read")
         if deny is None:
             deny = [
@@ -628,7 +691,7 @@ class Policy:
         deny.extend(host_dirs)
         sockets: list[Path] = [real(path) for path in (*host_dirs, *ghostty_socket_paths())]
         services: list[str] = []
-        protected = [real(home)]
+        protected = [real(home), *read_only]
         profile = remote_profile.active()
         # Pcode.app's socket, with Full Control, types into unsandboxed terminals:
         # blocked by default, with a local-only opt-in for dogfooding `pcode app-ui`.
@@ -660,9 +723,7 @@ class Policy:
             sockets.extend(real(path) for path in (*profile.deny_read, *open_url_sockets()))
             protected += profile_protected(base_list)
         return cls(
-            write=_unique(
-                [*base_list, *(real(entry) for entry in (config.get("write") or [])), *grants]
-            ),
+            write=_unique(write),
             protected=_unique(protected),
             deny_read=list(dict.fromkeys(_expand_pattern(str(entry)) for entry in deny)),
             deny_services=list(dict.fromkeys(services)),

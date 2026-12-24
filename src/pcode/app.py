@@ -283,6 +283,9 @@ class PreviewApp:
         self.branch = ""
         self.session_dir = saved_session.directory.parent if saved_session else session_dir
         self._saved_session = saved_session
+        self.controller.set_comparison(
+            saved_session.info.comparison if saved_session is not None else None
+        )
         # A `pcode.remote.HostLaunch`: the conversation runs in a session host
         # and this terminal attaches to it once its event loop is up.
         self._host_launch = host
@@ -2249,6 +2252,10 @@ def main() -> None:
         action="store_true",
         help="Run this session without the sandbox even when the default is on",
     )
+    parser.add_argument(
+        "--comparison",
+        help=argparse.SUPPRESS,  # Pcode.app: start read-only, as one model of this comparison.
+    )
     # One positional list serves both the message and the `config` subcommand,
     # so an unquoted `pcode fix the bug` works and `config` needs no subparser.
     parser.add_argument(
@@ -2893,6 +2900,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 "no_save": args.no_save,
                 "worktree": worktree_arg,
                 "no_worktree": args.no_worktree,
+                "comparison": args.comparison,
                 "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
                 "fork": args.fork,
                 "fork_turn": args.fork_turn,

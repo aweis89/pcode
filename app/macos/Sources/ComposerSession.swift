@@ -156,6 +156,13 @@ final class ComposerSession: ObservableObject {
         return false
     }()
 
+    /// The comparison this session was started for or belongs to (`ModelComparison`).
+    let comparisonID: String?
+    /// Models a new session's first message also goes to, besides its own.
+    @Published var comparedModels: [String] = []
+    /// Start a comparison with the first message; returns whether it was taken.
+    var onCompare: ((String) -> Bool)?
+
     @Published private var checkoutChoice: WorktreeChoice = .automatic
     @Published private var checkoutLocked = false
     var canChooseWorktree: Bool {
@@ -511,12 +518,14 @@ final class ComposerSession: ObservableObject {
         history: PromptHistory? = nil,
         isConductor: Bool = false,
         conductorProfileID: UUID? = nil,
+        comparisonID: String? = nil,
         loadDiskTeams: (() -> [ModelTeamInfo]?)? = nil
     ) {
         self.directory = directory
         self.projectPath = projectPath
         self.isConductor = isConductor
         self.conductorProfileID = conductorProfileID
+        self.comparisonID = comparisonID
         self.loadDiskTeams = loadDiskTeams ?? { ModelTeamInfo.loadTeamsFromDiskIfPresent() }
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
@@ -752,7 +761,8 @@ final class ComposerSession: ObservableObject {
         fork: ForkSpawnOptions? = nil,
         taskID: String? = nil,
         isConductor: Bool = false,
-        worktreeChoice: WorktreeChoice = .automatic
+        worktreeChoice: WorktreeChoice = .automatic,
+        comparison: (id: String, model: String)? = nil
     ) -> [String] {
         var args = ["--host", trust.map { "--spawn-only=\($0)" } ?? "--spawn-only"]
         if isConductor {
@@ -769,6 +779,10 @@ final class ComposerSession: ObservableObject {
             args += ["-c", resume]
         } else if let taskID, !taskID.isEmpty {
             args += ["--task", taskID]
+        } else if let comparison {
+            // Read-only, so its models can share the checkout they were asked about.
+            args += ["--comparison", comparison.id, "--no-worktree"]
+            if !comparison.model.isEmpty { args += ["--model", comparison.model] }
         } else if !isConductor {
             switch worktreeChoice {
             case .automatic: break
@@ -789,7 +803,8 @@ final class ComposerSession: ObservableObject {
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
-            isConductor: isConductor, worktreeChoice: worktreeChoice
+            isConductor: isConductor, worktreeChoice: worktreeChoice,
+            comparison: comparisonID.map { ($0, state.model) }
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         // The profile follows the pane's own path, or Conductor's explicit profile ID.
@@ -1590,6 +1605,10 @@ final class ComposerSession: ObservableObject {
         if pendingPromptAfterReset != nil {
             showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
             return false
+        }
+        if !comparedModels.isEmpty, let onCompare,
+           ModelComparison.isPrompt(text, catalog: completion.catalog) {
+            return onCompare(text)
         }
         pendingPromptAfterReset = nil
         noteUserSubmit(
