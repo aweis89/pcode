@@ -545,12 +545,12 @@ def _toolset_class():
             from pcode.live_browser import FENCED
 
             drove = await live.wait_for_agent_turn()
-            live.set_agent_active(True)
             try:
+                await live.set_agent_active(True)
                 result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
                 await self.show_live_target(live)
             finally:
-                live.set_agent_active(False)
+                await live.set_agent_active(False)
             text = result.return_value if isinstance(result, ToolReturn) else result
             if isinstance(text, str) and FENCED in text:
                 return _USER_CUT_IN
@@ -576,7 +576,7 @@ def _toolset_class():
             except PlaywrightError:
                 return  # The tab closed; the next action reports the one that replaced it.
             self.__dict__["_pcode_shown"] = page
-            live.set_target(info["targetInfo"]["targetId"])
+            await live.set_target(info["targetInfo"]["targetId"])
 
         async def _in_guarded_operation(self, action, timeout_ms, body, **kwargs):
             secrets_in = self._pcode_secrets

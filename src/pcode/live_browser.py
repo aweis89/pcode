@@ -240,21 +240,21 @@ class LiveBrowser:
         drove, self.control.user_drove = self.control.user_drove, False
         return drove
 
-    def set_agent_active(self, active: bool) -> None:
-        self._change(lambda: self.control.set_agent_active(active))
+    async def set_agent_active(self, active: bool) -> None:
+        await self._change(lambda: self.control.set_agent_active(active))
 
-    def set_target(self, target: str) -> None:
-        self._change(lambda: setattr(self.control, "target", target))
+    async def set_target(self, target: str) -> None:
+        await self._change(lambda: setattr(self.control, "target", target))
 
-    def request_user(self, reason: str) -> None:
+    async def request_user(self, reason: str) -> None:
         def ask() -> None:
             self.control.reason = reason
             self.control.take(held=True)
 
-        self._change(ask)
+        await self._change(ask)
 
-    def cancel_request(self) -> None:
-        self._change(self.control.release)
+    async def cancel_request(self) -> None:
+        await self._change(self.control.release)
 
     async def close(self) -> None:
         if self._loop is not None and self._stop is not None:
@@ -273,17 +273,17 @@ class LiveBrowser:
 
     # The relay, on a thread of its own so a busy host never delays taking over.
 
-    def _change(self, change) -> None:
-        if self._loop is None:
+    async def _change(self, change) -> None:
+        """Change who drives on the relay's loop, and return once it has taken effect."""
+        if self._loop is None or self._loop.is_closed():
             change()
             return
 
-        def apply() -> None:
+        async def apply() -> None:
             change()
             self._broadcast()
 
-        with contextlib.suppress(RuntimeError):  # The loop closed with the browser.
-            self._loop.call_soon_threadsafe(apply)
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(apply(), self._loop))
 
     def _start_relay(self) -> None:
         ready = threading.Event()

@@ -102,7 +102,7 @@ async def test_a_vanished_viewer_frees_the_agent_unless_it_asked(rig):
         await ask(viewer, id=1, type="take", held=True)
     await asyncio.wait_for(live.wait_for_agent_turn(), 2)
 
-    live.request_user("Sign in")
+    await live.request_user("Sign in")
     async with connect(live.control_url) as viewer:
         state = json.loads(await viewer.recv())
         while not state["held"]:
@@ -127,16 +127,14 @@ async def test_the_relay_refuses_web_pages_and_guesses(rig, attack):
 async def test_an_interrupted_action_stays_refused_after_a_quick_hand_back(rig):
     live, _ = rig
     async with connect(live.agent_url) as agent, connect(live.control_url) as viewer:
-        live.set_agent_active(True)
-        await asyncio.sleep(0.05)
+        await live.set_agent_active(True)
         await ask(viewer, id=1, type="take", held=True)
         await viewer.send(json.dumps({"type": "release"}))
         await asyncio.wait_for(live.wait_for_agent_turn(), 2)
         script = await ask(agent, id=1, method="Runtime.callFunctionOn", params={})
         # Shaped as a script that threw: Playwright retries anything else until it times out.
         assert FENCED in script["result"]["exceptionDetails"]["exception"]["description"]
-        live.set_agent_active(False)
-        await asyncio.sleep(0.05)
+        await live.set_agent_active(False)
         assert (
             "exceptionDetails"
             not in (await ask(agent, id=2, method="Runtime.callFunctionOn", params={}))["result"]
@@ -236,6 +234,7 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
     try:
         waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
         while not state.live.control.held:
+            assert not waiting.done()
             await asyncio.sleep(0.01)
         action, params = asked[-1]
         assert (action, params["reveal"]) == ("live_open", True)

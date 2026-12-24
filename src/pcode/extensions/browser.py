@@ -306,11 +306,11 @@ def _capability(pcode, toolset):
         live = STATE.live
         if error := await _show_live(pcode, reveal=True):
             return f"Could not show the browser to the user: {error}"
-        live.request_user(reason)
         try:
+            await live.request_user(reason)
             await live.wait_for_agent_turn()
         except asyncio.CancelledError:
-            live.cancel_request()
+            await live.cancel_request()
             raise
         return "The user handed the browser back. Take a snapshot to see where they left it."
 
