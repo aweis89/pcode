@@ -191,6 +191,9 @@ struct GUISandboxRecordingTests {
         process.waitUntilExit()
         let (sandbox, session, file) = try Self.recording(pid: process.processIdentifier)
         defer { try? FileManager.default.removeItem(at: file) }
+        let pid = NSNumber(value: process.processIdentifier)
+        let refused = await sandbox.perform("close", params: ["pid": pid], session: session)
+        #expect((refused["error"] as? String)?.contains("recording") == true)
         let reply = await sandbox.perform("close", params: [:], session: session)
         #expect(reply["ok"] as? Bool == true)
         #expect(reply["path"] as? String == file.path)

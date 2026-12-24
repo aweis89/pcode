@@ -274,6 +274,8 @@ final class GUIRecorder: ObservableObject {
     private let capture: Capture
     /// The apps in the video now.
     private var shown: Set<pid_t>
+    /// The apps the last sweep asked for.
+    private var wanted: Set<pid_t>
     private var updating = false
     private let displayID: CGDirectDisplayID
     private var finishing: Task<GUIRecording?, Never>?
@@ -282,6 +284,7 @@ final class GUIRecorder: ObservableObject {
         self.capture = capture
         self.displayID = displayID
         self.shown = shown
+        wanted = shown
         capture.whenEnded { [weak self] note in
             DispatchQueue.main.async { MainActor.assumeIsolated { _ = self?.finish(note: note) } }
         }
@@ -303,12 +306,14 @@ final class GUIRecorder: ObservableObject {
     /// Called every second, so an app the system doesn't list yet, or an update that
     /// failed, gets another try.
     func follow(_ current: Set<pid_t>) {
+        wanted = current
         guard isRecording, !updating, current != shown, !current.isEmpty else { return }
         updating = true
         Task {
             defer { updating = false }
             guard let (filter, listed) = try? await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: current),
-                  isRecording, listed != shown, (try? await capture.update(filter)) != nil else { return }
+                  // An app that left meanwhile must not be put back; the next sweep tries again.
+                  isRecording, wanted == current, listed != shown, (try? await capture.update(filter)) != nil else { return }
             shown = listed
         }
     }

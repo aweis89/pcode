@@ -64,8 +64,9 @@ final class GUISandbox: ObservableObject {
     private func revokeSimulator() {
         for session in sessions.values {
             guard let pid = session.allowlist.simulator else { continue }
-            rescue([pid])
+            // Forgetting ends a recording, which must happen before its window moves away.
             session.forget(pid)
+            rescue([pid])
             releaseIfUnused(session)
         }
         updateSweep()
@@ -368,8 +369,11 @@ final class GUISandbox: ObservableObject {
         guard closesAll, let recorder = session.recorder else { return close(params, session: session) }
         _ = await recorder.finish().value
         var reply = close(params, session: session)
-        // A refused close leaves the recording to be collected.
-        guard reply["ok"] as? Bool == true else { return reply }
+        guard reply["ok"] as? Bool == true else {
+            // Such as a PID that has already quit.
+            reply["error"] = "\(reply["error"] ?? "") Your recording has ended; collect it by stopping it."
+            return reply
+        }
         let saved = await stopRecording(session)
         guard let path = saved["path"] else { return reply }
         reply["path"] = path
