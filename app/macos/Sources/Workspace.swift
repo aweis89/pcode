@@ -617,7 +617,11 @@ final class Workspace: ObservableObject {
         notificationWatcher.onSendReply = { [weak self] event, answer, inline in
             await self?.replyToSessionAttention(event, answer: answer, inline: inline) ?? false
         }
-        MainActor.assumeIsolated { notificationWatcher.start() }
+        MainActor.assumeIsolated {
+            notificationWatcher.start()
+            AgentStatusStore.shared.start(self)
+            StatusMenu.shared.apply()
+        }
         reconcileTimer = Timer.scheduledTimer(
             withTimeInterval: Self.reconcileInterval, repeats: true
         ) { [weak self] _ in

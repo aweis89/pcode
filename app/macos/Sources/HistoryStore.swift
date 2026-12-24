@@ -153,7 +153,7 @@ final class HistoryStore: ObservableObject {
     }
 
     /// The saved sessions have been read at least once.
-    private var hasLoaded = false
+    private(set) var hasLoaded = false
 
     /// Take a load's index, assigning only what changed. `publish` re-slices it, once
     /// the caller has reconciled what else the load affects.

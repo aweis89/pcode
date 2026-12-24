@@ -130,6 +130,8 @@ enum SettingsSearch {
                        "safe mode", "composer toolbar"]),
                 Entry(.general, "general.taskBoard", "Show the Task Board", in: "Sessions",
                       ["tasks", "kanban", "backlog", "todo", "board"]),
+                Entry(.general, "general.menuBar", "Show in menu bar", in: "Sessions",
+                      ["menu bar", "status item", "menubar", "running", "waiting", "approve"]),
                 Entry(.general, "general.doneAfter", "Move to Done after", in: "Sessions",
                       ["to do", "todo", "done", "days", "inactive", "sidebar"]),
                 Entry(.general, "general.conductorModel", "Conductor model", in: "Conductor",

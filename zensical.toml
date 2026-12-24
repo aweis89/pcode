@@ -33,6 +33,7 @@ nav = [
     ] },
     { "Across projects" = [
       { "Conductor" = "app/conductor.md" },
+      { "Menu bar and Shortcuts" = "app/menu-bar.md" },
       { "Task Board" = "app/board.md" },
     ] },
     { "Setup and reference" = [

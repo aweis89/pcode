@@ -11,6 +11,7 @@ struct GeneralSettingsPane: View {
 
     @State private var sandboxDefaultOn: Bool = SandboxState.fromPreferences().defaultEnabled
     @State private var doneAfterDays: Int = HistoryStore.savedDoneAfterDays
+    @State private var menuBarItem: Bool = StatusMenu.isEnabled
     @State private var conductorModel: String = Conductor.loadModel()
     @State private var conductorEffort: String = Conductor.loadEffort()
     @State private var conductorProfileID: UUID = Conductor.loadProfileID()
@@ -33,6 +34,13 @@ struct GeneralSettingsPane: View {
                         detail: ShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
                 }
                 .settingsAnchor("general.taskBoard")
+                Toggle(isOn: $menuBarItem) {
+                    SettingLabel(
+                        "Show in menu bar",
+                        detail: "What is running and what needs you, with approvals and replies, from any app.")
+                }
+                .settingsAnchor("general.menuBar")
+                .onChange(of: menuBarItem) { _, shown in StatusMenu.isEnabled = shown }
                 Picker(selection: $doneAfterDays) {
                     ForEach(SessionDone.quietDayOptions, id: \.self) { days in
                         Text(SessionDone.title(quietDays: days)).tag(days)
