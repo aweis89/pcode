@@ -594,6 +594,49 @@ struct PCodeSpeechTests {
         #expect(type(&watch, edited) == nil)
     }
 
+    /// Real recogniser output, matched against the list everyone starts with.
+    @Test(arguments: [
+        ("Should we decouple more from Ghosti?", "Should we decouple more from Ghostty?"),
+        ("Is it Gosti's scroll, or Gosti?", "Is it Ghostty's scroll, or Ghostty?"),
+        ("Auto copy like Itom 2? Or iterm 2 itself.", "Auto copy like iTerm2? Or iTerm2 itself."),
+        ("Can you use cubactyl for that?", "Can you use kubectl for that?"),
+        ("Do giglab first, then giglab two.", "Do GitLab first, then GitLab two."),
+        ("The Dejango app runs on Versell.", "The Django app runs on Vercel."),
+        // Real words, names heard right, forms of a name, other names and odd words all stay.
+        ("Put it on the table in the cloud.", nil),
+        ("Ghostty and GitHub are open, Jira isn't.", nil),
+        ("Those PRs and IPs use WebP.", nil),
+        ("It runs dockerized on Monday, says Paul.", nil),
+        ("Those reassimable parts cost $15 at 2nd and/or 3rd.", nil),
+        ("", nil),
+    ])
+    @MainActor func swapsNonWordsForTheClosestName(raw: String, fixed: String?) {
+        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        let unknown = PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US"))
+        #expect(PCodeSpeechNames.apply(raw, names: prefs.listedNames(), unknown: unknown) == fixed ?? raw)
+    }
+
+    @Test func matchingLeavesATieAlone() {
+        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab", "GitHab"], unknown: ["gitxab"]) == "open gitxab")
+        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab"], unknown: ["gitxab"]) == "open GitLab")
+        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab"], unknown: []) == "open gitxab")
+    }
+
+    /// Fixing a name once also fixes the next way it is misheard.
+    @Test @MainActor func aLearnedNameIsMatchedToo() {
+        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        func match(_ raw: String) -> String {
+            PCodeSpeechNames.apply(
+                raw, names: prefs.listedNames(),
+                unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")))
+        }
+        #expect(match("deploy it to Netlafee") == "deploy it to Netlafee")
+        prefs.learn(heard: "Netlifigh", meant: "Netlify")
+        #expect(match("deploy it to Netlafee") == "deploy it to Netlify")
+        prefs.useBuiltInTerms = false
+        #expect(match("open Gosti") == "open Gosti")
+    }
+
     @Test @MainActor func learnedNamesJoinTheCustomTerms() {
         let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
         #expect(!prefs.learn(heard: "Calendarly", meant: "Calendly"))

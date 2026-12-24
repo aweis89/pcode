@@ -112,6 +112,13 @@ final class PCodeSpeechPreferences: ObservableObject {
             || (words.count > 1 && words.allSatisfy { $0.first?.isUppercase == true })
     }
 
+    /// Every name to look for: `terms`, and with the built-in list on, other popular ones.
+    func listedNames() -> [String] {
+        var seen = Set<String>()
+        return (terms() + (useBuiltInTerms ? PCodeSpeechNames.popular : []))
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
     /// The names that may replace a real word that sounds like them. Learned ones may not:
     /// "Calendly" would swallow "calendar". They still replace what isn't a word.
     func soundAlikeNames() -> [String] {
@@ -181,9 +188,10 @@ struct PCodeSpeechSettingsPane: View {
                     PCodeSettingLabel(
                         "Fix names and filler words",
                         detail: PCodeSpeechCleanup.isAvailable
-                            ? "Apple Intelligence tidies each dictation on this Mac. It fixes misheard names and "
-                                + "misspellings, spoken symbols and repeats, and leaves the rest as you said it."
-                            : "Needs Apple Intelligence turned on in System Settings.")
+                            ? "Swaps misheard names for the ones listed below. Apple Intelligence then tidies the rest on "
+                                + "this Mac: misspellings, spoken symbols, repeats and filler words."
+                            : "Swaps misheard names for the ones listed below. To tidy filler words and repeats too, turn "
+                                + "on Apple Intelligence in System Settings.")
                 }
                 .disabled(!prefs.enabled || !PCodeDictation.isSupported)
                 .settingsAnchor("speech.cleanup")

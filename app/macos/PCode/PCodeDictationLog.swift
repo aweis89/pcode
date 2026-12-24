@@ -41,7 +41,7 @@ final class PCodeDictationLog: ObservableObject {
         var at: Date
         /// What the recogniser wrote.
         var heard: String
-        /// `heard` after the always-on learned corrections: what cleanup was given.
+        /// `heard` after the learned corrections and name matching: what cleanup was given.
         var corrected: String
         /// The cleanup model's rewrite, before `PCodeSpeechGuard`. Nil when it didn't run.
         var suggested: String?

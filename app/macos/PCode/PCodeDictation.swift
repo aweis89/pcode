@@ -295,6 +295,10 @@ final class PCodeDictation: ObservableObject {
             let prefs = PCodeSpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
             raw = PCodeSpeechCorrections.apply(raw, prefs.corrections)
+            if prefs.cleanup {
+                raw = PCodeSpeechNames.apply(
+                    raw, names: prefs.listedNames(), unknown: PCodeSpeechPreferences.unknownWords(in: raw))
+            }
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
             var suggested: String?
@@ -304,7 +308,8 @@ final class PCodeDictation: ObservableObject {
                 // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
                 let names = prefs.soundAlikeNames()
                 if let cleaned = await PCodeSpeechCleanup.clean(
-                    raw, terms: terms, names: names, unknown: PCodeSpeechPreferences.unknownWords(in: raw),
+                    raw, terms: terms, names: names, listed: prefs.listedNames(),
+                    unknown: PCodeSpeechPreferences.unknownWords(in: raw),
                     corrections: prefs.corrections) {
                     text = cleaned.kept
                     suggested = cleaned.suggested

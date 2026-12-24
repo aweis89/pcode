@@ -54,10 +54,11 @@ enum PCodeSpeechCleanup {
     /// sound-alike words: only terms that aren't ordinary words, since "there" or "Fable"
     /// as a sound-alike target would swallow "throw" or "table". `unknown` are the keys of
     /// heard words that aren't in the dictionary, which any similar word may replace.
+    /// `listed` names stay when heard right.
     /// Learned `corrections` are allowed as exact swaps only.
     static func clean(
-        _ raw: String, terms: [String], names: [String], unknown: Set<String> = [],
-        corrections: [PCodeSpeechCorrection] = [], timeout: TimeInterval = 5
+        _ raw: String, terms: [String], names: [String], listed: [String] = [],
+        unknown: Set<String> = [], corrections: [PCodeSpeechCorrection] = [], timeout: TimeInterval = 5
     ) async -> Cleaned? {
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return nil }
@@ -71,7 +72,7 @@ enum PCodeSpeechCleanup {
         }
         guard let rewrite else { return nil }
         let kept = PCodeSpeechGuard.merge(
-            raw: raw, clean: rewrite, terms: names, listed: terms, unknown: unknown, corrections: corrections)
+            raw: raw, clean: rewrite, terms: names, listed: terms + listed, unknown: unknown, corrections: corrections)
         return Cleaned(suggested: rewrite, kept: kept)
         #else
         return nil
