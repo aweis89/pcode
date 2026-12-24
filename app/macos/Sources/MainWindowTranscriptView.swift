@@ -14,7 +14,17 @@ private struct DetailCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct TranscriptGlancedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// The transcripts below stream at a lower frame rate (`TranscriptDocumentView.isGlanced`).
+    var pcodeTranscriptGlanced: Bool {
+        get { self[TranscriptGlancedKey.self] }
+        set { self[TranscriptGlancedKey.self] = newValue }
+    }
+
     /// How live transcripts below decide they are paused (`TranscriptPausePolicy`).
     var pcodeTranscriptPausePolicy: TranscriptPausePolicy {
         get { self[TranscriptPausePolicyKey.self] }
@@ -153,6 +163,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         }
         scrollView.isContentVisible = context.environment.pcodeWindowOnScreen
         scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        scrollView.transcriptDocumentView.isGlanced = context.environment.pcodeTranscriptGlanced
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
         if let parked {
@@ -192,6 +203,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
         nsView.isContentVisible = context.environment.pcodeWindowOnScreen
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        nsView.transcriptDocumentView.isGlanced = context.environment.pcodeTranscriptGlanced
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
         syncResultFooter(nsView.transcriptDocumentView)

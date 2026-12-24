@@ -170,7 +170,7 @@ extension Workspace {
     }
 
     func reconcileSpaceMembership() {
-        MainActor.assumeIsolated { closeRunningGrid() }
+        MainActor.assumeIsolated { closeRunningGrid(showingSessions: false) }
         sidebarList.setProjectFilter(sidebarList.projectFilter.filter(includesProject))
         sidebarList.publishPages()
         if let project = boardProjectPath, !includesProject(project) { boardProjectPath = nil; boardSearch = "" }
@@ -222,7 +222,7 @@ extension Workspace {
     func presentation(for pane: SessionPane) -> Workspace {
         let windows = presentations
         if let owner = windows.first(where: {
-            $0.selected == pane.id || $0.hasSessionPlace(pane.id)
+            $0.selected == pane.id || $0.holdsSession(pane.id)
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
@@ -308,7 +308,6 @@ extension Workspace {
     /// This is also the switch-away path. Releasing the presentation must not
     /// call close(pane), tear down a tab, or start a second session watcher.
     func detachSpacePresentation() {
-        MainActor.assumeIsolated { closeRunningGrid() }
         saveSpacePresentation()
         MainActor.assumeIsolated {
             endSessionSearch()
@@ -322,6 +321,7 @@ extension Workspace {
         cancelPendingSelection()
         windowStoppedViewing()
         selectedPane?.composer.saveDrafts()
+        runningGrid = nil
         selected = nil
         shellDrawerVisible = false
         boardProjectPath = nil

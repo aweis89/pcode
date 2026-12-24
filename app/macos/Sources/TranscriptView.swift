@@ -622,6 +622,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private weak var activityMonitor: WindowActivityMonitor?
     private var activityToken: UUID?
     private var windowActivity: WindowActivityState = .active
+    /// One of several transcripts streaming at once that the reader only glances at. Each
+    /// tick commits the whole window, so these take fewer of them.
+    var isGlanced = false {
+        didSet {
+            guard isGlanced != oldValue else { return }
+            displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity, glanced: isGlanced)
+        }
+    }
     private var trackingArea: NSTrackingArea?
 
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
@@ -752,7 +760,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             activityToken = monitor.addObserver(owner: self) { [weak self] state in
                 guard let self else { return }
                 self.windowActivity = state
-                self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state)
+                self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state, glanced: self.isGlanced)
                 if state.isVisible { self.flushThinkingLayout() }
             }
             layoutEngine.backingScale = window.backingScaleFactor
@@ -5790,15 +5798,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         lastDisplayLinkTargetTimestamp = nil
         let proxy = DisplayLinkProxy(target: self)
         let link = displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity)
+        link.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity, glanced: isGlanced)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
     /// Full ProMotion rate for the window being looked at; a background window still
     /// streams smoothly at 60 Hz, and a hidden one only needs to keep the reveal moving.
-    static func displayLinkFrameRate(for state: WindowActivityState) -> CAFrameRateRange {
-        switch state {
+    static func displayLinkFrameRate(for state: WindowActivityState, glanced: Bool = false) -> CAFrameRateRange {
+        switch glanced ? .hidden : state {
         case .active: return CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         case .inactiveVisible: return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         // Not below 20 Hz: a tick's `dt` is capped at 0.05 s, so slower ticks would

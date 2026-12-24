@@ -15,7 +15,7 @@ struct RunningGrid: Equatable {
     static let minTileHeight: CGFloat = 240
 
     /// The split to put back.
-    let returnSplit: SessionSplit
+    private(set) var returnSplit: SessionSplit
     private(set) var tiles: [UUID] = []
     /// Taken out by hand: these stay out until the grid is opened again.
     private(set) var dismissed: Set<UUID> = []
@@ -26,12 +26,17 @@ struct RunningGrid: Equatable {
 
     func contains(_ paneID: UUID) -> Bool { tiles.contains(paneID) }
 
+    /// The tiles, and the sessions waiting underneath to be put back.
+    var heldPaneIDs: [UUID] { tiles + returnSplit.paneIDs }
+
     /// Bring the tiles up to date with `running`, in the order the sessions started. A new one
     /// takes a free place, then that of the longest-shown session in `replaceable` (finished
-    /// and read), never one still running.
-    mutating func update(running: [UUID], replaceable: Set<UUID>, exists: (UUID) -> Bool) {
+    /// and read), never one still running. `unattached` more run with no pane here.
+    mutating func update(
+        running: [UUID], unattached: Int = 0, replaceable: Set<UUID>, exists: (UUID) -> Bool
+    ) {
         tiles.removeAll { !exists($0) }
-        waitingCount = 0
+        waitingCount = unattached
         for id in running where !tiles.contains(id) && !dismissed.contains(id) {
             if tiles.count < Self.maxTiles {
                 tiles.append(id)
@@ -50,6 +55,12 @@ struct RunningGrid: Equatable {
         tiles.remove(at: index)
         dismissed.insert(paneID)
         return tiles.isEmpty ? nil : tiles[min(index, tiles.count - 1)]
+    }
+
+    /// `paneID`'s session is closing: it leaves the split underneath as well.
+    mutating func close(_ paneID: UUID) -> UUID? {
+        returnSplit.remove(paneID)
+        return remove(paneID)
     }
 
     /// The tile `offset` places from `paneID`, or nil past either end.
@@ -140,7 +151,11 @@ struct RunningGridView: View {
             }
         }
         .background(RunningGridEscape(workspace: workspace))
+        // A place frees up when a finished tile is read or left, not only when a turn ends.
         .onChange(of: list.runningRows.map(\.key)) { _, _ in workspace.updateRunningGrid() }
+        .onChange(of: workspace.replaceableTiles) { _, _ in workspace.updateRunningGrid() }
+        // Sessions can start while another surface covers this one.
+        .onAppear { DispatchQueue.main.async { workspace.updateRunningGrid() } }
     }
 }
 
@@ -164,6 +179,7 @@ private struct RunningTile: View {
                 .environment(\.pcodeWorkspace, workspace)
                 .environment(\.pcodeOverviewHidesComposer, !focused)
                 .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: covered))
+                .environment(\.pcodeTranscriptGlanced, !focused)
                 .background(SpaceClick { event in clicked(event) })
         }
         .pcodeInsetPanel(background: surfaceColors.background,
@@ -178,7 +194,7 @@ private struct RunningTile: View {
         .overlay { ColumnSpotlightOutline(spotlight: workspace.columnSpotlight, paneID: pane.id, alone: focused) }
         .onHover { hovered = $0 }
         // These need the room of the session's own view.
-        .onReceive(pane.inspectorState.$isOpen.dropFirst()) { if $0 { openLater() } }
+        .onReceive(pane.inspectorState.$revealToken.dropFirst()) { _ in openLater() }
         .onReceive(pane.composer.btwDrawer.$visible.dropFirst()) { if $0 { openLater() } }
     }
 
@@ -295,6 +311,20 @@ extension Workspace {
         sessionSplit.contains(paneID) || runningGrid?.contains(paneID) == true
     }
 
+    /// Whether `paneID` belongs to this window: on screen, or in the split under the grid.
+    func holdsSession(_ paneID: UUID) -> Bool {
+        sessionSplit.contains(paneID) || runningGrid?.heldPaneIDs.contains(paneID) == true
+    }
+
+    /// Tiles whose session finished and has been read, which a new one may take the place of.
+    var replaceableTiles: Set<UUID> {
+        let tiles = runningGrid?.tiles ?? []
+        return Set(panes.filter {
+            tiles.contains($0.id) && $0.id != selected && !$0.unseen
+                && rowFacts.activity(for: .pane($0)) == .idle && rowFacts.runningCommands(for: .pane($0)) == 0
+        }.map(\.id))
+    }
+
     @MainActor func toggleRunningGrid() {
         if runningGrid != nil { closeRunningGrid() } else { openRunningGrid() }
     }
@@ -326,15 +356,23 @@ extension Workspace {
         if grid != runningGrid { runningGrid = grid }
     }
 
-    /// Put back the split the grid was opened over.
-    @MainActor func closeRunningGrid() {
+    /// Put back the split the grid was opened over. `showingSessions` also brings the
+    /// Sessions space forward; without it another surface keeps the window.
+    @MainActor func closeRunningGrid(showingSessions: Bool = true) {
         guard let grid = runningGrid else { return }
         runningGrid = nil
         var split = grid.returnSplit
         for id in split.paneIDs where !canRestore(id) { split.remove(id) }
         guard let focus = split.focusedPaneID, canRestore(focus),
               let pane = panes.first(where: { $0.id == focus }) else { return }
-        select(pane, recordHistory: false)
+        if showingSessions {
+            select(pane, recordHistory: false)
+        } else if selected != focus {
+            selectedPane?.composer.saveDrafts()
+            windowStoppedViewing()
+            selected = focus
+            selectedMaybeSeen()
+        }
         sessionSplit = split
         syncOcclusion()
         saveSpacePresentation()
@@ -345,6 +383,20 @@ extension Workspace {
         guard runningGrid != nil else { return }
         closeRunningGrid()
         select(pane)
+    }
+
+    /// Take a closing session out, returning the one to show next. Without a tile left, that
+    /// is the split underneath.
+    @MainActor func closeGridSession(_ pane: SessionPane) -> UUID? {
+        guard var grid = runningGrid else { return nil }
+        let next = grid.close(pane.id)
+        if grid.tiles.isEmpty {
+            runningGrid = nil
+            sessionSplit = grid.returnSplit
+            return grid.returnSplit.focusedPaneID
+        }
+        runningGrid = grid
+        return next
     }
 
     @MainActor func removeFromRunningGrid(_ pane: SessionPane) {
@@ -378,28 +430,27 @@ extension Workspace {
     }
 
     private func canRestore(_ paneID: UUID) -> Bool {
-        panes.contains { $0.id == paneID && includesProject(projectPath(for: $0)) }
+        panes.contains { $0.id == paneID && includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil }
     }
 
     /// Sessions running in the background, with no pane here yet, are attached to as they
     /// are for Peek. None is started: its host is already up.
     @MainActor private func fill(_ grid: inout RunningGrid) {
         var running: [UUID] = []
+        var unattached = 0
         for row in sidebarList.runningRows {
             switch row {
             case .pane(let pane):
-                if otherOwner(of: pane) == nil { running.append(pane.id) }
+                if otherOwner(of: pane) == nil, !grid.dismissed.contains(pane.id) { running.append(pane.id) }
             case .dormant, .hosted, .recent:
                 // Past the last place, attaching would only cost a connection.
-                guard running.count < RunningGrid.maxTiles, let id = row.sessionID,
-                      let info = resources.sessionHistory.historyByID[id] ?? peekTarget(for: row).info,
+                guard running.count < RunningGrid.maxTiles else { unattached += 1; continue }
+                guard let id = row.sessionID, let info = resources.sessionHistory.historyByID[id] ?? peekTarget(for: row).info,
                       resources.releasing[id] == nil, let pane = open(info, select: false) else { continue }
                 running.append(pane.id)
             }
         }
-        let replaceable = Set(panes.filter {
-            $0.id != selected && !$0.unseen && rowFacts.activity(for: .pane($0)) == .idle
-        }.map(\.id))
-        grid.update(running: running, replaceable: replaceable, exists: canRestore)
+        grid.update(
+            running: running, unattached: unattached, replaceable: replaceableTiles, exists: canRestore)
     }
 }

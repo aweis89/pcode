@@ -5274,6 +5274,7 @@ struct TranscriptTests {
         #expect(active.preferred == 120)
         #expect(background.maximum == 60)
         #expect(hidden.maximum == 30)
+        #expect(TranscriptDocumentView.displayLinkFrameRate(for: .active, glanced: true).maximum == 30)
     }
 
     @Test func hostLogTailSkipsServingBannerAndReturnsErrorTail() throws {

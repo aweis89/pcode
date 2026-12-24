@@ -718,7 +718,7 @@ final class Workspace: ObservableObject {
     private func hibernateIdlePanes(now: Date) {
         guard !restarting, hasRestored else { return }
         let after = Self.hibernateMinutes * 60
-        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + ($0.runningGrid?.tiles ?? []) + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
+        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + ($0.runningGrid?.heldPaneIDs ?? []) + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
         for pane in panes {
             if mounted.contains(pane.id) || otherOwner(of: pane) != nil {
                 pane.lastShownAt = now
@@ -760,7 +760,7 @@ final class Workspace: ObservableObject {
             // Still out of sight, still quiet, and still this session: nothing
             // changed while the request was out.
             let stillIdle = !self.restarting && pane.id != self.selected && pane.id != self.peek.target?.paneID
-                && !self.hasSessionPlace(pane.id) && self.otherOwner(of: pane) == nil
+                && !self.holdsSession(pane.id) && self.otherOwner(of: pane) == nil
                 && Date().timeIntervalSince(pane.lastShownAt) >= after
                 && pane.work?.isQuiet == true && pane.sessionID == sessionID
             guard stillIdle, let index = self.panes.firstIndex(where: { $0 === pane }) else {
@@ -977,6 +977,8 @@ final class Workspace: ObservableObject {
     }
 
     @MainActor private func commitNavigation(_ direction: NavigationHistory.Direction) {
+        // Before the place being left is noted, so coming forward again finds the split.
+        closeRunningGrid()
         navigator.move(direction, from: navigationLocation()) { canRestore($0) && restoreNavigation($0) }
     }
 
@@ -4172,7 +4174,8 @@ final class Workspace: ObservableObject {
             return owner.close(pane, stopHost: stopHost, preserveLayout: preserveLayout)
         }
         // In a split, closing the focused session moves on to the column beside it.
-        let neighbourID = runningGrid?.remove(pane.id) ?? sessionSplit.remove(pane.id)
+        let neighbourID = MainActor.assumeIsolated { runningGrid == nil ? nil : closeGridSession(pane) }
+            ?? sessionSplit.remove(pane.id)
         peek.clearHover(paneID: pane.id)
         resources.taskBoard.forgetTakenTasks(paneID: pane.id)
         sidebarList.releasePosition(of: Unread.key(sessionID: pane.sessionID, paneID: pane.id))
@@ -4237,6 +4240,12 @@ final class Workspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if runningGrid != nil {
+                // A tile has no room for one, whatever its session's own view had open.
+                openFromRunningGrid(pane)
+                pane.inspectorState.reveal()
+                return
+            }
             if conductor.isDockedVisible {
                 dismissConductor()
                 // If Inspector was already open (just suppressed by docked Conductor),
@@ -4282,6 +4291,7 @@ final class Workspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            openFromRunningGrid(pane)
             dismissDockedConductorIfNeeded()
             pane.inspectorState.toggleExpanded()
         }

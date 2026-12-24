@@ -56,6 +56,10 @@ struct RunningGridTests {
         #expect(grid.tiles == [ids[0], ids[1]] && grid.waitingCount == 0)
         #expect(grid.neighbour(of: ids[0], 1) == ids[1] && grid.neighbour(of: ids[1], 1) == nil)
 
+        // Running sessions with no pane here count as waiting.
+        grid.update(running: Array(ids[0..<2]), unattached: 2, replaceable: [], exists: { _ in true })
+        #expect(grid.waitingCount == 2)
+
         // A closed session leaves too.
         grid.update(running: [], replaceable: [], exists: { $0 != ids[0] })
         #expect(grid.tiles == [ids[1]])
@@ -97,6 +101,9 @@ struct RunningGridTests {
             var grid = RunningGrid(returnSplit: split)
             grid.update(running: [panes[2].id, panes[3].id], replaceable: [], exists: { _ in true })
             workspace.runningGrid = grid
+            var single = SessionSplit()
+            single.select(panes[2].id)
+            workspace.sessionSplit = single
             workspace.select(panes[2], recordHistory: false)
         }
 
@@ -120,5 +127,22 @@ struct RunningGridTests {
         #expect(workspace.selectedPane === panes[3] && workspace.runningGrid?.tiles == [panes[3].id])
         workspace.removeFromRunningGrid(panes[3])
         #expect(workspace.runningGrid == nil && workspace.splitPanes.map(\.id) == [panes[0].id, panes[1].id])
+
+        // The split underneath still belongs to this window, so it can't hibernate or be taken.
+        open()
+        #expect(workspace.holdsSession(panes[1].id) && !workspace.hasSessionPlace(panes[1].id))
+
+        // Leaving it for another surface's sake doesn't bring Sessions forward.
+        workspace.spaceLayout.activate(.browser)
+        workspace.closeRunningGrid(showingSessions: false)
+        #expect(workspace.spaceLayout.focused == .browser && workspace.sessionSplit == split)
+        workspace.spaceLayout.activate(.sessions)
+
+        // Closing the last tile's session goes back to the split as it was.
+        open()
+        workspace.removeFromRunningGrid(panes[3])
+        workspace.close(panes[2])
+        #expect(workspace.runningGrid == nil && workspace.splitPanes.map(\.id) == [panes[0].id, panes[1].id])
+        #expect(workspace.selectedPane === panes[0])
     }
 }
