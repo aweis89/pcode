@@ -885,8 +885,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         pinnedHeader.isHidden = visibleTop >= gridView.frame.height
     }
 
-    /// `point` (this view's coordinates) in the grid: over the pinned header, in the row it shows.
-    private func gridPoint(_ point: CGPoint) -> CGPoint {
+    /// `point` (this view's coordinates) in the grid: over the pinned header, in the row it
+    /// shows. Only for links: a selection dragged across the header goes on to the rows behind
+    /// it, not up to the top of the table.
+    private func linkPoint(_ point: CGPoint) -> CGPoint {
         var point = point
         if !pinnedHeader.isHidden, pinnedHeader.frame.contains(point) { point.y -= pinnedHeader.frame.minY }
         return gridView.convert(point, from: self)
@@ -912,11 +914,11 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     func selectionOffset(at point: CGPoint) -> Int? {
-        gridView.plainOffset(at: gridPoint(point), plainLength: plainLength)
+        gridView.plainOffset(at: gridView.convert(point, from: self), plainLength: plainLength)
     }
 
     func linkURL(at point: CGPoint) -> URL? {
-        gridView.linkURL(at: gridPoint(point))
+        gridView.linkURL(at: linkPoint(point))
     }
 
     var referenceMarkers: Set<URL> {

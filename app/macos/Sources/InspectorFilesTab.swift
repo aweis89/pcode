@@ -276,7 +276,8 @@ struct InspectorFilesTabView: View {
         .task(id: RecordedLoad(
             recorded: state.diffScope == .session ? changesStore.recorded : nil, isRunning: pane.isTurnInFlight)
         ) { await changesStore.loadRecordedPatches() }
-        .task(id: commitHash) {
+        // The directory too: the session moving to another drops what was read in the last.
+        .task(id: [commitHash, changesStore.sessionDirectory]) {
             if let commitHash { await changesStore.loadCommit(commitHash) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

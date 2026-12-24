@@ -107,6 +107,8 @@ final class CommitLookup {
     private let find: Find
     private var known: Set<Key> = []
     private var askedAt: [Key: Date] = [:]
+    /// The lookup under way for each, so another transcript naming the same hash waits for it.
+    private var asking: [Key: Task<Void, Never>] = [:]
 
     init(find: @escaping Find = { await GitDiffProvider().existingCommits($0, in: $1) }) {
         self.find = find
@@ -118,17 +120,27 @@ final class CommitLookup {
 
     /// Those of `hashes` that are commits in `directory`'s repository.
     func check(_ hashes: Set<String>, in directory: String, now: Date = Date()) async -> Set<String> {
+        let underway = hashes.compactMap { asking[Key(directory: directory, hash: $0)] }
         let due = hashes.filter { hash in
             let key = Key(directory: directory, hash: hash)
-            guard !known.contains(key) else { return false }
+            guard !known.contains(key), asking[key] == nil else { return false }
             return askedAt[key].map { now.timeIntervalSince($0) >= Self.missLifetime } ?? true
         }
         if !due.isEmpty {
-            for hash in due { askedAt[Key(directory: directory, hash: hash)] = now }
-            if let found = await find(due.sorted(), directory) {
-                for hash in found { known.insert(Key(directory: directory, hash: hash)) }
+            let keys = due.map { Key(directory: directory, hash: $0) }
+            let lookup = Task {
+                for hash in await find(due.sorted(), directory) ?? [] {
+                    known.insert(Key(directory: directory, hash: hash))
+                }
+                for key in keys { asking[key] = nil }
             }
+            for key in keys {
+                askedAt[key] = now
+                asking[key] = lookup
+            }
+            await lookup.value
         }
+        for lookup in underway { await lookup.value }
         return hashes.filter { isKnown($0, in: directory) }
     }
 }

@@ -321,6 +321,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 pane.changesStore.setDefersHunkParsing(false)
+                pane.filesStore.willNavigate?(.commit(hash))
                 if let workspace = pane.commandWorkspace, workspace.selectedPane === pane {
                     workspace.dismissDockedConductorIfNeeded()
                 }

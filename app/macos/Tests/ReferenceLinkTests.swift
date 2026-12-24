@@ -59,6 +59,57 @@ import Testing
         #expect(!lookup.isKnown("4a47e98", in: "/other"))
     }
 
+    /// Holds its answers back until told to give them.
+    private actor Gate {
+        private(set) var calls = 0
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        func pass() async {
+            calls += 1
+            if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+        }
+        func open() {
+            isOpen = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    @Test func aSecondAskerWaitsForTheLookupUnderWay() async {
+        let gate = Gate()
+        let lookup = CommitLookup { hashes, _ in
+            await gate.pass()
+            return Set(hashes)
+        }
+        async let first = lookup.check(["4a47e98"], in: "/repo")
+        async let second = lookup.check(["4a47e98"], in: "/repo")
+        while await gate.calls == 0 { await Task.yield() }
+        await gate.open()
+        #expect(await first == ["4a47e98"])
+        #expect(await second == ["4a47e98"])
+        #expect(await gate.calls == 1)
+    }
+
+    @Test func comingBackToAPullRequestWaitsForTheFirstAnswer() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let store = CreatedPRStore(run: { _, _ in
+            release.wait()
+            return (0, #"{"repo":"org/repo","number":12,"title":"Fix","state":"OPEN","isDraft":false,"createdAt":"","checks":"NONE","reviews":"NONE"}"#)
+        }, trusted: { _ in true })
+        let asked = CreatedPullRequest(
+            repo: "org/repo", number: 12, url: try #require(URL(string: "https://github.com/org/repo/pull/12")),
+            isConfirmed: true, startedAt: .distantPast)
+        let left = Task { await store.refreshIfDue([asked], project: "/repo") }
+        await Task.yield()
+        left.cancel()
+        let back = Task { await store.refreshIfDue([asked], project: "/repo") }
+        await Task.yield()
+        // One answer is enough for both, or this never ends.
+        release.signal()
+        await back.value
+        #expect(store.shown([asked], project: "/repo").first?.title == "Fix")
+    }
+
     @Test func gitReadsCommitsAndMerges() async throws {
         let repo = FileManager.default.temporaryDirectory.appendingPathComponent("commit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -158,7 +209,7 @@ import Testing
 
     @Test func tableHeaderStaysInSightUntilTheLastRow() throws {
         let rows = (1...20).map { "| row \($0) | \($0) |" }.joined(separator: "\n")
-        let parsed = try table("| Head | N |\n| --- | --- |\n\(rows)")
+        let parsed = try table("| [Head](https://example.com) | N |\n| --- | --- |\n\(rows)")
         let view = TableBlockView(frame: .zero)
         let height = view.configure(
             table: parsed, width: 400, metrics: nil, typography: typography, theme: theme,
@@ -166,15 +217,18 @@ import Testing
         view.frame = CGRect(x: 0, y: 0, width: 400, height: height)
         let header = try #require(view.subviews.last)
         let inHeader = CGPoint(x: 10, y: 6)
-        let headerOffset = view.selectionOffset(at: inHeader)
+        let headerLink = view.linkURL(at: inHeader)
+        let rowOffset = view.selectionOffset(at: CGPoint(x: 10, y: 106))
+        #expect(headerLink != nil)
 
         view.pinHeader(toVisibleTop: -5)
         #expect(header.isHidden)
         view.pinHeader(toVisibleTop: 100)
         #expect(!header.isHidden)
         #expect(header.frame.minY == 100)
-        // The pinned copy reads as the header, not as the row behind it, and takes no clicks.
-        #expect(view.selectionOffset(at: CGPoint(x: 10, y: 106)) == headerOffset)
+        // Its links are the header's, but a drag across it selects the row behind it.
+        #expect(view.linkURL(at: CGPoint(x: 10, y: 106)) == headerLink)
+        #expect(view.selectionOffset(at: CGPoint(x: 10, y: 106)) == rowOffset)
         #expect(header.hitTest(CGPoint(x: 10, y: 106)) == nil)
         view.pinHeader(toVisibleTop: height - 10)
         #expect(header.frame.maxY < height)
@@ -197,6 +251,8 @@ import Testing
         #expect(try content("file:///tmp/a.py") == .file(path: "/tmp/a.py", startLine: nil, endLine: nil))
         #expect(try content("pcode-commit:4a47e98") == .commit(hash: "4a47e98"))
         #expect(try content("https://example.com") == nil)
+        // A task's own ID, though it is shaped like a hash.
+        #expect(try content("pcode-task:3552b884") == nil)
     }
 
     @Test func excerptKeepsTheNamedLinesInView() {
@@ -210,6 +266,8 @@ import Testing
         #expect(end.lines.count == LinkPeekContent.Excerpt.lineCount)
         let past = LinkPeekContent.Excerpt(text: text, startLine: 99, endLine: nil)
         #expect(past.firstLine == 1 && past.named == nil)
+        let windows = LinkPeekContent.Excerpt(text: "a\r\nb\r\nc\r\n", startLine: 2, endLine: nil)
+        #expect(windows.lines == ["a", "b", "c"] && windows.named == 2...2)
         #expect(LinkPeekContent.Excerpt(text: "", startLine: 1, endLine: nil).lines.isEmpty)
     }
 

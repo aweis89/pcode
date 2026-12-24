@@ -21,7 +21,8 @@ struct LinkPeekTarget: Equatable {
         case pullRequest(repo: String, number: Int, url: URL)
 
         init?(_ url: URL) {
-            if let hash = CommitLink.hash(from: url) {
+            // A resolved link: a task's marker here is a task, whatever else it could be.
+            if CommitLink.isMarker(url), let hash = CommitLink.hash(from: url) {
                 self = .commit(hash: hash)
             } else if url.isFileURL {
                 let lines = (url.fragment ?? "").split(separator: "-").compactMap { Int($0.drop { $0 == "L" }) }
@@ -137,7 +138,7 @@ enum LinkPeekContent {
         }
 
         init(text: String, startLine: Int?, endLine: Int?) {
-            var all = text.split(separator: "\n", omittingEmptySubsequences: false)
+            var all = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             if all.last == "" { all.removeLast() }
             let start = startLine.flatMap { $0 <= all.count ? $0 : nil }
             named = start.map { $0...max($0, min(endLine ?? $0, all.count)) }
