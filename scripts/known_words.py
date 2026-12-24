@@ -53,7 +53,8 @@ let names = PCodeSpeechCleanup.builtInTerms + PCodeSpeechNames.popular
 func isWord(_ word: String) -> Bool {
     [word, word.capitalized].contains {
         NSSpellChecker.shared.checkSpelling(
-            of: $0, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil
+            of: $0, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0,
+            wordCount: nil
         ).location == NSNotFound
     }
 }
