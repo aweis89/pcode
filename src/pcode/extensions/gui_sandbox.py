@@ -1,8 +1,8 @@
 """GUI Sandbox tools: launch and drive dev apps on Pcode.app's virtual display.
 
 macOS only, and only for the main conversation. The tools are deferred, so
-they cost nothing until loaded; Pcode.app keeps the feature off until the user
-turns on Settings > Agents > GUI Sandbox and approves each session. The app
+they cost nothing until loaded; Pcode.app asks the user before each session's
+first use, unless Settings > Agents > GUI Sandbox allows it outright or is off. It
 quits a session's apps when the session closes, so there is no close hook.
 """
 

@@ -140,7 +140,7 @@ private struct GUIRecordingControl: View {
     }
 }
 
-/// Settings > Agents > GUI Sandbox: the opt-in, the Simulator toggle, and the two
+/// Settings > Agents > GUI Sandbox: who may use it, the Simulator toggle, and the two
 /// permissions with buttons to grant them. Never prompts on its own.
 struct GUISandboxSettingsSection: View {
     @ObservedObject private var sandbox = GUISandbox.shared
@@ -149,13 +149,16 @@ struct GUISandboxSettingsSection: View {
 
     var body: some View {
         Section {
-            Toggle(isOn: $sandbox.enabled) {
+            Picker(selection: $sandbox.access) {
+                ForEach(GUISandbox.Access.allCases) { Text($0.label).tag($0) }
+            } label: {
                 SettingLabel(
                     "Let agents use the GUI Sandbox",
                     detail: "Agents can launch dev apps on a hidden virtual display and click, type and take "
-                        + "screenshots in the apps they launched. Each session asks once first.")
+                        + "screenshots in the apps they launched, and nothing else.")
             }
-            .settingsAnchor("agents.guiSandbox.enabled")
+            .pickerStyle(.menu)
+            .settingsAnchor("agents.guiSandbox.access")
             Toggle(isOn: $sandbox.allowSimulator) {
                 SettingLabel(
                     "Allow iOS Simulator",

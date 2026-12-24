@@ -43,7 +43,7 @@ The buttons on a Peek card show what will happen before you click. The filled co
 
 To find a session that's already on screen, hover it in the sidebar and a thin outline appears around its conversation. With only one session on screen there is nothing to find, so nothing is outlined.
 
-Each session's name and status sit in the title bar, right above it. When the columns are too narrow for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
+Each session's name and status sit in the title bar, right above it. When space gets tight, the focused session's icons (access, thinking, side thread, MCP) fold into a **⋯** button. Rest the pointer on it and they slide out in a row underneath; click it to keep the row open. In columns too narrow even for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
 
 | To | Do this |
 | --- | --- |

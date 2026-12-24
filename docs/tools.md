@@ -12,7 +12,7 @@
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `notify_user` for surfacing questions, blockers, and notices in Pcode.app | `/extensions off notify` |
 | `browser` | On (idle until enabled) | Share tabs in the [built-in browser](app/browser.md) or use Chrome from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
-| `gui_sandbox` | On (macOS; idle until enabled in Pcode.app, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
+| `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Loaded, enforcement off by default | Write policy, OS shell sandbox, `/allow-writes`, and `run_unsandboxed` | `/sandbox on\|off` (or `/sandbox default on\|off`, `--sandbox`) |

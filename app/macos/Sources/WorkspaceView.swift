@@ -259,10 +259,9 @@ struct WorkspaceView: View {
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
 
-    /// Room for the focused session's controls beside the names, with MCP and usage showing.
+    /// Room for the focused session's controls beside the names, folded.
     private var titleControlsAllowance: CGFloat {
-        WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
-            + WindowTitleBarMetrics.toggleWidth + 6
+        WindowTitleBarMetrics.foldedControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
     }
 
     private func titleSpan(windowWidth: CGFloat, detailMinX: CGFloat) -> SessionTitles.Span? {

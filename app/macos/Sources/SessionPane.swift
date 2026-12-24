@@ -701,21 +701,25 @@ final class SessionPane: ObservableObject, Identifiable {
                     return
                 }
                 let sandbox = GUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
-                sandbox.requestActivation = { [weak composer] decide in
+                sandbox.requestActivation = { [weak composer, weak sandbox] decide in
                     // Never replace another prompt (a tool confirm): no answer, ask again later.
                     guard let composer, composer.pendingApproval == nil else { return decide(nil) }
-                    composer.pendingApproval = PendingApproval(
+                    let approval = PendingApproval(
                         title: "Let the agent use the GUI Sandbox?",
                         message: "It can launch apps on Pcode's hidden virtual display and click, type, take screenshots and record video in the apps it launches. It can't see or touch anything else.",
                         detail: "",
                         allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
-                        settingsEntry: "agents.guiSandbox.enabled"
+                        settingsEntry: "agents.guiSandbox.access"
                     ) { choice in
                         switch choice {
                         case .accept: decide(true)
                         case .decline: decide(false)
                         case .cancel: decide(nil)  // Dismissed or replaced, not refused.
                         }
+                    }
+                    composer.pendingApproval = approval
+                    sandbox?.settlePrompt = { [weak composer] answer in
+                        composer?.resolveApproval(answer.map { $0 ? .accept : .decline } ?? .cancel, id: approval.id)
                     }
                 }
                 completion(await GUISandbox.shared.perform(action, params: params, session: sandbox))

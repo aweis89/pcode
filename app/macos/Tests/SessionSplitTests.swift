@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -190,11 +190,60 @@ struct SessionSplitTests {
         let hidden = try #require(slots(700, minX: 8))
         #expect(hidden.map(\.minX) == [170, 716] && hidden[0].width == 538)
 
-        // The last name gives way to the real controls, which leave it its minimum.
+        // The last name gives way to the real controls, which fold before they crowd it.
         let titles = SessionTitles(slots: wide, hiddenCount: 0)
         #expect(titles.visibleWidth(of: wide[0], controlsWidth: 200, in: span) == 623)
         #expect(titles.visibleWidth(of: wide[1], controlsWidth: 200, in: span) == 289)
-        let most = titles.maxControlsWidth(in: span)
-        #expect(titles.visibleWidth(of: wide[1], controlsWidth: most, in: span) == SessionTitles.minTitleWidth)
+        let most = titles.controlsRoom(titleIdeal: 900, minimum: 62, in: span)
+        #expect(titles.visibleWidth(of: wide[1], controlsWidth: most, in: span)
+            == SessionTitles.comfortableTitleWidth)
+        #expect(titles.controlsRoom(titleIdeal: 900, minimum: 200, in: span) == 200)
+        // A short name leaves them more.
+        #expect(titles.controlsRoom(titleIdeal: 160, minimum: 62, in: span) == most + 200)
+    }
+
+    @Test @MainActor func aNameNeverRunsUnderTheControlsWhileTheyChangeWidth() {
+        final class Frames { var title = CGRect.zero, controls = CGRect.zero }
+        struct Bar: View {
+            let title: CGFloat
+            let width: CGFloat
+            let frames: Frames
+            var body: some View {
+                let slot = SessionTitles.Slot(id: UUID(), paneID: UUID(), minX: 0, width: 485)
+                SessionTitleLayout(
+                    titles: .init(slots: [slot], hiddenCount: 0),
+                    span: .init(detailMinX: 0, detailWidth: 600, leading: 0, trailing: 485), minControlsWidth: 62
+                ) {
+                    Color.clear.frame(idealWidth: title, maxWidth: .infinity)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.title = $0 }
+                        .sessionTitleSlot(slot)
+                    ViewThatFits(in: .horizontal) {
+                        Color.clear.frame(width: width)
+                        Color.clear.frame(width: 62)
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.controls = $0 }
+                }
+            }
+        }
+        let frames = Frames()
+        let host = NSHostingView(rootView: Bar(title: 400, width: 28, frames: frames))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 38), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        let cases: [(title: CGFloat, controls: CGFloat, expected: CGFloat)] = [
+            (400, 28, 28), (400, 110, 110), (400, 146, 62), (160, 146, 146), (400, 28, 28),
+        ]
+        for (title, width, expected) in cases {
+            host.rootView = Bar(title: title, width: width, frames: frames)
+            for _ in 0..<3 {
+                window.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            #expect(frames.controls.width == expected && frames.controls.maxX == 485)
+            #expect(frames.title.maxX == frames.controls.minX - SessionTitles.controlsGap)
+        }
     }
 }
