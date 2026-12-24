@@ -42,6 +42,8 @@ final class WorkspaceWindows: NSObject {
     private var root: Controller?
     private(set) var open: [Controller] = []
     private var restoring = false
+    /// Restored windows not on screen yet, because the app started without showing any.
+    private var unshown: [Controller] = []
     private var terminating = false
 
     static func target(for key: NSWindow?, among windows: [NSWindow?]) -> Int? {
@@ -58,7 +60,9 @@ final class WorkspaceWindows: NSObject {
         return Self.target(for: NSApp.keyWindow, among: open.map(\.window)).map { open[$0] }
     }
 
-    func shared(_ ghostty: Ghostty.App) -> Controller {
+    /// The current window's controller, made with its sessions if there is none. With
+    /// `showingOthers` off, no other saved window appears until `showRestored`.
+    func shared(_ ghostty: Ghostty.App, showingOthers: Bool = true) -> Controller {
         if !open.isEmpty, let current { return current }
         restoring = true
         defer {
@@ -96,10 +100,18 @@ final class WorkspaceWindows: NSObject {
         // (including during an isolated background launch).
         for record in saved.dropFirst() {
             let controller = add(record.spaceID, frame: record.frame, sharing: workspace)
-            controller.window?.orderBack(nil)
+            if showingOthers { controller.window?.orderBack(nil) } else { unshown.append(controller) }
         }
         registry.selectSpace(id)
         return primary
+    }
+
+    /// Put the windows a windowless start held back on screen, behind the current one.
+    func showRestored() {
+        for controller in unshown where open.contains(where: { $0 === controller }) {
+            controller.window?.orderBack(nil)
+        }
+        unshown.removeAll()
     }
 
     private func add(_ id: UUID, frame: NSRect?, sharing root: Workspace) -> Controller {

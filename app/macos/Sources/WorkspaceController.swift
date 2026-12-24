@@ -23,6 +23,11 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         windows.shared(ghostty)
     }
 
+    /// The root workspace for work with no window, such as a Shortcuts action.
+    static func windowless(_ ghostty: Ghostty.App) -> WorkspaceController {
+        windows.shared(ghostty, showingOthers: false)
+    }
+
     static func openSpace(_ id: UUID, from workspace: Workspace) {
         windows.openSpace(id, from: workspace)
     }
@@ -44,6 +49,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         StartupTrace.mark("show workspace", once: true)
         let reopening = existing != nil
         let controller = shared(ghostty)
+        windows.showRestored()
         if reopening && controller.workspace.panes.isEmpty && !controller.workspace.showingDirectoryPicker {
             controller.workspace.reloadHistory()
             controller.workspace.launcherFocusTrigger += 1

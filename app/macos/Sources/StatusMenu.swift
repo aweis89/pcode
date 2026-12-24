@@ -25,7 +25,11 @@ final class StatusMenu: NSObject, NSWindowDelegate {
 
     /// Add or remove the item to match the setting. Tests never touch the menu bar.
     func apply() {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let environment = ProcessInfo.processInfo.environment
+        // Nor do test builds agents launch, which would put a second icon in the user's menu
+        // bar; PCODE_MENU_BAR=1 asks for it.
+        guard environment["XCTestConfigurationFilePath"] == nil,
+              environment["PCODE_BACKGROUND_LAUNCH"] == nil || environment["PCODE_MENU_BAR"] == "1" else { return }
         guard Self.isEnabled else {
             close()
             subscription = nil
@@ -215,12 +219,6 @@ private struct StatusMenuRow: View {
     let store: AgentStatusStore
     let close: () -> Void
     @State private var hovering = false
-    @State private var answer = ""
-    @State private var problem: String?
-    @State private var sending = false
-    /// The approval's text is taller than its space.
-    @State private var scrolls = false
-    private static let approvalHeight: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -230,13 +228,12 @@ private struct StatusMenuRow: View {
             } label: { summary }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens the session")
+            // By ID: another request in the same row starts afresh, with nothing typed for or
+            // about the last one.
             if let approval = item.approval {
-                approvalCard(approval)
+                StatusMenuApproval(item: item, approval: approval, store: store).id(approval.id)
             } else if let question = item.question {
-                replyField(question)
-            }
-            if let problem {
-                Text(problem).font(.system(size: 11)).foregroundStyle(.red)
+                StatusMenuReply(question: question, store: store).id(question.id)
             }
         }
         .padding(.horizontal, 8)
@@ -269,41 +266,66 @@ private struct StatusMenuRow: View {
                 }
             }
             // The question itself is what gets answered below, so don't cut it short.
-            Text(item.state == .needsYou ? item.detail : item.project)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(item.question == nil ? 1 : 6)
-                .fixedSize(horizontal: false, vertical: true)
+            // An approval's card says what it is for.
+            if item.approval == nil {
+                Text(item.state == .needsYou ? item.detail : item.project)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(item.question == nil ? 1 : 6)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private func approvalCard(_ approval: AgentStatusItem.Approval) -> some View {
+}
+
+/// One request, whole, with its answers.
+private struct StatusMenuApproval: View {
+    let item: AgentStatusItem
+    let approval: AgentStatusItem.Approval
+    let store: AgentStatusStore
+    /// The text is taller than its space.
+    @State private var scrolls = false
+    /// Off for a moment after it appears, so a click meant for the request it replaced
+    /// can't land on it.
+    @State private var armed = false
+    @State private var problem: String?
+    private static let textHeight: CGFloat = 150
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Shown whole (scrolling if long): nobody should allow half a command.
             ViewThatFits(in: .vertical) {
-                approvalText(approval)
-                ScrollView { approvalText(approval) }
+                text
+                ScrollView { text }
             }
-            .frame(maxHeight: Self.approvalHeight)
-            .onGeometryChange(for: Bool.self) { $0.size.height >= Self.approvalHeight - 0.5 } action: { scrolls = $0 }
+            .frame(maxHeight: Self.textHeight)
+            .onGeometryChange(for: Bool.self) { $0.size.height >= Self.textHeight - 0.5 } action: { scrolls = $0 }
             if scrolls {
                 Label("Scroll to read all of it", systemImage: "arrow.up.and.down")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.orange)
             }
             HStack(spacing: 8) {
-                Button(approval.allowLabel) { answer(approval, allow: true) }
+                Button(approval.allowLabel) { answer(allow: true) }
                     .buttonStyle(.borderedProminent)
-                Button(approval.denyLabel) { answer(approval, allow: false) }
+                Button(approval.denyLabel) { answer(allow: false) }
             }
             .controlSize(.small)
+            .disabled(!armed)
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.red) }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(500))
+            armed = true
         }
     }
 
-    private func approvalText(_ approval: AgentStatusItem.Approval) -> some View {
+    private var text: some View {
         VStack(alignment: .leading, spacing: 5) {
+            Text(approval.title).font(.system(size: 11.5, weight: .medium))
             if !approval.message.isEmpty { Text(approval.message).font(.system(size: 11.5)) }
             if !approval.code.isEmpty {
                 Text(approval.code)
@@ -321,16 +343,25 @@ private struct StatusMenuRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func answer(_ approval: AgentStatusItem.Approval, allow: Bool) {
+    private func answer(allow: Bool) {
         problem = store.resolve(approval, of: item, allow: allow) ? nil : "That request was already answered."
     }
+}
 
-    private func replyField(_ question: SessionAttention) -> some View {
+/// Answers to one question.
+private struct StatusMenuReply: View {
+    let question: SessionAttention
+    let store: AgentStatusStore
+    @State private var answer = ""
+    @State private var problem: String?
+    @State private var sending = false
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !question.options.isEmpty {
                 ChipFlowLayout {
                     ForEach(question.options, id: \.self) { option in
-                        Button(option) { send(option, to: question) }
+                        Button(option) { send(option) }
                     }
                 }
                 .controlSize(.small)
@@ -338,12 +369,13 @@ private struct StatusMenuRow: View {
             TextField("Reply", text: $answer)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
-                .onSubmit { send(answer, to: question) }
+                .onSubmit { send(answer) }
+            if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(.red) }
         }
         .disabled(sending)
     }
 
-    private func send(_ text: String, to question: SessionAttention) {
+    private func send(_ text: String) {
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         sending = true
         problem = nil

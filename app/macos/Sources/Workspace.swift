@@ -1769,6 +1769,23 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// Start an agent on `prompt` without showing it: the user's selection, Space and
+    /// focus stay as they are. Nil when the folder is missing.
+    func startSession(directory: String, prompt: String) -> SessionPane? {
+        let dir = Paths.normalize(directory)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory), isDirectory.boolValue,
+              let pane = makePane(directory: dir, projectPath: dir, sessionID: nil, allowHomeFallback: false)
+        else { return nil }
+        resources.sessionHistory.hiddenFolders.remove(dir)
+        adopt(pane)
+        panes.insert(pane, at: 0)
+        syncWatchedTaskProjects()
+        saveOpen()
+        _ = pane.composer.submitPrompt(prompt)
+        return pane
+    }
+
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)

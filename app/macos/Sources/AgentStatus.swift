@@ -124,13 +124,14 @@ extension Workspace {
             guard !pane.isBlank else { continue }
             if let item = statusItem(for: .pane(pane), facts: facts) { items.append(item) }
         }
-        let others = facts.unseenIDs.union(facts.hosts.keys).union(facts.attention.keys).subtracting(open)
+        let others = facts.unseenIDs.union(facts.hosts.keys).union(facts.attention.keys)
+            .union(resources.sessionHistory.savedActiveIDs).subtracting(open)
         for id in others {
             // No saved session means nothing to open yet: its host has not finished starting.
             guard let info = facts.historyByID[id], !info.isArchived,
                   let item = statusItem(for: .recent(info), facts: facts) else { continue }
-            // A hidden project only speaks up for work that is live or stuck.
-            if item.state == .finished, hidden.contains(info.normalizedProjectPath) { continue }
+            // A hidden project only speaks up for work that is live or waiting.
+            if [.finished, .failed].contains(item.state), hidden.contains(info.normalizedProjectPath) { continue }
             items.append(item)
         }
         return AgentStatusItem.sorted(items)
@@ -148,7 +149,8 @@ extension Workspace {
         let since: Date?
         switch state {
         case .needsYou:
-            let asked = [attention?.question, attention?.message, approval?.title]
+            // An approval comes first: it is what the buttons below answer.
+            let asked = [approval?.title, attention?.question, attention?.message]
                 .compactMap { $0 }.first { !$0.isEmpty }
             detail = asked ?? "Waiting for your input"
             since = facts.activityTracker.waitingSince[row.key]
@@ -166,7 +168,7 @@ extension Workspace {
         return AgentStatusItem(
             id: row.sessionID ?? pane?.id.uuidString ?? row.key,
             sessionID: row.sessionID, paneID: pane?.id,
-            title: facts.displayTitle(for: row),
+            title: label?.title ?? facts.displayTitle(for: row),
             project: label?.project ?? pane.map { ProjectGroup.displayName(forPath: projectPath(for: $0)) } ?? "",
             state: state, detail: detail, since: since, approval: approval,
             question: attention.flatMap { $0.isPersistentAttention && approval == nil ? $0 : nil })
@@ -236,8 +238,13 @@ final class AgentStatusStore: ObservableObject {
             owner.window?.makeKeyAndOrderFront(nil)
             return true
         }
-        guard let id = item.sessionID,
-              let pane = target.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+        return item.sessionID.map { open(sessionID: $0) } ?? false
+    }
+
+    /// Bring Pcode forward on any saved session.
+    func open(sessionID: String) -> Bool {
+        guard let target = Self.frontWorkspace(),
+              let pane = target.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         else { return false }
         target.presentation(for: pane).window?.makeKeyAndOrderFront(nil)
         return true

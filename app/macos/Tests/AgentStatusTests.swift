@@ -101,6 +101,16 @@ struct AgentStatusTests {
         #expect(choices == [.accept])
     }
 
+    /// A shortcut runs behind whatever the user is looking at.
+    @Test func startingASessionFromOutsideLeavesTheSelectionAlone() throws {
+        let shown = pane("shown-\(UUID())")
+        let workspace = try workspace([shown])
+        workspace.selected = shown.id
+        #expect(workspace.startSession(directory: "/no/such/folder", prompt: "Hi") == nil)
+        #expect(workspace.panes.count == 1)
+        #expect(workspace.selected == shown.id)
+    }
+
     /// The request the user read was replaced before they allowed it: the new one stays open.
     @Test func aStaleApprovalNeverAnswersItsReplacement() throws {
         let pane = pane("stale-\(UUID())")

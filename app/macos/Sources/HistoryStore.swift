@@ -271,6 +271,9 @@ final class HistoryStore: ObservableObject {
     /// failed, running or waiting, which `publish` keeps listed. Hosts are left out:
     /// every hosted session is kept anyway, open or detached, so the result depends only on
     /// what bumps `activeDiskGeneration`, and is reused until that changes.
+    /// Sessions saved as failed, or running in a plain CLI, as of the last `publish`.
+    var savedActiveIDs: Set<String> { activeDiskMemo?.ids ?? [] }
+
     private func activeDiskSessionIDs(_ inputs: Inputs, open: Set<String>) -> Set<String> {
         let base: Set<String>
         if let memo = activeDiskMemo, memo.generation == activeDiskGeneration {

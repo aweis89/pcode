@@ -12,6 +12,7 @@ enum PcodeIntentError: Error, CustomLocalizedStringResourceConvertible {
     case emptyText
     case projectMissing(String)
     case nothingToApprove
+    case approvalNotLoaded
     case nothingToAnswer
     case changed
     case notSent
@@ -23,6 +24,7 @@ enum PcodeIntentError: Error, CustomLocalizedStringResourceConvertible {
         case .emptyText: "There is nothing to send."
         case .projectMissing(let path): "The project folder \(path) is not available."
         case .nothingToApprove: "No session is waiting for an approval."
+        case .approvalNotLoaded: "A session is waiting, but its request isn't loaded here. Open the session in Pcode to answer it."
         case .nothingToAnswer: "That session has no open question."
         case .changed: "That request was already answered or replaced, so nothing was done."
         case .notSent: "Couldn't send the answer. Open the session in Pcode."
@@ -40,10 +42,11 @@ enum PcodeIntentSupport {
         while ContinuousClock.now < deadline {
             if let workspace = WorkspaceController.existing?.workspace {
                 if workspace.resources.hostsKnown,
-                   workspace.resources.sessionHistory.hasLoaded { return workspace }
+                   workspace.resources.sessionHistory.hasLoaded,
+                   workspace.hasRestored, !workspace.resources.restoring { return workspace }
             } else if WorkspaceMode.enabled, NSApp.isRunning,
                       let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty {
-                _ = WorkspaceController.shared(ghostty)
+                _ = WorkspaceController.windowless(ghostty)
             }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -54,6 +57,20 @@ enum PcodeIntentSupport {
         _ = try await workspace()
         AgentStatusStore.shared.refresh()
         return AgentStatusStore.shared.items
+    }
+
+    /// Sessions with an approval to answer. One reopened by a background launch has to reach
+    /// its host before it knows what is being asked, so give that a moment.
+    static func approvals(timeout: Duration = .seconds(8)) async throws -> [AgentStatusItem] {
+        let workspace = try await workspace()
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            AgentStatusStore.shared.refresh()
+            let ready = AgentStatusStore.shared.items.filter { $0.approval != nil }
+            let connecting = workspace.panes.contains { $0.composer.connection == .starting && $0.hostStatus?.waitingForUser != false }
+            if !connecting || ContinuousClock.now >= deadline { return ready }
+            try await Task.sleep(for: .milliseconds(200))
+        }
     }
 
     static func text(_ raw: String) throws -> String {
@@ -95,24 +112,38 @@ struct SessionEntity: AppEntity {
         detail = item.detail
     }
 
+    /// A saved session with nothing going on, as a shortcut that names it still finds it.
+    init(_ info: SessionInfo) {
+        id = info.id
+        title = info.label
+        project = ProjectGroup.displayName(forPath: info.projectPath)
+        status = "Idle"
+        detail = "Idle"
+    }
+
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(title: "\(title)", subtitle: "\(project) · \(detail)")
     }
 }
 
 struct SessionQuery: EntityStringQuery {
+    @MainActor
     func entities(for identifiers: [String]) async throws -> [SessionEntity] {
-        try await PcodeIntentSupport.items().filter { identifiers.contains($0.id) }.map(SessionEntity.init)
+        let items = try await PcodeIntentSupport.items()
+        let saved = try await PcodeIntentSupport.workspace().resources.sessionHistory.historyByID
+        return identifiers.compactMap { id in
+            items.first { $0.id == id }.map { SessionEntity($0) } ?? saved[id].map { SessionEntity($0) }
+        }
     }
 
     func entities(matching string: String) async throws -> [SessionEntity] {
         try await PcodeIntentSupport.items()
             .filter { $0.title.localizedCaseInsensitiveContains(string) || $0.project.localizedCaseInsensitiveContains(string) }
-            .map(SessionEntity.init)
+            .map { SessionEntity($0) }
     }
 
     func suggestedEntities() async throws -> [SessionEntity] {
-        try await PcodeIntentSupport.items().map(SessionEntity.init)
+        try await PcodeIntentSupport.items().map { SessionEntity($0) }
     }
 }
 
@@ -161,7 +192,7 @@ struct WhatNeedsMeIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<[SessionEntity]> & ProvidesDialog {
         let items = try await PcodeIntentSupport.items()
         return .result(
-            value: items.filter { $0.state == .needsYou }.map(SessionEntity.init),
+            value: items.filter { $0.state == .needsYou }.map { SessionEntity($0) },
             dialog: "\(PcodeIntentSupport.needsMeText(items))")
     }
 }
@@ -183,13 +214,10 @@ struct StartSessionIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let text = try PcodeIntentSupport.text(prompt)
         let workspace = try await PcodeIntentSupport.workspace()
-        // `newSession` would report a missing folder with an alert nobody is looking at.
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: project.id, isDirectory: &isDirectory), isDirectory.boolValue,
-              let pane = workspace.newSession(directory: project.id, reuseDraft: false),
-              pane.composer.submitPrompt(text)
-        else { throw PcodeIntentError.projectMissing(project.id) }
-        if showPcode { AgentStatusStore.frontWorkspace() }
+        guard let pane = workspace.startSession(directory: project.id, prompt: text) else {
+            throw PcodeIntentError.projectMissing(project.id)
+        }
+        if showPcode, let front = AgentStatusStore.frontWorkspace() { front.select(pane) }
         return .result(dialog: "Started a session in \(project.name).")
     }
 }
@@ -225,9 +253,9 @@ struct OpenSessionIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         _ = try await PcodeIntentSupport.workspace()
-        guard let item = AgentStatusStore.shared.current(session.id), AgentStatusStore.shared.open(item) else {
-            throw PcodeIntentError.sessionMissing
-        }
+        let store = AgentStatusStore.shared
+        let opened = store.current(session.id).map { store.open($0) } ?? store.open(sessionID: session.id)
+        guard opened else { throw PcodeIntentError.sessionMissing }
         return .result()
     }
 }
@@ -257,7 +285,7 @@ struct AnswerSessionIntent: AppIntent {
 /// Only sessions with an approval that can be answered from here.
 struct ApprovalOptions: DynamicOptionsProvider {
     func results() async throws -> [SessionEntity] {
-        try await PcodeIntentSupport.items().filter { $0.approval != nil }.map(SessionEntity.init)
+        try await PcodeIntentSupport.approvals().map { SessionEntity($0) }
     }
 }
 
@@ -275,8 +303,11 @@ struct ApproveRequestIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let waiting = try await PcodeIntentSupport.items().filter { $0.approval != nil }
-        guard !waiting.isEmpty else { throw PcodeIntentError.nothingToApprove }
+        let waiting = try await PcodeIntentSupport.approvals()
+        guard !waiting.isEmpty else {
+            let unanswered = AgentStatusStore.shared.items.contains { $0.state == .needsYou && $0.question == nil }
+            throw unanswered ? PcodeIntentError.approvalNotLoaded : .nothingToApprove
+        }
         let picked: AgentStatusItem
         if let session {
             guard let match = waiting.first(where: { $0.id == session.id }) else { throw PcodeIntentError.changed }
@@ -285,7 +316,7 @@ struct ApproveRequestIntent: AppIntent {
             picked = waiting[0]
         } else {
             let choice = try await $session.requestDisambiguation(
-                among: waiting.map(SessionEntity.init), dialog: "Which session?")
+                among: waiting.map { SessionEntity($0) }, dialog: "Which session?")
             guard let match = waiting.first(where: { $0.id == choice.id }) else { throw PcodeIntentError.changed }
             picked = match
         }
