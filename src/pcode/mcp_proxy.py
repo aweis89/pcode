@@ -123,6 +123,9 @@ class ServerCatalog:
     cached_at: float = 0.0
     from_cache: bool = False
 
+    def same_as(self, other: ServerCatalog) -> bool:
+        return self.tools == other.tools and self.instructions == other.instructions
+
     def by_name(self) -> dict[str, CachedTool]:
         return {tool.name: tool for tool in self.tools}
 
@@ -313,7 +316,7 @@ def delete_disk_catalog(
 def catalog_from_tools(
     tools: Mapping[str, Any], *, instructions: str | None = None
 ) -> ServerCatalog:
-    """Build a `ServerCatalog` from `raw_toolset.get_tools(ctx)` results."""
+    """Build a `ServerCatalog` from an `MCPToolset`'s `get_tools(ctx)`."""
     items: list[CachedTool] = []
     for raw_name, tool in tools.items():
         td = tool.tool_def
@@ -326,63 +329,6 @@ def catalog_from_tools(
                 return_schema=(
                     dict(td.return_schema) if isinstance(td.return_schema, dict) else None
                 ),
-            )
-        )
-    return ServerCatalog(
-        tools=tuple(items),
-        instructions=instructions
-        if isinstance(instructions, str) and instructions.strip()
-        else None,
-        cached_at=time.time(),
-        from_cache=False,
-    )
-
-
-def catalog_from_mcp_tools(
-    mcp_tools: list[Any], *, instructions: str | None = None
-) -> ServerCatalog:
-    """Build a `ServerCatalog` directly from `MCPToolset.list_tools()` items."""
-    items: list[CachedTool] = []
-    for mcp_tool in mcp_tools:
-        # Mirror MCPToolset's visibility filter: skip UI-only tools.
-        meta = getattr(mcp_tool, "meta", None)
-        ui = meta.get("ui") if isinstance(meta, dict) else None
-        visibility = ui.get("visibility") if isinstance(ui, dict) else None
-        if isinstance(visibility, (list, tuple)) and "model" not in visibility:
-            continue
-        input_schema = (
-            getattr(mcp_tool, "inputSchema", None)
-            or getattr(mcp_tool, "input_schema", None)
-            or {"type": "object", "properties": {}}
-        )
-        if not isinstance(input_schema, dict):
-            input_schema = {"type": "object", "properties": {}}
-        output_schema = getattr(mcp_tool, "outputSchema", None) or getattr(
-            mcp_tool, "output_schema", None
-        )
-        if not isinstance(output_schema, dict):
-            output_schema = None
-        annotations = getattr(mcp_tool, "annotations", None)
-        annotations_dict = (
-            annotations.model_dump(by_alias=True) if hasattr(annotations, "model_dump") else None
-        )
-        execution = getattr(mcp_tool, "execution", None)
-        task_support = (
-            getattr(execution, "task_support", None)
-            or getattr(execution, "taskSupport", None)
-            or (execution.get("taskSupport") if isinstance(execution, dict) else None)
-        )
-        items.append(
-            CachedTool(
-                name=mcp_tool.name,
-                description=getattr(mcp_tool, "description", None),
-                input_schema=dict(input_schema),
-                metadata={
-                    "meta": meta,
-                    "annotations": annotations_dict,
-                    "task": task_support == "required",
-                },
-                return_schema=dict(output_schema) if output_schema else None,
             )
         )
     return ServerCatalog(
@@ -583,7 +529,7 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
         ] = DEFAULT_SEARCH_LIMIT,
     ) -> dict[str, Any]:
         """Search enabled MCP servers for tools and return JSON input schemas for `mcp_call`."""
-        await live._sync_entered()
+        views = live.views()
         enabled = sorted(live.state.enabled)
         if not enabled:
             return {
@@ -612,11 +558,8 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
             targets = enabled
 
         async def fetch(name: str) -> tuple[str, ServerCatalog | None]:
-            entry = live._entered.get(name)
-            if entry is None:
-                return name, None
-            _, wrapper = entry
-            return name, await wrapper.catalog(ctx)
+            view = views.get(name)
+            return name, None if view is None else await view.catalog(ctx)
 
         fetched = await asyncio.gather(*(fetch(name) for name in targets))
         catalogs: dict[str, ServerCatalog] = {}
@@ -649,7 +592,7 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
         ] = None,
     ) -> Any:
         """Invoke a tool on an enabled MCP server after checking its schema via `mcp_search`."""
-        await live._sync_entered()
+        views = live.views()
         server_name = server.strip()
         if server_name not in live.state.enabled:
             enabled = sorted(live.state.enabled)
@@ -662,14 +605,10 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
                 f"MCP server {server_name!r} is not enabled (no MCP servers are enabled)."
             )
 
-        entry = live._entered.get(server_name)
-        if entry is None:
-            raise ModelRetry(f"MCP server {server_name!r} is not available.")
-        _, wrapper = entry
-
-        catalog = await wrapper.catalog(ctx)
+        view = views[server_name]
+        catalog = await view.catalog(ctx)
         if catalog is None:
-            raise wrapper.unavailable_error()
+            raise view.unavailable_error()
 
         raw_name = tool.strip()
         by_name = catalog.by_name()
@@ -681,9 +620,9 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
 
         # Stale disk cache recovery: refresh once if a tool isn't in a cached catalog.
         if raw_name not in by_name and catalog.from_cache:
-            refreshed = await wrapper.catalog(ctx, refresh=True)
+            refreshed = await view.catalog(ctx, refresh=True)
             if refreshed is None:
-                raise wrapper.unavailable_error()
+                raise view.unavailable_error()
             catalog = refreshed
             by_name = catalog.by_name()
             if raw_name not in by_name and raw_name.startswith(prefix):
@@ -705,11 +644,6 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
                 f"Expected input_schema: {json.dumps(cached_tool.input_schema)}"
             )
 
-        try:
-            return await wrapper.call_raw_tool(raw_name, call_args, ctx, cached_tool)
-        except ModelRetry as error:
-            if _looks_like_unknown_tool(error):
-                live.state.invalidate_catalog(server_name)
-            raise
+        return await view.call(cached_tool, call_args, ctx)
 
     return FunctionToolset([mcp_search, mcp_call], id="mcp_proxy")

@@ -150,11 +150,11 @@ def test_worker_inherits_native_and_local_web_policy(tmp_path, monkeypatch, mode
 
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_runtime_tools_follow_enabled_state_and_concurrent_workers(tmp_path, concurrent):
-    def remote_echo(value: str) -> str:
+    def echo(value: str) -> str:
         """Echo through an enabled runtime toolset."""
         return value
 
-    toolset = FunctionToolset([remote_echo])
+    toolset = FunctionToolset([echo])
     child_count = 0
     parent_requests = 0
     enabled = True
@@ -177,10 +177,10 @@ def test_runtime_tools_follow_enabled_state_and_concurrent_workers(tmp_path, con
             else:
                 yield "Done"
             return
-        assert ("remote_echo" in names) == enabled
+        assert ("mcp_remote_echo" in names) == enabled
         assert "write_file" in names  # Runtime tools must not replace core tools.
         if enabled and not returns(messages):
-            yield tool_call("remote_echo", {"value": "REMOTE_RESULT"})
+            yield tool_call("mcp_remote_echo", {"value": "REMOTE_RESULT"})
         else:
             if enabled:
                 assert returns(messages)[-1].content == "REMOTE_RESULT"
@@ -188,8 +188,10 @@ def test_runtime_tools_follow_enabled_state_and_concurrent_workers(tmp_path, con
             yield "Worker complete"
 
     agent = create_agent("test", tmp_path)
+    from mcp_fakes import direct_server
+
     runtime = AgentRuntime(agent)
-    runtime.mcp.enabled["remote"] = toolset
+    runtime.mcp.add(direct_server("remote", toolset))
 
     async def run():
         nonlocal enabled

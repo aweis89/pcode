@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 
 import pytest
+from mcp_fakes import direct_server
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelRequest,
@@ -20,6 +21,7 @@ from pcode.agent import create_agent, has_mcp_servers
 from pcode.live import AgentRuntime
 from pcode.mcp import MCPState
 from pcode.mcp_notice import INSTRUCTIONS, TAG, MCPServers, render
+from pcode.mcp_server import McpServer
 
 
 def notices(messages) -> list[str]:
@@ -101,7 +103,7 @@ def test_list_is_appended_when_it_changes_and_never_rewrites_history():
         assert await turn("one") == [[], []]
         assert INSTRUCTIONS in requests[0][1]
 
-        runtime.mcp.enabled["gdrive"] = FunctionToolset([])
+        runtime.mcp.add(direct_server("gdrive", FunctionToolset([])))
         runtime.mcp.descriptions["gdrive"] = "Google Drive\n  files and docs"
         gdrive = render([("gdrive", "Google Drive files and docs")])
         assert "- gdrive: Google Drive files and docs" in gdrive
@@ -110,7 +112,7 @@ def test_list_is_appended_when_it_changes_and_never_rewrites_history():
         # Unchanged, so nothing new, on this turn or any later one.
         assert await turn("three") == [[gdrive], [gdrive]]
 
-        runtime.mcp.enabled["glean"] = FunctionToolset([])
+        runtime.mcp.add(direct_server("glean", FunctionToolset([])))
         both = render([("gdrive", "Google Drive files and docs"), ("glean", None)])
         assert (await turn("four"))[0] == [gdrive, both]
         assert both.endswith("- glean\n</mcp-servers>")
@@ -144,12 +146,12 @@ def test_a_server_that_fails_to_connect_is_listed_as_unavailable():
         return requests[0][0]
 
     async def run():
-        runtime.mcp.enabled["remote"] = Unreachable([])
+        runtime.mcp.add(direct_server("remote", Unreachable([])))
         # The turn still runs (probe is called), and the model is told why the
         # server it was promised has no tools.
         assert await turn() == [down]
         assert len(requests) == 2
-        runtime.mcp.enabled["remote"] = FunctionToolset([])
+        runtime.mcp.add(direct_server("remote", FunctionToolset([])))
         assert await turn() == [down, up]
 
     asyncio.run(run())
@@ -177,10 +179,10 @@ def test_a_running_turn_follows_enable_and_disable_at_its_next_request():
         seen.append((sorted(tool.name for tool in info.function_tools), notices(messages)))
         step = len(seen)
         if step == 1:
-            runtime.mcp.enabled["docs"] = Tracked([lookup])
+            runtime.mcp.add(direct_server("docs", Tracked([lookup])))
             yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="p1")}
         elif step == 2:
-            yield {0: DeltaToolCall(name="lookup", json_args="{}", tool_call_id="l1")}
+            yield {0: DeltaToolCall(name="mcp_docs_lookup", json_args="{}", tool_call_id="l1")}
         elif step == 3:
             runtime.mcp.disable("docs")
             yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="p2")}
@@ -202,8 +204,8 @@ def test_a_running_turn_follows_enable_and_disable_at_its_next_request():
     listed, none = render([("docs", None)]), render([])
     assert seen == [
         (["probe"], []),
-        (["lookup", "probe"], [listed]),
-        (["lookup", "probe"], [listed]),
+        (["mcp_docs_lookup", "probe"], [listed]),
+        (["mcp_docs_lookup", "probe"], [listed]),
         (["probe"], [listed, none]),
     ]
     # Connected once when enabled, closed once when disabled, not per step.
@@ -215,38 +217,34 @@ def test_a_running_turn_follows_enable_and_disable_at_its_next_request():
     )
 
 
-def test_cancelling_the_first_connection_closes_the_servers_already_open():
-    from pydantic_ai.toolsets import CombinedToolset
-
-    events = []
+def test_cancelling_a_connection_leaves_the_server_free_to_connect_again():
     started = asyncio.Event()
-
-    class Fast(FunctionToolset):
-        async def __aenter__(self):
-            events.append("fast enter")
-            return self
-
-        async def __aexit__(self, *args):
-            events.append("fast exit")
+    events = []
 
     class Slow(FunctionToolset):
         async def __aenter__(self):
-            started.set()
-            await asyncio.Event().wait()
+            events.append("enter")
+            if len(events) == 1:
+                started.set()
+                await asyncio.Event().wait()
+            return self
 
-    state = MCPState()
-    state.enabled.update(fast=Fast([]), slow=Slow([]))
+        async def __aexit__(self, *args):
+            events.append("exit")
 
     async def run():
-        # Entered as a run would: inside a stack that exits only what entered.
-        entering = asyncio.create_task(CombinedToolset([state.live()]).__aenter__())
+        server = McpServer("slow", Slow([]))
+        connecting = asyncio.create_task(server.connect())
         await started.wait()
-        entering.cancel()
+        connecting.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await entering
+            await connecting
+        assert not server.connected
+        assert await server.connect()
+        await server.aclose()
 
     asyncio.run(run())
-    assert events == ["fast enter", "fast exit"]
+    assert events == ["enter", "enter", "exit"]
 
 
 def test_list_returns_after_compaction_drops_it():
@@ -261,7 +259,7 @@ def test_list_returns_after_compaction_drops_it():
     ]
 
     async def run():
-        runtime.mcp.enabled["gdrive"] = FunctionToolset([])
+        runtime.mcp.add(direct_server("gdrive", FunctionToolset([])))
         async for _ in runtime.stream("one"):
             pass
         assert len(notices(runtime.history)) == 1
@@ -300,7 +298,7 @@ def test_worker_learns_the_servers_of_the_turn_that_delegated(config, tmp_path):
 
     agent = create_agent("test", tmp_path)
     runtime = AgentRuntime(agent)
-    runtime.mcp.enabled["remote"] = FunctionToolset([])
+    runtime.mcp.add(direct_server("remote", FunctionToolset([])))
     runtime.mcp.descriptions["remote"] = "Remote records"
 
     async def run():

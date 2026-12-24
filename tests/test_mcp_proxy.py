@@ -628,9 +628,10 @@ def test_mcp_call_accepts_null_arguments_and_latches_proxy_used(tmp_path):
     assert {"mcp_search", "mcp_call"} <= seen_tools[-1]
 
 
-def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
-    """`__aexit__` running concurrently with `ensure_connected()` closes the connection cleanly."""
-    from pcode.mcp import MCPState, _isolated
+def test_a_server_dropped_while_connecting_is_disconnected():
+    from pydantic_ai.exceptions import ModelRetry
+
+    from pcode.mcp_server import McpServer
 
     started = asyncio.Event()
     proceed = asyncio.Event()
@@ -646,18 +647,17 @@ def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
 
         async def __aexit__(self, *args):
             events.append("exit")
-            return None
 
     async def run():
-        wrapper = _isolated()(SlowConnect(), server="slow", state=MCPState())
-        connect_task = asyncio.create_task(wrapper.ensure_connected())
+        server = McpServer("slow", SlowConnect())
+        connecting = asyncio.create_task(server.connect())
         await started.wait()
-        exit_task = asyncio.create_task(wrapper.__aexit__(None, None, None))
+        closing = asyncio.create_task(server.aclose())
         await asyncio.sleep(0.01)
         proceed.set()
-        await asyncio.gather(connect_task, exit_task)
-        # Subsequent connect on a closed wrapper is refused.
-        assert await wrapper.ensure_connected() is False
+        await closing
+        with pytest.raises(ModelRetry, match="no longer enabled"):
+            await connecting
 
     asyncio.run(run())
     assert events == ["enter_start", "enter_done", "exit"]
@@ -666,9 +666,10 @@ def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
 def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
     from types import SimpleNamespace
 
-    from pcode.mcp import MCPState, _withholds_schemas
+    from pcode.mcp import _withholds_schemas
     from pcode.mcp_oauth import SignInRequired
     from pcode.mcp_proxy import CATALOG_VERSION, catalog_key
+    from pcode.mcp_server import McpServer
 
     # 1. URL query/userinfo secrets do not enter catalog_key; templates survive key rotation.
     raw = {"url": "https://api.example.com/mcp?key=${K}"}
@@ -697,16 +698,13 @@ def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
     failover = SimpleNamespace(models=[deferring, non_deferring], active_model=non_deferring)
     assert not _withholds_schemas(failover)
 
-    # 4. _warm_catalog propagates SignInRequired instead of swallowing it.
+    # 4. Signing in fails when only listing the tools shows it is needed.
     class OAuthListingToolset:
-        instructions = None
+        async def __aenter__(self):
+            return self
 
         async def list_tools(self):
             raise SignInRequired("sign in required")
 
-        def tool_for_tool_def(self, td, *, ctx):
-            return td
-
-    state = MCPState()
     with pytest.raises(SignInRequired):
-        asyncio.run(state._warm_catalog("remote", OAuthListingToolset()))
+        asyncio.run(McpServer("remote", OAuthListingToolset()).sign_in())

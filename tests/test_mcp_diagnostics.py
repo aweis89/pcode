@@ -107,14 +107,12 @@ def _failing_endpoint(status, challenge=None):
     """The real SDK and FastMCP stack against an endpoint that answers `status`."""
     import httpx2
 
-    from pcode.mcp import mcp_transport
-
     def http(request):
         headers = {"WWW-Authenticate": challenge} if challenge else {}
         return httpx2.Response(status, headers=headers, text="denied")
 
     def install(toolset):
-        mcp_transport(toolset).httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
+        toolset.transport.httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
             transport=httpx2.MockTransport(http), **kwargs
         )
         return toolset
@@ -124,8 +122,7 @@ def _failing_endpoint(status, challenge=None):
 
 def _connect(toolset):
     async def run():
-        async with toolset:
-            pass
+        await toolset.connect()
 
     with pytest.raises(Exception) as caught:
         asyncio.run(run())
@@ -153,9 +150,10 @@ OAUTH_CHALLENGE = f'Bearer resource_metadata="{URL}/.well-known/oauth-protected-
 )
 def test_http_failure_names_the_server_status_and_fix(entry, status, challenge, hint):
     from pcode.live import error_message as turn_error
-    from pcode.mcp import MCPConnectError, build_toolset, config_path
+    from pcode.mcp import MCPConnectError, config_path
+    from pcode.mcp_server import build_server
 
-    toolset = _failing_endpoint(status, challenge)(build_toolset("remote", entry))
+    toolset = _failing_endpoint(status, challenge)(build_server("remote", entry))
     error = _connect(toolset)
     assert isinstance(error, MCPConnectError)
     message = turn_error(error)
@@ -173,13 +171,13 @@ def test_failure_without_a_response_still_names_the_server():
     import httpx2
 
     from pcode.live import error_message as turn_error
-    from pcode.mcp import build_toolset, mcp_transport
+    from pcode.mcp_server import build_server
 
     def refuse(request):
         raise httpx2.ConnectError("connection refused", request=request)
 
-    toolset = build_toolset("remote", {"url": URL})
-    mcp_transport(toolset).httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
+    toolset = build_server("remote", {"url": URL})
+    toolset.transport.httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
         transport=httpx2.MockTransport(refuse), **kwargs
     )
     message = turn_error(_connect(toolset))
@@ -226,15 +224,26 @@ def test_call_that_fails_sign_in_reports_the_sign_in_error_not_a_closed_connecti
     from mcp.client.auth.exceptions import OAuthRegistrationError
     from pydantic_ai.exceptions import ModelRetry
 
-    from pcode.mcp import _named_toolset
+    from pcode.mcp_proxy import CachedTool
+    from pcode.mcp_server import McpServer
 
     registration = OAuthRegistrationError("Registration failed: 400")
     auth = SimpleNamespace(failure=None)
     closed = ModelRetry("Connection closed")
+    tool = CachedTool("read_file_content", None, {"type": "object"})
 
     class Inner:
         client = SimpleNamespace(transport=SimpleNamespace(auth=auth))
         calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get_tool_for_tool_def(self, tool_def, ctx):
+            return None
 
         async def call_tool(self, name, args, ctx, tool):
             self.calls += 1
@@ -242,22 +251,22 @@ def test_call_that_fails_sign_in_reports_the_sign_in_error_not_a_closed_connecti
                 auth.failure = registration
             raise closed
 
-    server = _named_toolset()(Inner(), server="gdrive", config=None)
+    server = McpServer("gdrive", Inner())
 
     async def run():
         with pytest.raises(OAuthRegistrationError) as caught:
-            await server.call_tool("read_file_content", {}, None, None)
+            await server.call(tool, {}, None)
         assert caught.value is registration and caught.value.__cause__ is closed
         # Concurrent calls closed by the same failure all see it.
         with pytest.raises(OAuthRegistrationError):
-            await server.call_tool("read_file_content", {}, None, None)
+            await server.call(tool, {}, None)
         # A network error during the flow is not a sign-in failure: still a retry.
         auth.failure = TimeoutError("refresh timed out")
         with pytest.raises(ModelRetry):
-            await server.call_tool("read_file_content", {}, None, None)
+            await server.call(tool, {}, None)
         auth.failure = None
         with pytest.raises(ModelRetry):
-            await server.call_tool("read_file_content", {}, None, None)
+            await server.call(tool, {}, None)
 
     asyncio.run(run())
 
@@ -266,14 +275,15 @@ def test_stdio_server_stderr_goes_to_its_log_not_the_terminal(tmp_path, capfd):
     import sys
 
     from pcode.live import error_message as turn_error
-    from pcode.mcp import MCPConnectError, build_toolset, stderr_log_path
+    from pcode.mcp import MCPConnectError
+    from pcode.mcp_server import build_server, stderr_log_path
 
     # What `uvx` prints when it cannot download the server, then exits.
     script = tmp_path / "broken.py"
     script.write_text(
         "import sys; print('error: Failed to fetch: 403', file=sys.stderr); sys.exit(2)"
     )
-    error = _connect(build_toolset("local", {"command": sys.executable, "args": [str(script)]}))
+    error = _connect(build_server("local", {"command": sys.executable, "args": [str(script)]}))
 
     assert isinstance(error, MCPConnectError)
     log = stderr_log_path("local")
@@ -288,7 +298,7 @@ def test_stdio_server_stderr_goes_to_its_log_not_the_terminal(tmp_path, capfd):
 
 
 def test_stdio_log_is_bounded_and_marks_each_connect(tmp_path):
-    from pcode.mcp import STDERR_LOG_MAX_BYTES, _prepare_log
+    from pcode.mcp_server import STDERR_LOG_MAX_BYTES, _prepare_log
 
     log = tmp_path / "mcp" / "local.log"
     assert _prepare_log(log) == log
@@ -302,7 +312,7 @@ def test_stdio_log_is_bounded_and_marks_each_connect(tmp_path):
 def test_unwritable_log_discards_stderr_instead_of_failing(tmp_path):
     import os
 
-    from pcode.mcp import _prepare_log
+    from pcode.mcp_server import _prepare_log
 
     blocker = tmp_path / "mcp"
     blocker.write_text("a file where the directory should be")

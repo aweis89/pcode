@@ -16,8 +16,9 @@ from test_mcp_oauth import ISSUER, URL, FakeMCPOAuthProvider, expire_stored_acce
 
 from pcode.app import PreviewApp
 from pcode.live import AgentRuntime
-from pcode.mcp import build_toolset, config_path, mcp_transport
+from pcode.mcp import config_path
 from pcode.mcp_oauth import Challenge
+from pcode.mcp_server import build_server
 
 HEALTHY_URL = "https://healthy.example/mcp"
 ROUNDS = 6  # More than the tool retry limit.
@@ -78,9 +79,9 @@ async def _healthy(request):
 async def _save_dead_sign_in(*, expired=True):
     from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-    storage = mcp_transport(
-        build_toolset("mail", {"url": URL, "auth": "oauth"})
-    ).auth.token_storage_adapter
+    storage = build_server(
+        "mail", {"url": URL, "auth": "oauth"}
+    ).transport.auth.token_storage_adapter
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -108,16 +109,16 @@ def _configure(monkeypatch, provider, *, direct=False):
     path.write_text(json.dumps({"mcpServers": servers}))
 
     def build(name, raw, **kwargs):
-        toolset = build_toolset(name, raw, **kwargs)
+        toolset = build_server(name, raw, **kwargs)
         if name == "mail":
             provider.install_toolset(toolset)
         else:
-            mcp_transport(toolset).httpx_client_factory = lambda **kw: httpx2.AsyncClient(
+            toolset.transport.httpx_client_factory = lambda **kw: httpx2.AsyncClient(
                 transport=httpx2.MockTransport(_healthy), **kw
             )
         return toolset
 
-    monkeypatch.setattr("pcode.mcp.build_toolset", build)
+    monkeypatch.setattr("pcode.mcp.build_server", build)
 
 
 def _call(server, tool, direct):
@@ -230,7 +231,9 @@ def test_sign_in_needed_to_connect_costs_only_its_calls(monkeypatch):
         app, runtime, output = _app(False, returned)
         await app.controller.mcp_servers.enable_defaults(["mail", "docs"])
         provider.gate_all = True
-        runtime.mcp.invalidate_catalog("mail")
+        server = runtime.mcp.enabled["mail"]
+        server.forget_catalog()
+        await server._disconnect_unused()  # As when idle.
         await _turn(runtime)
         assert [part.outcome for part in returned] == ["failed", "success"] * ROUNDS
         assert all("`/mcp enable mail`" in str(part.content) for part in returned[::2])
@@ -246,7 +249,7 @@ def test_a_run_left_by_the_last_conversation_says_nothing_in_the_new_one(monkeyp
     old = runtime.mcp
     runtime.reset()
     before = output.getvalue()
-    old.connect_failed("mail", ConnectionError("gone"))
+    old.on_connect_failure("mail", ConnectionError("gone"))
     assert output.getvalue() == before
     assert runtime.mcp.unavailable == {}
 
@@ -321,7 +324,7 @@ def test_browser_sign_in_denied_during_a_call_costs_only_the_call(monkeypatch, d
 
 def test_replayed_challenge_outlives_a_retry_and_stays_with_its_server():
     async def run():
-        auth = mcp_transport(build_toolset("mail", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("mail", {"url": URL, "auth": "oauth"}).transport.auth
         challenge = Challenge(URL, 401, 'Bearer scope="search.only"', "Bearer old")
         auth.replay(challenge)
         anonymous = httpx2.Request("POST", URL)
@@ -333,7 +336,7 @@ def test_replayed_challenge_outlives_a_retry_and_stays_with_its_server():
         assert auth._challenged(signed_in, httpx2.Response(200)).status_code == 200
         assert auth._challenged(anonymous, httpx2.Response(200)).status_code == 200
 
-        moved = mcp_transport(build_toolset("mail", {"url": HEALTHY_URL, "auth": "oauth"})).auth
+        moved = build_server("mail", {"url": HEALTHY_URL, "auth": "oauth"}).transport.auth
         moved.replay(challenge)
         elsewhere = httpx2.Request("POST", HEALTHY_URL)
         assert moved._challenged(elsewhere, httpx2.Response(200)).status_code == 200

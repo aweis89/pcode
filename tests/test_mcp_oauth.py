@@ -12,7 +12,7 @@ import pytest
 from fastmcp.client.auth import OAuth
 from mcp.shared.auth import AuthorizationCodeResult
 
-from pcode.mcp import MCPState, build_toolset, config_path, mcp_transport
+from pcode.mcp import MCPState, build_server, config_path
 from pcode.mcp_oauth import CredentialStore, SignInRequired, credentials_path
 
 URL = "https://resource.example/mcp"
@@ -70,13 +70,12 @@ def test_native_oauth_is_constructed_without_network_or_browser(monkeypatch):
     monkeypatch.setattr("webbrowser.open", unexpected)
     monkeypatch.setattr(httpx2.AsyncClient, "send", unexpected)
     with warnings.catch_warnings(record=True) as caught:
-        toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
-    auth = mcp_transport(toolset).auth
+        toolset = build_server("remote", {"url": URL, "auth": "oauth"})
+    auth = toolset.transport.auth
     assert isinstance(auth, OAuth)
     assert isinstance(auth.token_storage_adapter._key_value_store, CredentialStore)
     assert not caught  # Neither FastMCP's memory-store nor key-value's stability warning.
     assert not auth._initialized
-    assert toolset.prefix == "mcp_remote"
     assert not credentials_path().exists()  # Nothing is written before a sign-in.
 
 
@@ -97,15 +96,13 @@ def test_native_oauth_is_constructed_without_network_or_browser(monkeypatch):
 )
 def test_invalid_auth_is_rejected_without_exposing_secrets(entry):
     with pytest.raises(ValueError, match="Invalid MCP server") as error:
-        build_toolset("remote", entry)
+        build_server("remote", entry)
     assert "secret-bearer-value" not in str(error.value)
 
 
 def test_oauth_allows_non_auth_headers():
-    toolset = build_toolset(
-        "remote", {"url": URL, "auth": "oauth", "headers": {"X-Tenant": "test"}}
-    )
-    assert mcp_transport(toolset).headers == {"X-Tenant": "test"}
+    toolset = build_server("remote", {"url": URL, "auth": "oauth", "headers": {"X-Tenant": "test"}})
+    assert toolset.transport.headers == {"X-Tenant": "test"}
 
 
 def test_credential_store_is_owner_only_and_shared_between_processes(tmp_path):
@@ -159,7 +156,7 @@ def test_sign_in_persists_across_enable_cycles_and_processes(monkeypatch):
     interactive_flags = []
 
     def configured_toolset(name, raw, *, interactive=True, workspace=None):
-        toolset = build_toolset(name, raw, interactive=interactive)
+        toolset = build_server(name, raw, interactive=interactive)
         interactive_flags.append(interactive)
         # One fake authorization server, so tokens minted by one "process" are
         # valid for the next; only the browser/callback plumbing is per toolset.
@@ -168,7 +165,7 @@ def test_sign_in_persists_across_enable_cycles_and_processes(monkeypatch):
         providers.append(provider)
         return toolset
 
-    monkeypatch.setattr("pcode.mcp.build_toolset", configured_toolset)
+    monkeypatch.setattr("pcode.mcp.build_server", configured_toolset)
 
     async def run():
         provider_holder = providers
@@ -176,22 +173,22 @@ def test_sign_in_persists_across_enable_cycles_and_processes(monkeypatch):
         assert state.enabled == {}
         await state.enable("remote")
         provider = provider_holder[0]
-        first = mcp_transport(state.enabled["remote"]).auth
+        first = state.enabled["remote"].transport.auth
         assert provider.browser_visits == 1
         assert provider.registrations == 1
         assert credentials_path().exists()
         assert oct(credentials_path().stat().st_mode & 0o777) == "0o600"
         await state.enable("remote")
-        assert mcp_transport(state.enabled["remote"]).auth is first
+        assert state.enabled["remote"].transport.auth is first
         # Ordinary subsequent MCP connections use the already authenticated client.
-        async with state.enabled["remote"]:
-            pass
+        await state.enabled["remote"]._disconnect_unused()  # As when idle.
+        assert await state.enabled["remote"].connect()
         assert provider.browser_visits == 1
         state.disable("remote")
         # Re-enable, and a fresh process (new MCPState), reuse the saved sign-in and
         # registration without a browser, including when non-interactive.
         await state.enable("remote")
-        assert mcp_transport(state.enabled["remote"]).auth is not first
+        assert state.enabled["remote"].transport.auth is not first
         await MCPState().enable("remote", interactive=False)
         assert provider.browser_visits == 1
         assert provider.registrations == 1
@@ -203,7 +200,7 @@ def test_sign_in_persists_across_enable_cycles_and_processes(monkeypatch):
         await restarted.enable("remote", interactive=False)
         assert provider.grants[-1] == "refresh_token"
         assert provider.browser_visits == 1
-        stored = mcp_transport(restarted.enabled["remote"]).auth.token_storage_adapter
+        stored = restarted.enabled["remote"].transport.auth.token_storage_adapter
         assert (await stored.get_tokens()).access_token == "fake-refreshed-access-token"
         # Signing out forgets the credentials; the next enable needs a browser.
         await restarted.forget("remote")
@@ -412,7 +409,7 @@ def test_registration_forbidden_before_browser(monkeypatch, caplog):
     monkeypatch.setitem(globals(), "URL", "https://mcp.figma.com/mcp")
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider()
         provider.methods = ["client_secret_basic", "client_secret_post"]
         provider.registration_status = 403
@@ -432,8 +429,8 @@ def test_registration_forbidden_before_browser(monkeypatch, caplog):
 @pytest.mark.parametrize("registered", [False, True])
 def test_native_oauth_exchange_reuse_and_refresh(method, registered):
     async def run():
-        toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
-        auth = mcp_transport(toolset).auth
+        toolset = build_server("remote", {"url": URL, "auth": "oauth"})
+        auth = toolset.transport.auth
         provider = FakeOAuthProvider(method)
         provider.methods = [method]
         if registered:
@@ -468,9 +465,9 @@ def test_native_oauth_exchange_reuse_and_refresh(method, registered):
         # A fresh OAuth instance must reuse the saved registration and its auth
         # method, including when refreshing without an interactive browser.
         await expire_stored_access_token()
-        restarted = mcp_transport(
-            build_toolset("remote", {"url": URL, "auth": "oauth"}, interactive=False)
-        ).auth
+        restarted = build_server(
+            "remote", {"url": URL, "auth": "oauth"}, interactive=False
+        ).transport.auth
         transport = provider.install(restarted)
         async with httpx2.AsyncClient(auth=restarted, transport=transport) as client:
             assert (await client.get(URL)).status_code == 200
@@ -487,7 +484,7 @@ def test_root_issuer_matches_with_or_without_trailing_slash(advertised, issuer):
     authorization server, whose own metadata says `https://accounts.google.com`."""
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider(advertised=advertised, issuer=issuer)
         async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
             assert (await client.get(URL)).status_code == 200
@@ -504,7 +501,7 @@ def test_other_issuer_mismatches_are_still_rejected(advertised, issuer):
     from mcp.client.auth.exceptions import OAuthFlowError
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider(advertised=advertised, issuer=issuer)
         async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
             with pytest.raises(OAuthFlowError, match="issuer mismatch"):
@@ -530,7 +527,7 @@ def test_preregistered_client_skips_dynamic_registration(monkeypatch, advertised
     monkeypatch.setenv("FAKE_CLIENT_SECRET", "fake-client-secret")
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", PREREGISTERED)).auth
+        auth = build_server("remote", PREREGISTERED).transport.auth
         provider = FakeOAuthProvider(
             "client_secret_post", advertised=advertised, registration=False
         )
@@ -539,7 +536,7 @@ def test_preregistered_client_skips_dynamic_registration(monkeypatch, advertised
         assert provider.grants == ["authorization_code"]
         # A later process refreshes with the same client and never registers.
         await expire_stored_access_token()
-        restarted = mcp_transport(build_toolset("remote", PREREGISTERED, interactive=False)).auth
+        restarted = build_server("remote", PREREGISTERED, interactive=False).transport.auth
         transport = provider.install(restarted)
         async with httpx2.AsyncClient(auth=restarted, transport=transport) as client:
             assert (await client.get(URL)).status_code == 200
@@ -563,7 +560,7 @@ def test_preregistered_client_redirect_follows_the_reserved_socket(monkeypatch, 
     monkeypatch.setenv("FAKE_CLIENT_SECRET", "fake-client-secret")
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", PREREGISTERED)).auth
+        auth = build_server("remote", PREREGISTERED).transport.auth
         provider = FakeOAuthProvider("client_secret_post", registration=False)
         transport = provider.install(auth)
         installed = auth.context.redirect_handler
@@ -602,7 +599,7 @@ def test_preregistered_client_redirect_follows_the_reserved_socket(monkeypatch, 
 @pytest.mark.parametrize("mode", ["denied", "bad-state", "wait"])
 def test_native_oauth_failure_or_cancellation_never_exchanges_a_code(mode):
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider()
         provider.callback_mode = mode
         async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
@@ -627,7 +624,7 @@ def test_native_loopback_callback_closes_listener(cancel):
     """Exercise FastMCP's actual callback server, not a mock browser or real account."""
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         callback_url = f"http://localhost:{auth.redirect_port}/callback"
         auth._expected_state = "test-state"
         task = asyncio.create_task(auth.callback_handler())
@@ -682,7 +679,7 @@ def test_stale_callbacks_do_not_end_current_sign_in(monkeypatch, tmp_path, outco
     assert config_path() == config_dir / "mcp.json"
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider()
         browser_task = None
 
@@ -755,7 +752,7 @@ def test_callback_port_collision_is_replaced_before_registration():
     import socket
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider()
         browser_task = None
         original_signals = [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)]
@@ -825,7 +822,7 @@ def test_registered_port_collision_is_recoverable_without_browser():
     import socket
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider = FakeOAuthProvider()
         async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
             assert (await client.get(URL)).status_code == 200
@@ -851,12 +848,12 @@ def test_restart_reuses_the_registered_callback_port():
 
     async def run():
         provider = FakeOAuthProvider()
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
             assert (await client.get(URL)).status_code == 200
         registered_port = urlsplit(provider.authorization["redirect_uri"][0]).port
         # A refresh that the server rejects forces a new authorization after restart.
-        restarted = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        restarted = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         provider.install(restarted)  # Fake browser/callback only; the transport is below.
         original = provider.http
 
@@ -881,12 +878,12 @@ def test_restart_reuses_the_registered_callback_port():
 
 async def _signed_in_then_restarted(provider, *, expire=True):
     """Sign in once, then return a fresh OAuth object as the next process builds it."""
-    auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+    auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
     async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
         assert (await client.get(URL)).status_code == 200
     if expire:
         await expire_stored_access_token()
-    restarted = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+    restarted = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
     provider.install(restarted)
     return restarted
 
@@ -974,8 +971,8 @@ async def _exercise_callback_startup_failure():
 
     from pcode.diagnostics import error_details
 
-    toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
-    transport = mcp_transport(toolset)
+    toolset = build_server("remote", {"url": URL, "auth": "oauth"})
+    transport = toolset.transport
     auth = transport.auth
     provider = FakeOAuthProvider()
     auth.context.redirect_handler = provider.redirect
@@ -992,8 +989,8 @@ async def _exercise_callback_startup_failure():
     )
     with patch("uvicorn.Server.serve", fail_startup):
         try:
-            async with toolset:
-                raise AssertionError("Broken callback server unexpectedly connected")
+            await toolset.connect()
+            raise AssertionError("Broken callback server unexpectedly connected")
         except Exception as error:
             assert "callback server could not start" in str(error_details(error))
         else:
@@ -1028,7 +1025,7 @@ def test_callback_timeout_releases_reserved_port():
     from pcode.diagnostics import error_details
 
     async def run():
-        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        auth = build_server("remote", {"url": URL, "auth": "oauth"}).transport.auth
         auth._callback_timeout = 0.05
         with pytest.raises(Exception) as error:
             await auth.callback_handler()
@@ -1047,9 +1044,9 @@ def test_non_interactive_enable_never_opens_a_browser(monkeypatch):
     )
 
     async def run():
-        auth = mcp_transport(
-            build_toolset("remote", {"url": URL, "auth": "oauth"}, interactive=False)
-        ).auth
+        auth = build_server(
+            "remote", {"url": URL, "auth": "oauth"}, interactive=False
+        ).transport.auth
         provider = FakeOAuthProvider()
         transport = provider.install(auth)
         # The fake provider never browses; exercise pcode's own gate here.
@@ -1097,7 +1094,7 @@ class FakeMCPOAuthProvider(FakeOAuthProvider):
         return await super().http(request)
 
     def install_toolset(self, toolset):
-        transport = mcp_transport(toolset)
+        transport = toolset.transport
         self.install(transport.auth)
         transport.httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
             transport=httpx2.MockTransport(self.http), **kwargs
@@ -1116,10 +1113,10 @@ def test_oauth_handshake_advertises_forms_only_with_user_channel(monkeypatch, in
         state = MCPState()
         if interactive_session:
             state.confirm = confirm
-        toolset = build_toolset("remote", entry)
+        toolset = build_server("remote", entry)
         provider = FakeMCPOAuthProvider()
         provider.install_toolset(toolset)
-        monkeypatch.setattr("pcode.mcp.build_toolset", lambda name, raw, **kw: toolset)
+        monkeypatch.setattr("pcode.mcp.build_server", lambda name, raw, **kw: toolset)
         await state.enable("remote")
         capabilities = provider.client_capabilities
         if interactive_session:
@@ -1138,7 +1135,7 @@ def test_enable_allows_browser_sign_in_longer_than_default_init_timeout(monkeypa
 
     async def run():
         state = MCPState()
-        toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
+        toolset = build_server("remote", {"url": URL, "auth": "oauth"})
         provider = FakeMCPOAuthProvider()
         provider.install_toolset(toolset)
 
@@ -1146,8 +1143,8 @@ def test_enable_allows_browser_sign_in_longer_than_default_init_timeout(monkeypa
             await asyncio.sleep(5.1)
             return await provider.callback()
 
-        mcp_transport(toolset).auth.context.callback_handler = slow_browser
-        monkeypatch.setattr("pcode.mcp.build_toolset", lambda name, raw, **kw: toolset)
+        toolset.transport.auth.context.callback_handler = slow_browser
+        monkeypatch.setattr("pcode.mcp.build_server", lambda name, raw, **kw: toolset)
         async with asyncio.timeout(10):
             await state.enable("remote")
         assert list(state.enabled.values()) == [toolset]
@@ -1164,11 +1161,16 @@ def test_enable_oauth_failure_or_cancel_leaves_server_off(monkeypatch, mode):
 
     async def run():
         state = MCPState()
-        toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
         provider = FakeMCPOAuthProvider()
         provider.callback_mode = mode
-        provider.install_toolset(toolset)
-        monkeypatch.setattr("pcode.mcp.build_toolset", lambda name, raw, **kw: toolset)
+        built = []
+
+        def build(name, raw, **options):
+            built.append(build_server(name, raw, **options))
+            provider.install_toolset(built[-1])
+            return built[-1]
+
+        monkeypatch.setattr("pcode.mcp.build_server", build)
         if mode == "wait":
             task = asyncio.create_task(state.enable("remote"))
             try:
@@ -1182,63 +1184,10 @@ def test_enable_oauth_failure_or_cancel_leaves_server_off(monkeypatch, mode):
             with pytest.raises(Exception):
                 await state.enable("remote")
         assert state.enabled == {}
-        assert mcp_transport(toolset).auth._callback_socket is None
-        # Retry after failure/cancellation should succeed, without poisoning the client.
+        assert built[0].auth._callback_socket is None
+        assert built[0].closed and not built[0].connected
         provider.callback_mode = "success"
         await state.enable("remote")
-        assert list(state.enabled.values()) == [toolset]
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
-def test_enable_publishes_only_after_connection_teardown(monkeypatch, outcome):
-    from types import SimpleNamespace
-
-    path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"mcpServers": {"remote": {"url": URL, "auth": "oauth"}}}))
-
-    async def run():
-        exiting = asyncio.Event()
-        finish = asyncio.Event()
-
-        class Connection:
-            wrapped = SimpleNamespace(
-                client=SimpleNamespace(transport=SimpleNamespace(auth=object()))
-            )
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                exiting.set()
-                await finish.wait()
-                if outcome == "failure":
-                    raise RuntimeError("Connection teardown failed")
-
-        connection = Connection()
-        monkeypatch.setattr("pcode.mcp.build_toolset", lambda name, raw, **kw: connection)
-        state = MCPState()
-        task = asyncio.create_task(state.enable("remote"))
-        try:
-            await asyncio.wait_for(exiting.wait(), 5)
-            assert state.enabled == {}
-            if outcome == "cancel":
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            elif outcome == "failure":
-                finish.set()
-                with pytest.raises(RuntimeError, match="teardown failed"):
-                    await task
-            else:
-                finish.set()
-                await task
-            assert list(state.enabled.values()) == ([connection] if outcome == "success" else [])
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+        assert list(state.enabled.values()) == [built[1]]
 
     asyncio.run(run())

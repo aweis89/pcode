@@ -30,7 +30,6 @@
   "src/pcode/controller.py": 4500,
   "src/pcode/host.py": 3200,
   "src/pcode/live.py": 2700,
-  "src/pcode/mcp.py": 1600,
   "src/pcode/preferences.py": 1900,
   "src/pcode/ui.py": 5300
 }
