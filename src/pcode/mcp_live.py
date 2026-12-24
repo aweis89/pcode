@@ -102,8 +102,12 @@ class ServerTools(AbstractToolset):
         return await self.call(tool.item, tool_args, replace(ctx, tool_name=tool.item.name))
 
     async def call(self, tool: CachedTool, args: dict[str, Any], ctx) -> Any:
+        from pcode.mcp import MCPConnectError
+
         if self._gave_up is not None:
             raise self.unavailable_error()
+        if not self._connects and self.server.connected:
+            self._connects = 1  # By an earlier turn.
         # A subprocess that died is started again once per turn, not on every retry
         # of a call that keeps crashing it.
         if self.server.stdio and self._connects > 1 and not self.server.connected:
@@ -121,7 +125,8 @@ class ServerTools(AbstractToolset):
                 self.server.forget_catalog()
             raise
         except Exception as error:
-            if auth_failure(error) is None:
+            # The connection can be lost between connecting and calling, and opened again there.
+            if auth_failure(error) is None and not isinstance(error, MCPConnectError):
                 raise
             raise self._give_up(error) from error
 

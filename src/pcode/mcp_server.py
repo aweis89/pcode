@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 STDIO_INIT_TIMEOUT = 30.0  # seconds from launch until the server answers its handshake
 SIGN_IN_TIMEOUT = 300.0  # the handshake covers a browser sign-in
 HTTP_IDLE_SECONDS = 300.0  # then an unused HTTP connection is dropped
+FORGOTTEN_WAIT_SECONDS = 10.0  # for other requests to leave a forgotten session
 STDERR_LOG_MAX_BYTES = 1_000_000
 """Past this size a server's log is renamed to `<name>.log.1`, replacing the previous one."""
 
@@ -60,8 +61,11 @@ class McpServer:
         self._listed = False  # Whether `_catalog` came from this connection.
         self._lock = asyncio.Lock()  # Held to connect and to disconnect.
         self._open = False
-        self._suspect = False  # An HTTP request failed below the tool call itself.
+        self._suspect = False  # An HTTP request got no proper answer.
         self._active = 0  # Requests in flight.
+        self._unused = asyncio.Event()  # No requests in flight.
+        self._unused.set()
+        self._unreachable = ""  # `status.error`, when any answer proves it out of date.
         self._idle: asyncio.TimerHandle | None = None
         self._stopping: set[asyncio.Task] = set()
         self.closed = False
@@ -221,12 +225,15 @@ class McpServer:
         """The open connection, kept open while in use; whether this opened it."""
         opened = await self.connect()
         self._active += 1
+        self._unused.clear()
         if self._idle is not None:
             self._idle.cancel()
         try:
             yield opened
         finally:
             self._active -= 1
+            if not self._active:
+                self._unused.set()
             if not self.stdio and not self._active and not self.closed:
                 self._idle = asyncio.get_running_loop().call_later(
                     HTTP_IDLE_SECONDS, lambda: self._background(self._disconnect_unused())
@@ -242,12 +249,23 @@ class McpServer:
         for retried in (False, True):
             async with self._connection() as opened:
                 try:
-                    return await send()
+                    result = await send()
                 except Exception as error:
-                    if _below_the_call(error):
+                    forgotten = _session_forgotten(error)
+                    if forgotten or _unanswered(error):
                         self._suspect = not self.stdio
-                    if retried or opened or not _session_forgotten(error):
+                    if retried or opened or not forgotten:
                         raise
+                else:
+                    if self._unreachable and self.status.error == self._unreachable:
+                        self.status.error = ""
+                    self._unreachable = ""
+                    return result
+            # The session is replaced once nobody uses it; parallel requests are
+            # being told the same.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(FORGOTTEN_WAIT_SECONDS):
+                    await self._unused.wait()
 
     async def sign_in(self) -> None:
         """Connect, signing in if need be. Only a failed sign-in counts against it.
@@ -280,13 +298,17 @@ class McpServer:
             return known
         from pcode.mcp_proxy import catalog_from_tools
 
-        # `MCPToolset` caches the list until the server says that it changed.
+        # `MCPToolset` caches the list until the server says that it changed,
+        # which not every server does.
+        if refresh:
+            self._forget_listing()
         tools = await self._request(lambda: self.toolset.get_tools(ctx))
         catalog = catalog_from_tools(tools, instructions=self._instructions())
         if not self._listed or self._catalog is None or not self._catalog.same_as(catalog):
             self._catalog = catalog
             self._listed = True
-            if self.config is not None:
+            # Once closed, a sign-out may have deleted the saved one for good.
+            if self.config is not None and not self.closed:
                 from pcode.mcp import active_profile_id
                 from pcode.mcp_proxy import save_disk_catalog
 
@@ -301,9 +323,15 @@ class McpServer:
         except AttributeError:
             return None
 
+    def _forget_listing(self) -> None:
+        """Have the next listing ask the server. FastMCP's own cache, as above."""
+        if getattr(self.toolset, "_cached_tools", None) is not None:
+            self.toolset._cached_tools = None
+
     def forget_catalog(self) -> None:
         self._catalog = None
         self._listed = False
+        self._forget_listing()
         if self.config is not None:
             from pcode.mcp import active_profile_id
             from pcode.mcp_proxy import delete_disk_catalog
@@ -334,9 +362,9 @@ class McpServer:
                 failure = getattr(self.auth, "failure", None)
                 if failure is not None and auth_failure(failure) is not None:
                     raise failure from error
-                if auth_failure(error) is None and _connection_dropped(error):
+                if auth_failure(error) is None and (reason := _unanswered(error)):
                     raise ModelRetry(
-                        f"MCP server '{self.name}' dropped the connection during the call, "
+                        f"MCP server '{self.name}' gave no proper answer to the call ({reason}), "
                         "which may or may not have taken effect. Check before repeating it."
                     ) from error
                 raise
@@ -386,6 +414,7 @@ class McpServer:
         if self.closed:
             return message
         self.status.error = message
+        self._unreachable = "" if auth_failure(error) else message
         if sign_in:
             self.status.needs_sign_in = True
             self.status.challenge = getattr(self.auth, "challenge", None)
@@ -408,24 +437,38 @@ def _no_run_context():
     return set_current_run_context(None)
 
 
-def _below_the_call(error: BaseException) -> bool:
-    """Whether the request itself failed, rather than the tool reporting an error."""
-    from pydantic_ai.exceptions import ModelRetry
+def _protocol_error(error: BaseException) -> Any:
+    """The MCP error that answered the request, unless the tool itself reported one."""
+    from mcp.shared.exceptions import MCPError
 
-    return not isinstance(error, ModelRetry) or error.__cause__ is not None
+    if type(error).__module__.startswith("pcode"):
+        return None  # Connecting failed, so there was no request.
+    # `MCPToolset` raises both as `ModelRetry`, but only the former has a cause.
+    return find_cause(error.__cause__ or error, MCPError)
 
 
 def _session_forgotten(error: BaseException) -> bool:
     """Whether the MCP SDK read a 404 for its session: refused before it was acted on."""
-    return _below_the_call(error) and "Session terminated" in (str(error), str(error.__cause__))
+    failure = _protocol_error(error)
+    return failure is not None and failure.message == "Session terminated"
 
 
-def _connection_dropped(error: BaseException) -> bool:
-    """Whether the connection went away under a request, its fate unknown."""
-    if str(error) == "Connection closed":
-        return _below_the_call(error)
-    # FastMCP raises what ended its session task as it was.
-    return not type(error).__module__.startswith(("pydantic_ai", "pcode"))
+def _unanswered(error: BaseException) -> str:
+    """Why a request got no answer from the server, so its fate is unknown; else ""."""
+    from mcp_types import REQUEST_TIMEOUT
+
+    failure = _protocol_error(error)
+    if failure is None:
+        # FastMCP raises what ended its session task as it was.
+        ours = type(error).__module__.startswith(("pydantic_ai", "pcode"))
+        return "" if ours else type(error).__name__
+    # The MCP SDK's own words for a lost connection and an HTTP error with no MCP
+    # answer in it. Any other error is the server's answer.
+    if failure.code == REQUEST_TIMEOUT:
+        return "it timed out"
+    if failure.message in ("Connection closed", "Server returned an error response"):
+        return failure.message
+    return ""
 
 
 def stderr_log_path(name: str) -> Path:
@@ -504,6 +547,7 @@ def _recording_transport() -> type:
     """
     import httpx2
     from fastmcp.client.transports import StreamableHttpTransport
+    from mcp_types import METHOD_NOT_FOUND
 
     class RecordingTransport(StreamableHttpTransport):
         failed_status: int | None = None
@@ -520,6 +564,11 @@ def _recording_transport() -> type:
             self.failed_status = response.status_code if failed else None
             challenge = response.headers.get("www-authenticate", "") if failed else ""
             self.oauth_challenge = "resource_metadata=" in challenge
+            if response.status_code == 404 and "mcp-session-id" in request.headers:
+                # The spec's answer for a session it forgot. The SDK only reads it as
+                # one without an MCP error in the body, which its own server sends.
+                if str(METHOD_NOT_FOUND).encode() not in await response.aread():
+                    response.headers["content-type"] = "text/plain"
 
     return RecordingTransport
 
