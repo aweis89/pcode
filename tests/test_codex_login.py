@@ -31,10 +31,10 @@ def test_login_command_rebuilds_a_codex_conversation_model(monkeypatch):
     monkeypatch.setattr(codex_login, "login", fake_login)
     monkeypatch.setattr("pcode.agent.codex_model", lambda model: f"rebuilt {model}")
     app.handle("/login openai-codex")
-    assert app.controller.login_requested == "openai-codex"
-    asyncio.run(app.controller.perform_login())
+    assert app.controller.logins.requested == "openai-codex"
+    asyncio.run(app.controller.logins.perform_login())
 
-    assert app.controller.login_requested is None
+    assert app.controller.logins.requested is None
     assert calls == ["login"]
     assert runtime.agent.model == "rebuilt openai-codex:test-model"
     assert runtime.history == ["existing"]
@@ -50,7 +50,7 @@ def test_login_keeps_a_non_codex_conversation_model(monkeypatch):
 
     monkeypatch.setattr(codex_login, "login", fake_login)
     app.handle("/login openai-codex")
-    asyncio.run(app.controller.perform_login())
+    asyncio.run(app.controller.logins.perform_login())
     assert runtime.agent.model == "original"
 
 
@@ -62,7 +62,7 @@ def test_failed_login_reports_without_touching_the_model(monkeypatch):
 
     monkeypatch.setattr(codex_login, "login", fail)
     app.handle("/login openai-codex")
-    asyncio.run(app.controller.perform_login())
+    asyncio.run(app.controller.logins.perform_login())
     assert runtime.agent.model == "original"
     assert "`codex` command was not found" in buffer.getvalue()
 
@@ -80,7 +80,7 @@ def test_ctrl_c_cancels_a_waiting_login_and_frees_the_session(monkeypatch):
     controller = app.controller
 
     async def scenario():
-        login = asyncio.create_task(controller.perform_login())
+        login = asyncio.create_task(controller.logins.perform_login())
         await started.wait()
         # Busy is what sends Ctrl+C to cancel rather than to the draft.
         assert controller.activity.busy
@@ -88,7 +88,7 @@ def test_ctrl_c_cancels_a_waiting_login_and_frees_the_session(monkeypatch):
         await login  # The cancelled sign-in must not take the command loop with it.
 
     asyncio.run(scenario())
-    assert controller.login_task is None
+    assert controller.logins.task is None
     assert not controller.activity.busy
     assert runtime.agent.model == "original"
     assert "OpenAI Codex sign-in cancelled." in buffer.getvalue()
@@ -107,11 +107,11 @@ def test_ctrl_c_before_the_login_starts_does_not_rerun_it_later(monkeypatch):
 
     async def scenario():
         asyncio.get_running_loop().call_soon(controller.cancel)
-        await controller.perform_login()
+        await controller.logins.perform_login()
 
     asyncio.run(scenario())
     assert calls == []
-    assert controller.login_requested is None
+    assert controller.logins.requested is None
 
 
 def browser_wait(monkeypatch):
@@ -139,13 +139,13 @@ def test_login_during_a_turn_waits_beside_it_and_switches_the_model(monkeypatch)
         # back to the command loop while the browser still waits.
         await asyncio.wait_for(controller.dispatch("/login openai-codex", idle=False), 1)
         await started.wait()
-        assert controller.login_task is not None and not turn.done()
+        assert controller.logins.task is not None and not turn.done()
         assert "unavailable while working" not in buffer.getvalue()
-        login = controller.login_task
+        login = controller.logins.task
         finish.set()
         await asyncio.wait_for(login, 1)
         await asyncio.sleep(0)  # Its done callback settles it.
-        assert controller.login_task is None and not turn.done()
+        assert controller.logins.task is None and not turn.done()
         turn.cancel()
         await asyncio.gather(turn, return_exceptions=True)
 
@@ -163,9 +163,9 @@ def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await started.wait()
-        login = controller.login_task
+        login = controller.logins.task
         controller.cancel()
         await asyncio.gather(turn, return_exceptions=True)
         assert turn.cancelled() and not login.done()
@@ -178,7 +178,7 @@ def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
         await asyncio.sleep(0)
 
     asyncio.run(scenario())
-    assert controller.login_task is None
+    assert controller.logins.task is None
     assert not controller.activity.busy
     assert runtime.agent.model == "original"
     assert "OpenAI Codex sign-in cancelled." in buffer.getvalue()
@@ -193,9 +193,9 @@ def test_queued_prompts_do_not_wait_on_the_browser(monkeypatch):
         controller.queue.put("next", "queue")
         assert controller.activity.queued_prompts and not controller.working()
         app.handle("/login openai-codex")
-        await asyncio.wait_for(controller.perform_login(), 1)
+        await asyncio.wait_for(controller.logins.perform_login(), 1)
         await started.wait()
-        login = controller.login_task
+        login = controller.logins.task
         finish.set()
         await asyncio.wait_for(login, 1)
 
@@ -210,9 +210,9 @@ def test_ending_the_session_stops_a_login_waiting_beside_a_turn(monkeypatch):
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await started.wait()
-        login = controller.login_task
+        login = controller.logins.task
         controller.cancel_all()
         await asyncio.wait_for(asyncio.gather(turn, login, return_exceptions=True), 1)
         assert turn.cancelled() and login.done()
@@ -228,7 +228,7 @@ def test_a_login_left_waiting_after_its_turn_names_itself_in_refusals(monkeypatc
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await started.wait()
         turn.cancel()
         await asyncio.gather(turn, return_exceptions=True)
@@ -236,7 +236,7 @@ def test_a_login_left_waiting_after_its_turn_names_itself_in_refusals(monkeypatc
         controller.turn_ended(False)
         assert controller.activity.busy
         await controller.dispatch("/logout", idle=False)
-        login = controller.login_task
+        login = controller.logins.task
         finish.set()
         await asyncio.wait_for(login, 1)
 
@@ -252,12 +252,12 @@ def test_a_second_login_is_refused_while_one_waits(monkeypatch):
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await started.wait()
         app.handle("/login openai-codex")
-        await controller.perform_login()
-        assert controller.login_requested is None
-        login = controller.login_task
+        await controller.logins.perform_login()
+        assert controller.logins.requested is None
+        login = controller.logins.task
         finish.set()
         turn.cancel()
         await asyncio.wait_for(asyncio.gather(turn, login, return_exceptions=True), 1)
@@ -286,22 +286,22 @@ def test_switching_login_provider_cancels_the_waiting_login_beside_a_turn(monkey
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await codex_started.wait()
-        first = controller.login_task
+        first = controller.logins.task
         assert first is not None
 
         # Switching to another provider cancels the waiting Codex login and starts Claude.
         app.handle("/login claude")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await claude_started.wait()
         assert first.cancelled()
-        second = controller.login_task
+        second = controller.logins.task
         assert second is not None and second is not first
         claude_finish.set()
         await asyncio.wait_for(second, 1)
         await asyncio.sleep(0)
-        assert controller.login_task is None
+        assert controller.logins.task is None
         turn.cancel()
         await asyncio.gather(turn, return_exceptions=True)
 
@@ -338,17 +338,17 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
         try:
             controller.command("/login openai-codex")
             await asyncio.wait_for(codex_started.wait(), 1)
-            first = controller.login_task
+            first = controller.logins.task
             assert first is not None and not first.done()
 
             # A typo does not cancel the waiting sign-in.
-            assert not controller._should_cancel_blocking_login("/login bogus")
+            assert not controller.logins._replaced_by("/login bogus")
 
             # Switching to another provider cancels the blocking Codex sign-in and runs Claude.
             controller.command("/login claude")
             await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
-            assert controller.login_task is None
+            assert controller.logins.task is None
         finally:
             controller.running = False
             loop.cancel()
@@ -383,19 +383,19 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
         try:
             controller.command("/login openai-codex")
             await asyncio.wait_for(codex_started.wait(), 1)
-            first = controller.login_task
+            first = controller.logins.task
             assert first is not None and not first.done()
             # Same-provider model switch does not cancel the waiting Codex sign-in.
-            assert not controller._should_cancel_blocking_login("/model openai-codex:other-model")
-            assert not controller._should_cancel_blocking_login("/model --save")
-            assert controller._should_cancel_blocking_login("/model claude:claude-opus-5-5 --save")
+            assert not controller.logins._replaced_by("/model openai-codex:other-model")
+            assert not controller.logins._replaced_by("/model --save")
+            assert controller.logins._replaced_by("/model claude:claude-opus-5-5 --save")
             # Switching to a named profile on the same provider unblocks a default login.
-            assert controller._should_cancel_blocking_login("/model openai-codex@work:gpt-5")
+            assert controller.logins._replaced_by("/model openai-codex@work:gpt-5")
             # Different-provider model switch cancels the blocking sign-in and runs `/model`.
             controller.command("/model claude:claude-opus-5-5")
             await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
             assert first.cancelled()
-            assert controller.login_task is None
+            assert controller.logins.task is None
         finally:
             controller.running = False
             loop.cancel()
@@ -423,13 +423,13 @@ def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secre
         try:
             controller.command("/login openai-codex")
             await asyncio.wait_for(codex_started.wait(), 1)
-            first = controller.login_task
+            first = controller.logins.task
             assert first is not None and not first.done()
             controller.queue.put("follow-up", "queue")
-            assert not controller._should_cancel_blocking_login("/login antigravity")
-            assert not controller._should_cancel_blocking_login("/login anthropic@work")
+            assert not controller.logins._replaced_by("/login antigravity")
+            assert not controller.logins._replaced_by("/login anthropic@work")
             # Browser-only provider switch still unblocks even with a queued prompt.
-            assert controller._should_cancel_blocking_login("/login claude")
+            assert controller.logins._replaced_by("/login claude")
             controller.cancel()
             await asyncio.wait_for(controller.holds.until_free(HoldKind.COMMAND), 1)
         finally:
@@ -448,13 +448,13 @@ def test_switching_to_secret_prompt_beside_a_turn_preserves_waiting_browser_logi
     async def scenario():
         turn = begin_turn(controller)
         app.handle("/login openai-codex")
-        await controller.perform_login()
+        await controller.logins.perform_login()
         await codex_started.wait()
-        first = controller.login_task
+        first = controller.logins.task
 
         app.handle("/login antigravity")
-        await controller.perform_login()
-        assert controller.login_task is first and not first.done()
+        await controller.logins.perform_login()
+        assert controller.logins.task is first and not first.done()
 
         codex_finish.set()
         turn.cancel()
@@ -533,7 +533,7 @@ def test_codex_login_non_eaddrinuse_oserror_fails_immediately(tmp_path):
 def test_unknown_login_source_shows_usage():
     app, _, buffer = make_app("openai-codex:test-model")
     app.handle("/login gemini")
-    assert app.controller.login_requested is None
+    assert app.controller.logins.requested is None
     assert "Usage: /login [claude|openai-codex|antigravity|grok|google-cloud]" in buffer.getvalue()
 
 
@@ -555,9 +555,9 @@ def test_bare_logout_removes_the_codex_login(monkeypatch):
     codex_login.write_credentials(codex_login.credentials_path(), tokens())
     app, _, buffer = make_app("openai-codex:test-model")
     app.handle("/logout")
-    assert app.controller.logout_requested == "openai-codex"
+    assert app.controller.logins.logout_requested == "openai-codex"
     assert "anthropic" not in app.controller.registry.find("/logout").arguments
-    app.controller.logout_requested = None
+    app.controller.logins.logout_requested = None
     app.handle("/logout gemini")
     assert "Usage: /logout [openai-codex]" in buffer.getvalue()
 

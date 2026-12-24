@@ -259,9 +259,9 @@ def test_controller_login_antigravity_uses_read_secret_and_resets_model(monkeypa
 
     # Bare /login on an antigravity session selects antigravity.
     app.handle("/login")
-    assert app.controller.login_requested == "antigravity"
+    assert app.controller.logins.requested == "antigravity"
 
-    asyncio.run(app.controller.perform_login())
+    asyncio.run(app.controller.logins.perform_login())
 
     app.read_secret.assert_awaited_once()
     title, prompt, detail = app.read_secret.call_args.args
@@ -287,10 +287,10 @@ def test_controller_login_antigravity_dismissed_cancels_cleanly(monkeypatch, tmp
     app.read_secret = AsyncMock(return_value=None)
 
     app.handle("/login antigravity")
-    asyncio.run(app.controller.perform_login())
+    asyncio.run(app.controller.logins.perform_login())
 
     assert "Antigravity sign-in cancelled." in buffer.getvalue()
-    assert app.controller.login_task is None
+    assert app.controller.logins.task is None
 
 
 def test_controller_login_antigravity_refuses_when_busy_without_starting_task():
@@ -299,9 +299,9 @@ def test_controller_login_antigravity_refuses_when_busy_without_starting_task():
     buffer = StringIO()
     app = PreviewApp(model="antigravity:gemini-4-neon", console=Console(file=buffer))
     app.controller.activity.queued_prompts.append("queued prompt")
-    app.controller.login_requested = "antigravity"
+    app.controller.logins.requested = "antigravity"
 
-    asyncio.run(app.controller.perform_login())
+    asyncio.run(app.controller.logins.perform_login())
 
-    assert app.controller.login_task is None
+    assert app.controller.logins.task is None
     assert "Wait for active work and queued messages to finish" in buffer.getvalue()

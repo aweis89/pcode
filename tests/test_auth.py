@@ -59,17 +59,17 @@ def test_login_works_from_a_session_on_another_provider():
     buffer = StringIO()
     app = PreviewApp(model="openai-codex:test", runtime=Mock(), console=Console(file=buffer))
     app.handle("/login claude")
-    assert app.controller.login_requested == "claude"
+    assert app.controller.logins.requested == "claude"
 
 
 def test_login_signs_in_to_claude_code():
     buffer = StringIO()
     app = PreviewApp(console=Console(file=buffer))
     app.handle("/login")
-    assert app.controller.login_requested == "claude"
-    app.controller.login_requested = None
+    assert app.controller.logins.requested == "claude"
+    app.controller.logins.requested = None
     app.handle("/login anthropic")
-    assert app.controller.login_requested is None
+    assert app.controller.logins.requested is None
     assert "Usage: /login [claude|openai-codex|antigravity|grok|google-cloud]" in buffer.getvalue()
 
 
@@ -85,12 +85,12 @@ def test_bare_login_defaults_to_current_provider():
         )
         app = PreviewApp(model=model, runtime=runtime, console=Console(file=StringIO()))
         app.handle("/login")
-        assert app.controller.login_requested == expected
+        assert app.controller.logins.requested == expected
 
 
 def test_unknown_login_source_is_rejected():
     buffer = StringIO()
     app = PreviewApp(console=Console(file=buffer))
     app.handle("/login codex")
-    assert app.controller.login_requested is None
+    assert app.controller.logins.requested is None
     assert "Usage: /login" in buffer.getvalue()

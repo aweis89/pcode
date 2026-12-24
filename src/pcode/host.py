@@ -736,7 +736,7 @@ class _Client:
         self.host.controller.side_questions.cancel()
 
     def dismiss_auth_retry(self) -> None:
-        self.host.controller.dismiss_auth_retry()
+        self.host.controller.auth_retry.stop_watching()
 
     def watch_job(self, job_id) -> None:
         self.host.controller.watch_job(job_id)

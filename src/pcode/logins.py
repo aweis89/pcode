@@ -1,9 +1,9 @@
 """Provider sign-in and sign-out for a session: `/login` and `/logout`.
 
 `Logins` is a collaborator of `SessionController`, which holds one as
-`controller.logins`. The commands only record what was asked for
-(`controller.login_requested` / `logout_requested`); the controller's command
-loop runs the browser or secret-entry flow once the handler returns.
+`controller.logins`. The commands only record what was asked for (`requested` /
+`logout_requested`); the controller's command loop runs the browser or
+secret-entry flow (`perform_login`) once the handler returns.
 
 Supports both default single-account logins (`/login openai-codex`, `/login claude`,
 `/login antigravity`) and named multi-account profiles (`/login PROVIDER@PROFILE`,
@@ -15,8 +15,18 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from pcode.auth_retry import provider_matches
+from pcode.preferences import SAVE_FLAG
+
 if TYPE_CHECKING:
     from pcode.controller import SessionController
+
+
+def needs_secret_prompt(source: str | None) -> bool:
+    """Whether signing in to `source` asks for a key or code in the terminal."""
+    return source == "antigravity" or (
+        bool(source) and "@" in source and not source.startswith("openai-codex@")
+    )
 
 
 class Logins:
@@ -24,6 +34,14 @@ class Logins:
 
     def __init__(self, controller: SessionController) -> None:
         self.controller = controller
+        # What `/login` and `/logout` asked for, until the command loop does it.
+        self.requested: str | None = None
+        self.logout_requested: str | None = None
+        self.task: asyncio.Task | None = None
+        # What `task` signs in to (e.g. "claude", "openai-codex@work").
+        self._source: str | None = None
+        # True while the command loop waits for `task`: nothing else was running.
+        self._blocking = False
 
     @property
     def view(self):
@@ -81,7 +99,7 @@ class Logins:
             except ValueError as error:
                 self.view.error(str(error))
                 return
-            self.controller.login_requested = f"{account_provider(provider_raw)}@{profile}"
+            self.requested = f"{account_provider(provider_raw)}@{profile}"
             return
 
         sources = login_sources()
@@ -91,7 +109,7 @@ class Logins:
         if source not in sources:
             self.view.note(f"Usage: /login [{'|'.join(sources)}] (or PROVIDER@PROFILE)")
             return
-        self.controller.login_requested = source
+        self.requested = source
 
     def logout(self, argument: str) -> None:
         from pcode.accounts import (
@@ -115,7 +133,7 @@ class Logins:
             except ValueError as error:
                 self.view.error(str(error))
                 return
-            self.controller.logout_requested = f"{account_provider(provider_raw)}@{profile}"
+            self.logout_requested = f"{account_provider(provider_raw)}@{profile}"
             return
 
         sources = logout_sources()
@@ -123,9 +141,155 @@ class Logins:
         if source not in sources:
             self.view.note(f"Usage: /logout [{'|'.join(sources)}] (or PROVIDER@PROFILE)")
             return
-        self.controller.logout_requested = source
+        self.logout_requested = source
 
-    async def perform_login(self, source: str | None, *, beside: bool = False) -> bool:
+    # --- The sign-in under way ---
+
+    def cancel(self) -> None:
+        """Stop the sign-in, once: a second time would interrupt its cleanup."""
+        if self.task is not None and not self.task.done() and not self.task.cancelling():
+            self.task.cancel()
+
+    def _runs_beside(self) -> bool:
+        """Whether other work or queued prompts mean a sign-in must run beside them."""
+        controller = self.controller
+        return bool(controller.foreground_tasks() or controller.activity.queued_prompts)
+
+    def _forget(self, task: asyncio.Task) -> None:
+        if self.task is task:
+            self.task = None
+            self._source = None
+
+    def give_way_to(self, text: str) -> None:
+        """Cancel a sign-in the command loop waits for if `text` switches away from it."""
+        if self._blocking and self.task is not None and self._replaced_by(text):
+            self.cancel()
+
+    def _replaced_by(self, text: str) -> bool:
+        parts = text.strip().split(maxsplit=1)
+        if not parts:
+            return False
+        name = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if name == "/login":
+            target = self.resolve_target(arg)
+            if target is None or target == self._source:
+                return False
+            # Don't cancel a waiting browser sign-in if the incoming interactive
+            # sign-in will be refused because prompts or other work are queued.
+            return not (needs_secret_prompt(target) and self._runs_beside())
+        if name == "/model" and arg:
+            from pcode.models import has_provider
+
+            words = [word for word in arg.split() if word != SAVE_FLAG]
+            if len(words) == 1 and has_provider(words[0]):
+                return not self._signs_in(words[0])
+        return False
+
+    def _signs_in(self, spec: str) -> bool:
+        """Whether `spec` uses the provider being signed in to, and its profile if it has one."""
+        from pcode.accounts import account_provider, parse_model_spec
+
+        parsed = parse_model_spec(spec)
+        if not provider_matches(parsed.provider, self._source):
+            return False
+        source = self._source or ""
+        if "@" in source:
+            source_provider, _, source_profile = source.partition("@")
+            if account_provider(parsed.provider) != account_provider(source_provider):
+                return False
+            return parsed.is_wildcard or parsed.profile == source_profile
+        return parsed.profile is None or parsed.is_wildcard
+
+    async def perform_login(self, tag=None) -> None:
+        """Run the requested sign-in as cancellable work, so Ctrl+C abandons it.
+
+        Waiting on a browser holds the session busy, which is what routes
+        Ctrl+C to `cancel` rather than to the draft. A cancelled sign-in ends
+        here; only the command loop's own cancellation propagates.
+
+        Sent while a turn or other work runs, the sign-in waits beside it
+        instead, so switching accounts never stops a long turn: the command
+        loop carries on, and the turn's next request uses the new login (see
+        `_sign_in`). Ctrl+C stops that work first and the sign-in once it is all
+        that is left (`SessionController.cancel`).
+        """
+        # Taken here, not in the task: a Ctrl+C landing before the task's first
+        # step must still consume the request, or the next command would rerun it.
+        source, self.requested = self.requested, None
+        retry = self.controller.auth_retry
+        had_auth_watch = retry.watching
+        retry.stop_watching()
+        if self.task is not None and self.task.done():
+            self._forget(self.task)
+        # Queued prompts count: the next turn would otherwise wait on the browser.
+        beside = self._runs_beside()
+        secret_prompt = needs_secret_prompt(source)
+        if self.task is not None:
+            if source == self._source:
+                # Both flows wait on a browser, and Codex's on a fixed local port.
+                how = "press Ctrl+C once nothing else runs" if beside else "press Ctrl+C to cancel"
+                self.view.warning(
+                    f"A sign-in is already waiting in the browser. Finish it, or {how}."
+                )
+                return
+            if secret_prompt and beside:
+                self.view.warning(
+                    "Wait for active work and queued messages to finish before running "
+                    f"/login {source} (it opens an interactive entry prompt)."
+                )
+                return
+            # Switching providers/accounts: cancel the previous waiting sign-in so
+            # its browser flow/subprocess cleans up before starting the new one.
+            previous = self.task
+            self.cancel()
+            await asyncio.gather(previous, return_exceptions=True)
+            self._forget(previous)
+            beside = self._runs_beside()
+        should_auto_continue = not beside and retry.awaits(source)
+        if secret_prompt and beside:
+            self.view.warning(
+                "Wait for active work and queued messages to finish before running "
+                f"/login {source} (it opens an interactive entry prompt)."
+            )
+            return
+        task = asyncio.create_task(self._sign_in(source, beside=beside))
+        self.task = task
+        self._source = source
+        self.controller.refresh_busy()
+        if beside:
+            task.add_done_callback(self._finished)
+            return
+        self._blocking = True
+        if tag is not None:
+            self.view.command_started(tag)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            self._blocking = False
+            if tag is not None:
+                self.view.command_finished()
+            self._forget(task)
+            self.controller.refresh_busy()
+        continued = False
+        if not task.cancelled():
+            succeeded = bool(task.result())
+            if succeeded and should_auto_continue and retry.possible(source):
+                continued = retry.retry()
+        if not continued and had_auth_watch and retry.possible("google-cloud"):
+            retry.watch("google-cloud")
+
+    def _finished(self, task: asyncio.Task) -> None:
+        """A sign-in that ran beside other work ended: nothing awaits it to settle it."""
+        self._forget(task)
+        self.controller.refresh_busy()
+        if not task.cancelled() and (error := task.exception()) is not None:
+            self.controller.command_failed("/login", error)
+
+    async def _sign_in(self, source: str | None, *, beside: bool = False) -> bool:
         """Sign in; `beside` says a turn or queued prompt carries on meanwhile.
 
         Either way the conversation's next model request uses the new login,
@@ -428,7 +592,7 @@ class Logins:
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, delete_credentials
 
-        requested, self.controller.logout_requested = self.controller.logout_requested, None
+        requested, self.logout_requested = self.logout_requested, None
         if requested and "@" in requested:
             provider, _, profile = requested.partition("@")
             try:

@@ -799,7 +799,7 @@ def test_live_failover_model_refreshes_after_accounts_and_login_logout(tmp_path,
     ]
 
     # /logout PROVIDER@PROFILE refreshes live FailoverModel to drop the removed account.
-    app.controller.logout_requested = "openai@third"
+    app.controller.logins.logout_requested = "openai@third"
     asyncio.run(app.controller.logins.perform_logout())
     assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
         "openai@personal:gpt-5",
