@@ -708,3 +708,34 @@ def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
 
     with pytest.raises(SignInRequired):
         asyncio.run(McpServer("remote", OAuthListingToolset()).sign_in())
+
+
+def test_a_long_search_result_keeps_the_best_schema_and_names_the_rest():
+    def tool(name, size):
+        schema = {"type": "object", "properties": {"a": {"description": "x" * size}}}
+        return CachedTool(name, f"Edit an event. {name} " + "words " * 100, schema)
+
+    catalogs = {
+        "calendar": ServerCatalog(
+            tools=(tool("create_event", 20_000), tool("delete_event", 3_000), tool("event", 10)),
+            instructions="Use RFC 3339 times.",
+        )
+    }
+    result = search_catalogs(catalogs, query="create event")
+    best, *others = result["tools"]
+    # Whole however long, or nothing could be called.
+    assert best["tool"] == "create_event" and best["input_schema"]
+    assert {entry["tool"] for entry in others} == {"delete_event", "event"}
+    assert all("input_schema" not in entry and len(entry["summary"]) <= 160 for entry in others)
+    assert "2 have only a summary" in result["note"]
+    assert result["server_instructions"] == {"calendar": "Use RFC 3339 times."}
+
+    # Its exact name gets the schema of one that was only named.
+    found = search_catalogs(catalogs, query="delete_event")["tools"][0]
+    assert found["tool"] == "delete_event" and found["input_schema"]
+
+
+def test_a_search_result_is_never_stored_away():
+    from pcode.tool_output_limits import create_tool_output_limits
+
+    assert create_tool_output_limits().per_tool["mcp_search"] == []

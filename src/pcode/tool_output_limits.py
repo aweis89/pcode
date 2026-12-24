@@ -25,7 +25,8 @@ from pcode.shell import REDUCED_SHELL_OUTPUT, split_envelope
 # by byte range, a worse pager than their own and an extra hop.
 # Exempt means not truncated either: their own caps (read_session's max_chars,
 # search_sessions' limit) are all that bound them.
-SELF_PAGING_TOOLS = ("search_sessions", "read_session")
+# mcp_search leaves schemas out of a long reply rather than cutting one in half.
+SELF_PAGING_TOOLS = ("search_sessions", "read_session", "mcp_search")
 
 # Tools whose result is a command's output above a job's control envelope.
 # Jobs already cut it to the last `jobs.OUTPUT_TAIL_BYTES` of the log, so an
