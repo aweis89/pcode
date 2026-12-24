@@ -29,7 +29,7 @@ private struct LiveBrowserView: View {
             ZStack {
                 LiveBrowserSurfaceView(surface: browser.surface)
                 if browser.status == .closed {
-                    Text("The live browser closed. The agent's next browser action reopens it.")
+                    Text("The live browser closed. The agent's next browser action opens a new one.")
                         .font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.background)

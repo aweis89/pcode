@@ -542,18 +542,28 @@ def _toolset_class():
 
         async def _in_live_operation(self, live, action, timeout_ms, body, **kwargs):
             """Wait out the user, then act; say so when they drove or cut in."""
-            from pcode.live_browser import FENCED
+            async with live.turn:
+                drove = await live.wait_for_agent_turn()
 
-            drove = await live.wait_for_agent_turn()
-            try:
-                await live.set_agent_active(True)
-                result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
-                await self.show_live_target(live)
-            finally:
-                await live.set_agent_active(False)
-            text = result.return_value if isinstance(result, ToolReturn) else result
-            if isinstance(text, str) and FENCED in text:
+                async def act():
+                    await live.begin_action()
+                    result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
+                    await self.show_live_target(live)
+                    return result
+
+                work = asyncio.create_task(act())
+                try:
+                    result = await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    live.abandon(work)
+                    raise
+                finally:
+                    cut_in = work.done() and await live.end_action()
+            if cut_in:
+                # Even a complete-looking read: the check for typed passwords may have
+                # been refused along with everything else.
                 return _USER_CUT_IN
+            text = result.return_value if isinstance(result, ToolReturn) else result
             if drove and isinstance(text, str):
                 text = f"{_USER_DROVE}\n{text}"
                 if isinstance(result, ToolReturn):

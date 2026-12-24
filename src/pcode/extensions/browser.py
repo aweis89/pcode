@@ -109,6 +109,11 @@ async def _show_live(pcode, *, reveal: bool) -> str | None:
     result = await pcode.ui.browser_action(
         "live_open", {"chrome": live.chrome_url, "control": live.control_url, "reveal": reveal}
     )
+    return _refusal(result)
+
+
+def _refusal(result: dict) -> str | None:
+    """Why Pcode.app couldn't do it, or None."""
     return None if result.get("ok") else str(result.get("error") or "Pcode.app did not answer.")
 
 
@@ -304,14 +309,38 @@ def _capability(pcode, toolset):
         """
         await _start(pcode)
         live = STATE.live
-        if error := await _show_live(pcode, reveal=True):
-            return f"Could not show the browser to the user: {error}"
+        if STATE.session.page is None:
+            await toolset.navigate("about:blank")
+        await live.request_user(reason)
+        shown_once = False
+        # The app answers this once the user hands back, and the host counts the session as
+        # waiting for them until it does. It is asked again if the app went away meanwhile.
+        asking = None
         try:
-            await live.request_user(reason)
-            await live.wait_for_agent_turn()
-        except asyncio.CancelledError:
+            while live.control.held:
+                if not live.running:
+                    return (
+                        "The browser stopped before the user was done. Open the page and ask again."
+                    )
+                if asking is None:
+                    params = {
+                        "chrome": live.chrome_url,
+                        "control": live.control_url,
+                        "reveal": True,
+                    }
+                    asking = asyncio.create_task(pcode.ui.browser_action("live_request", params))
+                elif asking.done():
+                    if error := _refusal(asking.result()):
+                        if not live.viewers and not shown_once:
+                            return f"Could not show the browser to the user: {error}"
+                        await asyncio.sleep(1)
+                    asking = None
+                shown_once = shown_once or bool(live.viewers)
+                await asyncio.sleep(0.05)
+        finally:
+            if asking is not None:
+                asking.cancel()
             await live.cancel_request()
-            raise
         return "The user handed the browser back. Take a snapshot to see where they left it."
 
     shown = browser_open if STATE.live is None else browser_request_human

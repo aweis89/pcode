@@ -671,8 +671,13 @@ final class SessionPane: ObservableObject, Identifiable {
                     completion(["ok": false, "error": "Session closed"])
                     return
                 }
-                if action == "live_open" {
-                    completion(self.openLiveBrowser(params))
+                if action == "live_open" || action == "live_request" {
+                    let result = self.openLiveBrowser(params)
+                    guard action == "live_request", result["ok"] as? Bool == true, let browser = self.liveBrowser else {
+                        completion(result)
+                        return
+                    }
+                    browser.whenHandedBack { completion(["ok": true]) }
                     return
                 }
                 if action != "open" && action != "cancel_handoff",

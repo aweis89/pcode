@@ -15,6 +15,14 @@ from pcode import live_browser
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 
+# Starts like Chrome does: a port file in its profile, then it stays up.
+FAKE_CHROME = """#!/bin/sh
+for argument; do case "$argument" in --user-data-dir=*) profile="${argument#*=}";; esac; done
+sleep 0.3
+printf '1\\n/devtools/browser/x\\n' > "$profile/DevToolsActivePort"
+exec sleep 60
+"""
+
 pytestmark = pytest.mark.anyio
 
 
@@ -127,14 +135,14 @@ async def test_the_relay_refuses_web_pages_and_guesses(rig, attack):
 async def test_an_interrupted_action_stays_refused_after_a_quick_hand_back(rig):
     live, _ = rig
     async with connect(live.agent_url) as agent, connect(live.control_url) as viewer:
-        await live.set_agent_active(True)
+        await live.begin_action()
         await ask(viewer, id=1, type="take", held=True)
         await viewer.send(json.dumps({"type": "release"}))
         await asyncio.wait_for(live.wait_for_agent_turn(), 2)
         script = await ask(agent, id=1, method="Runtime.callFunctionOn", params={})
         # Shaped as a script that threw: Playwright retries anything else until it times out.
         assert FENCED in script["result"]["exceptionDetails"]["exception"]["description"]
-        await live.set_agent_active(False)
+        assert await live.end_action() is True
         assert (
             "exceptionDetails"
             not in (await ask(agent, id=2, method="Runtime.callFunctionOn", params={}))["result"]
@@ -190,6 +198,61 @@ async def test_state_builds_the_session_on_the_relay(monkeypatch, tmp_path):
     assert state.live is None
 
 
+@pytest.fixture
+def fake_chrome(monkeypatch, tmp_path):
+    chrome = tmp_path / "chrome"
+    chrome.write_text(FAKE_CHROME)
+    chrome.chmod(0o755)
+    monkeypatch.setenv("PCODE_BROWSER_CHROME", str(chrome))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
+
+async def test_overlapping_and_cancelled_starts_leave_one_working_browser(fake_chrome):
+    live = LiveBrowser()
+    try:
+        cancelled = asyncio.create_task(live.ensure())
+        await asyncio.sleep(0.15)
+        cancelled.cancel()
+        await asyncio.wait({cancelled})
+        assert live.process is None
+        assert sorted(await asyncio.gather(*(live.ensure() for _ in range(3)))) == [
+            False,
+            False,
+            True,
+        ]
+        assert live.running and live.chrome_url
+    finally:
+        await live.close()
+    assert not live.profile.exists()
+
+
+async def test_closing_during_a_start_ends_it(fake_chrome):
+    live = LiveBrowser()
+    starting = asyncio.create_task(live.ensure())
+    await asyncio.sleep(0.15)
+    await live.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await starting
+    assert live.process is None and not live.profile.exists()
+
+
+async def test_a_cancelled_action_is_refused_until_it_has_died(rig):
+    live, _ = rig
+    async with connect(live.agent_url) as agent:
+        await live.begin_action()
+        done = asyncio.Event()
+        live.abandon(asyncio.create_task(done.wait()))
+        await asyncio.sleep(0.05)
+        refused = await ask(agent, id=1, method="Input.dispatchMouseEvent", params={})
+        assert refused["error"]["message"] == FENCED
+        next_turn = asyncio.create_task(live.wait_for_agent_turn())
+        await asyncio.sleep(0.1)
+        assert not next_turn.done()  # The next action can't start under the old one's click.
+        done.set()
+        await asyncio.wait_for(next_turn, 2)
+        assert "result" in await ask(agent, id=2, method="Input.dispatchMouseEvent", params={})
+
+
 async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeypatch, tmp_path):
     from pcode import browser as browser_state
     from pcode.ext import ExtensionUI, load_extensions
@@ -206,11 +269,15 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
             return True
         return False
 
+    running = True
     monkeypatch.setattr(LiveBrowser, "ensure", ensure)
+    monkeypatch.setattr(LiveBrowser, "running", property(lambda self: running))
     asked: list[tuple[str, dict]] = []
 
     async def browser_action(action, params):
         asked.append((action, params))
+        if action == "live_request":
+            await asyncio.Event().wait()  # Answered by the hand-back, seen by the relay first.
         return {"ok": True}
 
     ui = ExtensionUI(lambda text, level: None, lambda: None, browser_action=browser_action)
@@ -233,15 +300,23 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
 
     try:
         waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
-        while not state.live.control.held:
+        while not asked or asked[-1][0] != "live_request":
             assert not waiting.done()
             await asyncio.sleep(0.01)
         action, params = asked[-1]
-        assert (action, params["reveal"]) == ("live_open", True)
+        assert (action, params["reveal"]) == ("live_request", True)
         assert params["control"] == state.live.control_url
         async with connect(params["control"]) as viewer:
             assert not waiting.done()
             await viewer.send(json.dumps({"type": "release"}))
             assert "handed the browser back" in await asyncio.wait_for(waiting, 2)
+
+        # Chrome dying mid-request ends the wait: nobody could press Hand Back.
+        waiting = asyncio.create_task(tools["browser_request_human"].function("Sign in"))
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        running = False
+        assert "stopped" in await asyncio.wait_for(waiting, 2)
+        assert not state.live.control.user_driving
     finally:
         await state.close()

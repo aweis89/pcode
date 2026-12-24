@@ -63,8 +63,8 @@ final class LiveBrowserSurface: NSView {
         if window != nil { browser?.resize(to: bounds.size) }
     }
 
-    /// A page's dropdown as a menu. `chosen` gets the option's index; dismissing calls nothing.
-    func show(_ dropdown: LiveBrowserDropdown, at point: CGPoint, chosen: @escaping (Int) -> Void) {
+    /// Shows a page's dropdown as a menu until it closes. The chosen option's index, if any.
+    func choose(from dropdown: LiveBrowserDropdown, at point: CGPoint) -> Int? {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for option in dropdown.options {
@@ -79,9 +79,11 @@ final class LiveBrowserSurface: NSView {
         choice = nil
         menuForTesting = menu
         // A background test build has no real pointer to track the menu with.
-        guard ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"] == nil || window?.isKeyWindow == true else { return }
+        guard ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"] == nil || window?.isKeyWindow == true else { return nil }
         menu.popUp(positioning: menu.items.first { $0.state == .on }, at: point, in: self)
-        if let choice { chosen(choice) }
+        // The menu took the button's release with it.
+        pressed.removeAll()
+        return choice
     }
 
     @objc private func chooseOption(_ item: NSMenuItem) { choice = item.tag }

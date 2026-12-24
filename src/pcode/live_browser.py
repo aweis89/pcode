@@ -36,18 +36,19 @@ BRIEF_HOLD_SECONDS = 2.5
 # In every refused command, so a failed tool can be told from a failed page.
 FENCED = "pcode: the user is driving the browser"
 # What the agent may not do while the user drives. Reads are here too: a script can
-# click, and Playwright's own clicks begin with scripts. Bookkeeping (Target.*Attach,
-# Page.enable) still passes, or popups the user opens would never reach the agent.
+# click, and Playwright's own clicks begin with scripts. Bookkeeping still passes:
+# - Target.*Attach and Page.enable, or popups the user opens never reach the agent.
+# - Runtime.evaluate, which Playwright uses only to install its helpers in a document.
+#   It remembers a failed install, and every later action there would fail.
+# - Page.handleJavaScriptDialog, or an alert the user's click opened freezes the page.
 _FENCED_METHODS = {
     "DOM.setFileInputFiles",
     "Page.captureScreenshot",
     "Page.close",
-    "Page.handleJavaScriptDialog",
     "Page.navigate",
     "Page.navigateToHistoryEntry",
     "Page.reload",
     "Runtime.callFunctionOn",
-    "Runtime.evaluate",
     "Target.closeTarget",
     "Target.createTarget",
 }
@@ -166,6 +167,10 @@ class LiveBrowser:
         self.process: subprocess.Popen | None = None
         self.profile = live_root() / f"{os.getpid()}-{secrets.token_hex(4)}"
         self.port = _free_port()
+        self.turn = asyncio.Lock()  # One agent action at a time, sub-agents' included.
+        self.unwinding: asyncio.Task | None = None  # A cancelled action, not yet dead.
+        self._starting = asyncio.Lock()
+        self._closed = False
         self._path = secrets.token_urlsafe(16)
         self.chrome_url = ""
         self.viewers: set[Any] = set()
@@ -190,6 +195,19 @@ class LiveBrowser:
 
     async def ensure(self) -> bool:
         """Start Chrome and the relay as needed; True when Chrome was started."""
+        async with self._starting:
+            if self._closed:
+                raise RuntimeError("The live browser was closed.")
+            try:
+                return await self._ensure()
+            except BaseException:
+                # Cancelled or failed half way: leave nothing the next try would trust.
+                if not self.chrome_url and self.process is not None:
+                    self.process.kill()
+                    self.process = None
+                raise
+
+    async def _ensure(self) -> bool:
         if self._thread is None:
             await asyncio.to_thread(self._start_relay)
         if self.running:
@@ -201,6 +219,7 @@ class LiveBrowser:
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         port_file = self.profile / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
+        self.chrome_url = ""
         self.process = subprocess.Popen(
             [
                 executable,
@@ -224,24 +243,57 @@ class LiveBrowser:
             json.dumps({"host": os.getpid(), "chrome": self.process.pid})
         )
         deadline = time.monotonic() + CHROME_START_SECONDS
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._closed:
             if self.process.poll() is not None:
                 raise RuntimeError(f"Chrome exited at startup (code {self.process.returncode}).")
             if found := _read_port_file(port_file):
                 self.chrome_url = f"ws://127.0.0.1:{found[0]}{found[1]}"
                 return True
             await asyncio.sleep(0.05)
-        raise RuntimeError(f"Chrome did not start within {CHROME_START_SECONDS}s.")
+        raise RuntimeError(
+            "The live browser was closed."
+            if self._closed
+            else f"Chrome did not start within {CHROME_START_SECONDS}s."
+        )
 
     async def wait_for_agent_turn(self) -> bool:
         """Return once the user isn't driving; True if they were since the last action."""
+        if self.unwinding is not None:
+            await asyncio.wait({self.unwinding})
         while self.control.user_driving:
             await asyncio.sleep(0.05)
         drove, self.control.user_drove = self.control.user_drove, False
         return drove
 
-    async def set_agent_active(self, active: bool) -> None:
-        await self._change(lambda: self.control.set_agent_active(active))
+    async def begin_action(self) -> None:
+        await self._change(lambda: self.control.set_agent_active(True))
+
+    async def end_action(self) -> bool:
+        """Whether the user cut in while it ran, so its result can't be trusted."""
+        cut_in = False
+
+        def end() -> None:
+            nonlocal cut_in
+            cut_in = self.control.interrupted
+            self.control.set_agent_active(False)
+
+        await self._change(end)
+        return cut_in
+
+    def abandon(self, work: asyncio.Task) -> None:
+        """Refuse a cancelled action's commands until it has died.
+
+        Cancelling a tool doesn't reach the click Playwright is still trying to make.
+        """
+
+        async def unwind() -> None:
+            await self._change(lambda: setattr(self.control, "interrupted", True))
+            await asyncio.wait({work}, timeout=3)
+            work.cancel()
+            await asyncio.wait({work}, timeout=3)
+            await self._change(lambda: self.control.set_agent_active(False))
+
+        self.unwinding = asyncio.create_task(unwind())
 
     async def set_target(self, target: str) -> None:
         await self._change(lambda: setattr(self.control, "target", target))
@@ -251,12 +303,17 @@ class LiveBrowser:
             self.control.reason = reason
             self.control.take(held=True)
 
-        await self._change(ask)
+        await self._change(ask, settle=True)
 
     async def cancel_request(self) -> None:
         await self._change(self.control.release)
 
     async def close(self) -> None:
+        self._closed = True  # Also ends a start in progress, which holds the lock.
+        async with self._starting:
+            await self._close()
+
+    async def _close(self) -> None:
         if self._loop is not None and self._stop is not None:
             self._loop.call_soon_threadsafe(self._stop.set)
         if self._thread is not None:
@@ -273,7 +330,7 @@ class LiveBrowser:
 
     # The relay, on a thread of its own so a busy host never delays taking over.
 
-    async def _change(self, change) -> None:
+    async def _change(self, change, *, settle: bool = False) -> None:
         """Change who drives on the relay's loop, and return once it has taken effect."""
         if self._loop is None or self._loop.is_closed():
             change()
@@ -281,6 +338,8 @@ class LiveBrowser:
 
         async def apply() -> None:
             change()
+            if settle:
+                await self._settle_agent_input()
             self._broadcast()
 
         await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(apply(), self._loop))
