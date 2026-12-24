@@ -350,7 +350,7 @@ enum NativeCommands {
     @discardableResult
     static func chooseModel(
         values: [String], providers: [String], current: String?,
-        teams: [ModelTeamInfo] = [], context: Context,
+        teams: [ModelTeamInfo] = [], auto: AutoPickInfo? = nil, context: Context,
         completion: @escaping (String?) -> Void
     ) -> TerminalPicker {
         let picker = TerminalPicker(preferModelsFrom: current)
@@ -362,7 +362,7 @@ enum NativeCommands {
         }
         // A pick calls `onPick` then `onClosed`; a cancel only `onClosed`.
         picker.onClosed = { finish(nil) }
-        picker.showLocal(modelList(values, providers: providers, current: current, teams: teams)) { id, _ in finish(id) }
+        picker.showLocal(modelList(values, providers: providers, current: current, teams: teams, auto: auto)) { id, _ in finish(id) }
         // A list the picker couldn't read would leave nothing to cancel: answer now.
         guard picker.payload != nil else {
             finish(nil)

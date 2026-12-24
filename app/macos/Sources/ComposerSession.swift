@@ -547,6 +547,7 @@ final class ComposerSession: ObservableObject {
         initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
         initialState.servedModel = resolvedSeed.servedModel
         initialState.team = isConductor ? nil : resolvedSeed.team
+        initialState.auto = isConductor ? nil : resolvedSeed.auto
         initialState.effort = resolvedSeed.effort
         initialState.context = resolvedSeed.context
         initialState.mcp = resolvedSeed.mcp
@@ -1163,9 +1164,10 @@ final class ComposerSession: ObservableObject {
         }
         if let chosenModel = pendingModel {
             pendingModel = nil
-            let welcomeChoice = welcomeTeam?.spec ?? welcomeModel
+            let welcomeChoice = AutoPickInfo.decode(sessionState["auto"]) != nil
+                ? AutoPickInfo.spec : welcomeTeam?.spec ?? welcomeModel
             if replaced || chosenModel != welcomeChoice || !welcomeFallback.isEmpty {
-                if stillBooting {
+                if stillBooting || chosenModel == AutoPickInfo.spec {
                     let resolved = resolveModelChoice(chosenModel)
                     holdAwaitingConfig(model: resolved.model, team: resolved.team, trackTeam: true)
                 }
@@ -1211,9 +1213,16 @@ final class ComposerSession: ObservableObject {
             self?.awaitingConfigTeam = nil
             self?.awaitingConfigEffort = nil
             self?.awaitingConfigClearWork = nil
+            // A pick that failed changed nothing on the host, so no push is coming to
+            // replace the "Auto" shown meanwhile.
+            if let self, self.connection == .attached, self.state.model == AutoPickInfo.spec {
+                self.applySessionState(self.sessionState)
+            }
         }
         awaitingConfigClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+        // `auto_model.WAIT_SECONDS`, and the switch after it.
+        let patience = awaitingConfigModel == AutoPickInfo.spec ? 12.0 : 2.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience, execute: work)
     }
 
     private func flushPendingSandbox() {
@@ -1416,10 +1425,12 @@ final class ComposerSession: ObservableObject {
             let resolved = resolveModelChoice(pendingModel)
             next.model = resolved.model
             next.team = isConductor ? nil : resolved.team
+            next.auto = pendingModel == AutoPickInfo.spec ? .undecided : nil
             next.rateLimitFallbackFrom = ""
             next.servedModel = ""
         } else if let awaiting = awaitingConfigModel {
-            let modelMatches = next.model == awaiting || next.team?.spec == awaiting
+            let modelMatches = awaiting == AutoPickInfo.spec
+                ? next.auto != nil : next.model == awaiting || next.team?.spec == awaiting
             let teamMatches: Bool
             if let expectedTeam = awaitingConfigTeam {
                 if let expectedTeam {
@@ -1437,6 +1448,7 @@ final class ComposerSession: ObservableObject {
                 awaitingConfigTeam = nil
             } else {
                 next.model = awaiting
+                next.auto = awaiting == AutoPickInfo.spec ? .undecided : nil
                 if let expectedTeam = awaitingConfigTeam {
                     next.team = isConductor ? nil : expectedTeam
                 }
@@ -1791,6 +1803,7 @@ final class ComposerSession: ObservableObject {
     }
 
     /// Resolve a picker choice (`team:NAME` or plain model) into optimistic `(model, team)`.
+    /// Auto stays `auto` until the host says what it chose.
     private func resolveModelChoice(_ choice: String) -> (model: String, team: ModelTeamInfo?) {
         if !isConductor, choice.hasPrefix("team:") {
             let name = String(choice.dropFirst("team:".count))
@@ -1812,7 +1825,7 @@ final class ComposerSession: ObservableObject {
             models = completion.catalog.snapshot.models
         }
         if isConductor {
-            models.removeAll { $0.hasPrefix("team:") }
+            models.removeAll { $0.hasPrefix("team:") || $0 == AutoPickInfo.spec }
             if !state.model.isEmpty, !models.contains(state.model) {
                 models.insert(state.model, at: 0)
             }
@@ -1831,16 +1844,15 @@ final class ComposerSession: ObservableObject {
             if !state.model.isEmpty, !models.contains(state.model) {
                 models.append(state.model)
             }
-        } else if !state.model.isEmpty, !models.contains(state.model) {
+        } else if !state.model.isEmpty, state.model != AutoPickInfo.spec, !models.contains(state.model) {
             models.insert(state.model, at: 0)
         }
+        if cachedAutoChoice != nil { models.insert(AutoPickInfo.spec, at: 0) }
         return models
     }
 
     private func openLocalModelPicker(models: [String]) {
-        let current = isConductor
-            ? (state.model.isEmpty ? nil : state.model)
-            : (state.team?.spec ?? (state.model.isEmpty ? nil : state.model))
+        let current = modelChoice.isEmpty ? nil : modelChoice
         var teams = isConductor ? [] : cachedTeams()
         if !isConductor, let activeTeam = state.team,
            !teams.contains(where: { $0.name == activeTeam.name }) {
@@ -1852,6 +1864,7 @@ final class ComposerSession: ObservableObject {
             providers: NativeCommands.modelProviders(models, includeTeams: !isConductor),
             current: current,
             teams: teams,
+            auto: cachedAutoChoice,
             context: .live(session: self, client: client)
         ) { [weak self] choice in
             guard let self else { return }
@@ -1866,17 +1879,25 @@ final class ComposerSession: ObservableObject {
     func selectModel(_ rawModel: String) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
-        if isConductor && choice.hasPrefix("team:") { return }
-        let currentChoice = state.team?.spec ?? state.model
+        if isConductor && (choice.hasPrefix("team:") || choice == AutoPickInfo.spec) { return }
+        let currentChoice = modelChoice
         let resolved = resolveModelChoice(choice)
         let teamDefinitionChanged = resolved.team != state.team || resolved.model != state.model
         guard choice != currentChoice || teamDefinitionChanged || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else {
             if savesPick { saveForNewSessions(.lead) }
             return
         }
+        if choice == AutoPickInfo.spec, state.auto != nil, let client, connection == .attached,
+           !state.startupPending, state.startupError.isEmpty {
+            // Picking again often gives the same model, which the host has no news to send
+            // about: leave what shows until it does.
+            deliver(.command("/model auto\(savesPick ? " --save" : "")", marksSent: false), to: client)
+            return
+        }
         var next = currentState
         next.model = resolved.model
         next.team = isConductor ? nil : resolved.team
+        next.auto = choice == AutoPickInfo.spec ? .undecided : nil
         next.rateLimitFallbackFrom = ""
         next.servedModel = ""
         if isConductor {
@@ -1897,7 +1918,8 @@ final class ComposerSession: ObservableObject {
         setState(next)
         if let client, connection == .attached {
             pendingModel = nil
-            if state.startupPending {
+            // Auto reads what the subscriptions have left before the host can say more.
+            if state.startupPending || choice == AutoPickInfo.spec {
                 holdAwaitingConfig(model: resolved.model, team: next.team, trackTeam: true)
             } else {
                 awaitingConfigModel = nil

@@ -20,6 +20,8 @@ class CatalogSession(Protocol):
 
     def model_suggestions(self) -> list[str]: ...
 
+    def auto_choice(self) -> dict[str, str] | None: ...
+
 
 class ModelCompletions:
     """Completes model, chain and team names for one session's commands."""
@@ -36,6 +38,7 @@ class ModelCompletions:
         """Complete `/model`: `team:NAME` and `chain:NAME` entries, the catalog, then `--save`."""
         from prompt_toolkit.completion import Completion
 
+        from pcode.auto_model import AUTO
         from pcode.fallback_chains import CHAIN_PREFIX, list_chains
         from pcode.teams import is_team_spec, list_teams
 
@@ -49,6 +52,12 @@ class ModelCompletions:
         if " " in argument:
             return
         needle = argument.casefold()
+        if needle in AUTO and (choice := self.session.auto_choice()):
+            yield Completion(
+                AUTO,
+                start_position=-len(argument),
+                display_meta=f"Now {choice['model']}. {choice['reason']}",
+            )
         if not self.conductor_mode:
             for team in list_teams().values():
                 if needle in team.spec.casefold():
@@ -98,6 +107,31 @@ class ModelCompletions:
             single_models(self.session.model_suggestions()), keep=self.session.model
         ):
             if model not in words and needle in model.casefold():
+                yield Completion(model, start_position=-len(fragment))
+
+    def auto_completions(self, argument: str):
+        """Tab completions for `/auto order`: the models it may choose from."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.fallback_chains import is_chain_spec
+        from pcode.models import latest_models
+        from pcode.teams import single_models
+
+        words = argument.split()
+        fragment = words.pop() if words and not argument[-1].isspace() else ""
+        if words[:1] != ["order"] or words[1:] == ["default"]:
+            return
+        if len(words) == 1 and "default".startswith(fragment):
+            yield Completion(
+                "default",
+                start_position=-len(fragment),
+                display_meta="Your saved model, then your other subscriptions",
+            )
+        needle = fragment.casefold()
+        for model in latest_models(
+            single_models(self.session.model_suggestions()), keep=self.session.model
+        ):
+            if model not in words and not is_chain_spec(model) and needle in model.casefold():
                 yield Completion(model, start_position=-len(fragment))
 
     def chain_completions(self, argument: str):

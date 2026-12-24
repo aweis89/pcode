@@ -144,6 +144,8 @@ def test_defaults_and_path_do_not_create_files():
         "effort": "default",
         "model": None,
         "team": None,
+        "auto_model": "off",
+        "auto_model_order": "",
         "conductor_model": "",
         "conductor_effort": "default",
         "conductor_profile": "",

@@ -27,7 +27,7 @@ Inspect: /btw /side [... | <completer>]
 Inspect: /agents [off | auto | prefer | inherit | model | effort | status | ... | <completer> | <descriptions>]
     Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / model [same|inherit|MODEL] / effort [LEVEL] / status
 Model: /model [... | <completer>]
-    Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, chain:NAME, or team:NAME) for this session; --save also starts new ones on it
+    Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, chain:NAME, team:NAME, or auto) for this session; --save also starts new ones on it
 Model: /chain [list | add | show | remove | backup | ... | <completer> | <descriptions>]
     Manage model fallback chains and rate-limit backups: list / add NAME MODEL1 ... / show NAME / remove NAME / backup [set MODEL1 ... | clear]
 Model: /effort [low | medium | high | xhigh | default | persistent | ... | <provider>]
@@ -106,6 +106,8 @@ Display: /theme-preview
     Sample output plus every syntax style and how to select one
 Display: /redraw
     Rebuild scrollback at the current width and display settings
+Model: /auto [status | use | off | order | ... | <completer> | <descriptions>]
+    Show what Auto would pick and what each subscription has left; use / off for this session, order MODEL ... for what it prefers
 Model: /team [list | add | show | remove | use | off | ... | <completer> | <descriptions>]
     Manage model teams (a lead model plus a worker model): list / add NAME LEAD WORKER / show NAME / remove NAME / use NAME / off
 Session: /sandbox [on | off | default on | default off | ...]

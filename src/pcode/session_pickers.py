@@ -71,7 +71,7 @@ class SessionPickers:
     def runtime(self):
         return self.controller.runtime
 
-    async def choose_model(self, values, providers, current):
+    async def choose_model(self, values, providers, current, auto=None):
         """The model picker; returns the choice, or None when dismissed."""
         from pcode import model_ui
 
@@ -79,7 +79,7 @@ class SessionPickers:
         try:
             async with self.popups.open(layout="sheet", title=model_ui.TITLE, pick=True) as surface:
                 picked = await surface.pick(
-                    model_ui.model_items(values, current),
+                    model_ui.model_items(values, current, auto),
                     title=model_ui.TITLE,
                     header=model_ui.HEADER,
                     empty=model_ui.EMPTY,

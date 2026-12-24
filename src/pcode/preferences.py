@@ -6,7 +6,7 @@ import re
 import shlex
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -177,6 +177,15 @@ class Setting:
                 for entry in value.split(","):
                     if entry.strip():
                         refuse_team(entry)
+            elif key == "auto_model_order":
+                from pcode.models import PROVIDERS
+
+                for entry in filter(None, map(str.strip, value.split(","))):
+                    head, _, model = entry.partition(":")
+                    if not model or head.partition("@")[0] not in PROVIDERS:
+                        raise ValueError(
+                            f"{key} takes single models as PROVIDER:MODEL, not {entry!r}."
+                        )
         elif self.vi_escape_sequence:
             if not value or not value.isprintable() or any(char.isspace() for char in value):
                 raise ValueError(
@@ -439,6 +448,19 @@ SETTINGS = {
         None,
         description="Model team new sessions start on (a /team name); set by "
         "/model team:NAME --save, cleared by saving a plain model",
+    ),
+    # Saved beside `model`, which stays the user's own choice and leads Auto's order.
+    "auto_model": Setting(
+        "off",
+        ("on", "off"),
+        description="Start new sessions on Auto, which picks a subscription's model by the "
+        "budget it has left; set by /model auto --save, cleared by saving another model",
+    ),
+    "auto_model_order": Setting(
+        "",
+        name_list=True,
+        description="Models Auto picks from, best first, comma-separated (/auto order); "
+        "empty uses the saved model, then one per other subscription",
     ),
     # Read at each delegation by the bundled manager extension (/manager).
     "manager_token_budget": Setting(
@@ -1060,6 +1082,8 @@ TRUSTED_PROJECT_ONLY = frozenset(
         "advisor_model",
         "subagent_models",
         "team",
+        "auto_model",
+        "auto_model_order",
         "effort",
         "delta_args",
         "worktree",
@@ -1088,6 +1112,8 @@ PROFILE_SCOPED_SETTINGS = frozenset(
         "advisor_model",
         "subagent_models",
         "team",
+        "auto_model",
+        "auto_model_order",
     }
 )
 
@@ -1242,8 +1268,7 @@ def load_preferences(
     """User defaults, overlaid with the active profile and `.pcode/preferences.json`."""
     merged = load_user_preferences()
     profile = load_profile_preferences(profile_id, workspace=workspace)
-    if profile.get("model") is not None and "team" not in profile:
-        merged.pop("team", None)
+    _drop_overridden(merged, profile)
     for key, value in profile.items():
         if value is None:
             merged.pop(key, None)
@@ -1254,20 +1279,34 @@ def load_preferences(
         return merged
     blocked = blocked_project_keys(project, workspace=workspace)
     allowed_project = {key: value for key, value in project.items() if key not in blocked}
-    if "model" in allowed_project and "team" not in allowed_project:
-        merged.pop("team", None)
+    _drop_overridden(merged, allowed_project)
     merged.update(allowed_project)
     return merged
 
 
+def _drop_overridden(merged: dict[str, str], layer: Mapping[str, str | None]) -> None:
+    """Drop the broader layers' team and Auto where `layer` names what to start on instead."""
+    if layer.get("model") is not None and "team" not in layer:
+        merged.pop("team", None)
+    if (layer.get("model") or layer.get("team")) and "auto_model" not in layer:
+        merged.pop("auto_model", None)
+
+
 def default_startup_model(preferences: dict[str, str] | None = None) -> str | None:
-    """The saved default startup choice: `team:NAME` when a team is saved, else `model`."""
+    """The saved default startup choice: `auto`, else the saved `team:NAME`, else `model`."""
     prefs = load_preferences() if preferences is None else preferences
     team = str(prefs.get("team") or "").strip().removeprefix("team:")
-    if team:
+    if team and prefs.get("auto_model") != "on":
         return f"team:{team}"
-    model = str(prefs.get("model") or "").strip()
-    return model or None
+    return default_session_model(prefs)
+
+
+def default_session_model(preferences: dict[str, str] | None = None) -> str | None:
+    """`default_startup_model` where a team cannot run: `auto` or the saved `model`."""
+    prefs = load_preferences() if preferences is None else preferences
+    if prefs.get("auto_model") == "on":
+        return "auto"
+    return str(prefs.get("model") or "").strip() or None
 
 
 def overlay_popups() -> bool:

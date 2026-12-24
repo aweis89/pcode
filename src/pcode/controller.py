@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from functools import partial
@@ -85,6 +85,7 @@ from pcode.side_questions import SideQuestions
 from pcode.tool_display import command_text, job_verdict
 
 if TYPE_CHECKING:
+    from pcode.auto_model import AutoPick
     from pcode.teams import Team
 
 # What the terminal handles itself. A skill or extension command may not take
@@ -322,7 +323,7 @@ IDLE_COMMANDS = frozenset(
 
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
-RECOVERY_COMMANDS = frozenset({"/model", "/login", "/chain", "/team", "/accounts"})
+RECOVERY_COMMANDS = frozenset({"/model", "/login", "/chain", "/team", "/auto", "/accounts"})
 ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 
 # How long queued messages may wait with nothing running before
@@ -673,6 +674,10 @@ class SessionController:
         return self.session_model.served
 
     @property
+    def auto(self) -> "AutoPick | None":
+        return self.session_model.auto
+
+    @property
     def team(self) -> "Team | None":
         return self.session_model.team
 
@@ -684,6 +689,10 @@ class SessionController:
 
     def adjust_effort(self, direction: int) -> None:
         self.effort.adjust(direction)
+
+    def auto_choice(self) -> dict[str, str] | None:
+        """What the picker's Auto row says it would choose; None when it is not offered."""
+        return None if self.conductor_mode else self.model_commands.auto_choice()
 
     def model_suggestions(self) -> list[str]:
         return self.model_commands.suggestions()
@@ -739,7 +748,8 @@ class SessionController:
             Command(
                 "/model",
                 "Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, "
-                "chain:NAME, or team:NAME) for this session; --save also starts new ones on it",
+                "chain:NAME, team:NAME, or auto) for this session; --save also starts new ones "
+                "on it",
                 self.model_commands.select,
                 free_arguments=True,
                 argument_completer=self.model_completions.model_command_completions,
@@ -760,6 +770,22 @@ class SessionController:
                     "backup": "Show, set, or clear this profile's rate-limit backup models",
                 },
                 argument_completer=self.model_completions.chain_completions,
+                group="Model",
+            ),
+            Command(
+                "/auto",
+                "Show what Auto would pick and what each subscription has left; use / off for "
+                "this session, order MODEL ... for what it prefers",
+                self.model_commands.auto,
+                ("status", "use", "off", "order"),
+                free_arguments=True,
+                argument_descriptions={
+                    "status": "The order, each plan's remaining budget, and the next pick",
+                    "use": "Let Auto pick this session's model (same as /model auto)",
+                    "off": "Keep the model Auto picked as this session's own",
+                    "order": "Models it prefers, best first; default restores the built-in order",
+                },
+                argument_completer=self.model_completions.auto_completions,
                 group="Model",
             ),
             Command(
@@ -896,7 +922,7 @@ class SessionController:
                 "/new",
                 "Start a new conversation; with PROMPT, start one on it in another "
                 "session and stay on this one",
-                self.new,
+                self.start_new,
                 free_arguments=True,
                 group="Session",
             ),
@@ -1076,6 +1102,10 @@ class SessionController:
             "served_model": self.served_model or "",
             # The model team in use ({"name", "lead", "worker"}), or None; `model` is its lead.
             "team": self.team.as_dict() if self.team else None,
+            # What Auto chose for this session and why ({"model", "reason"}), or None.
+            "auto": self.auto.as_dict() if self.auto else None,
+            # What it would choose now, for a picker's Auto row; None leaves the row out.
+            "auto_choice": None if self.startup_pending else self.auto_choice(),
             # Every configured team, for a picker's `Team · NAME` rows (lead → worker).
             "teams": team_rows(),
             "effort": self.current_effort(),
@@ -3584,10 +3614,11 @@ class SessionController:
         return runtime
 
     def _record_settings(self, info) -> None:
-        """Copy the session's /advisor, /effort and team choices into its manifest."""
+        """Copy the session's /advisor, /effort, team and Auto choices into its manifest."""
         info.effort = self.effort.recorded
         record_advisor(self.advisor, info)
         info.team = self.team.as_dict() if self.team else None
+        info.auto = self.auto.as_dict() if self.auto else None
 
     def _pin_workers(self, session) -> None:
         """Give `session` its own workers if it has none, so a new default leaves it alone."""
@@ -3603,7 +3634,7 @@ class SessionController:
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
         self._pin_workers(session)
-        if self.rate_limit_fallback_from or self.team or self.effort.recorded:
+        if self.rate_limit_fallback_from or self.team or self.auto or self.effort.recorded:
             session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
             self._record_settings(session.info)
             with suppress(OSError):
@@ -3880,6 +3911,14 @@ class SessionController:
             show = self.view.warning if self.turns.running else self.view.note
             show(text)
 
+    def start_new(self, argument: str) -> Coroutine | None:
+        """`/new`: an empty conversation, whose model Auto chooses again if it chose the last.
+
+        That choice is returned to be awaited; without Auto the command is already done.
+        """
+        self.new(argument)
+        return self.session_model.repick() if self.auto is not None else None
+
     def new(self, argument: str) -> None:
         if argument:
             # The terminal takes `/new PROMPT` (runs_in_terminal); a script cannot.
@@ -3947,6 +3986,7 @@ class SessionController:
             self.mcp_servers.defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
+        await self.session_model.repick()
 
     def manage_accounts(self, argument: str) -> None:
         """`/accounts`: list, reorder, rename, or remove multi-account profiles."""
@@ -4112,6 +4152,7 @@ class SessionController:
     async def initialize_runtime(self) -> None:
         """Build the agent (off the event loop) and restore a resumed conversation."""
         self._loop = asyncio.get_running_loop()
+        await self.session_model.expand_auto()
         self.session_model.expand_team()
         if self._needs_runtime:
             # Beside startup, not in it: completions pick the list up when it lands.

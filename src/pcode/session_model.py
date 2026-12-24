@@ -19,6 +19,7 @@ only counts for the generation its turn started in.
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -27,11 +28,13 @@ from pcode.aside import SideTarget
 from pcode.error_report import error_message
 from pcode.preferences import (
     apply_thinking,
+    default_session_model,
     load_preferences,
     record_recent_provider,
 )
 
 if TYPE_CHECKING:
+    from pcode.auto_model import AutoPick
     from pcode.controller import SessionController
     from pcode.session_effort import OwnEffort
     from pcode.sessions import SessionInfo
@@ -73,6 +76,9 @@ class SessionModel:
         # The model team in use, picked with /model team:NAME: the session then
         # runs on its lead. It stays through a failover; any other pick drops it.
         self._team: Team | None = None
+        # What Auto chose and why, when the user left the choice to it. It stays
+        # through a failover, so a new conversation picks again; any other pick drops it.
+        self._auto: AutoPick | None = None
         # (session model, the other model answering for it); see `served`.
         self._served: tuple[str | None, str | None] = (None, None)
         # The `$MODEL`/`+EFFORT` target of the running turn, if it has one.
@@ -101,6 +107,11 @@ class SessionModel:
     @property
     def team(self) -> Team | None:
         return self._team
+
+    @property
+    def auto(self) -> AutoPick | None:
+        """What Auto chose for this session, or None when the user picked the model."""
+        return self._auto
 
     @property
     def adopting(self) -> bool:
@@ -136,12 +147,43 @@ class SessionModel:
         self._replaced = None
         self._choice = Choice(model, saved.rate_limit_fallback_from if own else None)
         self._team = None
+        self._auto = None
+        if own and saved.auto:
+            from pcode.auto_model import AutoPick
+
+            self._auto = AutoPick.from_dict(saved.auto)
         if own and saved.team:
             from pcode.teams import Team  # Imports the agent framework.
 
             self._team = Team.from_dict(saved.team)
         if saved is not None:
             self._served = (saved.model, saved.served_model)
+
+    async def expand_auto(self) -> None:
+        """Choose the model of a session that starts on `auto`, before its agent is built.
+
+        Without a subscription to choose from it starts on the saved plain model.
+        """
+        from pcode.auto_model import is_auto, pick
+
+        if not is_auto(self.model):
+            return
+        generation = self._generation
+        try:
+            chosen = await asyncio.to_thread(pick)
+        except ValueError as error:
+            fallback = str(load_preferences().get("model") or "").strip()
+            if not fallback:
+                raise
+            self._choice = Choice(fallback)
+            self.view.warning(f"{error} Starting on {fallback}.")
+            return
+        if self._generation != generation:
+            return
+        self._auto = chosen
+        self._choice = Choice(chosen.model)
+        self.view.session_changed()
+        self.view.note(f"{self._note(chosen.model)} Change it for this session with /model.")
 
     def expand_team(self) -> None:
         """Expand the team a session starts on, before its agent is built.
@@ -206,10 +248,26 @@ class SessionModel:
         self._choice = Choice(info.model, None if retired else info.rate_limit_fallback_from)
         self._served = (info.model, info.served_model)
         self.set_team(None if retired else Team.from_dict(info.team))
+        from pcode.auto_model import AutoPick
+
+        self._set_auto(None if retired else AutoPick.from_dict(info.auto))
 
     def conversation_ended(self) -> None:
         """An empty conversation follows (/new, /delete): nothing has answered in it yet."""
         self._served = (None, None)
+
+    async def repick(self) -> None:
+        """Let Auto choose again for the empty conversation that follows, if it chose the last."""
+        from pcode.auto_model import AUTO
+
+        if self._auto is None:
+            return
+        try:
+            await self.activate(AUTO, fresh=True)
+        except Exception as error:  # noqa: BLE001 - the model in use still works.
+            self.view.warning(
+                f"Auto could not pick again, so this stays on {self.model}: {error_message(error)}"
+            )
 
     # --- The user's choice ---
 
@@ -229,22 +287,34 @@ class SessionModel:
         running = self.controller.turns.running
         await self.activate(model, save=save)
         if running and self.controller.turns.running and self.model != previous:
+            chosen = self.model if self._auto is not None else model
             self.view.note(
-                f"This turn stays on {borrowed.model or previous}; the next one uses {model}."
+                f"This turn stays on {borrowed.model or previous}; the next one uses {chosen}."
                 if borrowed is not None
-                else f"The request in flight finishes on {previous}; the next one uses {model}."
+                else f"The request in flight finishes on {previous}; the next one uses {chosen}."
             )
 
-    async def activate(self, model: str, *, save: bool = False) -> None:
+    async def activate(self, model: str, *, save: bool = False, fresh: bool = False) -> None:
         """Run the conversation on `model` from its next request.
 
         A `team:NAME` runs it on the team's lead and makes the team the
-        session's; any other model drops the team.
+        session's; any other model drops the team. `auto` runs it on the model
+        Auto picks now. `fresh` says the conversation is empty, for the note.
         """
+        from pcode.auto_model import is_auto, pick
         from pcode.live import AgentRuntime
         from pcode.teams import is_team_spec, resolve_team
 
         controller = self.controller
+        auto = None
+        if is_auto(model):
+            if controller.conductor_mode:
+                raise ValueError("Conductor uses a single model; Auto is for project sessions.")
+            generation = self._generation
+            auto = await asyncio.to_thread(pick)
+            if self._generation != generation:
+                return  # Another choice was made while the plans were read.
+            model = auto.model
         if is_team_spec(model):
             if controller.conductor_mode:
                 raise ValueError(
@@ -259,7 +329,7 @@ class SessionModel:
         # While adopting, the agent is still the old model's, so even the backup's
         # own name needs one built.
         if model == self.model and not recovering and not self.adopting:
-            self._confirm(team, save=save)
+            self._confirm(team, auto, save=save)
             return
         # Construct first: a missing provider/login must leave the old session intact.
         agent = await controller.build_agent(model, load_extensions=starting)
@@ -280,11 +350,12 @@ class SessionModel:
         self._choice = Choice(model)
         controller.auth_retry.clear()
         self.set_team(team)
+        self._set_auto(auto)
         await self.runtime.refresh_context()
         controller._persist_session_context()
         # A first model has no default to differ from, so it becomes it. A
         # Conductor has one model of its own, always saved.
-        save = save or controller.conductor_mode or not load_preferences().get("model")
+        save = save or controller.conductor_mode or not default_session_model()
         if save:
             self.save_default()
         else:
@@ -295,17 +366,18 @@ class SessionModel:
             saving=factory is not None, starting=starting, recovering=recovering
         )
         self.view.session_changed()
-        self.view.note(f"{self._note(model)} {scope(save)} Continuing the current conversation.")
+        note = f"{self._note(model)} {self._scope(save)}"
+        self.view.note(note if fresh else f"{note} Continuing the current conversation.")
         controller.show_startup_context()
         controller.warn_without_credentials()
 
-    def _confirm(self, team: Team | None, *, save: bool) -> None:
+    def _confirm(self, team: Team | None, auto: AutoPick | None, *, save: bool) -> None:
         """The model in use was picked again: a backup becomes the user's own choice."""
         from pcode.live import AgentRuntime
 
         self._generation += 1
         was_fallback = self.fallback_from is not None
-        team_changed = team != self._team
+        changed = team != self._team or auto != self._auto
         self._choice = Choice(self.model)
         if was_fallback and isinstance(self.runtime, AgentRuntime):
             saved = self.runtime.session
@@ -314,11 +386,14 @@ class SessionModel:
                 with suppress(OSError):
                     saved.save_info(touch=False)
         self.set_team(team)
+        self._set_auto(auto)
         if save := save or self.controller.conductor_mode:
             self.save_default()
-        if was_fallback or team_changed or save:
+        if was_fallback or changed or save:
             self.view.session_changed()
-            self.view.note(f"{self._note(self.model)} {scope(save)}")
+            self.view.note(f"{self._note(self.model)} {self._scope(save)}")
+        elif auto is not None:
+            self.view.note(self._note(self.model))
         else:
             self.view.note(f"Already using {team.spec if team else self.model}.")
 
@@ -340,22 +415,64 @@ class SessionModel:
             raise
 
     def save_default(self) -> None:
-        """Start new sessions on this model, with the team (or none) and effort beside it."""
+        """Start new sessions on this choice, with the team (or none) and effort beside it.
+
+        Auto is saved beside `model`, which stays the user's own: it leads Auto's order.
+        """
         updates: dict[str, str | None] = {"model": self.model}
-        # Conductor keeps its own model; teams are for project sessions.
-        if not self.controller.conductor_mode and (self._team or load_preferences().get("team")):
-            updates["team"] = self._team.name if self._team else None
+        # Conductor keeps its own model; teams and Auto are for project sessions.
+        if not self.controller.conductor_mode:
+            saved = load_preferences()
+            if self._team or saved.get("team"):
+                updates["team"] = self._team.name if self._team else None
+            if self._auto is not None:
+                updates["auto_model"] = "on"
+                if saved.get("model"):
+                    del updates["model"]
+            elif saved.get("auto_model") == "on":
+                updates["auto_model"] = "off"
         self.controller.persist_defaults(**updates)
         with suppress(OSError, ValueError):
             self.controller.effort.save_default()
 
     def _note(self, model: str) -> str:
+        if self._auto is not None:
+            return f"Auto picked {model}. {self._auto.reason}."
         team = self._team
         if team is None:
             return f"Model: {model}."
         return f"Team {team.spec}: {team.lead} leads; workers run on {team.worker}."
 
-    # --- The team ---
+    def _scope(self, saved: bool) -> str:
+        """Which sessions the choice reaches, and what new ones start on when that is Auto."""
+        if (
+            not saved
+            and not self.controller.conductor_mode
+            and load_preferences().get("auto_model") == "on"
+        ):
+            if self._auto is not None:
+                return "New sessions start on Auto too."
+            return "This session only; new sessions still start on Auto."
+        return scope(saved)
+
+    # --- Auto and the team ---
+
+    def _set_auto(self, auto: AutoPick | None) -> None:
+        """Record in the session's manifest whether, and why, Auto chose its model."""
+        self._auto = auto
+        session = getattr(self.runtime, "session", None)
+        info = getattr(session, "info", None)
+        value = auto.as_dict() if auto else None
+        if info is None or getattr(info, "auto", None) == value:
+            return
+        info.auto = value
+        with suppress(OSError):
+            session.save_info(touch=False)
+
+    def leave_auto(self) -> None:
+        """Keep the model Auto chose as the user's own, in this session."""
+        # Not a new `generation`: a failover under way still has its agent to adopt.
+        self._set_auto(None)
 
     def set_team(self, team: Team | None) -> None:
         """Make `team` the session's (None for none), recorded in its manifest at once."""
@@ -390,6 +507,10 @@ class SessionModel:
             return
         if not to_spec or to_spec == self.model:
             return
+        from pcode.auto_model import forget_usage
+
+        # Beside the loop: it takes a file lock.
+        threading.Thread(target=forget_usage, args=(from_spec,), daemon=True).start()
         # A turn can move twice; what it gives back is where it started.
         effort = self.controller.effort.forget()
         self._replaced = self._replaced or Replaced(self._choice, effort)

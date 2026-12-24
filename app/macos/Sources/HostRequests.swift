@@ -74,6 +74,7 @@ enum HostRequests {
             session.modelPicker = NativeCommands.chooseModel(
                 values: values, providers: pickerProviders, current: current,
                 teams: teams,
+                auto: session.cachedAutoChoice,
                 context: .live(session: session, client: client)
             ) { [weak session] choice in
                 session?.modelPicker = nil

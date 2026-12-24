@@ -13,7 +13,7 @@ from pathlib import Path
 from pcode.email_remote.listener import Limits, Listener, head_commit
 from pcode.email_remote.mailbox import GmailMailbox, SetupError, read_password, store_password
 from pcode.email_remote.state import state_dir
-from pcode.preferences import load_preferences, update_preferences
+from pcode.preferences import default_session_model, load_preferences, update_preferences
 from pcode.remote_profile import RemoteProfile
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
@@ -87,7 +87,7 @@ def listen(workspace: Path, *, ttl: str, model: str | None) -> int:
     owner = preferences.get("email_owner")
     if not owner:
         raise SetupError("No email account is set up; run pcode --email-setup.")
-    model = model or preferences.get("model")
+    model = model or default_session_model(preferences)
     if not model:
         raise SetupError("Email sessions need a model: pass -m or set a default with /model.")
     if main_checkout(workspace) is None:
