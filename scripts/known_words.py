@@ -44,7 +44,16 @@ ADDED = """
     vikram ankit nikhil rohit arjun amit wei jing ming xiao yuki kenji hiroshi satoshi olga
     sergei dmitri natasha ivan igor pavel tomas marek agnieszka katarzyna piotr lukasz lars sven
     bjorn soren ingrid astrid niamh siobhan aoife ciaran mohammed ahmed fatima aisha omar yusuf
-    mehmet emre noam avi shira moshe yael
+    mehmet emre noam avi shira moshe yael adguard aks antlr apns appdata auths avs bson busybox
+    chatbots chmods classdef clojure cloudera cloudinary cloudtrail coursera cpython csi
+    dataproc dataflow directus dirent docgen elasticache fastai fastcsv fastify filebased
+    flatpak fstab gemfile gitea githooks gitlens gitrebase goland graphiql gravatar homebridge
+    interop iops iot iter jslint junit kubens kubespec kubuntu xubuntu lubuntu mailto matomo
+    mongod mongodump mongoid mssql napi nvim nodemon noindex npmjs pnpx nodered openbase openbsd
+    opencli openfga opensolaris openvz pacman patreon postback postcss postgre postgrejs
+    postmarketos postprocess preact punycode readmes readdir redhat redmine redoc reindex
+    repatch rmdir setitem ssd sse ssm swiftype tslint tseslint webapp webapps webhooks
+    webtorrent webworker webworkers
 """.split()
 
 FILTER = """
@@ -60,8 +69,11 @@ func isWord(_ word: String) -> Bool {
 }
 while let word = readLine() {
     guard !isWord(word) else { continue }
-    let swapped = PCodeSpeechNames.apply(word, names: names, unknown: [word], known: [])
-    if swapped.text != word { print(word) }
+    // The matcher looks up a plural by its singular.
+    let needed = (word.hasSuffix("s") ? [word] : [word, word + "s"]).contains { form in
+        PCodeSpeechNames.apply(form, names: names, unknown: [form], known: []).text != form
+    }
+    if needed { print(word) }
 }
 """
 

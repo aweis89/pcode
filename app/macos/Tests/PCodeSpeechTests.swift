@@ -619,6 +619,7 @@ struct PCodeSpeechTests {
         ("It runs dockerized on Monday, says Paul.", nil),
         ("Run npx, open the webhook and restart sshd.", nil),
         ("Podman and two kubelets, asked Pandya.", nil),
+        ("The webapp uses preact, nvim and two readmes.", nil),
         ("The reent and the reep.", nil),
         ("Those reassimable parts cost $15 at 2nd and/or 3rd, $gosti.", nil),
         ("", nil),
