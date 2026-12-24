@@ -312,6 +312,16 @@ final class AppHooksImpl: NSObject, AppHooks {
         }
         let params = (args["params"] as? [String: Any]) ?? [:]
         MainActor.assumeIsolated {
+            if action == "live_open" { return finish(pane.openLiveBrowser(params)) }
+            if action == "live_choose", let index = params["index"] as? Int, let x = params["x"] as? Double, let y = params["y"] as? Double {
+                pane.liveBrowser?.choose(index, at: CGPoint(x: x, y: y))
+                return finish(["ok": true])
+            }
+            if action == "live_pick" {
+                pane.liveBrowser?.togglePicking()
+                return finish(["ok": true])
+            }
+            if action == "live_state" { return finish(pane.liveBrowser?.debugState ?? ["ok": false]) }
             if ["open", "navigate", "screenshot", "resize_viewport"].contains(action) {
                 controller.workspace.openBrowser(for: pane)
             }

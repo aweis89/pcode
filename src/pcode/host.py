@@ -1139,7 +1139,7 @@ class HostView:
         last_error = "The side-pane browser requires Pcode.app."
         wait_ctx = (
             self._host.awaiting_user()
-            if action in {"request_human", "upload"}
+            if action in {"request_human", "live_request", "upload"}
             else contextlib.nullcontext()
         )
         with wait_ctx:
