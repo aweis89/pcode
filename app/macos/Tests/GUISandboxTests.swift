@@ -502,7 +502,7 @@ struct GUISandboxLifecycleTests {
         sandbox.access = access
         let code = await reply["code"] as? String
         #expect(settled == [expected])
-        #expect(access == .off ? code == "unanswered" : ["permission", "no_app"].contains(code))
+        #expect(access == .off ? code == "disabled" : ["permission", "no_app"].contains(code))
     }
 
     @Test @MainActor func concurrentActionsShareOnePromptAndADismissalIsNotADecline() async {

@@ -319,6 +319,8 @@ final class GUISandbox: ObservableObject {
             case true?: break
             case false?:
                 return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
+            case nil where !enabled:
+                return Self.failure(.disabled, "The GUI Sandbox is off in Pcode.app.")
             case nil:
                 return Self.failure(.unanswered, "The user hasn't allowed the GUI Sandbox for this session yet.")
             }

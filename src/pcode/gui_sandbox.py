@@ -61,7 +61,9 @@ def format_gui_error(result: dict[str, Any]) -> str:
         )
     else:
         hint = {
-            "disabled": "Ask the user to turn on Settings > Agents > GUI Sandbox in Pcode.app.",
+            "disabled": (
+                "The user can allow it in Pcode.app under Settings > Agents > GUI Sandbox."
+            ),
             "declined": "The user declined the GUI Sandbox for this session; don't retry.",
             "not_allowed": "Only apps launched with `gui_launch` in this session can be targeted.",
             "stale_ref": "Call `gui_tree` again for fresh refs.",
