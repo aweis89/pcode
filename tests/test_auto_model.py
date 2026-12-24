@@ -325,7 +325,7 @@ async def test_a_new_conversation_picks_again(session, plans):
     assert app.controller.model == CODEX
 
     await app.controller.model_commands.select(CLAUDE)
-    await app.controller.start_new("")
+    assert app.controller.start_new("") is None
     assert app.controller.model == CLAUDE
     assert app.controller.auto is None
 

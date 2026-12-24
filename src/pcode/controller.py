@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from functools import partial
@@ -3911,10 +3911,13 @@ class SessionController:
             show = self.view.warning if self.turns.running else self.view.note
             show(text)
 
-    async def start_new(self, argument: str) -> None:
-        """`/new`: an empty conversation, whose model Auto chooses again if it chose the last."""
+    def start_new(self, argument: str) -> Coroutine | None:
+        """`/new`: an empty conversation, whose model Auto chooses again if it chose the last.
+
+        That choice is returned to be awaited; without Auto the command is already done.
+        """
         self.new(argument)
-        await self.session_model.repick()
+        return self.session_model.repick() if self.auto is not None else None
 
     def new(self, argument: str) -> None:
         if argument:
