@@ -67,7 +67,7 @@ final class Workspace: ObservableObject {
     @Published var selected: UUID? {
         didSet {
             if selected != oldValue {
-                pendingSplit = nil
+                pendingSplit = []
                 sessionSplit.select(selected)
                 sidebarList.holdSelectionInToDo()
             }
@@ -83,8 +83,8 @@ final class Workspace: ObservableObject {
     /// Every running session at once, over the split, while it is open (`RunningGrid`).
     @Published var runningGrid: RunningGrid?
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
-    /// The saved session a split is waiting on while its old host exits.
-    var pendingSplit: String?
+    /// The saved sessions a split is waiting on while their old hosts exit.
+    var pendingSplit = Set<String>()
 
     /// Only the main pane hosts the overview. Promote an interactive secondary pane
     /// through normal selection, but never switch sessions for a background request.
@@ -994,7 +994,7 @@ final class Workspace: ObservableObject {
             if pane !== selectedPane || showingBoard || showingGlobalBrowser {
                 select(pane)
             }
-            pendingSplit = nil
+            pendingSplit = []
             if var split = location.split, split.contains(pane.id) {
                 split.select(pane.id)
                 split.retain { id in
@@ -1790,6 +1790,48 @@ final class Workspace: ObservableObject {
         return pane
     }
 
+    /// Ask the models `draft` names the same `prompt`: a read-only session each, side by
+    /// side, in place of the draft. False leaves the draft as it was.
+    @MainActor func startComparison(from draft: SessionPane, prompt: String) -> Bool {
+        let source = draft.composer
+        let models = ModelComparison.models(lead: source.state.model, added: source.comparedModels)
+        guard source.state.team == nil, ModelComparison.canCompare(source.state.model), models.count > 1 else {
+            source.showToast("Comparing needs two different models that can run read-only.")
+            return false
+        }
+        let id = UUID().uuidString.lowercased()
+        let members = models.compactMap { model in
+            makePane(
+                directory: draft.directory, projectPath: projectPath(for: draft), sessionID: nil,
+                allowHomeFallback: false, model: model, comparisonID: id)
+        }
+        guard members.count == models.count, let first = members.first else {
+            members.forEach { $0.composer.stop() }
+            return false
+        }
+        if source.state.effort != first.composer.state.effort { first.composer.setEffort(source.state.effort) }
+        members.reversed().forEach { member in
+            adopt(member)
+            panes.insert(member, at: 0)
+        }
+        var split = SessionSplit()
+        split.select(first.id)
+        members.dropFirst().forEach { split.open($0.id) }
+        // First, so nothing else is selected (or recorded for Back) as the draft goes.
+        select(first)
+        replaceSplit(with: split)
+        syncWatchedTaskProjects()
+        saveOpen()
+        members.forEach { $0.composer.submitPrompt(prompt) }
+        source.comparedModels = []
+        // Its composer is still handling this send.
+        DispatchQueue.main.async { [weak self, weak draft] in
+            guard let self, let draft, draft.isBlank, !draft.hasDraft else { return }
+            self.close(draft)
+        }
+        return true
+    }
+
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
@@ -2193,7 +2235,17 @@ final class Workspace: ObservableObject {
     }
 
     @MainActor
-    func openAlongside(_ target: PeekTarget) {
+    func openAlongside(_ target: PeekTarget) { openAlongside([target]) }
+
+    /// Several at once: each keeps its place while another's old host is still exiting.
+    @MainActor
+    func openAlongside(_ targets: [PeekTarget]) {
+        pendingSplit = []
+        targets.forEach(openOneAlongside)
+    }
+
+    @MainActor
+    private func openOneAlongside(_ target: PeekTarget) {
         let project = target.paneID.flatMap { id in panes.first { $0.id == id } }.map { projectPath(for: $0) }
             ?? target.info?.normalizedProjectPath
         // A session from another Space can't join this one's split; opening it goes there.
@@ -2202,7 +2254,7 @@ final class Workspace: ObservableObject {
         if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
-        pendingSplit = target.sessionID
+        if let sessionID = target.sessionID { pendingSplit.insert(sessionID) }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             addSessionColumn(pane)
         } else {
@@ -2238,7 +2290,7 @@ final class Workspace: ObservableObject {
 
     func cancelPendingSelection() {
         pendingSelection.settle()
-        pendingSplit = nil
+        pendingSplit = []
         pendingWakes.removeAll()
     }
 
@@ -2271,7 +2323,7 @@ final class Workspace: ObservableObject {
                 let key = Unread.key(sessionID: sessionID, paneID: nil)
                 let clicked = workspace.pendingSelection.rowKey == key
                 defer { workspace.pendingSelection.settle(key) }
-                let wanted = forSplit ? workspace.pendingSplit == sessionID : workspace.peek.target?.sessionID == sessionID
+                let wanted = forSplit ? workspace.pendingSplit.contains(sessionID) : workspace.peek.target?.sessionID == sessionID
                 guard clicked || wanted else { return }
                 let latest = workspace.resources.sessionHistory.historyByID[sessionID] ?? info
                 guard let pane = workspace.open(latest, select: clicked) else { return }
@@ -3828,7 +3880,7 @@ final class Workspace: ObservableObject {
     func choose(_ row: SidebarRow) {
         HangWatchdog.shared.record(.sidebarClick)
         navigator.supersede()
-        pendingSplit = nil
+        pendingSplit = []
         if case .pane(let pane) = row, pane.id == selected { return select(pane) }
         let key = row.key
         pendingSelection.choose(key) { [weak self] in
@@ -3845,6 +3897,16 @@ final class Workspace: ObservableObject {
             // Selecting settles it. Still pending, the session didn't open, unless it is
             // a dormant one waiting for its old host to go (`wake` settles that).
             if row.sessionID.flatMap({ self.pendingWakes[$0] }) == nil { self.pendingSelection.settle(key) }
+        }
+    }
+
+    /// Go from a sidebar row to the session it was forked from, or to one of its forks.
+    func openForkRelative(_ sessionID: String) {
+        sidebarList.revealWhenSelected(sessionID)
+        if let row = sidebarList.rows.first(where: { $0.sessionID == sessionID }) {
+            choose(row)
+        } else {
+            openSessionByID(sessionID)
         }
     }
 
@@ -4087,6 +4149,7 @@ final class Workspace: ObservableObject {
         }
         selected = pane.id
         pendingSelection.settle()
+        sidebarList.didSelect(pane.sessionID)
         conductor.previousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).
@@ -4319,7 +4382,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -4353,7 +4417,8 @@ final class Workspace: ObservableObject {
             model: model,
             effort: effort,
             initialInfo: initialInfo,
-            draftSource: resolvedDir == directory ? draftSource : nil
+            draftSource: resolvedDir == directory ? draftSource : nil,
+            comparisonID: comparisonID
         )
     }
 
@@ -4369,7 +4434,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let savedInfo = initialInfo
@@ -4411,7 +4477,9 @@ final class Workspace: ObservableObject {
         let session = ComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
             existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath,
-            seed: seed)
+            seed: seed,
+            // A fork leaves the comparison: it is where work on an answer starts.
+            comparisonID: comparisonID ?? (fork == nil ? savedInfo?.comparison : nil))
         let pane = SessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
@@ -4420,6 +4488,10 @@ final class Workspace: ObservableObject {
         session.onSessionReported = { [weak owner = serviceOwner, weak pane] sessionID, hostID in
             guard let owner, let pane else { return }
             owner.presentation(for: pane).sessionReported(pane, sessionID: sessionID, hostID: hostID)
+        }
+        session.onCompare = { [weak owner = serviceOwner, weak pane] prompt in
+            guard let owner, let pane else { return false }
+            return MainActor.assumeIsolated { owner.presentation(for: pane).startComparison(from: pane, prompt: prompt) }
         }
         session.onCloseRequested = { [weak owner = serviceOwner, weak pane] in
             guard let owner, let pane else { return }

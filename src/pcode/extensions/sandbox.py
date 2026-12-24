@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pydantic_ai import ModelRetry, RunContext
 
-from pcode import remote_profile, sandbox
+from pcode import sandbox
 from pcode.jobs import COMMAND_SANDBOX
 
 # `save_file` and `upload_file` are the browser's: one writes what a page
@@ -36,6 +36,14 @@ INSTRUCTIONS = (
     "`/allow-writes [--project|--global] PATH` when a task needs another location, "
     "or call `run_unsandboxed` with a brief reason when a command genuinely cannot "
     "run inside the OS sandbox (for example Docker, codesigning, or Keychain access)."
+)
+
+READ_ONLY_INSTRUCTIONS = (
+    "The user is comparing models: other sessions are answering the same prompt, and you "
+    "can't see their answers unless the user sends them. This session is read-only. Read, "
+    "search and run commands freely, but the project can't be changed (only temp and cache "
+    "directories are writable), and tools that act outside this session, such as MCP servers, "
+    "are refused. When asked for a change, describe it or show the code instead."
 )
 
 
@@ -63,6 +71,8 @@ def setup(pcode) -> None:
         if not sandbox.is_enabled():
             return args
         name = tool_def.name
+        if refusal := sandbox.read_only_refusal(name):
+            raise ModelRetry(refusal)
         if name not in WRITE_TOOLS and name not in READ_TOOLS:
             return args
         paths = args.get("paths")
@@ -75,6 +85,8 @@ def setup(pcode) -> None:
     def check(name: str, raw: str, current: sandbox.Policy) -> None:
         target = sandbox.tool_target(raw, workspace)
         if name in WRITE_TOOLS and not current.can_write(target):
+            if sandbox.READ_ONLY:
+                raise ModelRetry(sandbox.READ_ONLY_REASON)
             pcode.ui.notify(f"Blocked write to {target}", "warning")
             if current.guards(target):
                 reason = f"{raw} is in a protected location."
@@ -92,8 +104,7 @@ def setup(pcode) -> None:
         if tool_def.name != "shell" or not sandbox.is_enabled():
             return await handler(args)
         config = enforced(sandbox.load_config)
-        # A remote host's profile fixes the shell sandbox on.
-        if config.get("shell_sandbox", True) is False and remote_profile.active() is None:
+        if not sandbox.shell_sandboxed(config):
             return await handler(args)
         if sandbox.backend() is None:
             raise ModelRetry(
@@ -109,6 +120,8 @@ def setup(pcode) -> None:
 
     def allow_writes(argument: str) -> None:
         text = argument.strip()
+        if text and sandbox.READ_ONLY:
+            raise ValueError(sandbox.READ_ONLY_REASON)
         scope = "session"
         if text == "--global" or text.startswith("--global "):
             scope = "global"
@@ -244,11 +257,13 @@ def setup(pcode) -> None:
 
     def _summary(current: sandbox.Policy) -> str:
         shell = sandbox.backend() or "unavailable, shell disabled"
-        if not sandbox.is_locked() and sandbox.load_config().get("shell_sandbox", True) is False:
+        if not sandbox.shell_sandboxed(sandbox.load_config()):
             shell = "off (sandbox.json)"
         state = "on" if sandbox.is_enabled() else "off"
         if sandbox.is_locked():
             state = "on (locked by remote profile)"
+        elif sandbox.READ_ONLY:
+            state = "read-only (comparing models)"
         lines = [
             f"Sandbox: {state} (default: {'on' if sandbox.default_enabled() else 'off'})",
             "Writable:",
@@ -262,7 +277,9 @@ def setup(pcode) -> None:
         ]
         return "\n".join(lines)
 
-    if sandbox.is_enabled():
+    if sandbox.READ_ONLY:
+        pcode.instructions(READ_ONLY_INSTRUCTIONS)
+    elif sandbox.is_enabled():
         pcode.instructions(INSTRUCTIONS)
     if not pcode.is_worker and not sandbox.is_locked():
         pcode.tool(run_unsandboxed)

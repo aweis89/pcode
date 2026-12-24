@@ -1139,7 +1139,7 @@ class HostView:
         last_error = "The side-pane browser requires Pcode.app."
         wait_ctx = (
             self._host.awaiting_user()
-            if action in {"request_human", "upload"}
+            if action in {"request_human", "live_request", "upload"}
             else contextlib.nullcontext()
         )
         with wait_ctx:
@@ -2653,6 +2653,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--worktree", nargs="?", const=True)
     parser.add_argument("--no-worktree", action="store_true")
+    # The ID the sessions of one model comparison share; makes this one read-only.
+    parser.add_argument("--comparison")
     parser.add_argument("--sandbox", action="store_true")
     parser.add_argument("--no-sandbox", action="store_true")
     # JSON from `RemoteProfile.to_json`: an unattended host's fixed limits.
@@ -2938,6 +2940,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         host.keep_worktree = profile is not None or conductor_mode
         controller = host.controller
         controller.conductor_mode = conductor_mode
+        # Before boot loads the extensions, whose instructions depend on it.
+        controller.set_comparison(saved.info.comparison if saved is not None else args.comparison)
         plan_startup(controller, args.model or None, saved)
         controller.workspace = workspace
         controller.session_dir = saved.directory.parent if saved is not None else args.session_dir
@@ -3043,7 +3047,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
         "sandbox": None if profile is not None else sandbox.is_enabled(),
-        "no_worktree": True if conductor_mode else False,
+        "comparison": controller.comparison,
+        "no_worktree": bool(conductor_mode or controller.comparison),
         "conductor": conductor_mode,
         "conductor_profile": active_profile_id if conductor_mode and active_profile_id else None,
         "profile": profile,

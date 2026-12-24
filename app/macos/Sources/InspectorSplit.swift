@@ -884,6 +884,11 @@ struct InspectorSplit<MainContent: View>: View {
                 GUISandboxTabButton(paneKey: pane.guiSandboxKey) { count in
                     tabButton(.gui, count: count, running: count > 0)
                 }
+                if let browser = pane.liveBrowser {
+                    LiveBrowserTabButton(browser: browser) { active in
+                        tabButton(.live, count: 0, running: active)
+                    }
+                }
             }
 
             Spacer(minLength: 2)
@@ -1033,6 +1038,8 @@ struct InspectorSplit<MainContent: View>: View {
             return count > 0 ? "Activity, \(count) items" : "Activity"
         case .gui:
             return count > 0 ? "GUI Sandbox, \(count) apps" : "GUI Sandbox"
+        case .live:
+            return running ? "Live browser, agent working" : "Live browser"
         }
     }
 
@@ -1071,6 +1078,8 @@ struct InspectorSplit<MainContent: View>: View {
             .id(pane.id)
         case .gui:
             GUISandboxInspectorView(paneKey: pane.guiSandboxKey)
+        case .live:
+            LiveBrowserInspectorView(browser: pane.liveBrowser)
         }
     }
 }

@@ -43,6 +43,8 @@ The result is what came out of the session, and nothing else. It should be reada
 2. **The changes**, beside the session's name (below).
 3. **Follow-ups**, under the answer, and usually nothing: a tracked work item that asks a question, or whose named check failed.
 
+An answer is mostly a short report that points at files, commits and pull requests, so those are where the app adds to the Markdown (`ReferenceLink`, `LinkPeek.swift`). A reference looks like prose until the pointer is on it: a faint underline once it is known to be real, never a pill or a card in the text. The underline is drawn over text already laid out, so its arrival moves nothing.
+
 Peek has the changes in its header too, and its card holds the question, the answer and the tracked work ([work-types.md](work-types.md)).
 
 The plan is not part of the result. It is how the work was done, it is the model's claim, and the strip's meter keeps it one click away.

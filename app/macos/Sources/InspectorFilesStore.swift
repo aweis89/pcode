@@ -297,6 +297,7 @@ final class InspectorFilesStore: ObservableObject {
     enum Destination {
         case source(String, line: Int? = nil, endLine: Int? = nil)
         case diff(String, scope: DiffScope)
+        case commit(String)
 
         @MainActor
         func isVisible(in pane: SessionPane) -> Bool {
@@ -305,6 +306,8 @@ final class InspectorFilesStore: ObservableObject {
             switch self {
             case let .diff(path, scope):
                 return state.viewerMode == .diff && state.focusedFilePath == path && state.diffScope == scope
+            case let .commit(hash):
+                return state.viewerMode == .diff && state.fileListFilter == .changed && state.diffScope == .commit(hash: hash)
             case let .source(path, line, endLine):
                 guard state.viewerMode == .source, let buffer = pane.filesStore.activeBuffer,
                       buffer.path == pane.filesStore.resolvePath(path) else { return false }

@@ -255,7 +255,7 @@ enum RowPeekContent {
         }
     }
 
-    private struct Styles {
+    struct Styles {
         /// Quoted text (commands, paths); `label` sets the words about it, as rows do
         /// (`ToolRowHeader`).
         let font: NSFont
@@ -627,7 +627,7 @@ extension TranscriptDocumentView {
 
     /// The part of the document the reader can see: the clip view less the insets that
     /// floating chrome (the composer, the top bar) sits in.
-    private func unobscuredVisibleRect(in scrollView: NSScrollView) -> CGRect {
+    func unobscuredVisibleRect(in scrollView: NSScrollView) -> CGRect {
         let clip = scrollView.contentView.bounds
         let insets = scrollView.contentInsets
         let scroller = scrollView.verticalScroller.map { $0.isHidden ? 0 : $0.frame.width } ?? 0
@@ -639,12 +639,32 @@ extension TranscriptDocumentView {
     }
 
     func showRowPeek(for id: String) {
+        if let target = linkPeekTarget, target.id == id {
+            showLinkPeek(target)
+            return
+        }
         guard let item = item(withID: id),
               let row = mountedRow(forItemID: id),
               let anchor = row.peekAnchorRect,
-              let scrollView = enclosingScrollView,
               let text = RowPeekContent.attributedText(for: item, typography: typography, theme: theme)
         else {
+            rowPeek.showFailed()
+            return
+        }
+        let anchorRect = row.convert(anchor, to: self)
+        presentPeek(
+            text, on: item, row: row, anchorRect: anchorRect,
+            // The peek's text lines up with the row's text (and the prose).
+            textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX)
+    }
+
+    /// Float `text` beside `anchorRect` (document coordinates), its own text starting at
+    /// `textX` where there is room. `isUpdate` replaces the text of a card already showing.
+    func presentPeek(
+        _ text: NSAttributedString, on item: TranscriptItem, row: any TranscriptRowHosting,
+        anchorRect: CGRect, textX: CGFloat, isUpdate: Bool = false
+    ) {
+        guard let scrollView = enclosingScrollView else {
             rowPeek.showFailed()
             return
         }
@@ -652,7 +672,6 @@ extension TranscriptDocumentView {
         rowPeekView = peek
 
         let visible = unobscuredVisibleRect(in: scrollView)
-        let anchorRect = row.convert(anchor, to: self)
         let margin = Self.peekMargin
         // Open on whichever side of the row has more room, and never taller than that room,
         // so it can't run under the composer or past the top bar.
@@ -663,9 +682,7 @@ extension TranscriptDocumentView {
             maxWidth: visible.width - margin * 2,
             maxHeight: max(roomBelow, roomAbove),
             theme: theme)
-        // The peek's text lines up with the row's text (and the prose).
-        let textAlignedX = anchorRect.minX - anchor.minX + ToolRowHeader.textX - RowPeekView.padX
-        let x = max(visible.minX + margin, min(textAlignedX, visible.maxX - size.width - margin))
+        let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
         let y = (size.height <= roomBelow || roomBelow >= roomAbove)
             ? anchorRect.maxY + Self.peekGap
             : anchorRect.minY - Self.peekGap - size.height
@@ -675,11 +692,11 @@ extension TranscriptDocumentView {
             peek.removeFromSuperview()
             scrollView.addSubview(peek, positioned: .above, relativeTo: nil)
         }
-        rowPeekShownState = (id: id, revision: item.revision, frame: row.frame)
+        rowPeekShownState = (id: item.id, revision: item.revision, frame: row.frame)
         peek.isHidden = false
         peek.layer?.removeAllAnimations()
         peek.layer?.opacity = 1
-        if !Motion.appKitReduceMotion {
+        if !isUpdate, !Motion.appKitReduceMotion {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1
@@ -702,6 +719,8 @@ extension TranscriptDocumentView {
 
     func hideRowPeek() {
         rowPeekShownState = nil
+        linkPeekTask?.cancel()
+        linkPeekTask = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
         peek.isDismissing = true
         peek.layer?.removeAllAnimations()
@@ -730,15 +749,19 @@ extension TranscriptDocumentView {
     /// Close a shown peek whose row changed after it opened (new content, moved, resized,
     /// unmounted), so it never drifts from its row or shows stale content.
     func validateRowPeek() {
+        // A link's card belongs to its row's text, not to a row that can be opened.
+        let isLink = linkPeekTarget.map { $0.id == rowPeek.pendingItemID || $0.id == rowPeek.shownItemID } ?? false
         guard let shown = rowPeekShownState else {
-            if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
+            if isLink {
+                if let target = linkPeekTarget, mountedRow(forItemID: target.itemID) == nil { rowPeek.cancel() }
+            } else if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
                 rowPeek.cancel()
             }
             return
         }
         guard let item = item(withID: shown.id), item.revision == shown.revision,
               let row = mountedRow(forItemID: shown.id), row.frame == shown.frame,
-              row.peekAnchorRect != nil
+              isLink || row.peekAnchorRect != nil
         else {
             rowPeek.cancel()
             return

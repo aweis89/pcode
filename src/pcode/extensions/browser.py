@@ -27,6 +27,7 @@ from pathlib import Path
 from pcode import sandbox
 from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.browser_pane import pane_browser_capability
+from pcode.live_browser import LiveBrowser
 
 DELEGATE_INSTRUCTIONS = (
     "A `browser` sub-agent shares the same browser window and login. Delegate to it "
@@ -52,6 +53,14 @@ SIGN_IN_INSTRUCTIONS = (
     "`browser_open` so the window is in front, then end your turn asking the user to "
     "log in there and tell you when they are done; continue from the same page when "
     "they do."
+)
+
+LIVE_INSTRUCTIONS = (
+    "The browser is hidden and shown live inside Pcode, where the user can watch, click and "
+    "type. Only one of you drives at a time: while they do, your browser tools wait. Its "
+    "profile starts empty and is deleted when the browser closes. When a page needs the "
+    "user (sign-in, a CAPTCHA, a choice only they can make), never type credentials: call "
+    "`browser_request_human` and continue from the page they leave you on."
 )
 
 TAB_MARK_INSTRUCTIONS = (
@@ -90,6 +99,22 @@ async def _start(pcode) -> None:
     await STATE.arm()
     if note := await STATE.ensure_chrome():
         pcode.ui.notify(note)
+    if STATE.live is not None and not STATE.live.viewers:
+        await _show_live(pcode, reveal=bool(note))
+
+
+async def _show_live(pcode, *, reveal: bool) -> str | None:
+    """Point Pcode.app at the live browser; why it couldn't, or None."""
+    live = STATE.live
+    result = await pcode.ui.browser_action(
+        "live_open", {"chrome": live.chrome_url, "control": live.control_url, "reveal": reveal}
+    )
+    return _refusal(result)
+
+
+def _refusal(result: dict) -> str | None:
+    """Why Pcode.app couldn't do it, or None."""
+    return None if result.get("ok") else str(result.get("error") or "Pcode.app did not answer.")
 
 
 async def _replace_lost_page(session, page) -> bool:
@@ -276,6 +301,51 @@ def _capability(pcode, toolset):
             "/browser status; if needed, use /browser off then /browser launch or attach."
         )
 
+    async def browser_request_human(reason: str) -> str:
+        """Hand the live browser to the user and wait until they hand it back.
+
+        Args:
+            reason: What they need to do, in a short sentence shown above the page.
+        """
+        await _start(pcode)
+        live = STATE.live
+        if STATE.session.page is None:
+            await toolset.navigate("about:blank")
+        await live.request_user(reason)
+        shown_once = False
+        # The app answers this once the user hands back, and the host counts the session as
+        # waiting for them until it does. It is asked again if the app went away meanwhile.
+        asking = None
+        try:
+            while live.control.held:
+                if not live.running:
+                    return (
+                        "The browser stopped before the user was done. Open the page and ask again."
+                    )
+                if asking is None:
+                    params = {
+                        "chrome": live.chrome_url,
+                        "control": live.control_url,
+                        "reveal": True,
+                    }
+                    asking = asyncio.create_task(pcode.ui.browser_action("live_request", params))
+                elif asking.done():
+                    if error := _refusal(asking.result()):
+                        if not live.viewers and not shown_once:
+                            return f"Could not show the browser to the user: {error}"
+                        await asyncio.sleep(1)
+                    asking = None
+                shown_once = shown_once or bool(live.viewers)
+                await asyncio.sleep(0.05)
+        finally:
+            if asking is not None:
+                asking.cancel()
+            await live.cancel_request()
+        return "The user handed the browser back. Take a snapshot to see where they left it."
+
+    shown = browser_open if STATE.live is None else browser_request_human
+    browser_tools.add(shown.__name__)
+
     class Browser(Capability):
         async def before_tool_execute(self, ctx, *, call, tool_def, args):
             # Chrome starts on the first browser tool, for the parent and the
@@ -290,13 +360,19 @@ def _capability(pcode, toolset):
     return Browser(
         id="browser",
         toolsets=[toolset],
-        tools=[browser_open, browser_tabs, save_file, upload_file],
+        tools=[shown, browser_tabs, save_file, upload_file],
         instructions="\n".join(
             (
                 guidance,
                 FILE_INSTRUCTIONS,
-                LOGIN_INSTRUCTIONS["attach" if STATE.attach else "own"],
-                SIGN_IN_INSTRUCTIONS,
+                *(
+                    (LIVE_INSTRUCTIONS,)
+                    if STATE.live is not None
+                    else (
+                        LOGIN_INSTRUCTIONS["attach" if STATE.attach else "own"],
+                        SIGN_IN_INSTRUCTIONS,
+                    )
+                ),
                 TAB_MARK_INSTRUCTIONS,
             )
         ),
@@ -366,6 +442,13 @@ def setup(pcode) -> None:
             turn_on()
             STATE.open()
             _spawn(_launch())
+        elif argument == "live":
+            if STATE.session is not None or STATE.pane:
+                raise ValueError("A browser is already open; /browser off first.")
+            turn_on()
+            STATE.live = LiveBrowser()
+            STATE.open()
+            _spawn(_launch())
         elif argument == "attach":
             if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
@@ -405,7 +488,7 @@ def setup(pcode) -> None:
                 _spawn(_cancel_pane_handoff())
             pcode.ui.notify("Browser off; it closes as its tools leave.")
         else:
-            pcode.ui.notify(f"Browser {STATE.describe()}. /browser pane|launch|attach|off.")
+            pcode.ui.notify(f"Browser {STATE.describe()}. /browser live|pane|launch|attach|off.")
 
     async def _cancel_pane_handoff() -> None:
         try:
@@ -447,10 +530,11 @@ def setup(pcode) -> None:
 
     pcode.register_command(
         "/browser",
-        "A real browser the model can drive: `pane` (Pcode.app), `launch` (Chrome), `attach`",
+        "A real browser the model can drive: `live`, `pane` (Pcode.app), `launch`, `attach`",
         browser,
-        arguments=("pane", "launch", "attach", "off", "status"),
+        arguments=("live", "pane", "launch", "attach", "off", "status"),
         argument_descriptions={
+            "live": "Experimental: hidden Chrome shown live in Pcode.app; either of you can drive",
             "pane": "Use Pcode.app's embedded side-pane WKWebView browser",
             "launch": "Open pcode's own Chrome window, with its own logins",
             "attach": "Join Chrome, Chromium, or Edge, logins included; needs remote debugging on",

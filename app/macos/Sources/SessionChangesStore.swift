@@ -39,6 +39,14 @@ final class SessionChangesStore: ObservableObject {
     @Published private(set) var hasGitRepo: Bool = false
     @Published private(set) var baseBranchName: String? = nil
 
+    /// The commit last opened by its hash, for `DiffScope.commit`.
+    struct CommitChanges: Equatable {
+        let hash: String
+        let summary: CommitSummary?
+        let result: GitDiffResult
+    }
+    @Published private(set) var commit: CommitChanges?
+
     private(set) var sessionDirectory: String? {
         didSet { sessionScopeFiles = nil }
     }
@@ -217,6 +225,7 @@ final class SessionChangesStore: ObservableObject {
         hasGitRepo = false
         setWorkingTreeFiles([])
         branchFiles = []
+        commit = nil
         baseBranchName = nil
         gitError = nil
         if activeScope == .branch {
@@ -442,6 +451,8 @@ final class SessionChangesStore: ObservableObject {
                 return [edit]
             }
             return []
+        case .commit(let hash):
+            return commit?.hash == hash ? commit?.result.files ?? [] : []
         }
     }
 
@@ -578,6 +589,16 @@ final class SessionChangesStore: ObservableObject {
                 await self.refreshGit(for: targetScope, cancelPendingDebounce: false)
             }
         }
+    }
+
+    /// Read a commit's changes, unless they are already here: a commit never changes.
+    func loadCommit(_ hash: String) async {
+        guard let directory = sessionDirectory, commit?.hash != hash || commit?.result.error != nil else { return }
+        async let summary = gitProvider.commitSummary(hash, in: directory)
+        async let result = gitProvider.fetchCommit(hash, in: directory)
+        let loaded = CommitChanges(hash: hash, summary: await summary, result: await result)
+        guard !Task.isCancelled, sessionDirectory == directory else { return }
+        commit = loaded
     }
 
     func refreshGit(for scope: DiffScope? = nil) async {

@@ -402,7 +402,7 @@ struct GitDiffProvider: Sendable {
     static let defaultMaxUntrackedFileBytes = 256 * 1024
     static let defaultMaxUntrackedFiles = 100
 
-    private static let diffOptions: [String] = [
+    static let diffOptions: [String] = [
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
@@ -857,7 +857,7 @@ struct GitDiffProvider: Sendable {
 
     // MARK: - Git helpers
 
-    private struct GitCommandOutput: Sendable {
+    struct GitCommandOutput: Sendable {
         let status: Int32
         let stdout: Data
         let stderr: Data
@@ -877,7 +877,7 @@ struct GitDiffProvider: Sendable {
         let isUntracked: Bool
     }
 
-    private func resolveRepoRoot(in directory: String) async throws -> String? {
+    func resolveRepoRoot(in directory: String) async throws -> String? {
         let output = try await runGit(["rev-parse", "--show-toplevel"], in: directory)
         guard output.status == 0 else { return nil }
         let root = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1040,7 +1040,7 @@ struct GitDiffProvider: Sendable {
         return entries
     }
 
-    private func parseGitDiffOutput(
+    func parseGitDiffOutput(
         _ rawDiff: String,
         repoRoot: String,
         sessionDirectory: String
@@ -1370,7 +1370,7 @@ struct GitDiffProvider: Sendable {
         }
     }
 
-    private func runGit(_ arguments: [String], in directory: String) async throws -> GitCommandOutput {
+    func runGit(_ arguments: [String], in directory: String) async throws -> GitCommandOutput {
         try Task.checkCancellation()
 
         let executablePath = gitExecutablePath
@@ -1464,7 +1464,7 @@ struct GitDiffProvider: Sendable {
 
     // MARK: - Filesystem utilities
 
-    private func isExistingDirectory(_ path: String) -> Bool {
+    func isExistingDirectory(_ path: String) -> Bool {
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
@@ -1477,7 +1477,7 @@ struct GitDiffProvider: Sendable {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
-    private func trimmedError(_ raw: String, fallback: String) -> String {
+    func trimmedError(_ raw: String, fallback: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? fallback : trimmed
     }

@@ -38,7 +38,7 @@ from pcode.aside import (
     model_fragment,
     prompt_target,
 )
-from pcode.auth_retry import AuthRetry
+from pcode.auth_retry import AuthRetry, reauth_provider_for_error
 from pcode.command_jobs import CommandJobs
 from pcode.commands import Command, CommandRegistry
 from pcode.error_report import error_message, workspace_gone
@@ -254,64 +254,6 @@ QUERIES = {
     "keep_thread": attrgetter("side_questions.keep_thread"),
     "navigate_tree": attrgetter("navigate_tree"),
 }
-
-
-def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> str | None:
-    """Return the `/login` target that can resolve `error`, or `None`."""
-    from pcode.accounts import _is_mcp_error, parse_model_spec
-    from pcode.auth import LoginError
-    from pcode.claude_sdk import failure_hint
-    from pcode.diagnostics import error_details
-    from pcode.google_cloud_login import is_google_refresh_error
-    from pcode.models import login_sources
-
-    if _is_mcp_error(error):
-        return None
-    if is_google_refresh_error(error):
-        return "google-cloud"
-    hint = failure_hint(error)
-    if hint and "/login claude" in hint:
-        return "claude"
-    sources = set(login_sources())
-    parsed = parse_model_spec(model_spec) if model_spec else None
-
-    def _spec_target() -> str | None:
-        if parsed is None:
-            return None
-        if parsed.provider == "openai-codex" and parsed.profile and not parsed.is_wildcard:
-            return f"openai-codex@{parsed.profile}"
-        if parsed.provider in sources:
-            return parsed.provider
-        return None
-
-    name = type(error).__name__
-    if name == "CredentialsRefreshError" or (
-        name == "UserError" and "Codex CLI credentials" in str(error)
-    ):
-        if (
-            parsed is not None
-            and parsed.provider == "openai-codex"
-            and parsed.profile
-            and not parsed.is_wildcard
-        ):
-            return f"openai-codex@{parsed.profile}"
-        return "openai-codex"
-    target = _spec_target()
-    if target is None:
-        return None
-    if isinstance(error, LoginError):
-        return target
-    detail = error_details(error)
-    while detail:
-        if detail.get("status") == 401:
-            return target
-        dtype = detail.get("type", "")
-        if dtype in {"AuthenticationError", "LoginError"} or (
-            "Credential" in dtype or "Authentication" in dtype
-        ):
-            return target
-        detail = detail.get("cause", detail.get("context", {}))
-    return None
 
 
 # Commands that change the conversation itself, refused while a turn runs or
@@ -591,6 +533,8 @@ class SessionController:
         # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
+        # The model comparison this session is part of (`SessionInfo.comparison`).
+        self.comparison: str | None = None
         self.conductor_context: dict[str, object] | None = None
         self._saved_session = None
         self.resuming = False
@@ -1376,6 +1320,13 @@ class SessionController:
         self.extensions = loaded
         self.runtime.replace_agent(agent)
         self.register_extension_commands()
+
+    def set_comparison(self, comparison: str | None) -> None:
+        """Join a comparison, which makes the session read-only; None leaves it."""
+        from pcode import sandbox
+
+        self.comparison = comparison or None
+        sandbox.set_read_only(self.comparison is not None)
 
     def set_sandbox(self, enabled: bool) -> None:
         """Toggle the sandbox for this session without changing the saved default."""
@@ -3634,6 +3585,9 @@ class SessionController:
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
         self._pin_workers(session)
+        if self.comparison:
+            session.info.comparison = self.comparison
+            session.save_info(touch=False)
         if self.rate_limit_fallback_from or self.team or self.auto or self.effort.recorded:
             session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
             self._record_settings(session.info)
@@ -3923,6 +3877,11 @@ class SessionController:
         if argument:
             # The terminal takes `/new PROMPT` (runs_in_terminal); a script cannot.
             raise ValueError("/new PROMPT starts a background session from the terminal.")
+        if self.comparison:
+            # This process stays read-only and in the shared checkout.
+            raise ValueError(
+                "This session is part of a model comparison; open a new session instead."
+            )
         self.names.cancel_naming()
         self.mcp_servers.clear_status()
         workers = agent_policy.load_policy(self._session_directory_for_policy(create=False))
@@ -4227,6 +4186,10 @@ class SessionController:
             self.view.note("This session is already active.")
             return
         saved = SavedSession.open(identity, self.session_dir, fork_if_open=True)
+        previous = self.comparison
+        # Before its extensions load: what the sandbox tells the model depends on it.
+        self.set_comparison(saved.info.comparison)
+        reload = (previous is None) != (self.comparison is None)
         try:
             if self.conductor_mode:
                 saved_ws = Path(saved.info.workspace).resolve()
@@ -4240,7 +4203,7 @@ class SessionController:
             # A session from another worktree gets that worktree's extensions
             # and skills; the same workspace keeps what is already loaded.
             extensions = self.extensions
-            if target != self.workspace:
+            if target != self.workspace or reload:
                 extensions = await asyncio.to_thread(self._load_extensions, target)
             capabilities = extensions.capabilities if extensions else ()
             subagents = extensions.subagents if extensions else ()
@@ -4272,6 +4235,7 @@ class SessionController:
             await runtime.restore()
             await runtime.refresh_context()
         except BaseException:
+            self.set_comparison(previous)
             saved.abandon()
             raise
         # Keep the current conversation intact until recovery has succeeded.
@@ -4295,6 +4259,9 @@ class SessionController:
             close()
         if target != self.workspace:
             self._switch_workspace(target, extensions)
+        elif reload:
+            self.extensions = extensions
+            self.register_extension_commands()
         self.runtime = runtime
         self.mcp_servers.clear_status()
         if adopt_advisor(self.advisor, saved.info):

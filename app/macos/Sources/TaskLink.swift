@@ -6,7 +6,7 @@ import AppKit
 /// Like `PathLink`, rendering only marks ID-shaped words (8 or 12 lowercase hex digits,
 /// the shapes `pcode.tasks.new_task_id` produces) with a `pcode-task:` link. Whether a word
 /// names a real task is decided when the pointer reaches it (`resolvedLinkURL(_:in:)`), against
-/// the hosting view's project board, so commit SHAs and other hex stay plain text.
+/// the hosting view's project board, so other hex stays plain text, unless it is a commit (`CommitLink`).
 enum TaskLink {
     static let scheme = "pcode-task"
 

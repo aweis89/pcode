@@ -237,6 +237,8 @@ struct PaneRow<Actions: View>: View {
     var forkEntry: SidebarForkTree.Entry? = nil
     var flatSection: SidebarFlatSectionKind? = nil
     var titleDetail: String? = nil
+    var forkLink: SidebarForkLink? = nil
+    var onOpenFork: ((String) -> Void)? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -289,6 +291,8 @@ struct PaneRow<Actions: View>: View {
                 forkEntry: forkEntry,
                 flatSection: flatSection,
                 titleDetail: titleDetail,
+                forkLink: forkLink,
+                onOpenFork: onOpenFork,
                 browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
@@ -391,6 +395,9 @@ struct SessionRow<Actions: View>: View {
     /// Short id telling apart an untitled row or one whose title another row shares
     /// (`SidebarTitleDetail`): after the project in Status/Recent, else after the title.
     var titleDetail: String? = nil
+    /// Fork relatives in other sections: the parent is named, forks are counted.
+    var forkLink: SidebarForkLink? = nil
+    var onOpenFork: ((String) -> Void)? = nil
     var browserPane: SessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -452,6 +459,11 @@ struct SessionRow<Actions: View>: View {
         )
     }
 
+    /// Said of nested rows too: a fork can sit under a grandparent while its parent is elsewhere.
+    private var forkOrigin: String? {
+        forkLink?.parent.map { "Forked from \($0.title)" }
+    }
+
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
             return "Forked from \(parent)"
@@ -483,6 +495,14 @@ struct SessionRow<Actions: View>: View {
                         : "Show \(count) idle fork\(count == 1 ? "" : "s")",
                     action: onToggleForkCollapse
                 )
+            }
+        }
+        if let forkLink, let onOpenFork {
+            if let parent = forkLink.parent {
+                Button("Open Parent \(parent.title)", action: { onOpenFork(parent.id) })
+            }
+            ForEach(forkLink.forks) { fork in
+                Button("Open Fork \(fork.title)", action: { onOpenFork(fork.id) })
             }
         }
         if let browserPane, let onOpenBrowser,
@@ -568,8 +588,9 @@ struct SessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
-        let isFlat = flatSection != nil || folderName != nil
-        let isNested = !isFlat && forkEntry?.isNested == true
+        let isNested = forkEntry?.isNested == true
+        // A fork under its parent takes one line in every view: the parent names the project.
+        let isFlat = !isNested && (flatSection != nil || folderName != nil)
         let pillLeadingX = isFlat ? 0 : SidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = SidebarRowLayout.showsUnreadDot(
             activity: activity, unread: unread, runningCommands: runningCommands)
@@ -583,12 +604,13 @@ struct SessionRow<Actions: View>: View {
             // Idle titles stay a step below active ones but readable at a glance.
             if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.8) }
             if isNested {
-                return Color.primary.opacity(isActive ? 0.84 : 0.72)
+                // In a worklist a fork is as much a thing to do as its parent.
+                return Color.primary.opacity(isActive ? 0.84 : flatSection == nil ? 0.72 : 0.8)
             }
             return Color.primary.opacity(0.82)
         }()
         let titleFont: Font = isNested
-            ? .system(size: 11.5)
+            ? .system(size: flatSection == nil ? 11.5 : 12, weight: unread && flatSection != nil ? .medium : .regular)
             : .system(size: 12.5, weight: (unread || isSelected) ? .medium : .regular)
         let rowContent = HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : SidebarLayout.rowStatusGap) {
             // Sticky rows can outlive their section's status. Always use the live resolution.
@@ -631,6 +653,12 @@ struct SessionRow<Actions: View>: View {
                                                 .lineLimit(1)
                                                 .fixedSize()
                                         }
+                                        if let forkLink, let parent = forkLink.parent, let onOpenFork {
+                                            SidebarForkParentButton(
+                                                parent: parent,
+                                                isRelatedToSelection: forkLink.isRelatedToSelection,
+                                                open: onOpenFork)
+                                        }
                                     }
                                     .font(.system(size: 11))
                                     .foregroundStyle(Color.secondary)
@@ -662,7 +690,9 @@ struct SessionRow<Actions: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Peek already names the session, and a tooltip would cover its card.
-                    .help(isPeeked ? "" : Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName))
+                    .help(isPeeked ? "" : [
+                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin,
+                    ].compactMap { $0 }.joined(separator: "\n"))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)
@@ -704,11 +734,13 @@ struct SessionRow<Actions: View>: View {
                 reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
             }
             if let doneAction, let onDone {
-                doneButton(doneAction, action: onDone)
+                doneButton(doneAction, compact: isNested, action: onDone)
+                    // Make up for the nested row's tighter spacing, so ages line up with the parent's.
+                    .padding(.leading, isNested ? (hasNestedStatus ? 1.5 : SidebarLayout.rowStatusGap) : 0)
             }
         }
         .padding(.leading, isFlat ? 8 : (isNested ? SidebarForkTree.nestedPillLeadingPadding : SidebarLayout.rowPadding))
-        .padding(.trailing, isFlat ? 8 : SidebarLayout.rowPadding)
+        .padding(.trailing, isFlat || flatSection != nil ? 8 : SidebarLayout.rowPadding)
         .padding(.vertical, isNested ? 2.5 : (isFlat ? 5.5 : 5))
         .background {
             let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 7, style: .continuous)
@@ -751,7 +783,9 @@ struct SessionRow<Actions: View>: View {
         // A click opens the session; it must not pull the keyboard off the composer or add
         // every sidebar row to the Tab focus graph.
         .focusable(false)
-        .accessibilityLabel(Self.accessibilityTitle(title: title, titleDetail: titleDetail, subtitle: subtitleText))
+        .accessibilityLabel(Self.accessibilityTitle(
+            title: title, titleDetail: titleDetail,
+            subtitle: [subtitleText, forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
@@ -807,7 +841,7 @@ struct SessionRow<Actions: View>: View {
     }
 
     /// The To Do view's main control: always shown, and tall enough to hit without aiming.
-    private func doneButton(_ doneAction: DoneAction, action: @escaping () -> Void) -> some View {
+    private func doneButton(_ doneAction: DoneAction, compact: Bool, action: @escaping () -> Void) -> some View {
         let isGreenCheck = (doneAction == .reopen && !doneHovered) || (doneAction == .markDone && doneHovered)
         let glyphColor: Color = {
             if doneAction == .reopen {
@@ -820,10 +854,10 @@ struct SessionRow<Actions: View>: View {
         }()
         return Button(action: action) {
             Image(systemName: doneAction.symbol(hovered: doneHovered))
-                .font(.system(size: 19, weight: .regular))
+                .font(.system(size: compact ? 15 : 19, weight: .regular))
                 .symbolRenderingMode(isGreenCheck ? .hierarchical : .monochrome)
                 .foregroundStyle(glyphColor)
-                .frame(width: 30, height: 32)
+                .frame(width: 30, height: compact ? 21 : 32)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.primary.opacity(doneHovered ? 0.1 : 0))
@@ -861,6 +895,7 @@ struct SessionRow<Actions: View>: View {
 
     /// At rest these sit beside a folder row's title, or below it for Status and Recent.
     @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
+        forksElsewhere(compact: compact, mountsMenu: false)
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .manual(let count, true):
@@ -920,6 +955,7 @@ struct SessionRow<Actions: View>: View {
     /// compact pin toggle, and the … session menu.
     @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
         HStack(spacing: compact ? 2 : 3) {
+            forksElsewhere(compact: compact, mountsMenu: true)
             if let entry = forkEntry, let onToggleForkCollapse {
                 switch entry.collapseControl {
                 case .none:
@@ -1030,6 +1066,13 @@ struct SessionRow<Actions: View>: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Session actions")
+        }
+    }
+
+    @ViewBuilder private func forksElsewhere(compact: Bool, mountsMenu: Bool) -> some View {
+        if let forkLink, !forkLink.forks.isEmpty, let onOpenFork {
+            SidebarForksElsewhereButton(
+                link: forkLink, compact: compact, mountsMenu: mountsMenu, open: onOpenFork)
         }
     }
 

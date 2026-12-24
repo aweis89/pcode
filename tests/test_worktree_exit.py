@@ -453,6 +453,47 @@ def test_resume_switches_to_a_sibling_worktree_and_tidies_the_old_one(repo, tmp_
         app.runtime.close()
 
 
+def test_resume_in_and_out_of_a_comparison_reloads_the_sandbox_rules(repo, tmp_path, monkeypatch):
+    from pcode import sandbox
+    from pcode.sessions import SavedSession
+
+    monkeypatch.setattr(sandbox, "READ_ONLY", False)
+    root = tmp_path / "sessions"
+    plain, compared = saved_session_in(repo, root), saved_session_in(repo, root)
+    saved = SavedSession.open(compared, root)
+    saved.info.comparison = "c"
+    saved.save_info()
+    saved.abandon()
+    _, _, app = make(repo, tmp_path, turns=1)
+    app.session_dir = root
+    app.transcript.note = lambda *_, **__: None
+    loaded = []
+    load = app.controller._load_extensions
+
+    def record(workspace=None):
+        loaded.append(sandbox.READ_ONLY)
+        return load(workspace)
+
+    monkeypatch.setattr(app.controller, "_load_extensions", record)
+    try:
+        with patch("pcode.agent.create_agent", return_value=Agent("test")) as create:
+            asyncio.run(app.controller.resume_session(plain))
+            loaded.clear()
+            asyncio.run(app.controller.resume_session(compared))
+            assert loaded == [True] and sandbox.READ_ONLY
+            with pytest.raises(ValueError, match="model comparison"):
+                app.controller.new("")
+            create.side_effect = RuntimeError("no model")
+            with pytest.raises(RuntimeError):
+                asyncio.run(app.controller.resume_session(plain))
+            assert sandbox.READ_ONLY  # still in the comparison
+            create.side_effect = None
+            asyncio.run(app.controller.resume_session(plain))
+            assert loaded == [True, False, False] and not sandbox.READ_ONLY
+    finally:
+        app.runtime.close()
+
+
 def test_resume_leaves_unmerged_worktree_with_a_note(repo, tmp_path):
     root = tmp_path / "sessions"
     identity = saved_session_in(repo, root)  # a mainline session

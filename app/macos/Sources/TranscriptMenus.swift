@@ -93,6 +93,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         /// The tool group under the pointer, when it has something to inspect.
         var toolGroup: ToolGroupCardView?
         var quote: String?
+        var table: MarkdownTable?
         var answerMarkdown: String?
         var turn: TranscriptRowTurn?
     }
@@ -227,6 +228,10 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         menu.addItem(copyItem)
         if let quote = click.quote {
             menu.addItem(makeItem("Copy Quote", #selector(copyTextFromMenu(_:)), quote))
+        }
+        if let table = click.table {
+            menu.addItem(makeItem("Copy Table as Markdown", #selector(copyTextFromMenu(_:)), table.markdown))
+            menu.addItem(makeItem("Copy Table as CSV", #selector(copyTextFromMenu(_:)), table.csv))
         }
         if let markdown = click.answerMarkdown {
             menu.addItem(makeItem("Copy Answer as Markdown", #selector(copyTextFromMenu(_:)), markdown))

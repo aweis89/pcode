@@ -17,8 +17,8 @@ from pcode import controller as ctrl_mod
 from pcode import google_cloud_login as gcl
 from pcode.accounts import should_rotate_account
 from pcode.auth import LoginError
-from pcode.auth_retry import provider_matches
-from pcode.controller import SessionController, reauth_provider_for_error
+from pcode.auth_retry import provider_matches, reauth_provider_for_error
+from pcode.controller import SessionController
 from pcode.fallback_chains import should_failover_chain
 from pcode.live import AgentRuntime, TextDelta, error_message
 from pcode.models import login_sources

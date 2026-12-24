@@ -231,6 +231,37 @@ final class TextLayoutFragment: NSTextLayoutFragment {
                 context.fillPath()
             }
         }
+
+        // 5. A faint underline on paths and hashes that open something
+        guard let confirmed = (textLayoutManager as? TextLayoutManager)?.confirmedReferences, !confirmed.isEmpty
+        else { return }
+        for line in textLineFragments {
+            let lineRange = line.characterRange
+            guard lineRange.length > 0, NSMaxRange(lineRange) <= paragraph.length else { continue }
+            paragraph.enumerateAttribute(.link, in: lineRange, options: []) { value, run, _ in
+                guard let url = value as? URL, confirmed.contains(url) else { return }
+                let (minX, maxX) = Self.inlineCodeGlyphSpan(
+                    in: paragraph, run: run, line: lineRange,
+                    startCaret: line.locationForCharacter(at: run.location).x,
+                    endCaret: line.locationForCharacter(at: NSMaxRange(run)).x)
+                let bounds = line.typographicBounds
+                Self.drawReferenceUnderline(
+                    from: origin.x + bounds.minX + minX, to: origin.x + bounds.minX + maxX,
+                    baseline: origin.y + bounds.minY + line.glyphOrigin.y,
+                    color: paragraph.attribute(.foregroundColor, at: run.location, effectiveRange: nil) as? NSColor,
+                    in: context)
+            }
+        }
+    }
+
+    /// The cue that a path or hash opens something. Thinner and fainter than a link's colour:
+    /// an answer can name a dozen files.
+    static func drawReferenceUnderline(
+        from minX: CGFloat, to maxX: CGFloat, baseline: CGFloat, color: NSColor?, in context: CGContext
+    ) {
+        guard maxX > minX else { return }
+        context.setFillColor((color ?? .labelColor).withAlphaComponent(0.34).cgColor)
+        context.fill(CGRect(x: minX, y: (baseline + 2.5).rounded(), width: maxX - minX, height: 1))
     }
 }
 
@@ -238,6 +269,9 @@ final class TextLayoutFragment: NSTextLayoutFragment {
 /// underline) instead of TextKit 2's default `linkRenderingAttributes` (system link blue and
 /// a single underline), which would otherwise override the renderer's colour.
 final class TextLayoutManager: NSTextLayoutManager {
+    /// The path, task and hash markers in the text that name something real.
+    var confirmedReferences: Set<URL> = []
+
     override func renderingAttributes(
         forLink link: Any,
         at location: any NSTextLocation
@@ -322,6 +356,17 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     }
     /// Where `markedTerms` are in the current text, once drawn.
     private var markedRanges: [NSRange]?
+
+    /// Which of the text's reference markers name something real, and so get an underline.
+    var confirmedReferences: Set<URL> {
+        get { (textLayoutManager as? TextLayoutManager)?.confirmedReferences ?? [] }
+        set {
+            guard let manager = textLayoutManager as? TextLayoutManager, manager.confirmedReferences != newValue
+            else { return }
+            manager.confirmedReferences = newValue
+            needsDisplay = true
+        }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -867,15 +912,22 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 url = nil
             }
             guard let url else { return nil }
-            if PathLink.isMarker(url) {
-                // A path written as text: a link only while it names an existing file.
-                return PathLink.resolvedLinkURL(url, in: self)
+            return ReferenceLink.resolvedLinkURL(url, in: self)
+        }
+        return nil
+    }
+
+    /// Where the link under `point` is drawn.
+    func linkRect(at point: CGPoint) -> CGRect? {
+        guard let text = textContentStorage.attributedString, text.length > 0 else { return nil }
+        let index = min(utf16Offset(at: point), text.length - 1)
+        // The caret can land after the character under the pointer.
+        for offset in [index, index - 1] where offset >= 0 {
+            var range = NSRange()
+            let all = NSRange(location: 0, length: text.length)
+            if text.attribute(.link, at: offset, longestEffectiveRange: &range, in: all) != nil {
+                return boundingRect(forUTF16: range)
             }
-            if TaskLink.isMarker(url) {
-                // A task ID written as text: a link only while it names a task on the board.
-                return TaskLink.resolvedLinkURL(url, in: self)
-            }
-            return TranscriptMarkdown.isAllowedLinkURL(url) ? url : nil
         }
         return nil
     }

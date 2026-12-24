@@ -22,6 +22,64 @@ WATCH_SETTLE_SECONDS = 0.5
 WATCH_MAX_SECONDS = 1800.0
 
 
+def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> str | None:
+    """Return the `/login` target that can resolve `error`, or `None`."""
+    from pcode.accounts import _is_mcp_error, parse_model_spec
+    from pcode.auth import LoginError
+    from pcode.claude_sdk import failure_hint
+    from pcode.diagnostics import error_details
+    from pcode.google_cloud_login import is_google_refresh_error
+    from pcode.models import login_sources
+
+    if _is_mcp_error(error):
+        return None
+    if is_google_refresh_error(error):
+        return "google-cloud"
+    hint = failure_hint(error)
+    if hint and "/login claude" in hint:
+        return "claude"
+    sources = set(login_sources())
+    parsed = parse_model_spec(model_spec) if model_spec else None
+
+    def _spec_target() -> str | None:
+        if parsed is None:
+            return None
+        if parsed.provider == "openai-codex" and parsed.profile and not parsed.is_wildcard:
+            return f"openai-codex@{parsed.profile}"
+        if parsed.provider in sources:
+            return parsed.provider
+        return None
+
+    name = type(error).__name__
+    if name == "CredentialsRefreshError" or (
+        name == "UserError" and "Codex CLI credentials" in str(error)
+    ):
+        if (
+            parsed is not None
+            and parsed.provider == "openai-codex"
+            and parsed.profile
+            and not parsed.is_wildcard
+        ):
+            return f"openai-codex@{parsed.profile}"
+        return "openai-codex"
+    target = _spec_target()
+    if target is None:
+        return None
+    if isinstance(error, LoginError):
+        return target
+    detail = error_details(error)
+    while detail:
+        if detail.get("status") == 401:
+            return target
+        dtype = detail.get("type", "")
+        if dtype in {"AuthenticationError", "LoginError"} or (
+            "Credential" in dtype or "Authentication" in dtype
+        ):
+            return target
+        detail = detail.get("cause", detail.get("context", {}))
+    return None
+
+
 def provider_matches(failed_provider: str, login_source: str | None) -> bool:
     """Whether signing in to `login_source` is what `failed_provider` was missing."""
     if not failed_provider or not login_source:

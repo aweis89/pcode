@@ -330,6 +330,8 @@ struct SandboxState: Equatable {
     var enabled: Bool = false
     var defaultEnabled: Bool = false
     var locked: Bool = false
+    /// Part of a model comparison: nothing in the project can be changed (also `locked`).
+    var readOnly: Bool = false
     var backend: String = ""
     var shellSandbox: Bool = true
     var writable: [String] = []
@@ -339,12 +341,16 @@ struct SandboxState: Equatable {
     var configPath: String = ""
     var configError: String = ""
 
+    /// What the session may touch, as its pill says it.
+    var label: String { readOnly ? "Read-only" : enabled ? "Sandbox" : "Full access" }
+
     static func decode(_ raw: Any?) -> SandboxState? {
         guard let dict = raw as? [String: Any] else { return nil }
         return SandboxState(
             enabled: (dict["enabled"] as? Bool) ?? false,
             defaultEnabled: (dict["default_enabled"] as? Bool) ?? false,
             locked: (dict["locked"] as? Bool) ?? false,
+            readOnly: (dict["read_only"] as? Bool) ?? false,
             backend: (dict["backend"] as? String) ?? "",
             shellSandbox: (dict["shell_sandbox"] as? Bool) ?? true,
             writable: (dict["writable"] as? [String]) ?? [],
