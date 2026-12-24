@@ -19,17 +19,6 @@ enum PCodeSpeechNames {
         "Jenkins", "Sentry", "Elasticsearch", "RabbitMQ", "Bash", "WebSocket",
     ]
 
-    /// Developer words and people's names the dictionary doesn't have ("npx", "podman"), which
-    /// are right as heard. Nil when the app was built without the file (tests).
-    static let known: Known? = Bundle.main.url(forResource: "developer-words", withExtension: "txt")
-        .flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }.map(Known.init)
-
-    /// A list of words, one to a line, searched in place: it is large and rarely needed.
-    struct Known {
-        let lines: Data
-        func contains(_ key: String) -> Bool { lines.range(of: Data("\n\(key)\n".utf8)) != nil }
-    }
-
     struct Result: Equatable {
         var text: String
         /// What was heard for each name put in, by the name's key: undoing a swap teaches the
@@ -50,11 +39,11 @@ enum PCodeSpeechNames {
     }
 
     /// `text` with every near miss swapped in place. `unknown` are the keys of the words in it
-    /// that aren't in the dictionary (`PCodeSpeechPreferences.unknownWords`). Without `known`
-    /// it does nothing: a guess that can't tell "podman" from a mishearing does harm.
-    static func apply(_ text: String, names: [String], unknown: Set<String>, known: Known? = known) -> Result {
+    /// that aren't in the dictionary (`PCodeSpeechPreferences.unknownWords`), and `known` the
+    /// ones to leave anyway: spelling alone can't tell "podman" from a mishearing.
+    static func apply(_ text: String, names: [String], unknown: Set<String>, known: Set<String> = known) -> Result {
         var result = Result(text: text)
-        guard !unknown.isEmpty, let known else { return result }
+        guard !unknown.isEmpty else { return result }
         // Only names of one word: "Srinath" alone is not a mishearing of "Srinath Rao".
         let single = names.filter { !$0.contains(" ") }.compactMap { spelling -> Name? in
             let key = PCodeSpeechGuard.key(spelling)
@@ -102,7 +91,7 @@ enum PCodeSpeechNames {
     }
 
     /// Whether a word the dictionary doesn't have is likely a mishearing, not a word of its own.
-    private static func isMisheard(_ word: String, key: String, listed: Set<String>, known: Known) -> Bool {
+    private static func isMisheard(_ word: String, key: String, listed: Set<String>, known: Set<String>) -> Bool {
         // A capital inside it means the recogniser knew what it was writing ("WebP", "IPs").
         guard key.count >= 3, !word.dropFirst().contains(where: \.isUppercase) else { return false }
         // A listed name or a form of one ("npms", "dockerized").

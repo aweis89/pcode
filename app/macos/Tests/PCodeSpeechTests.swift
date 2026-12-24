@@ -594,17 +594,12 @@ struct PCodeSpeechTests {
         #expect(type(&watch, edited) == nil)
     }
 
-    /// The bundled word list isn't in the test app; these are some of its words.
-    private static let known = PCodeSpeechNames.Known(
-        lines: Data("\nnpx\npodman\nwebhook\nkubelet\nsshd\npandya\n".utf8))
-
     @MainActor private func match(_ raw: String, _ prefs: PCodeSpeechPreferences? = nil) -> PCodeSpeechNames.Result {
         let prefs = prefs
             ?? PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
         return PCodeSpeechNames.apply(
             raw, names: prefs.listedNames(),
-            unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")),
-            known: Self.known)
+            unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")))
     }
 
     /// Real recogniser output, matched against the list everyone starts with.
@@ -633,14 +628,13 @@ struct PCodeSpeechTests {
     }
 
     @Test func matchingLeavesATieAlone() {
-        func apply(_ names: [String], unknown: Set<String> = ["gitxab"], known: PCodeSpeechNames.Known? = Self.known) -> String {
+        func apply(_ names: [String], unknown: Set<String> = ["gitxab"], known: Set<String> = []) -> String {
             PCodeSpeechNames.apply("open gitxab", names: names, unknown: unknown, known: known).text
         }
         #expect(apply(["GitLab", "GitHab"]) == "open gitxab")
         #expect(apply(["GitLab"]) == "open GitLab")
         #expect(apply(["GitLab"], unknown: []) == "open gitxab")
-        // Without the list of words to leave alone, it changes nothing.
-        #expect(apply(["GitLab"], known: nil) == "open gitxab")
+        #expect(apply(["GitLab"], known: ["gitxab"]) == "open gitxab")
     }
 
     /// Fixing a name once also fixes the next way it is misheard.
