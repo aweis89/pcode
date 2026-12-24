@@ -42,7 +42,7 @@ project edit:
   still name).
 - `app/macos/Ghostty`: upstream's terminal surface layer, vendored (see its
   README). Bump it with `app/scripts/ghostty-vendor.sh <new commit>`.
-- `app/macos/PCode`: pcode's app code. `app/macos/Tests`: the unit tests
+- `app/macos/Sources`: pcode's app code. `app/macos/Tests`: the unit tests
   (target `PcodeTests`, hosted by the app).
 - `app/macos/Deps`: the local Swift package that pulls in every library.
 
@@ -58,7 +58,7 @@ or zig change rebuilds it. The fork it used to build, `aweis89/ghostty-smooth`
   APC handed to the app as `GHOSTTY_ACTION_PCODE_EVENT`, `PCODE_HUSH_LOGIN`,
   the open-URL shim on `PATH`, and the `top` terminfo fix. Swift changes go
   in `app/macos` directly; in `app/macos/Ghostty` keep them to call sites
-  into `PCodeHooks` (`app/macos/PCode/Ghostty/`) so bumps merge cleanly.
+  into `Hooks` (`app/macos/Sources/Ghostty/`) so bumps merge cleanly.
 - **Editing a patch.** `make app-patches-checkout` clones upstream at the lock
   into `tmp/ghostty-patches-<checkout>` with the series as commits on branch
   `pcode`. Commit (or `git rebase -i`) there, try it with
@@ -74,8 +74,8 @@ or zig change rebuilds it. The fork it used to build, `aweis89/ghostty-smooth`
   *before* `make app-lock REF=<new sha>` (it merges from the old lock), then
   build and commit the lock, patches and vendored files together.
 - **Adding a Swift library.** Add it to `app/macos/Deps/Package.swift` (and
-  `PCodeDeps.swift`), build with `PCODE_UPDATE_PACKAGES=1`, and commit the `Package.resolved` Xcode updates
-  in `Pcode.xcodeproj`. The project links only the local `PCodeDeps`
+  `Deps.swift`), build with `PCODE_UPDATE_PACKAGES=1`, and commit the `Package.resolved` Xcode updates
+  in `Pcode.xcodeproj`. The project links only the local `Deps`
   package, so it never changes for a new library.
 
 ## The app
@@ -133,7 +133,7 @@ native Swift pre-PTY launcher and per-action surface defaults
 
 - **Upstream upkeep.** Four Zig and shell patches to rebase, and about 90
   vendored Swift files to three-way merge on each bump. Keeping pcode's edits
-  in the vendored files to `PCodeHooks` call sites is what keeps this cheap;
+  in the vendored files to `Hooks` call sites is what keeps this cheap;
   bump only when upstream has something worth taking.
 
 ## Alternatives

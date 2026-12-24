@@ -1,6 +1,6 @@
 # Plan: Session Inspector, Live Diffs, and Sidebar File Changes
 
-Status: shipped in Pcode.app (Session Inspector with Files, Activity and Browser tabs; see `app/macos/PCode/PCodeInspector*.swift`). Kept as design history; check the current Swift source before extending.
+Status: shipped in Pcode.app (Session Inspector with Files, Activity and Browser tabs; see `app/macos/Sources/Inspector*.swift`). Kept as design history; check the current Swift source before extending.
 
 ## Goal
 
@@ -30,11 +30,11 @@ The Inspector is a **full-height right column** spanning the entire pane height 
 └────────────────┴─┴────────────────────────────┴─┴──────────────────────────────────────┘
 ```
 
-- **Wide window (≥ 1150pt):** True resizable side-by-side split (`Transcript | Inspector`). Because the transcript is native AppKit (`PCodeLiveTranscriptPane`), it reflows cleanly as the divider moves.
-- **Narrow window (< 1150pt):** Automatically degrades into a slide-over drawer covering the transcript (matching `PCodeDrawer`'s overlay behavior, with `Esc` to dismiss) so neither pane gets crushed into an unreadable strip.
+- **Wide window (≥ 1150pt):** True resizable side-by-side split (`Transcript | Inspector`). Because the transcript is native AppKit (`LiveTranscriptPane`), it reflows cleanly as the divider moves.
+- **Narrow window (< 1150pt):** Automatically degrades into a slide-over drawer covering the transcript (matching `Drawer`'s overlay behavior, with `Esc` to dismiss) so neither pane gets crushed into an unreadable strip.
 - **Temporary expand (`⤢` / `⌘⇧F` / double-click divider):** Expands the Inspector across the full main pane width for focused code review (enabling side-by-side diff), then snaps back to split.
 - **Per-session state:** Each open session remembers whether its Inspector is open, its active tab, its split width, and its scroll position. Switching sessions in the sidebar swaps both transcript and Inspector together.
-- **Coexistence with `/btw`:** `/btw` stays its own overlay drawer (`PCodeDrawer`) since it shares the composer and keyboard focus; the Inspector is strictly for observing and referencing session artifacts.
+- **Coexistence with `/btw`:** `/btw` stays its own overlay drawer (`Drawer`) since it shares the composer and keyboard focus; the Inspector is strictly for observing and referencing session artifacts.
 
 ---
 
@@ -44,7 +44,7 @@ The Inspector is a **full-height right column** spanning the entire pane height 
 
 A compact scope switcher sits at the top of the Changes tab:
 
-1. **This Session (default):** All edits made by *this* session, built from `PCodeHostEvent.editPreview` and `PCodeHostEvent.editCompleted` (plus history catch-up on session load/resume).
+1. **This Session (default):** All edits made by *this* session, built from `HostEvent.editPreview` and `HostEvent.editCompleted` (plus history catch-up on session load/resume).
    - **Why default:** Accurately isolates what *this* session changed when multiple agents share a directory without worktrees, continues to work after commits, and works in non-git folders.
    - **Ordering:** Sorted by **most recently modified** so the latest edit is always at the top.
    - **Live streaming feel:** As `editPreview` and `editCompleted` events arrive, new or updated file diffs stream/animate in smoothly (pure Swift UI reveal/pulse on newly added hunks) so you can watch edits land in real time.
@@ -56,7 +56,7 @@ A compact scope switcher sits at the top of the Changes tab:
 
 - **Continuous scroll + sticky file headers (no 4th column):** All changed files render in one scrollable view with sticky collapsible headers (`▾ Auth.swift   +30 -8`), paired with a compact file-jump dropdown (`All files (4) ▾`) and `[` / `]` next/prev file keys. Clicking a file in the sidebar or dropdown scrolls smoothly to its header.
 - **Unified by default; Side-by-side when expanded:** Split mode uses unified diff; expanded (`⤢`) or wide Inspector offers a 1-click unified / side-by-side toggle.
-- **Syntax + intraline highlighting:** Reuses `PCodeSyntaxHighlighter` (Prism tokens + light/dark `PCodeSyntaxPalette`) and layers **intraline word-diff highlights** (stronger tint on the exact changed tokens).
+- **Syntax + intraline highlighting:** Reuses `SyntaxHighlighter` (Prism tokens + light/dark `SyntaxPalette`) and layers **intraline word-diff highlights** (stronger tint on the exact changed tokens).
 - **Expandable context:** "Show 20 more lines" control between hunks when the underlying file is readable on disk.
 - **Non-yanking updates:** If the user is scrolled down reading another file when a new edit lands, do not hijack scroll — pulse a subtle updated dot on the newly touched file. Offer an optional **"Follow"** pin button in the header to auto-scroll to each incoming edit.
 - **Read-only in v1 + actions:**
@@ -79,7 +79,7 @@ A compact scope switcher sits at the top of the Changes tab:
 
 ## 4. Agents & Commands Tabs (Interactive)
 
-Both tabs reuse live events `PCodeHostClient` already receives (`toolStarted`, `toolSummary`, `commandOutput`, `parentCallID`, `isBackgroundJob`, `exitCode`):
+Both tabs reuse live events `HostClient` already receives (`toolStarted`, `toolSummary`, `commandOutput`, `parentCallID`, `isBackgroundJob`, `exitCode`):
 
 ### Agents Tab
 
@@ -127,7 +127,7 @@ Both tabs reuse live events `PCodeHostClient` already receives (`toolStarted`, `
 
 ## 7. Implementation & Parallelization Plan
 
-Most of the work lives in **new, self-contained Swift files** under `app/macos/PCode/`. The main merge-conflict hotspot is `PCodeWorkspace.swift`, so we isolate interface contracts in Phase 0, fan out 4 independent tracks in parallel in Phase 1, and integrate into `PCodeWorkspace.swift` once in Phase 2.
+Most of the work lives in **new, self-contained Swift files** under `app/macos/Sources/`. The main merge-conflict hotspot is `Workspace.swift`, so we isolate interface contracts in Phase 0, fan out 4 independent tracks in parallel in Phase 1, and integrate into `Workspace.swift` once in Phase 2.
 
 ```text
 Phase 0 (Sequential: ~1 small PR)
@@ -140,7 +140,7 @@ Phase 0 (Sequential: ~1 small PR)
        │
        ▼
 Phase 2 (Sequential: Workspace Integration)
-  Inspector Split container, PCodeWorkspace wiring, Sidebar nested files, Transcript links
+  Inspector Split container, Workspace wiring, Sidebar nested files, Transcript links
        │
        ▼
 Phase 3 (Sequential: Verification & Polish)
@@ -149,14 +149,14 @@ Phase 3 (Sequential: Verification & Polish)
 
 ### Phase 0 — Contracts & Plumbing (Sequential, Small)
 
-Goal: Define the shared data contracts so Tracks A–D compile and test independently without touching `PCodeWorkspace.swift`.
+Goal: Define the shared data contracts so Tracks A–D compile and test independently without touching `Workspace.swift`.
 
-- Add `PCodeInspectorModels.swift`:
-  - `PCodeInspectorTab` (`changes`, `agents`, `commands`)
-  - `PCodeDiffScope` (`session`, `workingTree`, `branch`, `singleEdit(callID: String)`)
-  - `PCodeFileDiff`, `PCodeDiffHunk`, `PCodeDiffLine`, `PCodeIntralineSpan`
-  - `PCodeInspectorAgentItem`, `PCodeInspectorCommandItem`
-  - Callback protocol (`PCodeInspectorActions`: `insertIntoComposer(_:)`, `openInEditor(path:line:)`, `stopJob(_:)`, `manageWorker(...)`)
+- Add `InspectorModels.swift`:
+  - `InspectorTab` (`changes`, `agents`, `commands`)
+  - `DiffScope` (`session`, `workingTree`, `branch`, `singleEdit(callID: String)`)
+  - `FileDiff`, `DiffHunk`, `DiffLine`, `IntralineSpan`
+  - `InspectorAgentItem`, `InspectorCommandItem`
+  - Callback protocol (`InspectorActions`: `insertIntoComposer(_:)`, `openInEditor(path:line:)`, `stopJob(_:)`, `manageWorker(...)`)
 - Audit `src/pcode/host.py` for any missing RPCs needed by Track C/D (worker message/answer/stop, composer text insertion).
 
 ### Phase 1 — Parallel Feature Tracks (4 Independent Worktrees)
@@ -164,18 +164,18 @@ Goal: Define the shared data contracts so Tracks A–D compile and test independ
 These four tracks touch disjoint files and can run concurrently:
 
 - **Track A — Diff Engine & Views**
-  - Files: `PCodeDiffParser.swift`, `PCodeDiffView.swift`, `Tests/PCodeDiffParserTests.swift`
-  - Unified patch parser, intraline word-diff algorithm, `PCodeSyntaxHighlighter` integration, continuous-scroll view with sticky file headers, unified + side-by-side layouts, streaming reveal animation for incoming edits, line-range selection for `⌘L`, expandable context.
+  - Files: `DiffParser.swift`, `DiffView.swift`, `Tests/DiffParserTests.swift`
+  - Unified patch parser, intraline word-diff algorithm, `SyntaxHighlighter` integration, continuous-scroll view with sticky file headers, unified + side-by-side layouts, streaming reveal animation for incoming edits, line-range selection for `⌘L`, expandable context.
 - **Track B — Changes Data Sources**
-  - Files: `PCodeSessionChangesStore.swift`, `PCodeGitDiffProvider.swift`, `Tests/PCodeSessionChangesStoreTests.swift`
-  - Folds `PCodeHostEvent.editPreview` / `editCompleted` / `history` into ordered per-session `PCodeFileDiff` state (merging/stacking repeated edits to the same file, tracking `lastModifiedAt` and `isStreaming`).
+  - Files: `SessionChangesStore.swift`, `GitDiffProvider.swift`, `Tests/SessionChangesStoreTests.swift`
+  - Folds `HostEvent.editPreview` / `editCompleted` / `history` into ordered per-session `FileDiff` state (merging/stacking repeated edits to the same file, tracking `lastModifiedAt` and `isStreaming`).
   - Async `git status --porcelain` / `git diff` / merge-base provider for Working Tree and Branch scopes, with debounced refresh and cancellation.
 - **Track C — Agents & Commands Views**
-  - Files: `PCodeInspectorAgentsView.swift`, `PCodeInspectorCommandsView.swift`, `Tests/PCodeInspectorTabsTests.swift`
+  - Files: `InspectorAgentsView.swift`, `InspectorCommandsView.swift`, `Tests/InspectorTabsTests.swift`
   - State aggregators folding `toolStarted`/`toolSummary`/`commandOutput` into live agent & command models.
   - SwiftUI/AppKit views for sub-agent list, nested tool calls, Markdown report, Stop/Message/Answer controls; command list, live output tail, Kill/Copy/Reference controls.
 - **Track D — External Editor, Composer Injection & Host RPCs**
-  - Files: `PCodeExternalEditor.swift`, `Tests/PCodeExternalEditorTests.swift`, plus any small RPC additions in `src/pcode/host.py` & `tests/test_host.py`
+  - Files: `ExternalEditor.swift`, `Tests/ExternalEditorTests.swift`, plus any small RPC additions in `src/pcode/host.py` & `tests/test_host.py`
   - `$VISUAL`/`$EDITOR` resolution with editor-specific line flags + `NSWorkspace` fallback.
   - Composer text-injection path (so `⌘L` inserts `@path:L10-L24` cleanly into the active session's editor without clobbering existing draft text).
   - Host RPCs for worker stop / message / answer if not already exposed.
@@ -184,11 +184,11 @@ These four tracks touch disjoint files and can run concurrently:
 
 Once Tracks A–D are merged:
 
-- Add `PCodeInspectorSplit.swift`: responsive full-height right split (side-by-side ≥ 1150pt, slide-over drawer < 1150pt), segmented tab bar with live badges, expand toggle (`⤢`), keyboard shortcuts.
-- Wire into `PCodeWorkspace.swift`:
-  - Per-session `PCodeInspectorState` and `PCodeSessionChangesStore` attached to each open pane's host observer.
+- Add `InspectorSplit.swift`: responsive full-height right split (side-by-side ≥ 1150pt, slide-over drawer < 1150pt), segmented tab bar with live badges, expand toggle (`⤢`), keyboard shortcuts.
+- Wire into `Workspace.swift`:
+  - Per-session `InspectorState` and `SessionChangesStore` attached to each open pane's host observer.
   - Nested file changes under open sessions in the left sidebar (5–6 file cap + `+ K more…` + View toggle).
-  - Click-to-inspector links on edit, sub-agent, and command cards in `PCodeToolCardView.swift` / `PCodeLiveTranscriptPane.swift`.
+  - Click-to-inspector links on edit, sub-agent, and command cards in `ToolCardView.swift` / `LiveTranscriptPane.swift`.
 
 ### Phase 3 — Verification & Polish
 

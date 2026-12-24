@@ -12,7 +12,7 @@ test_sources = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(test_sources)
 
 SOURCES = {
-    "Bundle.swift": "final class PCodeTestBundle: NSObject {\n}\n",
+    "Bundle.swift": "final class TestBundle: NSObject {\n}\n",
     "A.swift": "@Suite struct ATests {\n    @Test func a() { Fake().run() } // BTests\n}\n",
     "AMore.swift": "extension ATests {\n    @Test func more() { window.settle() }\n}\n",
     "B.swift": "struct BTests {\n    static func make() -> Int { 1 }\n}\n",

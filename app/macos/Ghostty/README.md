@@ -12,8 +12,8 @@ is not vendored: Pcode's replacement is in `app/macos/App`, and
 `App/GhosttyAppShims.swift` declares the upstream window classes these files
 still name.
 
-Pcode's edits here are small call sites into `PCodeHooks`
-(`app/macos/PCode/Ghostty/PCodeHooks.swift`). Keep new behavior behind a hook
+Pcode's edits here are small call sites into `Hooks`
+(`app/macos/Sources/Ghostty/Hooks.swift`). Keep new behavior behind a hook
 rather than editing these files further, so upstream bumps merge cleanly: to
 bump, run `app/scripts/ghostty-vendor.sh <new upstream commit>`, which
 three-way merges upstream's changes into these files.

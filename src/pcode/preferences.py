@@ -466,7 +466,7 @@ SETTINGS = {
         description="Run each session in a background host that outlives the terminal; "
         "off runs it inside the terminal until /detach moves it into one",
     ),
-    # Read by Pcode.app (`PCodeTaskBoardVisibility.enabled`) to show or hide the board's entry
+    # Read by Pcode.app (`TaskBoardVisibility.enabled`) to show or hide the board's entry
     # points. Replaces the retired `experimental` gate, which is ignored, so a saved
     # `experimental off` from before the board shipped does not hide it.
     "task_board": Setting(

@@ -4,4 +4,4 @@
 #import "VibrantLayer.h"
 
 // Pcode's GUI Sandbox: the private CGVirtualDisplay API.
-#import "../PCode/PCodeVirtualDisplayBridge.h"
+#import "../Sources/VirtualDisplayBridge.h"

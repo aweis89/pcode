@@ -124,7 +124,7 @@ def main():
         root = Path(tmp)
         (root / "forms.json").write_text(json.dumps(list(forms.values())))
         subprocess.run(
-            ["make", "app-test", "ONLY=PCodeLoginBenchmark"],
+            ["make", "app-test", "ONLY=LoginBenchmark"],
             env={**os.environ, "TEST_RUNNER_PCODE_LOGIN_BENCHMARK": tmp},
             check=True,
         )

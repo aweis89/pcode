@@ -91,7 +91,7 @@ def test_socket_path_matches_the_app(monkeypatch):
     assert app_ui.socket_path() == default
     monkeypatch.setenv("XDG_STATE_HOME", "~/state")
     assert app_ui.socket_path() == Path.home() / "state" / "pcode" / "app-debug.sock"
-    # Pcode Dev.app's own socket is guarded too (PCodeModelAccess.socketPath).
+    # Pcode Dev.app's own socket is guarded too (ModelAccess.socketPath).
     assert app_ui.socket_paths() == {
         app_ui.socket_path(),
         default,

@@ -856,7 +856,7 @@ extension Ghostty {
             if result {
                 focusDidChange(true)
                 // An open pcode popup over this surface takes the keyboard back.
-                PCodeHooks.shared.didBecomeFirstResponder(self)
+                Hooks.shared.didBecomeFirstResponder(self)
             }
             return result
         }
@@ -1017,7 +1017,7 @@ extension Ghostty {
             mouseLocationInSurface = pos
 
             // An unseen pcode popup: no cursor shape or mouse report from it.
-            guard let surfaceModel, !PCodeHooks.shared.ignoresMouse(self) else { return }
+            guard let surfaceModel, !Hooks.shared.ignoresMouse(self) else { return }
 
             // On mouse enter we need to reset our cursor position. This is
             // super important because we set it to -1/-1 on mouseExit and
@@ -1056,7 +1056,7 @@ extension Ghostty {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
 
-            guard let surfaceModel, !PCodeHooks.shared.ignoresMouse(self) else { return }
+            guard let surfaceModel, !Hooks.shared.ignoresMouse(self) else { return }
 
             // Convert window position to view position. Note (0, 0) is bottom left.
             let mouseEvent = Ghostty.Input.MousePosEvent(
@@ -1073,7 +1073,7 @@ extension Ghostty {
                window.isKeyWindow &&
                     !self.focused &&
                     controller.focusFollowsMouse &&
-                    PCodeHooks.shared.allowsMouseFocus(self) {
+                    Hooks.shared.allowsMouseFocus(self) {
                 Ghostty.moveFocus(to: self)
             }
         }
@@ -1666,7 +1666,7 @@ extension Ghostty {
             item.setImageIfDesired(systemSymbolName: "pencil.line")
             item = menu.addItem(withTitle: "Change Terminal Title...", action: #selector(changeTitle(_:)), keyEquivalent: "")
 
-            PCodeHooks.shared.configureSurfaceContextMenu(menu)
+            Hooks.shared.configureSurfaceContextMenu(menu)
             return menu
         }
 
@@ -1930,7 +1930,7 @@ extension Ghostty {
             let isUserSetTitle = try container.decodeIfPresent(Bool.self, forKey: .isUserSetTitle) ?? false
             // The pcode session this terminal showed: its shell reopens it.
             let pcodeSession = try container.decodeIfPresent(String.self, forKey: .pcodeSession)
-            config.initialInput = PCodeHooks.shared.resumeInput(session: pcodeSession)
+            config.initialInput = Hooks.shared.resumeInput(session: pcodeSession)
 
             self.init(app, baseConfig: config, uuid: uuid)
 
@@ -1950,7 +1950,7 @@ extension Ghostty {
             try container.encode(id.uuidString, forKey: .uuid)
             try container.encode(title, forKey: .title)
             try container.encode(titleFromTerminal != nil, forKey: .isUserSetTitle)
-            try container.encodeIfPresent(PCodeHooks.shared.restorableSession(self), forKey: .pcodeSession)
+            try container.encodeIfPresent(Hooks.shared.restorableSession(self), forKey: .pcodeSession)
         }
     }
 }

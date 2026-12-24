@@ -31,7 +31,7 @@ turn when it is missing, stale, malformed, or names an unusable model.
 
 Sync invariant: `SNAPSHOT_FRESHNESS_SECONDS` (900 s) and the Antigravity
 `claude`/`gpt`-vs-`gemini` family rule are mirrored in
-`app/macos/PCode/PCodeUsageStore.swift` (`PCodeImplementationRouting`) and must
+`app/macos/Sources/UsageStore.swift` (`ImplementationRouting`) and must
 stay in sync.
 """
 
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 ROUTING_FILENAME = "implementation-routing.json"
 # Version 2 only marks that the app moved its old pinned Opus default to an alias.
 SUPPORTED_VERSIONS = (1, 2)
-# Mirrored in app/macos/PCode/PCodeUsageStore.swift (PCodeImplementationRouting); keep in sync.
+# Mirrored in app/macos/Sources/UsageStore.swift (ImplementationRouting); keep in sync.
 SNAPSHOT_FRESHNESS_SECONDS = 900
 USABILITY_CACHE_TTL_SECONDS = 60.0
 
@@ -118,7 +118,7 @@ def _parse_finite_float(value) -> float | None:
 
 
 def _antigravity_family(model) -> str:
-    # Mirrored in app/macos/PCode/PCodeUsageStore.swift (PCodeImplementationRouting); keep in sync.
+    # Mirrored in app/macos/Sources/UsageStore.swift (ImplementationRouting); keep in sync.
     name = str(getattr(model, "model_name", None) or model).lower()
     return "claude" if "claude" in name or "gpt" in name else "gemini"
 

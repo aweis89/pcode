@@ -122,7 +122,7 @@ extension Ghostty {
         }
 
         private static func openConfig(_ app: ghostty_app_t) {
-            if PCodeHooks.shared.showSettings() { return }
+            if Hooks.shared.showSettings() { return }
             guard let app_ud = ghostty_app_userdata(app) else { return }
             let app = Unmanaged<App>.fromOpaque(app_ud).takeUnretainedValue()
             app.openConfig()
@@ -596,7 +596,7 @@ extension Ghostty {
             if target.tag == GHOSTTY_TARGET_SURFACE, isPaneAction(action.tag),
                let surface = target.target.surface,
                let view = surfaceView(from: surface),
-               let pane = PCodeHooks.shared.pane(forOverlay: view)?.surface {
+               let pane = Hooks.shared.pane(forOverlay: view)?.surface {
                 target.target.surface = pane
             }
 
@@ -841,11 +841,11 @@ extension Ghostty {
                let surface = target.target.surface,
                let view = surfaceView(from: surface) {
                 if let fileURL = localFileURL(action),
-                   PCodeHooks.shared.openLocalFile(fileURL, from: view) {
+                   Hooks.shared.openLocalFile(fileURL, from: view) {
                     return true
                 }
                 if let webURL = webURL(action),
-                   PCodeHooks.shared.openWebLink(webURL, from: view) {
+                   Hooks.shared.openWebLink(webURL, from: view) {
                     return true
                 }
             }
@@ -2019,7 +2019,7 @@ extension Ghostty {
                   let surfaceView = self.surfaceView(from: surface),
                   // Copied now: the string is only valid during this call.
                   let text = String(cString: v.payload, encoding: .utf8) else { return }
-            PCodeHooks.shared.handleEvent(text, from: surfaceView)
+            Hooks.shared.handleEvent(text, from: surfaceView)
         }
 
         private static func pwdChanged(

@@ -857,7 +857,7 @@ def window_bounds(
     if length is None or reset_at is None or not math.isfinite(reset_at):
         return None
     remaining = reset_at - now
-    # Match PCodeUsageWindow.evenPacePercent: reject expired or wildly distant resets.
+    # Match UsageWindow.evenPacePercent: reject expired or wildly distant resets.
     if remaining <= 0.0 or remaining > length * 1.02:
         return None
     start = reset_at - length

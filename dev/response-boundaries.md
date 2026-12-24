@@ -65,7 +65,7 @@ sub-agent is still out, and pcode asks it again when the report arrives.
   projects mid-turn notes structurally from raw transcript rows; see
   [dev/quiet-transcript.md](quiet-transcript.md).
   Its results do read the boundaries, from the journal on disk
-  (`PCodeConversationTree.consume`), to tell replies from notes.
+  (`ConversationTree.consume`), to tell replies from notes.
 - Sub-agents' responses are not recorded; their text is not in the parent
   transcript either.
 - Sessions journaled before this have no boundaries. Don't infer them from

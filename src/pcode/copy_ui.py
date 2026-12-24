@@ -177,7 +177,7 @@ def snippets(markdown: str) -> list[Snippet]:
 
 
 # Shorter than this, an earlier block is a progress note, not a write-up. The app
-# applies the same rule (`PCodeSessionResults.isFuller`).
+# applies the same rule (`SessionResults.isFuller`).
 _FULLER_FLOOR = 600
 
 

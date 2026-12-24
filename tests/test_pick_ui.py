@@ -39,7 +39,7 @@ from pcode.popup_ui import fuzzy_match, nest_forks
 PICK = re.compile(r"\x1b_pcode;pick;([0-9a-f]{16});(sheet|wide)\x1b\\")
 
 # Pcode.app's Swift port of `fuzzy_match` must agree on every case: its
-# `PCodePickMatchTests` (app/macos/Tests) reads this same file.
+# `PickMatchTests` (app/macos/Tests) reads this same file.
 FUZZY_FIXTURE = Path(__file__).parent / "data" / "pick_fuzzy_cases.json"
 FIXTURE = json.loads(FUZZY_FIXTURE.read_text())
 FUZZY_CASES = [(case["term"], case["text"], case["match"]) for case in FIXTURE["fuzzy"]]
@@ -805,7 +805,7 @@ def test_a_failed_native_list_turns_native_lists_off(monkeypatch):
 
 
 def test_the_swift_copy_of_the_fixture_is_in_sync():
-    """Pcode.app's `PCodePickMatchTests` reads a copy; point at its Ghostty tree to compare."""
+    """Pcode.app's `PickMatchTests` reads a copy; point at its Ghostty tree to compare."""
     import os
 
     root = os.environ.get("PCODE_GHOSTTY_DIR")

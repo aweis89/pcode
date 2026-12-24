@@ -542,7 +542,7 @@ def test_swift_login_profile_providers_match_python():
         / "app"
         / "macos"
         / "PCode"
-        / "PCodeCommandCatalog.swift"
+        / "CommandCatalog.swift"
     ).read_text(encoding="utf-8")
     match = re.search(r"static let loginProfileProviders = \[(.*?)\]", swift, re.DOTALL)
     assert match is not None

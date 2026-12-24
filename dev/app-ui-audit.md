@@ -49,12 +49,12 @@ the per-area file named in brackets. Timings come from a Debug build.
 ### High
 
 1. `fixed 43417c99` [tx] Switching back to an already-open 32-35 MB session blocks the main
-   thread for about 5 s, 5 of 5 tries. `PCodeHostEvent.history(_:covers:)`
-   (`PCodeHostClient.swift:212`) compares the whole shown history with the
+   thread for about 5 s, 5 of 5 tries. `HostEvent.history(_:covers:)`
+   (`HostClient.swift:212`) compares the whole shown history with the
    host's welcome history on the main queue.
 2. `fixed 08b4ab21` [bt] A navigation that fails before loading (unknown host) shows no error
    page, wipes the typed URL and returns to the blank "Where to?" screen
-   (`PCodeBrowserTab+NavigationDelegate.swift`, `didFailProvisionalNavigation`).
+   (`BrowserTab+NavigationDelegate.swift`, `didFailProvisionalNavigation`).
 3. `fixed 08b4ab21` [bt] Every plain `http://` site other than localhost is blocked by App
    Transport Security (no `NSAppTransportSecurity` entry in `Info.plist`) and
    fails the same silent way.
@@ -89,9 +89,9 @@ the per-area file named in brackets. Timings come from a Debug build.
 15. `fixed 08b4ab21` [bt] The browser sidebar's `+` leaves focus on the window, not the address
     bar. File > New Browser Window does focus it.
 16. `fixed 08b4ab21` [bt] The PDF toolbar's Find placeholder is nearly invisible over a white
-    page (`PCodeBrowserPDF.swift`).
+    page (`BrowserPDF.swift`).
 17. `fixed 22e8f32b` [bt] The New Task model pill is capped at 150pt and shows "Default mo..."
-    beside empty space (`PCodeTaskSheets.swift:128`).
+    beside empty space (`TaskSheets.swift:128`).
 18. `fixed dd8d5601` [bt] The bottom-docked terminal drawer has no header: no directory, close
     or undock control.
 19. `fixed dd8d5601` [bt] The side-split terminal has no close button, View > Split with

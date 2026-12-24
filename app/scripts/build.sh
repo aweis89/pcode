@@ -4,7 +4,7 @@
 #
 # The project is pcode's own: app/macos/App (app delegate, menu), the Swift
 # vendored from upstream Ghostty in app/macos/Ghostty (the terminal surface
-# layer; see its README), pcode's app code in app/macos/PCode and its tests in
+# layer; see its README), pcode's app code in app/macos/Sources and its tests in
 # app/macos/Tests. It links GhosttyKit (libghostty), which
 # app/scripts/ghosttykit.sh builds with zig and caches by app/ghostty.lock and
 # the patches, so most builds never run zig.
@@ -381,7 +381,7 @@ rm -rf "$pkglock"
 if [ "$mode" = "test" ]; then
     # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
     # the test host. PCODE_TESTS_VISIBLE=1 shows test windows on the main screen
-    # instead of the virtual display (Tests/PCodeTestDisplay.swift).
+    # instead of the virtual display (Tests/TestDisplay.swift).
     if [ -n "${PCODE_TESTS_VISIBLE:-}" ]; then
         export TEST_RUNNER_PCODE_TESTS_VISIBLE="$PCODE_TESTS_VISIBLE"
     fi

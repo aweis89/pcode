@@ -199,7 +199,7 @@ captured from an isolated test build via `scripts/screenshots/app/shots.py`
 
 ## Pcode.app design notes
 
-The macOS app lives in `app/macos/PCode/` (Swift/AppKit on patched Ghostty;
+The macOS app lives in `app/macos/Sources/` (Swift/AppKit on patched Ghostty;
 see `AGENTS.md` for build and patch rules). Historical and active notes in
 `dev/`:
 

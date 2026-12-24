@@ -1,6 +1,6 @@
 # Agentic Side-Pane Browser (`WKWebView`)
 
-Status: shipped in Pcode.app (Inspector Browser tab and Global Browser; see `app/macos/PCode/PCodeBrowser*.swift`). Kept as historical design context; check the current Swift code before extending.
+Status: shipped in Pcode.app (Inspector Browser tab and Global Browser; see `app/macos/Sources/Browser*.swift`). Kept as historical design context; check the current Swift code before extending.
 
 Design plan for an embedded, agent-drivable browser inside Pcode.app's right-hand Session Inspector.
 
@@ -12,7 +12,7 @@ Pcode already supports `/browser launch` and `/browser attach` via Playwright + 
 2. **Auth walls:** Logging in requires switching windows, typing or autofilling credentials, and telling the agent to continue. Typical agentic browsers either expose filled fields back to the model or can't integrate with password managers at all.
 3. **Heavyweight dev loop:** For `localhost:<port>` iteration, spinning up Playwright + Chrome just to inspect a UI, read console errors, and grab a screenshot is slower than an embedded view.
 
-An embedded `WKWebView` tab in the Session Inspector solves all three while reusing Pcode's existing Unix-socket RPC channel (`PCodeHostRPCClient` <-> `SessionHost`).
+An embedded `WKWebView` tab in the Session Inspector solves all three while reusing Pcode's existing Unix-socket RPC channel (`HostRPCClient` <-> `SessionHost`).
 
 ## Trade-offs (`WKWebView` vs. Chrome CDP)
 
@@ -41,10 +41,10 @@ src/pcode/extensions/browser.py  (/browser pane mode)
 SessionHost / HostView._ask("browser_action", action, params)
   │  Unix socket RPC (protocol 2)
   ▼
-PCodeHostRPCClient  ──►  PCodeHostRequests.handle("browser_action")
+HostRPCClient  ──►  HostRequests.handle("browser_action")
   │
   ▼
-PCodeSessionPane  ──►  PCodeInspectorBrowserStore (@MainActor)
+SessionPane  ──►  InspectorBrowserStore (@MainActor)
   │  WKWebView + isolated WKContentWorld ("pcode.agent.browser")
   ▼
 Reply JSON (snapshot text, PNG base64, console logs, etc.)
@@ -52,8 +52,8 @@ Reply JSON (snapshot text, PNG base64, console logs, etc.)
 
 ### Key Design Choices
 
-1. **Reuse `PCodeHostRPCClient`:** No separate MCP server or local HTTP daemon. `HostView.browser_action(action, params)` uses the same `self._ask(...)` path as `choose_model` and `read_secret`.
-2. **Per-pane persistent `WKWebView`:** Owned by `PCodeInspectorBrowserStore` on `PCodeSessionPane`, so switching between `Changes`, `Files`, and `Browser` never reloads the page.
+1. **Reuse `HostRPCClient`:** No separate MCP server or local HTTP daemon. `HostView.browser_action(action, params)` uses the same `self._ask(...)` path as `choose_model` and `read_secret`.
+2. **Per-pane persistent `WKWebView`:** Owned by `InspectorBrowserStore` on `SessionPane`, so switching between `Changes`, `Files`, and `Browser` never reloads the page.
 3. **Isolated `WKContentWorld`:** The injected bridge script runs in `WKContentWorld.world(name: "pcode.agent.browser")`, keeping DOM refs and taint tracking invisible to page scripts.
 4. **Ref-based interactive snapshots:** Instead of raw HTML, `browser_snapshot` walks visible interactive elements (`a`, `button`, `input`, `textarea`, `select`, `[role=...]`, `[contenteditable]`, headings) and assigns stable refs (`@e1`, `@e2`, ...) stored in an in-memory `Map` inside the isolated world.
 5. **Popup / OAuth window support:** `WKUIDelegate.webView(_:createWebViewWith:...)` opens `window.open` / `target="_blank"` popups in a child sheet/window sharing the same `WKWebViewConfiguration` and `WKWebsiteDataStore` so Google/GitHub/Okta OAuth flows work.
@@ -93,8 +93,8 @@ The core security invariant: **credentials never enter the model context—not v
 
 ### v1 — Embedded Browser, Agent Bridge, and Human Handoff (current slice)
 
-- **Inspector Tab:** Add `PCodeInspectorTab.browser` (`"Browser"`, `globe` icon) to the right-hand Session Inspector with a compact toolbar (Back, Forward, Reload, URL bar, agent-driving indicator, Take Control / Resume Agent).
-- **Persistent `WKWebView` + OAuth popups:** Per-pane `PCodeInspectorBrowserStore` using persistent `WKWebsiteDataStore`, `WKNavigationDelegate`, and `WKUIDelegate` popup sheet support.
+- **Inspector Tab:** Add `InspectorTab.browser` (`"Browser"`, `globe` icon) to the right-hand Session Inspector with a compact toolbar (Back, Forward, Reload, URL bar, agent-driving indicator, Take Control / Resume Agent).
+- **Persistent `WKWebView` + OAuth popups:** Per-pane `InspectorBrowserStore` using persistent `WKWebsiteDataStore`, `WKNavigationDelegate`, and `WKUIDelegate` popup sheet support.
 - **Isolated JS Bridge (`WKContentWorld`):**
   - `snapshot`: Compact ref-based interactive DOM tree (`@e1`, `@e2`, ...) + page text excerpt, with tainted/sensitive fields redacted.
   - `click`, `type`, `scroll`: Actions by `@eN` ref with React/Vue-compatible input events.
@@ -102,24 +102,24 @@ The core security invariant: **credentials never enter the model context—not v
   - `console_logs`: Ring buffer of `console.log`/`warn`/`error`, `window.onerror`, `unhandledrejection`, and failed `fetch`/`XHR` status codes (4xx/5xx/network errors).
   - `request_human`: Blocking human-handoff gate with banner + Resume/Cancel controls.
 - **Python Wiring:**
-  - `HostView.browser_action` -> `PCodeHostRPCClient` `"browser_action"` request -> `PCodeHostRequests` -> `PCodeInspectorBrowserStore`.
+  - `HostView.browser_action` -> `HostRPCClient` `"browser_action"` request -> `HostRequests` -> `InspectorBrowserStore`.
   - `ExtensionUI.browser_action` (inherited by worker sub-agents too).
   - `/browser pane` subcommand in `src/pcode/extensions/browser.py` alongside `launch`, `attach`, `off`, `status`.
 
 ### v2 — 1Password / Bitwarden Autofill & Auth Wall Auto-Detection
 
-Shipped pieces (`PCodeCredentialProvider.swift`, `PCodeInspectorBrowserStore.swift`):
+Shipped pieces (`CredentialProvider.swift`, `InspectorBrowserStore.swift`):
 
 - **Providers:** `op` (1Password CLI, unlocked through the desktop app / Touch ID) and `bw` (Bitwarden CLI). The app resolves binaries itself (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `$PATH`) because GUI apps don't get the login shell's `PATH`. `rbw` is not wired yet.
   - `op item list --categories Login --format json` gives titles and `urls` without secrets; `op item get <id> --format json` is fetched only once the user picks an item (it includes the live `totp` code).
   - `bw list items --url <origin>` deliberately withholds paths and queries from process arguments. Check each returned URI's mode again on lookup and on `bw get item`. Exact/path-only entries can be missed at the CLI boundary. Never send a full sign-in URL or enumerate the entire vault to fix a miss. `bw get totp` is used only for a detected code field.
   - **Touch ID for Bitwarden**: when locked, try Bitwarden Desktop biometric unlock (CLI 2026.10.0+, Desktop 2026.9.0+). A service belongs to one Fill, never inherits `BW_SESSION`, and is released on completion or picker cancellation/expiry. There is no master-password prompt. If unavailable, sign in manually.
   - **Limits:** removing ambient vault credentials from agent command environments is defense in depth, not process isolation. A shell running as the same OS user may still invoke installed programs. Never test authorization sharing with a real vault. Evaluate a separately signed broker using disposable accounts and verify caller identity, visible user intent and one-shot origin-bound access; do not expose generic CLI execution, item enumeration, or raw session keys to the agent. Signing a helper alone does not restrict independent shell access to a provider.
-- **Host matching (`PCodeCredentialMatcher`):** an item URL matches when the page host equals the item host or is a subdomain of it (a leading `www.` on the item is ignored). An `https` item never fills an `http` page, and a port in the item URL must match. The item is matched again against the live URL right before injection, and the JS bridge refuses unless `location.origin` still equals the origin the user filled for (guards against a redirect between picking and filling).
+- **Host matching (`CredentialMatcher`):** an item URL matches when the page host equals the item host or is a subdomain of it (a leading `www.` on the item is ignored). An `https` item never fills an `http` page, and a port in the item URL must match. The item is matched again against the live URL right before injection, and the JS bridge refuses unless `location.origin` still equals the origin the user filled for (guards against a redirect between picking and filling).
 - **Fill flow (user only):** a key button in the Browser toolbar (and a prominent **Fill** button in the banner when the page shows a login form). Clicking it pauses the agent first (same gate as Take Control), lists matching logins (auto-fills when there is exactly one, otherwise a picker shows title + username), fetches the secret, and injects it in the agent `WKContentWorld`. Secrets never cross the host RPC; the agent has no fill tool.
 - **What gets filled:** the bridge's `describeLoginForm()` reports which of username / password / OTP fields are visible so only what's needed is used. Username-first flows (fill username only), password step, and OTP step (single field or a row of `maxlength=1` boxes) all work. A `new-password`-only form (signup / change password) is never filled. The OTP step can reuse a remembered choice only if it appears in the chosen provider’s fresh results. It does not reuse the Bitwarden unlock.
 - **Tainting:** every filled element (username included) is added to the tainted `WeakSet` before its value is written, so snapshots show `[REDACTED]` and screenshots mask it.
-- **Embedded login frames:** the bridge user script also runs in subframes. A subframe's bridge makes a random per-document token, drops the agent actions (snapshot/click/type/scroll), and posts the token to the `pcodeFrame` script-message handler, which is registered only in the agent content world (pages can't post to it). `PCodeBrowserTab` keeps `token -> (WKFrameInfo, securityOrigin)` from the `WKScriptMessage`, ignoring the main frame and popups. When the main document has no sign-in fields, Fill describes each registered frame (`callAsyncJavaScript(in: frameInfo)`), keeps only answers whose `location.origin` equals WebKit's security origin for that token, and `PCodeLoginFrameSelector` picks the largest frame whose form intersects the top-level viewport and is at least 200x100. Vault items are listed and matched against that frame's security origin, never the top page's. Before writing, the frame is described again, and the bridge refuses unless both `location.origin` and the document token still match. Status and picker name the frame's host ("auth.example.com (embedded)"); the remembered item for the OTP step is keyed by that host. Screenshot masking still blurs cross-origin iframes whole, and now also masks sensitive fields inside same-origin iframes.
+- **Embedded login frames:** the bridge user script also runs in subframes. A subframe's bridge makes a random per-document token, drops the agent actions (snapshot/click/type/scroll), and posts the token to the `pcodeFrame` script-message handler, which is registered only in the agent content world (pages can't post to it). `BrowserTab` keeps `token -> (WKFrameInfo, securityOrigin)` from the `WKScriptMessage`, ignoring the main frame and popups. When the main document has no sign-in fields, Fill describes each registered frame (`callAsyncJavaScript(in: frameInfo)`), keeps only answers whose `location.origin` equals WebKit's security origin for that token, and `LoginFrameSelector` picks the largest frame whose form intersects the top-level viewport and is at least 200x100. Vault items are listed and matched against that frame's security origin, never the top page's. Before writing, the frame is described again, and the bridge refuses unless both `location.origin` and the document token still match. Status and picker name the frame's host ("auth.example.com (embedded)"); the remembered item for the OTP step is keyed by that host. Screenshot masking still blurs cross-origin iframes whole, and now also masks sensitive fields inside same-origin iframes.
 - **Auth-wall auto-pause:** after an agent `navigate`, `click`, or `type` with `submit`, the store checks for a visible password/OTP field. If one is found and that page (origin + path) hasn't already been handed off, the action blocks in the human-handoff state ("Sign-in required on host...") until the user resumes or cancels. The tool result carries `auth_wall: {status}` and the Python tools tell the model what happened. A page is handed off once; an agent that keeps going there is not paused again.
 
 Not yet:
@@ -132,14 +132,14 @@ Not yet:
 
 Decisions shared by every piece (workers build against these):
 
-- **Tabs.** `PCodeBrowserTab` (new, `@MainActor ObservableObject`) owns one `WKWebView` and everything per-page: navigation state, console buffer, JS bridge calls, screenshot masking, login-form detection, fill, auth-wall checks. `PCodeInspectorBrowserStore` stays the per-pane object: it owns `tabs`, `activeTabID`, the pause / human-handoff gate (pane-wide, unchanged behaviour), and the credential picker UI state. Agent actions take an optional `tab_id` and default to the active tab. New agent actions: `tabs` (list: id, title, url, profile, active), `new_tab` (optional url), `switch_tab`, `close_tab`. Script popups (`window.open`, OAuth) stay as separate windows for now.
+- **Tabs.** `BrowserTab` (new, `@MainActor ObservableObject`) owns one `WKWebView` and everything per-page: navigation state, console buffer, JS bridge calls, screenshot masking, login-form detection, fill, auth-wall checks. `InspectorBrowserStore` stays the per-pane object: it owns `tabs`, `activeTabID`, the pause / human-handoff gate (pane-wide, unchanged behaviour), and the credential picker UI state. Agent actions take an optional `tab_id` and default to the active tab. New agent actions: `tabs` (list: id, title, url, profile, active), `new_tab` (optional url), `switch_tab`, `close_tab`. Script popups (`window.open`, OAuth) stay as separate windows for now.
 - **Vertical tab sidebar** on the left of the Browser pane: title + host per row, close button on hover, "+" for a new tab, a dot on the tab the agent is driving, a collapse toggle (collapsed = hidden). Remembered collapse state. ⌘T / ⌘W are not bound (they belong to the terminal); tabs are mouse-driven.
-- **Profiles.** `PCodeBrowserProfile { id: UUID, name, allowAgent: Bool = true }`. A built-in "Default" profile (fixed id) uses `WKWebsiteDataStore.default()`; others use `WKWebsiteDataStore(forIdentifier: id)` (macOS 14+; on older macOS, creating extra profiles is disabled). Deleting a profile removes its data store. Each tab belongs to one profile, fixed at creation. A new tab uses the project's default profile (`projectPath -> profile id`, falling back to Default); the "+" button has a menu to pick another profile. A tab's profile shows as a small colored badge when it isn't Default.
+- **Profiles.** `BrowserProfile { id: UUID, name, allowAgent: Bool = true }`. A built-in "Default" profile (fixed id) uses `WKWebsiteDataStore.default()`; others use `WKWebsiteDataStore(forIdentifier: id)` (macOS 14+; on older macOS, creating extra profiles is disabled). Deleting a profile removes its data store. Each tab belongs to one profile, fixed at creation. A new tab uses the project's default profile (`projectPath -> profile id`, falling back to Default); the "+" button has a menu to pick another profile. A tab's profile shows as a small colored badge when it isn't Default.
 - **Agent attach per profile.** When a profile has `allowAgent == false`, every agent action on its tabs fails with "This tab's profile (Name) doesn't allow agent control", and the agent can't open or switch to tabs in it. `tabs` still lists them (marked not controllable) so the agent can tell the user.
 - **Trusted sites.** Global setting `{ mode: defaultUntrusted (default) | defaultTrusted, trusted: [String], blocked: [String] }`. An entry `example.com` matches that host and its subdomains. `localhost`, `127.0.0.1`, `[::1]` are always trusted. Enforced only for navigations the agent causes: an agent `navigate`, plus any main-frame navigation (link click, form submit, redirect) that starts while an agent action is running. In defaultUntrusted mode a host not in `trusted` prompts; in defaultTrusted mode only `blocked` hosts prompt. The prompt (sheet on the window): "Agent wants to open host" with Allow Once / Always Allow (adds to `trusted`) / Block. Block cancels the navigation and the tool returns an error saying the user blocked it. User navigations are never prompted.
 - **Search.** Setting: search engine preset (Google default, DuckDuckGo, Bing, Kagi) or a custom URL template containing `%s`. Address bar input that looks like a URL (has a scheme, is localhost/an IP, or has a dot and no spaces) loads it; anything else searches.
 - **History.** Committed main-frame navigations (url, title, last visit, visit count), per profile, persisted as JSON in Application Support, capped at 5,000 entries, never recorded for non-http(s) URLs. While typing in the address bar, a dropdown shows the top fuzzy matches on url + title (ranked by match quality, then visit count/recency), plus a "Search for …" row; ↑/↓ and Return pick, Esc closes.
-- **Settings persistence.** One `Codable` settings object in `UserDefaults` (`PCodeBrowserSettings`), observable app-wide, edited in a "Browser" section of the app's Settings window (profiles with allow-agent toggles and per-project default, trusted/blocked lists and mode, search engine).
+- **Settings persistence.** One `Codable` settings object in `UserDefaults` (`BrowserSettings`), observable app-wide, edited in a "Browser" section of the app's Settings window (profiles with allow-agent toggles and per-project default, trusted/blocked lists and mode, search engine).
 - **Embedded-frame fill.** The bridge also runs in subframes. Fill targets the frame whose own origin hosts the login form, matching the vault item against *that frame's* origin, not the top page's (so a Stripe/Auth0 frame only gets credentials saved for that site). Cross-origin frames stay masked in screenshots and are never read into snapshots.
 
 ### v3 — Localhost Dev-Loop & Power Features

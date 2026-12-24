@@ -7,7 +7,7 @@ private let slot = CGSize(width: 28, height: 22)
 /// The phases a row steps through when clicked; the strings are real status
 /// strip phases, so they run through the production classifier.
 private let demoPhases = ["Waiting for model", "Thinking", "Running command", "Responding", "Retrying · 429"]
-private let stateNames = PCodeActivityState.allCases.map(\.label)
+private let stateNames = ActivityState.allCases.map(\.label)
 
 private struct Theme {
     let isLight: Bool
@@ -36,9 +36,9 @@ private struct SpinnerCell: View {
         Group {
             switch option.kind {
             case .shipped:
-                PCodeMorphSpinner(phase: phase, primary: c1.color(), secondary: c2.color(), isLight: isLight)
+                MorphSpinner(phase: phase, primary: c1.color(), secondary: c2.color(), isLight: isLight)
             case let .custom(draw):
-                PCodeCanvasMorphSpinner(
+                CanvasMorphSpinner(
                     draw: draw,
                     phase: phase,
                     primary: c1.color(),
@@ -58,7 +58,7 @@ private struct OptionRow: View {
     @Binding var step: Int
 
     private var phase: String { demoPhases[step % demoPhases.count] }
-    private var attention: Bool { PCodeActivityState.isAttention(phase) }
+    private var attention: Bool { ActivityState.isAttention(phase) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -97,7 +97,7 @@ private struct OptionRow: View {
                 VStack(spacing: 4) {
                     SpinnerCell(option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 4)
                         .background(RoundedRectangle(cornerRadius: 10).fill(theme.shelf))
-                    Text(attention ? "RETRYING" : PCodeActivityState.classify(phase).label.uppercased())
+                    Text(attention ? "RETRYING" : ActivityState.classify(phase).label.uppercased())
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(attention ? Color.orange : theme.text.opacity(0.62))
                 }

@@ -1,0 +1,223 @@
+import AppKit
+import SwiftUI
+
+/// Settings › General: session defaults, the global Conductor, model access to this
+/// app, and keeping the Mac awake.
+struct GeneralSettingsPane: View {
+    @ObservedObject private var modelAccess: ModelAccess = .shared
+    @ObservedObject private var keepAwake: KeepAwake = .shared
+    @ObservedObject private var profileStore = ProfileStore.shared
+    @ObservedObject private var taskBoard = TaskBoardVisibility.shared
+
+    @State private var sandboxDefaultOn: Bool = SandboxState.fromPreferences().defaultEnabled
+    @State private var doneAfterDays: Int = HistoryStore.savedDoneAfterDays
+    @State private var conductorModel: String = Conductor.loadModel()
+    @State private var conductorEffort: String = Conductor.loadEffort()
+    @State private var conductorProfileID: UUID = Conductor.loadProfileID()
+    @State private var conductorModelChoices: [String] = []
+
+    var body: some View {
+        Form {
+            Section("Sessions") {
+                Toggle(isOn: sandboxBinding) {
+                    SettingLabel(
+                        "Sandbox new sessions",
+                        detail: "Limits what agents' commands can write to the repo, caches and temp, and "
+                            + "hides credential files. Your default for every project (a repository can't "
+                            + "change it); each session can switch it in the composer toolbar.")
+                }
+                .settingsAnchor("general.sandbox")
+                Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
+                    SettingLabel(
+                        "Show the Task Board",
+                        detail: ShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
+                }
+                .settingsAnchor("general.taskBoard")
+                Picker(selection: $doneAfterDays) {
+                    ForEach(SessionDone.quietDayOptions, id: \.self) { days in
+                        Text(SessionDone.title(quietDays: days)).tag(days)
+                    }
+                } label: {
+                    SettingLabel(
+                        "Move to Done after",
+                        detail: "How long a session goes without activity before the sidebar's To Do view "
+                            + "counts it as done.")
+                }
+                .settingsAnchor("general.doneAfter")
+                .onChange(of: doneAfterDays) { _, next in
+                    HistoryStore.saveDoneAfterDays(
+                        next, open: WorkspaceController.existing?.workspace.resources.sessionHistory)
+                }
+            }
+
+            Section {
+                LabeledContent("Model") {
+                    SettingsComboBox(
+                        help: "Pick a Conductor model",
+                        showsMenu: !conductorModelChoices.isEmpty
+                    ) {
+                        TextField("Model", text: $conductorModel, prompt: Text("Default session model"))
+                            .labelsHidden()
+                            .onSubmit { saveConductorModel(conductorModel) }
+                    } choices: {
+                        conductorModelChoiceButtons
+                    }
+                    .frame(minWidth: 200, maxWidth: 280)
+                }
+                .settingsAnchor("general.conductorModel")
+                Picker("Effort", selection: $conductorEffort) {
+                    Text("Default").tag("default")
+                    Text("Low").tag("low")
+                    Text("Medium").tag("medium")
+                    Text("High").tag("high")
+                    Text("XHigh").tag("xhigh")
+                }
+                .settingsAnchor("general.conductorEffort")
+                .onChange(of: conductorEffort) { _, next in
+                    Conductor.saveEffort(next)
+                    WorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
+                }
+                if profileStore.profiles.count > 1 {
+                    Picker("Profile", selection: $conductorProfileID) {
+                        ForEach(profileStore.profiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                    }
+                    .onChange(of: conductorProfileID) { _, next in
+                        Conductor.saveProfileID(next)
+                        conductorModelChoices = Self.modelChoices(profileID: next)
+                        WorkspaceController.existing?.workspace.setConductorProfile(next)
+                    }
+                }
+            } header: {
+                Text("Conductor")
+            } footer: {
+                Text(
+                    ShortcutAction.toggleConductor.help("The global Conductor") + " keeps its own model and effort, separate from project "
+                        + "sessions. Now: \(Conductor.shortSummary).")
+                    .settingsFooter()
+            }
+
+            Section {
+                Picker(selection: $modelAccess.mode) {
+                    ForEach(ModelAccess.Mode.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                } label: {
+                    SettingLabel(
+                        "Model access to Pcode",
+                        detail: modelAccessCaption,
+                        detailColor: modelAccessDetailColor)
+                }
+                .settingsAnchor("general.modelAccess")
+            } header: {
+                Text("Automation")
+            } footer: {
+                Text(
+                    "Model access opens this Pcode app itself, with your real sessions, to models. It is not "
+                        + "a sandbox: to let agents test other apps on a hidden display, use Agents › GUI "
+                        + "Sandbox; to limit what their commands can write, use Sandbox new sessions above.")
+                    .settingsFooter()
+            }
+
+            Section {
+                Picker("Keep Mac awake", selection: $keepAwake.mode) {
+                    ForEach(KeepAwake.Mode.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .settingsAnchor("general.keepAwake")
+                Toggle("Only while plugged in", isOn: $keepAwake.onlyOnACPower)
+                    .disabled(keepAwake.mode == .off)
+                    .settingsAnchor("general.keepAwakeOnAC")
+            } header: {
+                Text("Power")
+            } footer: {
+                Text(keepAwake.statusCaption)
+                    .settingsFooter(color: keepAwake.problem == nil ? .secondary : .red)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear(perform: reload)
+    }
+
+    private var sandboxBinding: Binding<Bool> {
+        Binding(
+            get: { sandboxDefaultOn },
+            set: { newValue in
+                sandboxDefaultOn = newValue
+                Preferences.set("sandbox", value: newValue ? "on" : "off")
+            })
+    }
+
+    @ViewBuilder private var conductorModelChoiceButtons: some View {
+        Button("Use Default Session Model") {
+            conductorModel = ""
+            saveConductorModel("")
+        }
+        Divider()
+        ForEach(conductorModelChoices, id: \.self) { choice in
+            Button(choice) {
+                conductorModel = choice
+                saveConductorModel(choice)
+            }
+        }
+    }
+
+    private var modelAccessCaption: String {
+        if let problem = modelAccess.problem { return problem }
+        switch modelAccess.mode {
+        case .off:
+            return "Lets models in pcode sessions see this app's windows, without Screen Recording permission."
+        case .view:
+            return "Models can snapshot every Pcode window, including other sessions, and read their "
+                + "layout and terminal text."
+        case .full:
+            return "Models can also type, click and choose menu items in this app, in any session. "
+                + "For debugging Pcode."
+        }
+    }
+
+    /// Red for a problem, orange while models can drive the app, else secondary.
+    private var modelAccessDetailColor: Color {
+        if modelAccess.problem != nil { return .red }
+        return modelAccess.mode == .full ? .orange : .secondary
+    }
+
+    private func reload() {
+        keepAwake.start()
+        keepAwake.refreshPowerSource()
+        sandboxDefaultOn = SandboxState.fromPreferences().defaultEnabled
+        doneAfterDays = HistoryStore.savedDoneAfterDays
+        conductorModel = Conductor.loadModel()
+        conductorEffort = Conductor.loadEffort()
+        profileStore.reload()
+        let loadedProfile = Conductor.loadProfileID()
+        conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? Profile.defaultID
+        conductorModelChoices = Self.modelChoices(profileID: conductorProfileID)
+        taskBoard.reload()
+    }
+
+    private func saveConductorModel(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        conductorModel = trimmed
+        Conductor.saveModel(trimmed)
+        if !trimmed.isEmpty {
+            WorkspaceController.existing?.workspace.applyConductorDefaults(model: trimmed)
+        }
+    }
+
+    private static func modelChoices(profileID: UUID) -> [String] {
+        CatalogStore().catalog(workspace: Conductor.directoryPath(profileID: profileID))
+            .snapshot.models.filter { !$0.hasPrefix("team:") }
+    }
+}
+
+extension View {
+    /// Section-footer text: small, secondary and wrapping.
+    func settingsFooter(color: Color = .secondary) -> some View {
+        font(.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

@@ -18,7 +18,7 @@ without extracting them, and cleans up the temporary inputs and results.
 )
 ```
 
-The script invokes `make app-test ONLY=PCodeLoginBenchmark`. Check the aggregate
+The script invokes `make app-test ONLY=LoginBenchmark`. Check the aggregate
 scores after the build and verify one passed test (457 fixtures) with
 `xcrun xcresulttool get test-results summary --path <path printed by xcodebuild>`.
 This measures changes, not a pass threshold. A missing or skipped test won't write
@@ -140,13 +140,13 @@ audit=$(mktemp -d)
 for pair in vimium-ff:4717567/vimium_ff-2.4.2 darkreader:5370005/darkreader-4.9.137 refined-github-:5392743/refined_github-26.12.12 tranquility-1:4300302/tranquility_1-3.0.26 ublock-origin-lite:5402647/ublock_origin_lite-2026.1214.1444 ublock-origin:5316374/ublock_origin-1.77.4; do
   curl -fsSL "https://addons.mozilla.org/firefox/downloads/file/${pair#*:}.xpi" -o "$audit/${pair%%:*}.xpi" || exit 1
 done
-TEST_RUNNER_PCODE_EXTENSION_AUDIT="$audit" make app-test ONLY=PCodeBrowserExtensionAuditTests
+TEST_RUNNER_PCODE_EXTENSION_AUDIT="$audit" make app-test ONLY=BrowserExtensionAuditTests
 ```
 
 ### Bitwarden smoke probe
 
 This is **not** the classifier benchmark. In a fresh test profile the optional
-`PCodeBrowserExtensionTests/probeRealExtension()` sign-in check only looks for
+`BrowserExtensionTests/probeRealExtension()` sign-in check only looks for
 an editable email input with agent access blocked. It never needs account data.
 Use an unpacked publisher build in a temporary directory, never a real profile:
 
@@ -154,7 +154,7 @@ Use an unpacked publisher build in a temporary directory, never a real profile:
 TEST_RUNNER_PCODE_EXTENSION_PROBE="$unpacked" \
 TEST_RUNNER_PCODE_EXTENSION_PROBE_PERSISTENT=1 \
 TEST_RUNNER_PCODE_EXTENSION_PROBE_SIGNIN=1 \
-make app-test ONLY='PCodeBrowserExtensionTests/probeRealExtension\(\)'
+make app-test ONLY='BrowserExtensionTests/probeRealExtension\(\)'
 ```
 
 In an experimental build, providing the missing symbols and enum before the

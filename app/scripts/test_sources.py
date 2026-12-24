@@ -29,7 +29,7 @@ EXTENSION = re.compile(r"^(?:@\w+(?:\([^)]*\))?\s+)*extension\s+(\w+)", re.M)
 MEMBER = re.compile(r"^    (?:@?\w+ +)*?(?:func|var|let|struct|class|enum)\s+(\w+)", re.M)
 GLOBAL = re.compile(r"^(?:@?\w+ +)*?(?:func|var|let)\s+(\w+)", re.M)
 # The test bundle's principal class, which only the project file names.
-ALWAYS = "PCodeTestBundle"
+ALWAYS = "TestBundle"
 
 
 def needed(sources: dict[str, str], suites: set[str]) -> set[str]:

@@ -1,0 +1,91 @@
+import AppKit
+
+/// One coding session's slice of the GUI Sandbox: what it launched, what it may drive,
+/// and whether the user has paused it or taken its apps back.
+@MainActor
+final class GUISandboxSession: ObservableObject, Identifiable {
+    struct App: Equatable, Identifiable {
+        let pid: pid_t
+        let name: String
+        var id: pid_t { pid }
+    }
+
+    enum Activation: Equatable { case unasked, asking, granted, declined }
+
+    let id: String
+    /// Where relative launch paths resolve from: the session's working directory.
+    var directory: String
+
+    @Published private(set) var apps: [App] = []
+    /// Each launch uses this session's display holder before its app is admitted.
+    var pendingLaunches = 0
+    @Published var paused = false
+    /// The user brought the apps to their own display; the sweep leaves them there.
+    @Published var takenOver = false
+    @Published var activation: Activation = .unasked
+
+    private(set) var allowlist = GUIAllowlist()
+    /// `Process` handles for launched executables, to terminate them on close.
+    var processes: [pid_t: Process] = [:]
+    /// The latest `tree`'s refs; a new tree replaces them all.
+    var refs: [String: GUIAXNode] = [:]
+    /// The app the last action went to: the default target for typing and keys.
+    var lastPID: pid_t?
+    /// Inline approval in the session's composer: answers true (allow), false (don't
+    /// allow) or nil (no answer: dismissed, replaced, or another prompt was showing).
+    /// Nil approves without asking (tests).
+    var requestActivation: ((@escaping (Bool?) -> Void) -> Void)?
+    /// Actions waiting on the approval prompt that's showing; all get its answer.
+    var activationWaiters: [CheckedContinuation<Bool?, Never>] = []
+
+    init(id: String, directory: String) {
+        self.id = id
+        self.directory = directory
+    }
+
+    // A launch can finish after the pane closes and reopens with the same ID.
+    // Its eventual release must only ever refer to this instance.
+    let holderKey = "session:" + UUID().uuidString
+
+    func admit(_ pid: pid_t, name: String, simulator: Bool = false) {
+        if simulator { allowlist.simulator = pid } else { allowlist.admit(pid) }
+        if !apps.contains(where: { $0.pid == pid }) { apps.append(App(pid: pid, name: name)) }
+        lastPID = pid
+    }
+
+    func forget(_ pid: pid_t) {
+        allowlist.remove(pid)
+        processes.removeValue(forKey: pid)
+        apps.removeAll { $0.pid == pid }
+        if lastPID == pid { lastPID = apps.last?.pid }
+    }
+
+    func isSimulator(_ pid: pid_t) -> Bool { allowlist.simulator == pid }
+
+    func allows(_ pid: pid_t, process: GUIProcessInfo = .live) -> Bool {
+        allowlist.allows(pid, process: process)
+    }
+
+    /// Running GUI processes this session may drive: its roots and their app children.
+    func runningPIDs(process: GUIProcessInfo = .live) -> [pid_t] {
+        var pids = Set(allowlist.roots.filter(Self.isAlive))
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            let pid = app.processIdentifier
+            if !pids.contains(pid), allowlist.allows(pid, process: process) { pids.insert(pid) }
+        }
+        return pids.sorted()
+    }
+
+    /// Drop apps whose process has exited. Returns whether any did.
+    @discardableResult
+    func pruneExited() -> Bool {
+        let dead = apps.map(\.pid).filter { !Self.isAlive($0) }
+        for pid in dead { forget(pid) }
+        // A child (Electron under npm) can exit while its root lives on; never keep
+        // sending to its number, which the system may hand to another process.
+        if let last = lastPID, !Self.isAlive(last) { lastPID = apps.last?.pid }
+        return !dead.isEmpty
+    }
+
+    static func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+}

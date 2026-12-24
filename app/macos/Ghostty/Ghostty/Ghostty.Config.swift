@@ -79,7 +79,7 @@ extension Ghostty {
 
             ghostty_config_load_recursive_files(cfg)
 
-            if let overridePath = PCodeHooks.shared.configOverrideFilePath {
+            if let overridePath = Hooks.shared.configOverrideFilePath {
                 ghostty_config_load_file(cfg, overridePath)
             }
 

@@ -55,7 +55,7 @@ struct SecureInputOverlay: View {
                     }
                     .backport.pointerStyle(.link)
                     .popover(isPresented: $isPopover, arrowEdge: .bottom) {
-                        let appName = PCodeHooks.shared.appDisplayName
+                        let appName = Hooks.shared.appDisplayName
                         Text("""
                         Secure Input is active. Secure Input is a macOS security feature that
                         prevents applications from reading keyboard events. This is enabled

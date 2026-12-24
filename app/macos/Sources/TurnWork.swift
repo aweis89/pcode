@@ -1,0 +1,314 @@
+import Foundation
+
+/// What makes a `.toolGroup` row stand for a finished turn's work ("Worked for 3m 12s"):
+/// everything between the prompt and the answer, one click away. See "Finished turns" in
+/// `dev/quiet-transcript.md`.
+struct TurnWork: Equatable {
+    /// The row that opened the turn: its prompt, or a continuation divider.
+    let turnID: String
+    /// How long the whole turn took; nil when unknown, and on the later folds of a turn a
+    /// steering message split.
+    let elapsed: Double?
+    /// The rows this one stands for, as they show when it is expanded.
+    let rowIDs: [String]
+
+    static let idPrefix = "turn-work-"
+
+    var title: String {
+        guard let elapsed, elapsed >= 1 else { return "Worked" }
+        return "Worked for \(ComposerStatus.formatElapsed(elapsed))"
+    }
+
+    /// The row that opened the turn `rows` ends in.
+    static func latestTurnID(in rows: some BidirectionalCollection<TranscriptItem>) -> String? {
+        rows.last(where: opensTurn)?.id
+    }
+
+    static func opensTurn(_ item: TranscriptItem) -> Bool {
+        switch item.payload {
+        case .prompt: return item.isMainTurnPrompt
+        case .continuation: return true
+        default: return false
+        }
+    }
+}
+
+/// Times main turns from their journal records, one record at a time.
+struct JournalTurnClock {
+    private var running: (runID: String, start: Date)?
+
+    /// The `turnElapsed` that goes before `record`'s own event, when it completes a turn.
+    mutating func consume(_ record: [String: Any]) -> HostEvent? {
+        guard let kind = record["kind"] as? String, let runID = record["run_id"] as? String else { return nil }
+        switch kind {
+        case "turn_started" where JournalBranches.isMainTurnStart(record) && record["aside"] as? Bool != true:
+            running = ConversationTree.journalTime(record).map { (runID, $0) }
+            return nil
+        case "turn_completed":
+            guard let running, running.runID == runID,
+                  let end = ConversationTree.journalTime(record) else { return nil }
+            self.running = nil
+            return .turnElapsed(max(0, end.timeIntervalSince(running.start)))
+        default:
+            return nil
+        }
+    }
+}
+
+extension ToolGrouper.Projection {
+    /// Fold each finished turn's work into one row above its answer.
+    ///
+    /// A turn is finished once its answer carries the copy action, which only
+    /// `finishStreamingTurn` gives it. Turns that failed or were stopped have no such row and
+    /// stay as they are, and so does a turn with something still running.
+    ///
+    /// These stay outside the fold: warnings and errors, messages the user sent mid-turn with
+    /// the reply to each, and an answer a short last word only signs off (`fullerReply`).
+    /// `itemized` turns are left alone: the document holds them while folding would take rows
+    /// from under the reader (`TranscriptFolding`).
+    func foldingFinishedTurns(
+        itemized: Set<String>, expanded: Set<String>, elapsed: [String: Double]
+    ) -> Self {
+        var rows: [TranscriptItem] = []
+        var foldByRowID: [String: String] = [:]
+        var copied = 0
+
+        var start = 0
+        while start < items.count {
+            var end = start + 1
+            while end < items.count, !Self.startsSegment(items[end]) { end += 1 }
+            defer { start = end }
+            let turn = items[start]
+            guard TurnWork.opensTurn(turn), !itemized.contains(turn.id),
+                  let answer = Self.finishedAnswerStart(in: items, start + 1..<end),
+                  !items[start + 1..<answer].contains(where: Self.isLive)
+            else { continue }
+
+            var foldCount = 0
+            for run in Self.foldableRuns(in: items, start + 1..<answer) {
+                let hidden = items[run]
+                foldCount += 1
+                let id = TurnWork.idPrefix + turn.id + (foldCount > 1 ? "#\(foldCount)" : "")
+                let isExpanded = expanded.contains(id)
+                rows += items[copied..<run.lowerBound]
+                rows.append(TranscriptItem(
+                    id: id,
+                    payload: .toolGroup(Self.foldPayload(
+                        for: hidden, isExpanded: isExpanded,
+                        work: TurnWork(
+                            turnID: turn.id, elapsed: foldCount == 1 ? elapsed[turn.id] : nil,
+                            rowIDs: hidden.map(\.id)))),
+                    spacingAfter: 10))
+                if isExpanded {
+                    rows += hidden
+                } else {
+                    for row in hidden { foldByRowID[row.id] = id }
+                }
+                copied = run.upperBound
+            }
+        }
+        guard copied > 0 else { return self }
+        rows += items[copied...]
+        return pointingHiddenRows(foldByRowID, items: rows)
+    }
+
+    /// This projection showing `items`, with every raw row pointed at the fold that hides
+    /// what drew it. `foldByRowID` names the fold of each hidden row.
+    func pointingHiddenRows(_ foldByRowID: [String: String], items: [TranscriptItem]) -> Self {
+        var owners = groupIDByRawItemID
+        for (raw, owner) in groupIDByRawItemID {
+            if let fold = foldByRowID[owner] { owners[raw] = fold }
+        }
+        for (raw, note) in narrationIDByRawItemID {
+            if let fold = foldByRowID[note] { owners[raw] = fold }
+        }
+        owners.merge(foldByRowID) { _, fold in fold }
+        return Self(items: items, groupIDByRawItemID: owners, narrationIDByRawItemID: narrationIDByRawItemID)
+    }
+
+    /// Side questions bound a segment too: they are a turn of their own, never folded.
+    static func startsSegment(_ item: TranscriptItem) -> Bool {
+        if case .prompt(_, _, true) = item.payload { return true }
+        return TurnWork.opensTurn(item)
+    }
+
+    /// The first row of the last message in `range` that carries the copy action.
+    private static func finishedAnswerStart(in items: [TranscriptItem], _ range: Range<Int>) -> Int? {
+        guard let last = items[range].lastIndex(where: { item in
+            switch item.payload {
+            case .answerActions, .prose(_, _, _, true, _, _): return item.depth == 0
+            default: return false
+            }
+        }), let key = Narration.messageID(for: items[last]) else { return nil }
+        return Narration.messageStart(key, endingAt: last, in: items)
+    }
+
+    static func isLive(_ item: TranscriptItem) -> Bool {
+        if case .toolGroup(let group) = item.payload { return group.runningCount > 0 }
+        return ToolGrouper.isActive(item) || item.isStreamingThought
+    }
+
+    /// Top-level rows no fold ever hides: warnings, errors (still in place once a retry got
+    /// past them), and messages the user sent.
+    static func staysOutOfFolds(_ item: TranscriptItem) -> Bool {
+        switch item.payload {
+        case .prompt: return !Narration.isRoutineEvent(item)
+        case .note(_, .warning), .note(_, .error), .note(_, .resolvedError), .status, .continuation: return true
+        default: return false
+        }
+    }
+
+    /// Runs of rows worth folding: more than one row (or a section), with work among them.
+    private static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
+        let fuller = Narration.fullerReply(before: range.upperBound, in: items)?.messageID
+        var runs: [Range<Int>] = []
+        var runStart = range.lowerBound
+        func close(at end: Int) {
+            let run = runStart..<end
+            let isSection = if case .toolGroup(let group)? = items[run].first?.payload { group.section != nil } else { false }
+            if run.count > 1 || isSection, items[run].contains(where: Narration.isToolLike) { runs.append(run) }
+        }
+        var awaitingReply = false
+        var steeringReply: String?
+        var parentStays = false
+        for index in range {
+            let item = items[index]
+            let stays: Bool
+            if item.depth > 0 {
+                stays = parentStays
+            } else if let key = Narration.messageID(for: item) {
+                if awaitingReply { steeringReply = key }
+                awaitingReply = false
+                stays = key == steeringReply || key == fuller || Narration.isToUser(messageID: key)
+            } else {
+                stays = Self.staysOutOfFolds(item)
+                if stays, case .prompt = item.payload { awaitingReply = true }
+                if Narration.isToolLike(item) { awaitingReply = false }
+            }
+            parentStays = stays
+            if stays {
+                close(at: index)
+                runStart = index + 1
+            }
+        }
+        close(at: range.upperBound)
+        return runs
+    }
+
+    /// What a row standing for `rows` says about them: a finished turn's (`work`) or a
+    /// section's.
+    static func foldPayload(
+        for rows: ArraySlice<TranscriptItem>, isExpanded: Bool,
+        work: TurnWork? = nil, section: WorkSection? = nil
+    ) -> ToolGroupPayload {
+        var entries: [ToolGroupEntry] = []
+        var steps: [ToolGroupPayload.WorkStep] = []
+        var notes = 0
+        var lastMessage: String?
+        for item in rows where item.depth == 0 {
+            switch item.payload {
+            case .tool(let call, _):
+                entries.append(ToolGroupEntry(id: item.id, content: .tool(call), depth: 0))
+                steps.append(.entry(entries[entries.count - 1]))
+            case .diff(let diff, _):
+                entries.append(ToolGroupEntry(id: item.id, content: .diff(diff), depth: 0))
+                steps.append(.entry(entries[entries.count - 1]))
+            // An open section's own rows follow it and count themselves.
+            case .toolGroup(let group) where group.section != nil && group.isExpanded:
+                continue
+            case .toolGroup(let group):
+                entries += group.entries
+                notes += group.noteCount
+                if group.isWorkGroup {
+                    // Markers stand for rows in the sections beside it, which add their own.
+                    steps += group.workSteps.filter { if case .marker = $0 { false } else { true } }
+                } else {
+                    steps.append(.toolGroup(
+                        id: item.id, summary: group.plainSummaryText, elapsed: group.formattedTotalElapsed,
+                        failedCount: group.failedCount, succeededCount: group.succeededCount))
+                }
+            case .narration(let note):
+                notes += 1
+                lastMessage = note.messageID
+                steps.append(.note(id: item.id, excerpt: note.excerpt, referenceDefinitions: note.referenceDefinitions))
+            default:
+                // A message counts once, however many rows it takes.
+                guard let key = Narration.messageID(for: item), key != lastMessage else { continue }
+                lastMessage = key
+                notes += 1
+                if case .prose(let markdown, let definitions, _, _, _, _) = item.payload {
+                    steps.append(.note(id: item.id, excerpt: markdown, referenceDefinitions: definitions))
+                }
+            }
+        }
+        return ToolGroupPayload(
+            entries: entries, isExpanded: isExpanded, noteCount: notes, workSteps: steps, turnWork: work,
+            section: section)
+    }
+}
+
+extension Narration {
+    /// The first row of message `key`, whose last row is at `end`.
+    static func messageStart(_ key: String, endingAt end: Int, in items: [TranscriptItem]) -> Int {
+        var start = end
+        while start > 0, messageID(for: items[start - 1]) == key { start -= 1 }
+        return start
+    }
+
+    /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.
+    static func isRoutineEvent(_ item: TranscriptItem) -> Bool {
+        item.promptSource == "event_group" || item.eventCard?.quiet == true
+    }
+
+    /// The write-up that the message at `index` only signs off, or nil when that message is
+    /// the answer. A late report from a job or a reviewer often ends a turn in "nothing else
+    /// to change", under the answer it follows. Sizes are judged as in Results
+    /// (`SessionResults.isFuller`).
+    ///
+    /// Only replies the model stopped on count: a tool call between the two makes the earlier
+    /// one a progress note, and one that answers a mid-turn message is that message's.
+    static func fullerReply(
+        before index: Int, in items: [TranscriptItem]
+    ) -> (messageID: String, index: Int)? {
+        guard items.indices.contains(index), let key = messageID(for: items[index]) else { return nil }
+        var end = index + 1
+        while end < items.count, messageID(for: items[end]) == key { end += 1 }
+
+        var found: [(messageID: String, index: Int, size: Int)] = []
+        var scan = index - 1
+        scanning: while scan >= 0 {
+            let item = items[scan]
+            if let key = messageID(for: item) {
+                let start = messageStart(key, endingAt: scan, in: items)
+                // One sent on purpose stands in full by itself; the last word leads.
+                if !isToUser(messageID: key) {
+                    found.append((key, start, fullMarkdown(of: items[start...scan]).utf8.count))
+                }
+                scan = start - 1
+                continue
+            }
+            switch item.payload {
+            case .thinking, .note, .continuation(.background): break
+            // A reply to a non-zero exit may be news ("CI failed"), however short.
+            case .prompt where isRoutineEvent(item) && item.eventCard?.nonZeroExits == 0: break
+            // A job's completion notice, not a call the model made.
+            case .tool where !isToolLike(item): break
+            default:
+                if isSteeringPrompt(item), found.last?.index == scan + 1 { found.removeLast() }
+                break scanning
+            }
+            scan -= 1
+        }
+        guard let longest = found.max(by: { $0.size < $1.size }),
+              SessionResults.isFuller(longest.size, than: fullMarkdown(of: items[index..<end]).utf8.count)
+        else { return nil }
+        return (longest.messageID, longest.index)
+    }
+
+    /// Where the latest answer starts for a reader: the fuller reply when the last message
+    /// only signs it off, else that message (`latestAnswerStart`).
+    static func leadingAnswerStart(in items: [TranscriptItem]) -> (messageID: String, index: Int)? {
+        guard let latest = latestAnswerStart(in: items) else { return nil }
+        return fullerReply(before: latest.index, in: items) ?? latest
+    }
+}

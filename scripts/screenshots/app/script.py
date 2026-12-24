@@ -315,7 +315,7 @@ For one subtotal and one percentage, rounding at the boundary is enough.
 """
 
 # --- Conductor ---------------------------------------------------------------
-# The Conductor's quick actions send fixed prompts (PCodeConductor.swift):
+# The Conductor's quick actions send fixed prompts (Conductor.swift):
 # "Summarize my Inbox across my projects ..." and "... for <project> ...".
 
 INBOX_ALL = """\

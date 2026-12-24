@@ -1,6 +1,6 @@
 """Keep the largest source files from growing back (`make lint`).
 
-A file under src/pcode or app/macos/PCode may have at most LIMIT lines. The ones that were
+A file under src/pcode or app/macos/Sources may have at most LIMIT lines. The ones that were
 already longer have their own ceiling in scripts/file_sizes.json, rounded up so a small fix
 still fits. When a change would cross a ceiling, move something out of the file instead.
 
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SOURCES = [("src/pcode", "*.py"), ("app/macos/PCode", "*.swift")]
+SOURCES = [("src/pcode", "*.py"), ("app/macos/Sources", "*.swift")]
 LIMIT = 1500
 STEP = 100
 SLACK = 300

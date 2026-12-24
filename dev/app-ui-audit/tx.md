@@ -17,9 +17,9 @@ main thread was blocked), so they are upper bounds for a Release build.
 - Expected: a warm switch to a transcript that is already drawn should not block at all.
 - Evidence: tmp/ui-audit/shots/tx-1.png, `sample` call graph in tmp/ui-audit/shots/tx-1-sample.txt
   (1390 of 1406 main-thread samples in one frame).
-- Likely source: `PCodeHostEvent.history(_:covers:)` (PCodeHostClient.swift:221), called on
+- Likely source: `HostEvent.history(_:covers:)` (HostClient.swift:221), called on
   the main queue from the host welcome handler in
-  `PCodeLiveTranscriptController.connectToHost` (PCodeLiveTranscriptPane.swift:628). It
+  `LiveTranscriptController.connectToHost` (LiveTranscriptPane.swift:628). It
   compares every event of the shown history with the welcome history element by element
   (`__derived_enum_equals` -> `_stringCompareSlow`), i.e. megabytes of string compares per
   reattach, just to conclude "nothing changed".
@@ -30,7 +30,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   ("expecting you t[Jump to bottom]mands"); table rows under it are unreadable too.
 - Expected: the pill clear of the text (bottom inset / fade), or lighter-weight.
 - Evidence: tmp/ui-audit/shots/tx-2.png
-- Likely source: `PCodeTranscriptScrollView.layoutJumpToBottomButton`
+- Likely source: `TranscriptScrollView.layoutJumpToBottomButton`
 
 ### Session interrupted mid-turn shows as "Running" with a ticking timer and no interrupted marker  [severity: medium] [fixed 5cf4697f]
 - Where: f9922b86 ("PR status and approvals in pcode", `status: running` in session.json, host
@@ -66,7 +66,7 @@ main thread was blocked), so they are upper bounds for a Release build.
 - Evidence: positions above; tmp/ui-audit/shots/tx-4.png (top-left frame is the related
   blank frame below).
 - Likely source: `stickyBottom.mode == .pinnedToBottom` handling in
-  PCodeTranscriptView.swift (~4352, 5135, 5183) / `PCodeTranscriptLayout.swift` Mode.
+  TranscriptView.swift (~4352, 5135, 5183) / `TranscriptLayout.swift` Mode.
 
 ### Transcript drew fully blank after the first scroll up in a just-opened session  [severity: medium] [unverified]
 - Where: 5d5089af ("Record macOS coding harness showcase"), ~8 s after opening: at bottom,
@@ -83,7 +83,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   the scroller thumb position and "how far up am I" keep shifting; estimates are always
   too tall, never too short.
 - Expected: estimates centred on the real heights (or measured off the main thread).
-- Likely source: row height estimation in PCodeTranscriptLayout.swift.
+- Likely source: row height estimation in TranscriptLayout.swift.
 
 ### Thinking toggle toast is drawn on top of the "Jump to bottom" pill  [severity: low] [confirmed]
 - Where: any session scrolled up; click "Thinking" above the composer (feeb4cc5).
@@ -103,7 +103,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   Toggling back restores the first layout (frame 3 == frame 1).
 - Expected: notes visible in both modes (or a toggle name that says what it does).
 - Evidence: tmp/ui-audit/shots/tx-5.png
-- Likely source: grouping in `commitSettledBlocks` / `showThinking` handling, PCodeTranscriptView.swift.
+- Likely source: grouping in `commitSettledBlocks` / `showThinking` handling, TranscriptView.swift.
 
 ### Group label wording: "1 update steps", bare "update steps", "1 plan update"  [severity: low] [confirmed]
 - Where: feeb4cc5 (same shot), 6adfc04c/969e6e60 summaries.
@@ -151,7 +151,7 @@ main thread was blocked), so they are upper bounds for a Release build.
 - Expected: the overlay stops above the composer/banner (or the composer stays on top), so
   the session can still be answered while the inspector is open.
 - Evidence: tmp/ui-audit/shots/tx-9.png
-- Likely source: inspector overlay layout in PCodeWorkspaceView (overlay vs split threshold).
+- Likely source: inspector overlay layout in WorkspaceView (overlay vs split threshold).
 
 ### "Waiting for trust" timer in the status line does not tick  [severity: low] [confirmed, background window]
 - Where: feeb4cc5 with the trust banner showing.
@@ -163,45 +163,45 @@ main thread was blocked), so they are upper bounds for a Release build.
 
 ### Sending a tall multi-line prompt lags composer shrink, blanks the transcript, and leaves "Jump to bottom" stuck on a 1-turn view  [severity: medium] [fixed 283f5e9d]
 - Where: fresh new session in `/tmp/pcode-audit/tx/proj` (reproduced twice in two separate new sessions). Enter 16-17 lines with Shift+Enter so the composer hits max height (273.5 pt), then press Enter while recording (`g record --seconds 3`).
-- Seen: (1) After Enter clears the draft, the empty composer stays at max height (273.5 pt) for ~0.5-1.0 s until after the reply arrives. (2) During that window the transcript area goes completely blank for 1-2 frames with `↓ Jump to bottom` floating in empty space. (3) Once the composer finally shrinks back to 44 pt, the entire 1-turn conversation fits inside the viewport with ~120 pt of spare space (`PCodeTranscriptDocumentView` height 630 == scroll view height 630, zero overflow), yet `↓ Jump to bottom` remains stuck visible indefinitely.
+- Seen: (1) After Enter clears the draft, the empty composer stays at max height (273.5 pt) for ~0.5-1.0 s until after the reply arrives. (2) During that window the transcript area goes completely blank for 1-2 frames with `↓ Jump to bottom` floating in empty space. (3) Once the composer finally shrinks back to 44 pt, the entire 1-turn conversation fits inside the viewport with ~120 pt of spare space (`TranscriptDocumentView` height 630 == scroll view height 630, zero overflow), yet `↓ Jump to bottom` remains stuck visible indefinitely.
 - Expected: the composer collapses immediately on submit, the transcript never goes blank, and `Jump to bottom` hides whenever `distanceFromBottom <= 0` (content fits in the viewport).
 - Evidence: tmp/ui-audit/shots/tx-11.png (8-frame recording sheet), tmp/ui-audit/shots/tx-12.png (settled view with stuck pill)
-- Likely source: `PCodeStickyBottomState.showsJumpToBottom` (PCodeTranscriptLayout.swift:462) returns `true` whenever `hasUnread && showsJumpToBottomWhenUnread` without checking `distanceFromBottom > 0`; composer height update on submit in `PCodeComposerSession` / `PCodeComposerEditorView`.
+- Likely source: `StickyBottomState.showsJumpToBottom` (TranscriptLayout.swift:462) returns `true` whenever `hasUnread && showsJumpToBottomWhenUnread` without checking `distanceFromBottom > 0`; composer height update on submit in `ComposerSession` / `ComposerEditorView`.
 
 ### Scrolled multi-line composer clips text flush against the top focus ring  [severity: low] [confirmed]
-- Where: composer in `proj` once the draft exceeds max height (~13+ lines, `PCodeComposerEditorView` height 273.5 pt, scrolled down to the cursor). Reproduced in both tall-prompt sessions.
+- Where: composer in `proj` once the draft exceeds max height (~13+ lines, `ComposerEditorView` height 273.5 pt, scrolled down to the cursor). Reproduced in both tall-prompt sessions.
 - Seen: the top visible line sits flush against the blue focus border with near-zero top inset, and descenders of the scrolled-off line above peek through right below the border (unlike short drafts, which have 12 pt top padding).
 - Expected: a fixed top inset on the scroll view/container so scrolled text keeps breathing room below the border and never shows clipped descenders from the line above.
 - Evidence: tmp/ui-audit/shots/tx-13.png
-- Likely source: `PCodeComposerEditorView.init` (PCodeComposerTextView.swift:536) puts `verticalInset = 12` on `textView.textContainerInset` (which scrolls out of view) instead of the enclosing container/scroll insets.
+- Likely source: `ComposerEditorView.init` (ComposerTextView.swift:536) puts `verticalInset = 12` on `textView.textContainerInset` (which scrolls out of view) instead of the enclosing container/scroll insets.
 
 ### `@` file completion popup tail-truncates long paths in a narrow box  [severity: low] [confirmed]
 - Where: composer in `proj` with `src/deep/a_very_long_file_name_for_completion_popup_width_testing_purposes.txt`. Type `@` or `@deep` (reproduced with both unfiltered and filtered list).
 - Seen: the popup stays ~360 pt wide even though >700 pt is free to the right, and tail-truncates the path to `src/deep/a_very_long_file_name_for_completion_popup...`, hiding the filename suffix/extension that distinguishes sibling files. `/` command descriptions similarly clip with `...` on `/team` and `/trust`.
 - Expected: wider popup up to composer width and/or middle-truncation on file paths so the filename and extension stay readable.
 - Evidence: tmp/ui-audit/shots/tx-14.png
-- Likely source: `PCodeComposerView.swift` completion card width/truncation (~1395-1483).
+- Likely source: `ComposerView.swift` completion card width/truncation (~1395-1483).
 
 ### Local UI preview copy recommends terminal-only commands and CLI flags in Pcode.app  [severity: low] [confirmed]
 - Where: throwaway `proj` session with no model configured; send any prompt, then run `/theme-preview`, `/theme`, and `/status`.
 - Seen: every preview reply tells the user `Try /theme-preview for a sample coding response, /theme light to change the palette`, yet running either `/theme-preview` or `/theme` is rejected by a toast saying `Pcode.app follows macOS appearance and its Ghostty theme; /theme-preview styles the terminal editor only.` Neither command appears in `/` completion. `/status` likewise says `Start with -m PROVIDER:MODEL for a real agent.` instead of mentioning `/model` or `⌘L`, and the `/status` sheet sits at a fixed 640x480 with ~350 pt of empty space below 4 rows.
 - Expected: app-appropriate preview copy (e.g. pointing to `/model` or `⌘L`) and no recommendations for commands the app explicitly blocks.
 - Evidence: tmp/ui-audit/shots/tx-15.png
-- Likely source: `src/pcode/runtime.py:297`, `src/pcode/controller.py:5695`, and `PCodeNativeCommands.swift:220-221`.
+- Likely source: `src/pcode/runtime.py:297`, `src/pcode/controller.py:5695`, and `NativeCommands.swift:220-221`.
 
 ### Command Palette duplicates worktree names in session subtitles  [severity: low] [confirmed]
 - Where: `View > Command Palette…` (also confirmed after filtering by `inspector`).
 - Seen: every worktree session's subtitle repeats the worktree directory name twice and drops the relative time (`pcode-d2a8557e · pcode-d2a8557e`, `pcode-7243366d · pcode-7243366d`), whereas non-worktree sessions show `project · age` (`pcode · 1h`, `async-coder · 4h`).
 - Expected: show `project · worktree` (without duplicating when equal) or `worktree · relativeTime`.
 - Evidence: tmp/ui-audit/shots/tx-16.png
-- Likely source: `PCodeCommandPalette.swift:483` (`detail: info.worktreeName ?? Self.relativeTime(...)`) joined with `session.project` at `PCodeCommandPalette.swift:756`, where `session.project` is already the worktree basename.
+- Likely source: `CommandPalette.swift:483` (`detail: info.worktreeName ?? Self.relativeTime(...)`) joined with `session.project` at `CommandPalette.swift:756`, where `session.project` is already the worktree basename.
 
 ### Plan Usage popover wraps "Expand bar" onto two lines and ignores Escape  [severity: low] [confirmed]
 - Where: click the `Session 100% used · 4m left` chip in the top-right title bar (`995, 16`), then press Escape.
 - Seen: the bottom-right `Expand bar` pill button wraps awkwardly onto two lines (`Expand` / `bar`) next to `⇧⌘U`. Pressing Escape does not dismiss the Plan Usage overlay (clicking its `×` button does).
 - Expected: `Expand bar` stays on a single line (`fixedSize`) and Escape closes the overlay.
 - Evidence: tmp/ui-audit/shots/tx-17.png
-- Likely source: `PCodeUsagePopover.swift:635`.
+- Likely source: `UsagePopover.swift:635`.
 
 ### Adjacent empty-session pills above the composer use mismatched chevrons and weights  [severity: low] [confirmed]
 - Where: empty new session in `proj` (before first prompt).
@@ -222,16 +222,16 @@ main thread was blocked), so they are upper bounds for a Release build.
 - **Window & layout variants:** inspector split column (538 pt transcript), inspector overlay over narrow detail area (sidebar widened to 500 pt), wide transcript (1184 pt with sidebar auto-hidden), and combined inspector + bottom terminal drawer.
 - **Composer & editor (fresh throwaway `/tmp/pcode-audit/tx/proj`):**
   - Empty state, placeholder hide/restore, long single-line wrap, Shift+Enter multi-line growth and max height (273.5 pt), Up/Down history recall (restored full 17-line draft and cleanly cleared back to 44 pt on Down).
-  - `/` slash completion (open, filter, Down highlight, Escape) and commands `/help`, `/status`, `/model`, `/theme`, `/theme-preview`, `/tree` — sheets captured via `-w 0` and focus verified returning to `PCodeComposerTextView` on Escape.
+  - `/` slash completion (open, filter, Down highlight, Escape) and commands `/help`, `/status`, `/model`, `/theme`, `/theme-preview`, `/tree` — sheets captured via `-w 0` and focus verified returning to `ComposerTextView` on Escape.
   - `@` file completion (unfiltered, filtered `@deep`, Tab-without-Down completion of `./notes.md`, long filename insertion).
   - `⌘L` model picker sheet (search field focus, Escape returns focus to composer).
-  - `proj` project picker pill, `Full access` floating panel (`Sandbox this session` / `Default for new sessions`), `steering` -> `queue (once)` -> `interrupt (once)` -> `steering` cycle, `Side` pane open/focus (`PCodeBtwInputTextView`)/Escape back to composer.
+  - `proj` project picker pill, `Full access` floating panel (`Sandbox this session` / `Default for new sessions`), `steering` -> `queue (once)` -> `interrupt (once)` -> `steering` cycle, `Side` pane open/focus (`BtwInputTextView`)/Escape back to composer.
   - Streaming preview replies (`g record` on both tall and normal prompts — no flicker/upward answer jump on normal single-line prompts; 3+ consecutive prompts sent).
 - **Main-pane chrome & focus:** title bar chips and all 4 top-right toolbar buttons (Plan Usage overlay, terminal drawer toggle + focus restore on close, inspector toggle, notifications popover), `View > Command Palette…` (open, filter, Down navigation, Escape focus restore).
 
 ## Not driven
 - **Window resizing:** `Window > Zoom` returned `ok: false` and the debug socket has no window resize command; narrow/wide widths were tested by changing sidebar width (`500` / auto-hidden) and opening the inspector column instead.
-- **AppKit tracking-loop controls:** `Project Default ^` (`SwiftUIPopupButton`), the split-pane toolbar button (`SwiftUIPopupButton`), right-click context menus, horizontal diff scrolling, and clicking `PCodeJumpToBottomButton` (synthetic clicks do not run AppKit tracking loops).
+- **AppKit tracking-loop controls:** `Project Default ^` (`SwiftUIPopupButton`), the split-pane toolbar button (`SwiftUIPopupButton`), right-click context menus, horizontal diff scrolling, and clicking `JumpToBottomButton` (synthetic clicks do not run AppKit tracking loops).
 - **Mid-turn queueing and Escape cancellation on a live slow turn:** canned local preview replies finish in ~200-300 ms, so Escape sent 350 ms after Enter landed after turn completion; `queue (once)` / `interrupt (once)` toggle UI was exercised, and queued second prompts ran sequentially, but an in-flight cancel banner/interrupt mid-stream was not triggered in preview mode.
 - **Smooth-glide animation & background-window timers:** the test window is never key/frontmost (`covered(not drawing)`), so `CADisplayLink`-driven smooth glide does not tick between snapshots (and `Edit > Select All` is disabled on non-key windows). Any timing/scroll caveat tied to the covered window is called out inline.
-- **Clicking `NSPopover`/outside dismissal & `NSTextView` clicks:** synthetic clicks on `NSTextView` hang the app (per brief), and clicking outside a `PCodeFloatingPanel` in a background window does not trigger `windowDidResignKey`.
+- **Clicking `NSPopover`/outside dismissal & `NSTextView` clicks:** synthetic clicks on `NSTextView` hang the app (per brief), and clicking outside a `FloatingPanel` in a background window does not trigger `windowDidResignKey`.

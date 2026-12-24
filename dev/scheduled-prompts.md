@@ -2,7 +2,7 @@
 
 User docs: `docs/schedules.md`. Code: `src/pcode/schedules.py` (store, rules,
 CLI), `src/pcode/schedule_runner.py` (one run), `src/pcode/extensions/schedules.py`
-(agent tools), `app/macos/PCode/PCodeSchedule*.swift` (sidebar, sheet, ticker).
+(agent tools), `app/macos/Sources/Schedule*.swift` (sidebar, sheet, ticker).
 
 ## Shape
 

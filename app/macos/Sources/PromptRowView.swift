@@ -1,0 +1,840 @@
+import AppKit
+import CoreGraphics
+import QuartzCore
+
+// MARK: - Turn Row Action Payloads
+
+/// Callbacks and state for turn-level hover actions on prompt rows and assistant answers.
+struct TurnRowActions {
+    let turnID: String
+    let promptText: String
+    let isActiveHead: Bool
+    let isBusy: Bool
+    let onEditAndFork: (() -> Void)?
+    let onBranchFromHere: (() -> Void)?
+    let onBuildMoreMenu: (() -> NSMenu?)?
+}
+
+/// Sibling-branch switcher state and navigation callback for a branched user prompt row.
+struct PromptSiblingActions {
+    let info: TurnSiblingInfo
+    let isBusy: Bool
+    let onSelectTarget: (String) -> Void
+}
+
+enum TurnActionTooltips {
+    static let busyBranch = "Wait for or cancel the current turn before branching"
+    static let busySwitch = "Wait for or cancel the current turn before switching branches"
+    static let editAndFork = "Edit prompt"
+    static let copyPrompt = "Copy prompt"
+    static let copyAnswer = "Copy answer as Markdown"
+    static let branchFromHere = "Branch from here (continue after this answer)"
+    static let moreActions = "More actions"
+}
+
+// MARK: - Prompt Row
+
+final class PromptRowView: NSView, TranscriptRowHosting {
+    private static let actionButtonWidth: CGFloat = 24
+    private static let actionButtonHeight: CGFloat = 20
+    private static let actionButtonGap: CGFloat = 2
+    private static let actionPillInsetX: CGFloat = 3
+    private static let actionPillInsetY: CGFloat = 2
+    static let siblingBarGap: CGFloat = 4
+    static let siblingBarHeight: CGFloat = 20
+    // The pill's shape, shared with the pending prompt that lands as one.
+    static let pillPadX: CGFloat = 18
+    static let pillPadY: CGFloat = 10
+    static let pillCornerRadius: CGFloat = 18
+
+    static func maxPillWidth(rowWidth: CGFloat) -> CGFloat {
+        min(rowWidth, max(200, floor(rowWidth * 0.75)))
+    }
+
+    let itemKind: TranscriptItem.Kind = .prompt
+    let textView = TextKit2BlockView()
+    private let surfaceLayer = CALayer()
+    let topDivider = CALayer()
+    let bottomDivider = CALayer()
+    private let accentBar = NSView()
+    let eventDisclosure = NSButton(title: "", target: nil, action: nil)
+    let eventAction = NSButton(title: "", target: nil, action: nil)
+    private var eventTint: NSColor?
+    private var toggleEvent: (() -> Void)?
+    private var openEvent: (() -> Void)?
+
+    @objc private func discloseEvent() { toggleEvent?() }
+    @objc private func visitEvent() { openEvent?() }
+
+    // Hover action bar (`Edit`, `Copy`, `⋯`)
+    private let actionBarView = FlippedContainerView()
+    let editButton = BlockActionButton(
+        title: "",
+        symbol: "square.and.pencil",
+        accessibilityTitle: "Edit prompt",
+        symbolPointSize: 11)
+    let copyButton = BlockActionButton(
+        title: "",
+        symbol: "doc.on.doc",
+        accessibilityTitle: "Copy prompt",
+        symbolPointSize: 11)
+    let moreButton = BlockActionButton(
+        title: "",
+        symbol: "ellipsis",
+        accessibilityTitle: "More actions",
+        symbolPointSize: 11)
+
+    // Inline sibling branch switcher (`‹ 2/3 ›`)
+    private let branchSwitcherView = FlippedContainerView()
+    let previousBranchButton = BlockActionButton(
+        title: "",
+        symbol: "chevron.left",
+        accessibilityTitle: "Previous branch",
+        symbolPointSize: 9.5)
+    let branchCountLabel = NSTextField(labelWithString: "")
+    let nextBranchButton = BlockActionButton(
+        title: "",
+        symbol: "chevron.right",
+        accessibilityTitle: "Next branch",
+        symbolPointSize: 9.5)
+
+    /// Where `Copy` writes the prompt text; the document view passes its own.
+    var pasteboard: NSPasteboard = .general
+
+    private var lastTheme: TranscriptTheme?
+    private var lastIsSide = false
+    private var lastStyle: PromptStyle = .defaultStyle
+    private var lastBandSize: CGSize = .zero
+    private var promptPayload: String = ""
+    private var turnActions: TurnRowActions?
+    private var siblingActions: PromptSiblingActions?
+    private var isRowHovered = false
+    private var isMoreMenuOpen = false
+    private var needsOpaqueActionBackdrop = false
+    private weak var hoveredButton: BlockActionButton?
+    private var buttonTrackingAreas: [NSTrackingArea] = []
+
+    var primaryTextView: TextKit2BlockView? { textView.isHidden ? nil : textView }
+    var selectableTextLength: Int { primaryTextView?.textContentStorage.attributedString?.length ?? 0 }
+    var hasVisibleSurface: Bool { !surfaceLayer.isHidden && surfaceLayer.backgroundColor != nil }
+    var isActionBarVisible: Bool { !actionBarView.isHidden && actionBarView.alphaValue > 0.5 }
+    var isBranchSwitcherVisible: Bool { !branchSwitcherView.isHidden }
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.addSublayer(surfaceLayer)
+        layer?.addSublayer(topDivider)
+        layer?.addSublayer(bottomDivider)
+
+        accentBar.wantsLayer = true
+        accentBar.layer?.cornerRadius = 1.5
+        addSubview(accentBar)
+
+        addSubview(textView)
+        for button in [eventDisclosure, eventAction] {
+            button.isBordered = false
+            button.isHidden = true
+            button.target = self
+            button.cell?.lineBreakMode = .byTruncatingTail
+            button.alignment = .left
+            button.imagePosition = .imageLeading
+            addSubview(button)
+        }
+        eventDisclosure.action = #selector(discloseEvent)
+        eventAction.action = #selector(visitEvent)
+
+        actionBarView.wantsLayer = true
+        actionBarView.layer?.cornerRadius = 6
+        actionBarView.isHidden = true
+        actionBarView.alphaValue = 0
+
+        editButton.toolTip = TurnActionTooltips.editAndFork
+        editButton.target = self
+        editButton.action = #selector(editPressed)
+        editButton.layer?.cornerRadius = 4
+        actionBarView.addSubview(editButton)
+
+        copyButton.toolTip = TurnActionTooltips.copyPrompt
+        copyButton.target = self
+        copyButton.action = #selector(copyPromptPressed)
+        copyButton.layer?.cornerRadius = 4
+        copyButton.onVisualStateChanged = { [weak self] in
+            self?.applyActionAppearance()
+        }
+        actionBarView.addSubview(copyButton)
+
+        moreButton.toolTip = TurnActionTooltips.moreActions
+        moreButton.target = self
+        moreButton.action = #selector(morePressed)
+        moreButton.layer?.cornerRadius = 4
+        actionBarView.addSubview(moreButton)
+
+        addSubview(actionBarView)
+
+        branchSwitcherView.wantsLayer = true
+        branchSwitcherView.isHidden = true
+
+        previousBranchButton.target = self
+        previousBranchButton.action = #selector(previousBranchPressed)
+        previousBranchButton.layer?.cornerRadius = 4
+        branchSwitcherView.addSubview(previousBranchButton)
+
+        branchCountLabel.wantsLayer = true
+        branchCountLabel.isEditable = false
+        branchCountLabel.isSelectable = false
+        branchCountLabel.drawsBackground = false
+        branchCountLabel.isBezeled = false
+        branchCountLabel.lineBreakMode = .byClipping
+        branchCountLabel.alignment = .center
+        branchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        branchSwitcherView.addSubview(branchCountLabel)
+
+        nextBranchButton.target = self
+        nextBranchButton.action = #selector(nextBranchPressed)
+        nextBranchButton.layer?.cornerRadius = 4
+        branchSwitcherView.addSubview(nextBranchButton)
+
+        addSubview(branchSwitcherView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setSelectedRange(_ range: NSRange?) {
+        textView.selectedRange = range
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isRowHovered != hovered else { return }
+        isRowHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+        }
+        applyActionAppearance()
+    }
+
+    func resetForTranscriptReuse() {
+        isRowHovered = false
+        isMoreMenuOpen = false
+        hoveredButton = nil
+        toggleEvent = nil
+        openEvent = nil
+        promptPayload = ""
+        turnActions = nil
+        siblingActions = nil
+        needsOpaqueActionBackdrop = false
+        copyButton.cancelCopiedFlash()
+        actionBarView.isHidden = true
+        actionBarView.alphaValue = 0
+        branchSwitcherView.isHidden = true
+        clearButtonTrackingAreas()
+        setSelectedRange(nil)
+        setCurtainRevealProgress(nil)
+        textView.inkSweepFrontier = nil
+        layer?.removeAllAnimations()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        clearButtonTrackingAreas()
+        let trackedButtons = visibleInteractiveButtons()
+        for button in trackedButtons {
+            let rectInSelf = convert(button.bounds, from: button)
+            guard !rectInSelf.isEmpty else { continue }
+            let area = NSTrackingArea(
+                rect: rectInSelf,
+                options: [.activeInKeyWindow, .mouseEnteredAndExited],
+                owner: self,
+                userInfo: ["button": button])
+            addTrackingArea(area)
+            buttonTrackingAreas.append(area)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? BlockActionButton {
+            hoveredButton = btn
+            applyActionAppearance()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? BlockActionButton,
+           hoveredButton === btn
+        {
+            hoveredButton = nil
+            applyActionAppearance()
+        }
+    }
+
+    private func clearButtonTrackingAreas() {
+        for area in buttonTrackingAreas {
+            removeTrackingArea(area)
+        }
+        buttonTrackingAreas.removeAll(keepingCapacity: true)
+    }
+
+    private func visibleInteractiveButtons() -> [BlockActionButton] {
+        var result: [BlockActionButton] = []
+        if !actionBarView.isHidden {
+            if !editButton.isHidden { result.append(editButton) }
+            if !copyButton.isHidden { result.append(copyButton) }
+            if !moreButton.isHidden { result.append(moreButton) }
+        }
+        if !branchSwitcherView.isHidden {
+            result.append(previousBranchButton)
+            result.append(nextBranchButton)
+        }
+        return result
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+        applyActionAppearance()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if lastStyle == .rightPill { applyLayerColors() }
+        guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
+        let scale = max(1.0, DisplayScale.of(self))
+        let hairline = 1.0 / scale
+        let bottomY = max(0, ((lastBandSize.height - hairline) * scale).rounded(.down) / scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topDivider.frame = CGRect(x: 0, y: 0, width: lastBandSize.width, height: hairline)
+        bottomDivider.frame = CGRect(x: 0, y: bottomY, width: lastBandSize.width, height: hairline)
+        CATransaction.commit()
+    }
+
+    /// `NSAttributedString.boundingRect` ignores negative `tailIndent` (such as code block
+    /// right padding) and strips any shared leading indent when every paragraph is indented,
+    /// so shrink-wrapped prompt styles add both back before clamping.
+    private static func horizontalIndentPadding(in attributedText: NSAttributedString) -> CGFloat {
+        guard attributedText.length > 0 else { return 0 }
+        var minHead: CGFloat = .greatestFiniteMagnitude
+        var maxTail: CGFloat = 0
+        var sawParagraph = false
+        attributedText.enumerateAttribute(
+            .paragraphStyle,
+            in: NSRange(location: 0, length: attributedText.length),
+            options: []
+        ) { value, _, _ in
+            sawParagraph = true
+            let style = value as? NSParagraphStyle
+            let head = min(style?.firstLineHeadIndent ?? 0, style?.headIndent ?? 0)
+            minHead = min(minHead, max(0, head))
+            if let tail = style?.tailIndent, tail < 0 {
+                maxTail = max(maxTail, -tail)
+            }
+        }
+        return (sawParagraph ? minHead : 0) + maxTail
+    }
+
+    func configure(
+        attributedText: NSAttributedString,
+        isSidePrompt: Bool,
+        style: PromptStyle,
+        width: CGFloat,
+        theme: TranscriptTheme,
+        selectedRange: NSRange?,
+        bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
+        promptText: String? = nil,
+        turnActions: TurnRowActions? = nil,
+        siblingActions: PromptSiblingActions? = nil,
+        event: TranscriptEventCard? = nil,
+        onToggleEvent: (() -> Void)? = nil,
+        onOpenEvent: (() -> Void)? = nil
+    ) -> CGFloat {
+        let style: PromptStyle = event == nil ? style : .bar
+        toggleEvent = onToggleEvent
+        openEvent = onOpenEvent
+        eventTint = event.flatMap { $0.neutral ? nil : $0.tint ?? theme.accent }
+        eventDisclosure.isHidden = event == nil
+        eventAction.isHidden = true
+        textView.isHidden = false
+        lastTheme = theme
+        lastIsSide = isSidePrompt
+        lastStyle = style
+        self.promptPayload = promptText ?? turnActions?.promptText ?? ""
+        self.turnActions = turnActions
+        self.siblingActions = siblingActions
+
+        let promptHeight: CGFloat
+        var surfaceRect: CGRect = .zero
+        var topRuleRect: CGRect = .zero
+        var bottomRuleRect: CGRect = .zero
+        var contentMinX: CGFloat = 0
+        var contentMaxX: CGFloat = width
+
+        let indentPadding = Self.horizontalIndentPadding(in: attributedText)
+        switch style {
+        case .rightPill:
+            let padX: CGFloat = min(Self.pillPadX, floor(width * 0.25))
+            let padY = Self.pillPadY
+            let maxPillWidth = Self.maxPillWidth(rowWidth: width)
+            let maxTextWidth = max(1, maxPillWidth - padX * 2)
+            let naturalWidth = ceil(attributedText.boundingRect(
+                with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
+            let textWidth = max(1, min(maxTextWidth, naturalWidth))
+            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            textView.selectedRange = selectedRange
+            promptHeight = textHeight + padY * 2
+            // Hug the text as laid out, not the measured width with its slack, so both sides
+            // get the same padding. Indented blocks (fenced code) fill the width they were given.
+            let hugWidth = indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX))
+            let pillWidth = min(width, hugWidth + padX * 2)
+            let pillX = max(0, width - pillWidth)
+            // Line spacing sits above the glyphs, so even padding reads a point low.
+            textView.frame = CGRect(x: pillX + padX, y: padY - 1, width: textWidth, height: textHeight)
+            accentBar.isHidden = true
+            accentBar.frame = .zero
+            surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
+            contentMinX = pillX
+            contentMaxX = width
+
+        case .leftWash:
+            let padX: CGFloat = min(15, floor(width * 0.25))
+            let padY: CGFloat = 10
+            let maxTextWidth = max(1, width - padX * 2)
+            let naturalWidth = ceil(attributedText.boundingRect(
+                with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
+            let textWidth = max(1, min(maxTextWidth, naturalWidth))
+            let pillWidth = min(width, textWidth + padX * 2)
+            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            textView.selectedRange = selectedRange
+            textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
+            accentBar.isHidden = true
+            accentBar.frame = .zero
+            promptHeight = textHeight + padY * 2
+            surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
+            contentMinX = 0
+            contentMaxX = width
+
+        case .band:
+            let topPad: CGFloat = 11
+            let bottomPad: CGFloat = 11
+            // Text sits in the transcript's prose column; without one, the full row.
+            // Inset like prose rows so the prompt's first glyph lines up with the answer's.
+            let inset = ProseRowView.textInsetX
+            let columnX = max(0, bandColumn?.originX ?? 0) + inset
+            let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
+            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            textView.selectedRange = selectedRange
+            textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)
+            accentBar.isHidden = true
+            accentBar.frame = .zero
+            promptHeight = textHeight + topPad + bottomPad
+            lastBandSize = CGSize(width: width, height: promptHeight)
+            surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
+            let scale = max(1.0, DisplayScale.of(self))
+            let hairline = 1.0 / scale
+            let bottomY = max(0, ((promptHeight - hairline) * scale).rounded(.down) / scale)
+            topRuleRect = CGRect(x: 0, y: 0, width: width, height: hairline)
+            bottomRuleRect = CGRect(x: 0, y: bottomY, width: width, height: hairline)
+            contentMinX = columnX
+            contentMaxX = columnX + textWidth
+
+        case .bar where event != nil:
+            let card = event!
+            let header: CGFloat = 32
+            let hasBody = card.expanded && card.source != "event_group"
+            let bodyWidth = max(1, width - 30)
+            let bodyHeight = hasBody ? textView.configure(attributedText: attributedText, width: bodyWidth) : 0
+            textView.isHidden = !hasBody
+            textView.selectedRange = hasBody ? selectedRange : nil
+            textView.frame = CGRect(x: 15, y: header, width: bodyWidth, height: bodyHeight)
+            promptHeight = header + (hasBody ? bodyHeight + 10 : 0)
+            surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
+            accentBar.isHidden = card.neutral
+            accentBar.frame = CGRect(x: 0, y: 4, width: 3, height: promptHeight - 8)
+            let target = card.target.isEmpty ? "" : " · " + card.target
+            let title = card.title + target
+            let disclosure = card.expanded ? "  ▾  " : "  ▸  "
+            let label = NSMutableAttributedString(string: disclosure + title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: theme.foreground])
+            if !card.expanded && !card.preview.isEmpty {
+                label.append(NSAttributedString(string: "    " + card.preview, attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: theme.secondaryForeground]))
+            }
+            eventDisclosure.attributedTitle = label
+            eventDisclosure.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)
+            eventDisclosure.contentTintColor = eventTint ?? theme.secondaryForeground
+            eventDisclosure.toolTip = (card.expanded ? "Collapse " : "Expand ") + title + card.spokenOutcome
+            eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
+            eventAction.attributedTitle = NSAttributedString(string: card.action + " ›", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: theme.accent])
+            let actionWidth = ceil(eventAction.fittingSize.width) + 8
+            let right = width - (promptPayload.isEmpty ? 10 : 90)
+            eventAction.isHidden = onOpenEvent == nil || card.action.isEmpty || right < actionWidth + 150
+            eventAction.frame = CGRect(x: right - actionWidth, y: 3, width: actionWidth, height: 26)
+            eventDisclosure.frame = CGRect(x: 10, y: 3, width: max(1, right - 12 - (eventAction.isHidden ? 0 : actionWidth)), height: 26)
+            contentMinX = 10
+            contentMaxX = width - 6
+        case .bar:
+            let topPad: CGFloat = 3
+            let bottomPad: CGFloat = 3
+            let textX: CGFloat = min(15, floor(width * 0.25))
+            let textWidth = max(1, width - textX - 4)
+            let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
+            textView.selectedRange = selectedRange
+            textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
+            accentBar.isHidden = false
+            accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight - 2))
+            promptHeight = textHeight + topPad + bottomPad
+            contentMinX = textX
+            contentMaxX = width - 4
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        surfaceLayer.frame = surfaceRect
+        surfaceLayer.isHidden = surfaceRect.isEmpty
+        topDivider.frame = topRuleRect
+        topDivider.isHidden = topRuleRect.isEmpty
+        bottomDivider.frame = bottomRuleRect
+        bottomDivider.isHidden = bottomRuleRect.isEmpty
+        CATransaction.commit()
+
+        let totalHeight = layoutActionsAndBranchSwitcher(
+            style: style,
+            width: width,
+            promptHeight: promptHeight,
+            surfaceRect: surfaceRect,
+            contentMinX: contentMinX,
+            contentMaxX: contentMaxX)
+
+        applyLayerColors()
+        applyActionAppearance()
+        updateTrackingAreas()
+        return totalHeight
+    }
+
+    private func layoutActionsAndBranchSwitcher(
+        style: PromptStyle,
+        width: CGFloat,
+        promptHeight: CGFloat,
+        surfaceRect: CGRect,
+        contentMinX: CGFloat,
+        contentMaxX: CGFloat
+    ) -> CGFloat {
+        let canEdit = turnActions?.onEditAndFork != nil && !promptPayload.isEmpty
+        let canCopy = !promptPayload.isEmpty
+        let canMore = turnActions?.onBuildMoreMenu != nil
+        let isBusy = turnActions?.isBusy ?? false
+
+        editButton.isHidden = !canEdit
+        editButton.isEnabled = canEdit && !isBusy
+        editButton.toolTip = isBusy ? TurnActionTooltips.busyBranch : TurnActionTooltips.editAndFork
+
+        copyButton.isHidden = !canCopy
+        copyButton.isEnabled = canCopy
+        if !canCopy { copyButton.cancelCopiedFlash() }
+
+        moreButton.isHidden = !canMore
+        moreButton.isEnabled = canMore
+
+        let orderedActionButtons = [editButton, copyButton, moreButton].filter { !$0.isHidden }
+        let hasActionBar = !orderedActionButtons.isEmpty
+        actionBarView.isHidden = !hasActionBar
+
+        func layoutActionButtons(insetY: CGFloat) -> (width: CGFloat, height: CGFloat) {
+            var x = Self.actionPillInsetX
+            for (idx, btn) in orderedActionButtons.enumerated() {
+                if idx > 0 { x += Self.actionButtonGap }
+                btn.frame = CGRect(
+                    x: x,
+                    y: insetY,
+                    width: Self.actionButtonWidth,
+                    height: Self.actionButtonHeight)
+                x += Self.actionButtonWidth
+            }
+            return (x + Self.actionPillInsetX, Self.actionButtonHeight + insetY * 2)
+        }
+
+        var pillWidth: CGFloat = 0
+        var pillHeight: CGFloat = 0
+        if hasActionBar {
+            let initial = layoutActionButtons(insetY: Self.actionPillInsetY)
+            pillWidth = initial.width
+            pillHeight = initial.height
+        } else {
+            actionBarView.frame = .zero
+        }
+
+        // Branch switcher footer (`‹ 2/3 ›`) when this turn has sibling branches.
+        if let siblingActions {
+            let info = siblingActions.info
+            let switcherBusy = siblingActions.isBusy
+            branchSwitcherView.isHidden = false
+            branchCountLabel.stringValue = "\(info.index + 1)/\(info.count)"
+            branchCountLabel.sizeToFit()
+            let labelW = max(24, ceil(branchCountLabel.frame.width) + 6)
+            let navBtnW: CGFloat = 18
+            let switcherW = navBtnW + labelW + navBtnW
+            let footerY = promptHeight + Self.siblingBarGap
+
+            previousBranchButton.isEnabled = !switcherBusy && info.previousTargetID != nil
+            previousBranchButton.toolTip = switcherBusy
+                ? TurnActionTooltips.busySwitch
+                : (info.previousTargetID != nil ? "Previous branch" : "First branch")
+            nextBranchButton.isEnabled = !switcherBusy && info.nextTargetID != nil
+            nextBranchButton.toolTip = switcherBusy
+                ? TurnActionTooltips.busySwitch
+                : (info.nextTargetID != nil ? "Next branch" : "Last branch")
+
+            previousBranchButton.frame = CGRect(x: 0, y: 0, width: navBtnW, height: Self.siblingBarHeight)
+            let labelH = ceil(branchCountLabel.frame.height)
+            branchCountLabel.frame = CGRect(
+                x: navBtnW,
+                y: floor((Self.siblingBarHeight - labelH) * 0.5),
+                width: labelW,
+                height: labelH)
+            nextBranchButton.frame = CGRect(x: navBtnW + labelW, y: 0, width: navBtnW, height: Self.siblingBarHeight)
+
+            let switcherX: CGFloat
+            switch style {
+            case .rightPill:
+                switcherX = max(0, width - switcherW - 2)
+            case .band:
+                switcherX = contentMinX
+            case .leftWash:
+                switcherX = 2
+            case .bar:
+                switcherX = contentMinX
+            }
+            branchSwitcherView.frame = CGRect(x: switcherX, y: footerY, width: switcherW, height: Self.siblingBarHeight)
+
+            needsOpaqueActionBackdrop = false
+            if hasActionBar {
+                let compact = layoutActionButtons(insetY: 0)
+                let actionX: CGFloat
+                switch style {
+                case .rightPill:
+                    actionX = max(0, switcherX - compact.width - 6)
+                case .band, .bar:
+                    let trailing = contentMaxX - compact.width
+                    actionX = trailing >= switcherX + switcherW + 6 ? trailing : min(width - compact.width, switcherX + switcherW + 6)
+                case .leftWash:
+                    actionX = min(max(0, width - compact.width), switcherX + switcherW + 6)
+                }
+                actionBarView.frame = CGRect(x: actionX, y: footerY, width: compact.width, height: compact.height)
+            }
+            return promptHeight + Self.siblingBarGap + Self.siblingBarHeight
+        }
+
+        branchSwitcherView.isHidden = true
+        branchSwitcherView.frame = .zero
+
+        if hasActionBar {
+            let isSingleLine = textView.frame.height <= 28
+            switch style {
+            case .rightPill:
+                let outsideX = surfaceRect.minX - pillWidth - 6
+                if outsideX >= 0 {
+                    needsOpaqueActionBackdrop = false
+                    let compact = layoutActionButtons(insetY: 0)
+                    let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
+                    actionBarView.frame = CGRect(x: surfaceRect.minX - compact.width - 6, y: y, width: compact.width, height: compact.height)
+                } else {
+                    needsOpaqueActionBackdrop = true
+                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
+                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                }
+            case .leftWash:
+                let outsideX = surfaceRect.maxX + 6
+                if outsideX + pillWidth <= width {
+                    needsOpaqueActionBackdrop = false
+                    let compact = layoutActionButtons(insetY: 0)
+                    let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
+                    actionBarView.frame = CGRect(x: outsideX, y: y, width: compact.width, height: compact.height)
+                } else {
+                    needsOpaqueActionBackdrop = true
+                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
+                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                }
+            case .band:
+                let x = max(contentMinX, contentMaxX - pillWidth)
+                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
+                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
+                let y = isSingleLine ? max(0, min(promptHeight - size.height, floor((promptHeight - size.height) * 0.5))) : 6
+                actionBarView.frame = CGRect(x: max(contentMinX, contentMaxX - size.width), y: y, width: size.width, height: size.height)
+            case .bar:
+                let x = max(contentMinX, contentMaxX - pillWidth)
+                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
+                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
+                let maxY = max(0, promptHeight - size.height)
+                let y = isSingleLine ? max(0, min(maxY, floor((promptHeight - size.height) * 0.5))) : min(2, maxY)
+                actionBarView.frame = CGRect(x: max(contentMinX, contentMaxX - size.width), y: y, width: size.width, height: size.height)
+            }
+        }
+
+        return promptHeight
+    }
+
+    private func applyActionAppearance() {
+        guard let theme = lastTheme else { return }
+        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.08)
+
+        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
+        actionBarView.alphaValue = showBar ? 1.0 : 0.0
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if needsOpaqueActionBackdrop {
+                actionBarView.layer?.backgroundColor = theme.background.withAlphaComponent(0.94).cgColor
+                actionBarView.layer?.borderWidth = 1
+                actionBarView.layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.12 : 0.10).cgColor
+            } else {
+                actionBarView.layer?.backgroundColor = nil
+                actionBarView.layer?.borderWidth = 0
+                actionBarView.layer?.borderColor = nil
+            }
+
+            for button in [editButton, copyButton, moreButton] where !button.isHidden {
+                let isThisHovered = hoveredButton === button
+                let bg: NSColor = (isThisHovered && button.isEnabled) ? hoverFill : .clear
+                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+                if !button.isEnabled {
+                    button.alphaValue = 0.35
+                } else if isThisHovered || (button === copyButton && copyButton.isFlashingCopied) || (button === moreButton && isMoreMenuOpen) {
+                    button.alphaValue = 1.0
+                } else {
+                    button.alphaValue = 0.78
+                }
+            }
+
+            if !branchSwitcherView.isHidden {
+                branchCountLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.85)
+                for button in [previousBranchButton, nextBranchButton] {
+                    let isThisHovered = hoveredButton === button
+                    let bg: NSColor = (isThisHovered && button.isEnabled) ? hoverFill : .clear
+                    button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+                    button.alphaValue = button.isEnabled ? (isThisHovered ? 1.0 : 0.78) : 0.30
+                }
+            }
+        }
+    }
+
+    @objc private func editPressed() {
+        guard editButton.isEnabled else { return }
+        turnActions?.onEditAndFork?()
+    }
+
+    @objc private func copyPromptPressed() {
+        guard !promptPayload.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(promptPayload, forType: .string)
+        copyButton.flashCopied()
+    }
+
+    @objc private func morePressed() {
+        guard let menu = turnActions?.onBuildMoreMenu?() else { return }
+        isMoreMenuOpen = true
+        applyActionAppearance()
+        defer {
+            isMoreMenuOpen = false
+            syncHoverAfterModalMenu()
+            applyActionAppearance()
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    private func syncHoverAfterModalMenu() {
+        guard let window else {
+            isRowHovered = false
+            hoveredButton = nil
+            return
+        }
+        let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        isRowHovered = bounds.contains(localPt)
+        if !isRowHovered {
+            hoveredButton = nil
+        } else {
+            hoveredButton = visibleInteractiveButtons().first { btn in
+                convert(btn.bounds, from: btn).contains(localPt)
+            }
+        }
+    }
+
+    @objc private func previousBranchPressed() {
+        guard let siblingActions, !siblingActions.isBusy, let target = siblingActions.info.previousTargetID else { return }
+        siblingActions.onSelectTarget(target)
+    }
+
+    @objc private func nextBranchPressed() {
+        guard let siblingActions, !siblingActions.isBusy, let target = siblingActions.info.nextTargetID else { return }
+        siblingActions.onSelectTarget(target)
+    }
+
+    private func applyLayerColors() {
+        guard let theme = lastTheme else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let accent = lastIsSide ? NSColor.pcodeSideThread : theme.accent
+            accentBar.layer?.backgroundColor = accent.cgColor
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let hairline = theme.foreground.withAlphaComponent(theme.isDark ? 0.09 : 0.08).cgColor
+            topDivider.backgroundColor = hairline
+            bottomDivider.backgroundColor = hairline
+
+            layer?.backgroundColor = nil
+            layer?.cornerRadius = 0
+            layer?.borderWidth = 0
+            layer?.borderColor = nil
+
+            switch lastStyle {
+            case .rightPill:
+                let fill: NSColor = lastIsSide
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.055)
+                let border: NSColor = lastIsSide
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.20 : 0.14)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.065 : 0.08)
+                surfaceLayer.backgroundColor = fill.cgColor
+                surfaceLayer.cornerRadius = min(Self.pillCornerRadius, surfaceLayer.bounds.height * 0.5)
+                surfaceLayer.cornerCurve = .continuous
+                surfaceLayer.borderWidth = 1.0 / max(1.0, DisplayScale.of(self))
+                surfaceLayer.borderColor = border.cgColor
+            case .leftWash:
+                let fill: NSColor = lastIsSide
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.062)
+                surfaceLayer.backgroundColor = fill.cgColor
+                surfaceLayer.cornerRadius = 11
+                surfaceLayer.borderWidth = 0
+                surfaceLayer.borderColor = nil
+            case .band:
+                let fill: NSColor = lastIsSide
+                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.11 : 0.075)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.035 : 0.036)
+                surfaceLayer.backgroundColor = fill.cgColor
+                surfaceLayer.cornerRadius = 0
+                surfaceLayer.borderWidth = 0
+                surfaceLayer.borderColor = nil
+            case .bar:
+                if let eventTint {
+                    accentBar.layer?.backgroundColor = eventTint.cgColor
+                    surfaceLayer.backgroundColor = eventTint.withAlphaComponent(theme.isDark ? 0.10 : 0.055).cgColor
+                    surfaceLayer.cornerRadius = 6
+                    surfaceLayer.borderWidth = 0
+                    break
+                }
+                surfaceLayer.backgroundColor = nil
+                surfaceLayer.cornerRadius = 0
+                surfaceLayer.borderWidth = 0
+                surfaceLayer.borderColor = nil
+            }
+            CATransaction.commit()
+        }
+    }
+}

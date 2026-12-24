@@ -2,11 +2,11 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// Stand-in for `PCodeGyroSpinner.RGB` so the gallery can compile the app's
+// Stand-in for `GyroSpinner.RGB` so the gallery can compile the app's
 // morph engine and spinners without the Ghostty tree.
-// Keep `RGB` in step with `PCodeGyroSpinner.RGB` in `PCodeGyroSpinner.swift`.
+// Keep `RGB` in step with `GyroSpinner.RGB` in `GyroSpinner.swift`.
 
-enum PCodeGyroSpinner {
+enum GyroSpinner {
     struct RGB {
         let r: Double
         let g: Double

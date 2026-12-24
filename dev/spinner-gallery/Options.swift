@@ -1,7 +1,7 @@
 import SwiftUI
 
-private typealias M = PCodeSpinMath
-private typealias V3 = PCodeSpinVec3
+private typealias M = SpinMath
+private typealias V3 = SpinVec3
 
 // The morphing activity indicators. Adaptive 3D, Nebula, Filament, Mercury,
 // Glyphs, Harmonic Matrix and Astrolabe are the app's own (the strip's
@@ -21,28 +21,28 @@ let spinnerOptions: [SpinnerOption] = [
         name: "Filament",
         blurb: "One glowing thread and a comet riding it, re-tied into a new shape per state.",
         forms: ["wobbling ring", "trefoil knot", "ticking square", "twisting wave"],
-        kind: .custom(PCodeFilamentSpinner.draw)
+        kind: .custom(FilamentSpinner.draw)
     ),
     SpinnerOption(
         id: "mercury",
         name: "Mercury",
         blurb: "Liquid metal: droplets that pool, split and re-merge.",
         forms: ["one drop", "orbiting drops", "chase ring", "stream"],
-        kind: .custom(PCodeMercurySpinner.draw)
+        kind: .custom(MercurySpinner.draw)
     ),
     SpinnerOption(
         id: "harmonic-matrix",
         name: "Harmonic Matrix",
         blurb: "Nine micro-cells that breathe, link into synapses, step like a pipeline, then unfold into an equalizer.",
         forms: ["3x3 dots", "synapse web", "pipeline blocks", "9-bar wave"],
-        kind: .custom(PCodeHarmonicMatrixSpinner.draw)
+        kind: .custom(HarmonicMatrixSpinner.draw)
     ),
     SpinnerOption(
         id: "astrolabe",
         name: "Astrolabe",
         blurb: "Watchmaking arcs that counter-rotate, tick in mechanical detents, and unroll into radar waves.",
         forms: ["bezel + jewel", "astrolabe rings", "detent iris", "signal arcs"],
-        kind: .custom(PCodeAstrolabeSpinner.draw)
+        kind: .custom(AstrolabeSpinner.draw)
     ),
     SpinnerOption(
         id: "gem",
@@ -63,14 +63,14 @@ let spinnerOptions: [SpinnerOption] = [
         name: "Nebula",
         blurb: "A glass orb with colour swirling inside, like an assistant orb.",
         forms: ["orb + ping", "plasma blob", "spinner ring", "wave pill"],
-        kind: .custom(PCodeNebulaSpinner.draw)
+        kind: .custom(NebulaSpinner.draw)
     ),
     SpinnerOption(
         id: "glyphs",
         name: "Glyphs",
         blurb: "Three pen strokes that redraw themselves into an icon you can read.",
         forms: ["typing dots", "asterisk", ">_ prompt", "written lines"],
-        kind: .custom(PCodeGlyphsSpinner.draw)
+        kind: .custom(GlyphsSpinner.draw)
     ),
     SpinnerOption(
         id: "pulse",
@@ -133,7 +133,7 @@ enum Gem {
         return mesh
     }()
 
-    static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
+    static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
         let t = f.t
         let s = f.s
         let mesh = Self.mesh
@@ -223,7 +223,7 @@ enum Matrix {
     private static let cols = 7
     private static let rows = 5
 
-    static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
+    static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
         let t = f.t
         // A whole-point pitch (4pt in the 28x22 slot) keeps every LED on the
         // pixel grid, so the panel stays sharp at 1x.
@@ -308,7 +308,7 @@ enum Matrix {
 enum Pulse {
     private static let count = 5
 
-    static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
+    static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
         let t = f.t
         let s = f.s
         let barW = 0.27 * s

@@ -1,0 +1,267 @@
+import Combine
+import Foundation
+
+/// What the user has read, and which failures they cleared, shared by every window. What a
+/// window is looking at right now, and for how long, stays with that window.
+final class ReadStateStore: ObservableObject {
+    private static let unseenKey = "PCodeWorkspaceUnseenSessions"
+    private static let lastSeenKey = "PCodeWorkspaceLastSeenPositions"
+    private static let lastSeenTurnsKey = "PCodeWorkspaceLastSeenTurns"
+    private static let lastSeenTurnsSeededKey = "PCodeWorkspaceLastSeenTurnsSeeded"
+    private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
+    private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
+    private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
+    private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
+    private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
+
+    private let defaults: UserDefaults
+
+    /// Reading a session settles its finished and failed alerts: called with its ID, before
+    /// `unseenChanged`.
+    var sessionRead: (String) -> Void = { _ in }
+    /// `unseenIDs` changed, and is saved.
+    var unseenChanged: () -> Void = {}
+    /// `acknowledgedFailures` changed, and is saved.
+    var acknowledgedFailuresChanged: () -> Void = {}
+
+    /// Sessions whose latest response hasn't been looked at in this app.
+    @Published private(set) var unseenIDs: Set<String> {
+        didSet {
+            if unseenIDs != oldValue {
+                for id in oldValue.subtracting(unseenIDs) { sessionRead(id) }
+                defaults.set(Array(unseenIDs), forKey: Self.unseenKey)
+                unseenChanged()
+            }
+        }
+    }
+
+    /// Failures explicitly cleared by the user (or seeded on first migration), keyed by
+    /// session ID -> `SidebarStatus.failureToken(turns:status:)`.
+    @Published private(set) var acknowledgedFailures: [String: String] {
+        didSet {
+            if acknowledgedFailures != oldValue {
+                defaults.set(acknowledgedFailures, forKey: Self.acknowledgedFailuresKey)
+                acknowledgedFailuresChanged()
+            }
+        }
+    }
+    private var failuresSeeded: Bool {
+        didSet {
+            if failuresSeeded != oldValue {
+                defaults.set(failuresSeeded, forKey: Self.failuresSeededKey)
+            }
+        }
+    }
+    private var archivedFailuresSeeded: Bool {
+        didSet {
+            if archivedFailuresSeeded != oldValue {
+                defaults.set(archivedFailuresSeeded, forKey: Self.archivedFailuresSeededKey)
+            }
+        }
+    }
+
+    /// Per session, the highest completed turn count (`session.json.turns`) the user has seen.
+    /// Drives unread detection across restarts and host idle-stops.
+    private(set) var lastSeenTurns: [String: Int] {
+        didSet {
+            if lastSeenTurns != oldValue {
+                defaults.set(lastSeenTurns, forKey: Self.lastSeenTurnsKey)
+            }
+        }
+    }
+    private var lastSeenTurnsSeeded: Bool {
+        didSet {
+            if lastSeenTurnsSeeded != oldValue {
+                defaults.set(lastSeenTurnsSeeded, forKey: Self.lastSeenTurnsSeededKey)
+            }
+        }
+    }
+    /// `hosts/stopped/<session_id>.json` timestamps already absorbed into `unseenIDs`,
+    /// so marking read doesn't re-trigger unread while the stopped file remains for CLI `/attach`.
+    private var stoppedUnseenAbsorbed: [String: Double] {
+        didSet {
+            if stoppedUnseenAbsorbed != oldValue {
+                defaults.set(stoppedUnseenAbsorbed, forKey: Self.stoppedUnseenAbsorbedKey)
+            }
+        }
+    }
+    /// Per session, how much of its transcript the user had seen when they last left
+    /// it read (`NewDivider.Position`, encoded), for the transcript's "New" divider.
+    private var lastSeenPositions: [String: String] {
+        didSet {
+            if lastSeenPositions != oldValue {
+                defaults.set(lastSeenPositions, forKey: Self.lastSeenKey)
+            }
+        }
+    }
+    /// Hosts whose `unseen` flag the user answered with Mark as Read, keyed by
+    /// `sessionID -> "<hostID>:<turns>"`: the flag stays up until someone attaches, so
+    /// persist dismissals across app restarts and host idle-stops without colliding across hosts.
+    private var hostUnseenDismissed: [String: String] {
+        didSet {
+            if hostUnseenDismissed != oldValue {
+                defaults.set(hostUnseenDismissed, forKey: Self.hostUnseenDismissedKey)
+            }
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        func saved<Value>(_ key: String) -> [String: Value] { defaults.dictionary(forKey: key) as? [String: Value] ?? [:] }
+        unseenIDs = Set(defaults.stringArray(forKey: Self.unseenKey) ?? [])
+        acknowledgedFailures = saved(Self.acknowledgedFailuresKey)
+        failuresSeeded = defaults.bool(forKey: Self.failuresSeededKey)
+        archivedFailuresSeeded = defaults.bool(forKey: Self.archivedFailuresSeededKey)
+        lastSeenTurns = saved(Self.lastSeenTurnsKey)
+        lastSeenTurnsSeeded = defaults.bool(forKey: Self.lastSeenTurnsSeededKey)
+        stoppedUnseenAbsorbed = saved(Self.stoppedUnseenAbsorbedKey)
+        lastSeenPositions = saved(Self.lastSeenKey)
+        hostUnseenDismissed = saved(Self.hostUnseenDismissedKey)
+    }
+
+    // MARK: Unread responses
+
+    /// Mark a session unread. Publishes even when it already was, as an explicit action or a
+    /// history reload does.
+    func markUnread(_ id: String) {
+        hostUnseenDismissed[id] = nil
+        unseenIDs.insert(id)
+    }
+
+    /// The same for a response an open pane reports, publishing only what is new.
+    func responseUnseen(_ id: String) {
+        hostUnseenDismissed[id] = nil
+        if !unseenIDs.contains(id) { unseenIDs.insert(id) }
+    }
+
+    /// Persist an unseen response a background host reports.
+    func absorbUnseen(_ id: String, from host: HostStatus) {
+        if hostReportsUnseen(host), !unseenIDs.contains(id) { unseenIDs.insert(id) }
+    }
+
+    /// Drop a session's unread mark without recording what was seen: it was archived or
+    /// deleted, or its response belongs to another session now.
+    func forgetUnread(_ id: String) {
+        unseenIDs.remove(id)
+    }
+
+    /// Mark a session read, against its live host or else the one that idle-stopped.
+    func markRead(_ id: String, savedTurns: Int?, liveHost: HostStatus?, rowTurns: Int = 0) {
+        let stoppedEntry = liveHost == nil ? HostStatus.stoppedUnseenEntry(forSessionID: id) : nil
+        Unread.applyMarkRead(
+            sessionID: id,
+            diskTurns: SessionInfo.diskTurnCount(sessionID: id),
+            savedTurns: savedTurns,
+            liveHost: liveHost,
+            stoppedEntry: stoppedEntry,
+            rowTurns: rowTurns,
+            unseenIDs: &unseenIDs,
+            lastSeenTurns: &lastSeenTurns,
+            dismissedHostTokens: &hostUnseenDismissed,
+            stoppedAbsorbed: &stoppedUnseenAbsorbed
+        )
+    }
+
+    /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
+    func hostReportsUnseen(_ host: HostStatus) -> Bool {
+        Unread.hostReportsUnseen(host, dismissedHostTokens: hostUnseenDismissed)
+    }
+
+    func pruneDismissedHosts(liveStatuses: [String: HostStatus]) {
+        hostUnseenDismissed = Unread.pruneDismissedHosts(hostUnseenDismissed, liveStatuses: liveStatuses)
+    }
+
+    /// Start counting unread turns from `turns`, unless the session already has a baseline.
+    func startCounting(_ id: String, from turns: Int) {
+        if lastSeenTurns[id] == nil { lastSeenTurns[id] = turns }
+    }
+
+    func lastSeenPosition(_ id: String) -> NewDivider.Position? {
+        lastSeenPositions[id].flatMap(NewDivider.Position.init(encoded:))
+    }
+
+    func recordLastSeen(_ position: NewDivider.Position, for id: String) {
+        lastSeenPositions[id] = position.encoded
+    }
+
+    // MARK: Acknowledged failures
+
+    func acknowledgeFailure(_ id: String, token: String) {
+        acknowledgedFailures[id] = token
+    }
+
+    /// Publishes even when there is nothing to clear.
+    func clearAcknowledgedFailure(_ id: String) {
+        acknowledgedFailures.removeValue(forKey: id)
+    }
+
+    // MARK: History reload
+
+    /// Every session with saved read state, so a reload can check that it still exists.
+    var trackedSessionIDs: Set<String> {
+        unseenIDs
+            .union(acknowledgedFailures.keys)
+            .union(lastSeenTurns.keys)
+            .union(stoppedUnseenAbsorbed.keys)
+            .union(hostUnseenDismissed.keys)
+    }
+
+    /// Forget sessions deleted outside the app.
+    func prune(gone: Set<String>) {
+        // Only assign what loses an entry: a no-op write to a published property still publishes.
+        if let kept = Unread.pruning(unseenIDs, gone: gone) { unseenIDs = kept }
+        if let kept = Unread.pruning(lastSeenPositions, gone: gone) { lastSeenPositions = kept }
+        if let kept = Unread.pruning(lastSeenTurns, gone: gone) { lastSeenTurns = kept }
+        if let kept = Unread.pruning(stoppedUnseenAbsorbed, gone: gone) { stoppedUnseenAbsorbed = kept }
+        if let kept = Unread.pruning(hostUnseenDismissed, gone: gone) { hostUnseenDismissed = kept }
+        if let kept = Unread.pruning(acknowledgedFailures, gone: gone) { acknowledgedFailures = kept }
+    }
+
+    /// First launch with disk-derived failure indicators (and one-time upgrade for
+    /// pre-existing installs that seeded listed sessions before archived ones):
+    /// acknowledge pre-existing old failures so historical sessions don't flood
+    /// the sidebar red or light up inconsistently on unarchive.
+    func seedFailures(
+        listed: [SessionInfo], archived: [SessionInfo], hosted: Set<String>,
+        hostStatuses: [String: HostStatus], lockedRunning: Set<String>
+    ) {
+        guard !failuresSeeded || !archivedFailuresSeeded else { return }
+        let seeded = SidebarStatus.applyFailureSeeding(
+            listed: listed,
+            archived: archived,
+            hosted: hosted,
+            hostStatuses: hostStatuses,
+            lockedRunning: lockedRunning,
+            failuresSeeded: failuresSeeded,
+            archivedFailuresSeeded: archivedFailuresSeeded,
+            existing: acknowledgedFailures)
+        if seeded.acknowledged != acknowledgedFailures {
+            acknowledgedFailures = seeded.acknowledged
+        }
+        failuresSeeded = seeded.failuresSeeded
+        archivedFailuresSeeded = seeded.archivedFailuresSeeded
+    }
+
+    /// Reconcile unread state from persisted turn counts and remembered stopped hosts. Returns
+    /// the sessions to mark unread, for the caller: an open pane carries its own flag too.
+    func reconcileTurnCounts(
+        sessions: [SessionInfo], viewedSessionID: String?,
+        stoppedEntries: [String: HostStatus.StoppedUnseenEntry]
+    ) -> Set<String> {
+        let reconciled = Unread.reconcileTurnCounts(
+            sessions: sessions.map { ($0.id, $0.turns) },
+            lastSeenTurns: lastSeenTurns,
+            seeded: lastSeenTurnsSeeded,
+            currentUnseen: unseenIDs,
+            viewedSessionID: viewedSessionID,
+            stoppedUnseen: stoppedEntries.mapValues(\.updated),
+            stoppedAbsorbed: stoppedUnseenAbsorbed,
+            stoppedUnseenTokens: stoppedEntries.compactMapValues(\.hostUnseenToken),
+            dismissedHostTokens: hostUnseenDismissed)
+        lastSeenTurns = reconciled.lastSeenTurns
+        stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
+        hostUnseenDismissed = reconciled.dismissedHostTokens
+        if !lastSeenTurnsSeeded { lastSeenTurnsSeeded = true }
+        return reconciled.newlyUnseen
+    }
+}

@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		AC0DE0000000000000000001 /* GhosttyKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000002 /* GhosttyKit.xcframework */; };
 		AC0DE0000000000000000003 /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000004 /* Carbon.framework */; };
-		AC0DE0000000000000000005 /* PCodeDeps in Frameworks */ = {isa = PBXBuildFile; productRef = AC0DE0000000000000000006 /* PCodeDeps */; };
+		AC0DE0000000000000000005 /* Deps in Frameworks */ = {isa = PBXBuildFile; productRef = AC0DE0000000000000000006 /* Deps */; };
 		AC0DE0000000000000000007 /* ghostty in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000008 /* ghostty */; };
 		AC0DE0000000000000000009 /* terminfo in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000A /* terminfo */; };
 		AC0DE000000000000000000B /* pick_fuzzy_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000C /* pick_fuzzy_cases.json */; };
@@ -55,7 +55,7 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AC0DE0000000000000000019 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = App; sourceTree = "<group>"; };
 		AC0DE000000000000000001A /* Ghostty */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AC0DE00000000000000000F1 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Ghostty; sourceTree = "<group>"; };
-		AC0DE000000000000000001B /* PCode */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = PCode; sourceTree = "<group>"; };
+		AC0DE000000000000000001B /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		AC0DE000000000000000001C /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
@@ -66,7 +66,7 @@
 			files = (
 				AC0DE0000000000000000001 /* GhosttyKit.xcframework in Frameworks */,
 				AC0DE0000000000000000003 /* Carbon.framework in Frameworks */,
-				AC0DE0000000000000000005 /* PCodeDeps in Frameworks */,
+				AC0DE0000000000000000005 /* Deps in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,7 +85,7 @@
 			children = (
 				AC0DE0000000000000000019 /* App */,
 				AC0DE000000000000000001A /* Ghostty */,
-				AC0DE000000000000000001B /* PCode */,
+				AC0DE000000000000000001B /* Sources */,
 				AC0DE000000000000000001C /* Tests */,
 				AC0DE0000000000000000018 /* Pcode-Info.plist */,
 				AC0DE0000000000000000020 /* GhosttyKit */,
@@ -151,11 +151,11 @@
 			fileSystemSynchronizedGroups = (
 				AC0DE0000000000000000019 /* App */,
 				AC0DE000000000000000001A /* Ghostty */,
-				AC0DE000000000000000001B /* PCode */,
+				AC0DE000000000000000001B /* Sources */,
 			);
 			name = Pcode;
 			packageProductDependencies = (
-				AC0DE0000000000000000006 /* PCodeDeps */,
+				AC0DE0000000000000000006 /* Deps */,
 			);
 			productName = Pcode;
 			productReference = AC0DE0000000000000000016 /* Pcode.app */;
@@ -342,7 +342,7 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Ghostty/Helpers",
-					"$(SRCROOT)/PCode",
+					"$(SRCROOT)/Sources",
 				);
 				INFOPLIST_FILE = "Pcode-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Pcode;
@@ -375,7 +375,7 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "App/ghostty-bridging-header.h";
 				SWIFT_VERSION = 5.0;
-				CODE_SIGN_ENTITLEMENTS = PCodeDebug.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Debug.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.debug;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -396,7 +396,7 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Ghostty/Helpers",
-					"$(SRCROOT)/PCode",
+					"$(SRCROOT)/Sources",
 				);
 				INFOPLIST_FILE = "Pcode-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Pcode;
@@ -429,7 +429,7 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "App/ghostty-bridging-header.h";
 				SWIFT_VERSION = 5.0;
-				CODE_SIGN_ENTITLEMENTS = PCodeReleaseLocal.entitlements;
+				CODE_SIGN_ENTITLEMENTS = ReleaseLocal.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.unbranded;
 				GCC_OPTIMIZATION_LEVEL = fast;
 			};
@@ -445,7 +445,7 @@
 				EXCLUDED_SOURCE_FILE_NAMES = "$(PCODE_TESTS_LEFT_OUT)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INCLUDED_SOURCE_FILE_NAMES = "$(PCODE_TESTS_COMPILED)";
-				INFOPLIST_KEY_NSPrincipalClass = PCodeTestBundle;
+				INFOPLIST_KEY_NSPrincipalClass = TestBundle;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -468,7 +468,7 @@
 				EXCLUDED_SOURCE_FILE_NAMES = "$(PCODE_TESTS_LEFT_OUT)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INCLUDED_SOURCE_FILE_NAMES = "$(PCODE_TESTS_COMPILED)";
-				INFOPLIST_KEY_NSPrincipalClass = PCodeTestBundle;
+				INFOPLIST_KEY_NSPrincipalClass = TestBundle;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -520,10 +520,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		AC0DE0000000000000000006 /* PCodeDeps */ = {
+		AC0DE0000000000000000006 /* Deps */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = AC0DE000000000000000002D /* XCLocalSwiftPackageReference "Deps" */;
-			productName = PCodeDeps;
+			productName = Deps;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -101,7 +101,7 @@ class Task:
 
         Kept as a forward-compatible extra field, so older readers round-trip it untouched.
         """
-        # The first `model:` wins, as in PCodeTaskStore.swift.
+        # The first `model:` wins, as in TaskStore.swift.
         return next((value.strip() for key, value in self.extra if key == "model"), "")
 
     @property
@@ -163,7 +163,7 @@ def resolve_project(path: Path | str) -> Path:
 def project_key(project_path: str) -> str:
     """Deterministic, human-readable directory key for a canonical project path.
 
-    Must stay identical to `PCodeTaskStore.projectKey(for:)` in Swift.
+    Must stay identical to `TaskStore.projectKey(for:)` in Swift.
     """
     normalized = normalize_project_path(project_path)
     if normalized == "/":
@@ -713,7 +713,7 @@ NEEDS_YOU = ("waiting", "failed", "unread", "review")
 def board_status(task: Task, host, blocked: bool = False) -> str:
     """Where Pcode.app's board shows `task`, as the terminal's /todo marker.
 
-    Mirrors `PCodeTaskBoard.buildColumns` (PCodeTaskStore.swift): a claimed task
+    Mirrors `TaskBoard.buildColumns` (TaskStore.swift): a claimed task
     is "running" while its session works and otherwise one of `NEEDS_YOU`.
     `host` is the `HostEntry` running (or remembered as stopped with) the task's
     session, or None when no host has it. Unlike the app, a session with no

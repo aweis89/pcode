@@ -45,9 +45,9 @@ extension Ghostty {
                         // A pcode overlay (drawer viewer, popup) stands in for the
                         // surface it is over: that one is in the window's split tree,
                         // so the window keeps its title, directory and split actions.
-                        .focusedValue(\.ghosttySurfacePwd, PCodeHooks.shared.windowSurface(for: surfaceView).pwd)
-                        .focusedValue(\.ghosttySurfaceView, PCodeHooks.shared.windowSurface(for: surfaceView))
-                        .focusedValue(\.ghosttySurfaceCellSize, PCodeHooks.shared.windowSurface(for: surfaceView).cellSize)
+                        .focusedValue(\.ghosttySurfacePwd, Hooks.shared.windowSurface(for: surfaceView).pwd)
+                        .focusedValue(\.ghosttySurfaceView, Hooks.shared.windowSurface(for: surfaceView))
+                        .focusedValue(\.ghosttySurfaceCellSize, Hooks.shared.windowSurface(for: surfaceView).cellSize)
                         .onReceive(pubBecomeKey) { notification in
                             guard let window = notification.object as? NSWindow else { return }
                             guard let surfaceWindow = surfaceView.window else { return }
@@ -68,7 +68,7 @@ extension Ghostty {
                             size: surfaceSize,
                             // A pcode dock changing height resizes its pane (and
                             // the dock) all the time: no size pill for that.
-                            overlay: PCodeHooks.shared.suppressesResizeOverlay(surfaceView)
+                            overlay: Hooks.shared.suppressesResizeOverlay(surfaceView)
                                 ? .never : ghostty.config.resizeOverlay,
                             position: ghostty.config.resizeOverlayPosition,
                             duration: ghostty.config.resizeOverlayDuration,

@@ -170,13 +170,13 @@ class AppDelegate: NSObject,
             // it manually.
             "NSFullScreenMenuItemEverywhere": false,
         ]
-        if !PCodeHooks.shared.enablesAutoFillHeuristicController {
+        if !Hooks.shared.enablesAutoFillHeuristicController {
             // Upstream turns the AutoFill heuristic controller off: on macOS 26
             // it made terminal windows slow under unknown conditions.
             defaults["NSAutoFillHeuristicControllerEnabled"] = false
         }
         UserDefaults.ghostty.register(defaults: defaults)
-        PCodeHooks.shared.applicationWillFinishLaunching()
+        Hooks.shared.applicationWillFinishLaunching()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -278,7 +278,7 @@ class AppDelegate: NSObject,
             item?.isHidden = true
         }
         if let mainMenu = NSApp.mainMenu {
-            PCodeHooks.shared.configureMainMenu(mainMenu)
+            Hooks.shared.configureMainMenu(mainMenu)
             syncMenuShortcuts(ghostty.config)
         }
 
@@ -333,7 +333,7 @@ class AppDelegate: NSObject,
         // The first activation opens the workspace window.
         if !applicationHasBecomeActive {
             applicationHasBecomeActive = true
-            PCodeHooks.shared.showWorkspace(ghostty)
+            Hooks.shared.showWorkspace(ghostty)
         }
     }
 
@@ -369,7 +369,7 @@ class AppDelegate: NSObject,
         guard applicationHasBecomeActive else { return true }
 
         // No visible windows, open a new one.
-        PCodeHooks.shared.showWorkspace(ghostty)
+        Hooks.shared.showWorkspace(ghostty)
         return false
     }
 
@@ -381,7 +381,7 @@ class AppDelegate: NSObject,
             Self.logger.debug("ignoring command argument open-file event path=\(filename, privacy: .public)")
             return true
         }
-        return PCodeHooks.shared.openDocument(filename)
+        return Hooks.shared.openDocument(filename)
     }
 
     /// Setup signal handlers
@@ -525,11 +525,11 @@ class AppDelegate: NSObject,
 
 
     @objc private func ghosttyNewWindow(_ notification: Notification) {
-        PCodeHooks.shared.newSession(ghostty)
+        Hooks.shared.newSession(ghostty)
     }
 
     @objc private func ghosttyNewTab(_ notification: Notification) {
-        PCodeHooks.shared.newSession(ghostty)
+        Hooks.shared.newSession(ghostty)
     }
 
     private func ghosttyConfigDidChange(config: Ghostty.Config) {
@@ -645,7 +645,7 @@ class AppDelegate: NSObject,
     // MARK: - IB Actions
 
     @IBAction func openConfig(_ sender: Any?) {
-        _ = PCodeHooks.shared.showSettings()
+        _ = Hooks.shared.showSettings()
     }
 
     @IBAction func reloadConfig(_ sender: Any?) {
@@ -665,26 +665,26 @@ class AppDelegate: NSObject,
     }
 
     @IBAction func restartPcode(_ sender: Any?) {
-        PCodeHooks.shared.restart()
+        Hooks.shared.restart()
     }
 
     @IBAction func newWindow(_ sender: Any?) {
-        PCodeHooks.shared.newWindow(ghostty)
+        Hooks.shared.newWindow(ghostty)
     }
 
     @IBAction func newTab(_ sender: Any?) {
-        PCodeHooks.shared.newSession(ghostty)
+        Hooks.shared.newSession(ghostty)
     }
 
     /// Upstream closes its terminal windows; Pcode has none (the item is hidden).
     @IBAction func closeAllWindows(_ sender: Any?) {}
 
     @IBAction func showAbout(_ sender: Any?) {
-        _ = PCodeHooks.shared.showAbout()
+        _ = Hooks.shared.showAbout()
     }
 
     @IBAction func showHelp(_ sender: Any) {
-        _ = PCodeHooks.shared.showHelp()
+        _ = Hooks.shared.showHelp()
     }
 
     @IBAction func toggleSecureInput(_ sender: Any) {
@@ -805,7 +805,7 @@ extension AppDelegate {
         dockMenu.removeAllItems()
         dockMenu.addItem(newWindow)
         dockMenu.addItem(newTab)
-        PCodeHooks.shared.configureDockMenu(dockMenu)
+        Hooks.shared.configureDockMenu(dockMenu)
     }
 
     /// Setup all the images for our menu items.

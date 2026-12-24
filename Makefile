@@ -96,7 +96,7 @@ app: ## Build Pcode.app (Release) and install it as builds/current (main checkou
 app-build: ## Build Pcode.app without installing it (any checkout; fast incremental Debug)
 	app/scripts/build.sh --no-install
 
-app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=PCodeFooTests)
+app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTests)
 	@app/scripts/build.sh --test -- $(addprefix -only-testing:PcodeTests/,$(ONLY))
 
 app-lock: ## Point app/ghostty.lock at an upstream Ghostty branch, tag or full SHA; the patches must still apply (make app-lock REF=main)

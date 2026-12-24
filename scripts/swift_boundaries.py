@@ -1,6 +1,6 @@
 """Keep Pcode.app's Swift from growing new couplings (`make lint`).
 
-All of app/macos/PCode compiles into one module, so nothing stops a Browser file from
+All of app/macos/Sources compiles into one module, so nothing stops a Browser file from
 reaching into Core or the other way round. This checks three rules against a checked-in
 baseline (app/macos/boundaries.json), which may shrink freely but grows only on purpose:
 
@@ -8,7 +8,7 @@ baseline (app/macos/boundaries.json), which may shrink freely but grows only on 
   file names) must already be in the baseline.
 - Only the baseline's files may observe `Ghostty.App` as an environment object; a view
   that only needs theme colours reads `\\.pcodeSurfaceColors` instead.
-- No `.environmentObject(` outside PCodeSurfaceColors.swift: SwiftUI roots use
+- No `.environmentObject(` outside SurfaceColors.swift: SwiftUI roots use
   `.pcodeGhostty(ghostty)`, which also hands out those colours.
 
 usage: python scripts/swift_boundaries.py [--update] [--root DIR]
@@ -31,7 +31,7 @@ AREAS = [
         "Browser",
         r"^PCode(Browser|GlobalBrowser|WindowBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
     ),
-    ("LSP", r"^PCodeLSP"),
+    ("LSP", r"^LSP"),
     ("GUISandbox", r"^PCode(GUISandbox|VirtualDisplay)"),
     ("Speech", r"^PCode(Dictation|Speech|Narration)"),
 ]
@@ -44,10 +44,10 @@ TYPE_DECL = re.compile(
 )
 STRING_START = re.compile(r'(#*)("""|")')
 IDENT = re.compile(r"\b[A-Z]\w*\b")
-# Environment objects only; an explicit @ObservedObject (PCodeSurfaceColors) is deliberate.
+# Environment objects only; an explicit @ObservedObject (SurfaceColors) is deliberate.
 GHOSTTY_OBSERVER = re.compile(r"@EnvironmentObject\s+(?:private\s+)?var\s+\w+\s*:\s*Ghostty\.App\b")
 ENV_OBJECT = re.compile(r"\.environmentObject\(")
-ENV_OBJECT_HOME = "PCodeSurfaceColors.swift"
+ENV_OBJECT_HOME = "SurfaceColors.swift"
 
 
 def area_of(path: Path) -> str:
@@ -59,7 +59,7 @@ def area_of(path: Path) -> str:
 
 def strip(text: str) -> str:
     """Drops comments and string literal text, which name types without using them, but
-    keeps the code in string interpolations (`"\\(PCodeFoo.x)"`). One pass, so a `/*` in
+    keeps the code in string interpolations (`"\\(Foo.x)"`). One pass, so a `/*` in
     a string or a `"` in a comment can't swallow the code after it."""
     out: list[str] = []
     i, n = 0, len(text)
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update", action="store_true", help="rewrite the baseline from the sources"
     )
-    parser.add_argument("--root", type=Path, default=REPO / "app/macos/PCode")
+    parser.add_argument("--root", type=Path, default=REPO / "app/macos/Sources")
     parser.add_argument("--baseline", type=Path, default=REPO / "app/macos/boundaries.json")
     args = parser.parse_args(argv)
 

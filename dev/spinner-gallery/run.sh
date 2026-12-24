@@ -18,9 +18,9 @@ mkdir -p "$out"
 
 swiftc -O -swift-version 5 -parse-as-library \
     -framework AppKit -framework QuartzCore -framework SwiftUI \
-    "$repo/app/macos/PCode/PCodeAnimationLifecycle.swift" \
-    "$repo/app/macos/PCode/PCodeActivitySpinner.swift" \
-    "$repo/app/macos/PCode/PCodeCanvasSpinners.swift" \
+    "$repo/app/macos/Sources/AnimationLifecycle.swift" \
+    "$repo/app/macos/Sources/ActivitySpinner.swift" \
+    "$repo/app/macos/Sources/CanvasSpinners.swift" \
     "$here"/*.swift \
     -o "$out/spinner-gallery"
 

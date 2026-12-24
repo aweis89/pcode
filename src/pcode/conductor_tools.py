@@ -12,7 +12,7 @@ projects:
   `star_sessions`, `close_workspace_panes`, `open_session`, `create_task`,
   `update_task`, `delete_task`, `create_project`, `start_session`) are parent-only
   and route over the host RPC channel (`workspace_action`) straight to Pcode.app's
-  `PCodeWorkspace` (with `start_session` spawning project hosts directly and
+  `Workspace` (with `start_session` spawning project hosts directly and
   optionally opening them in Pcode.app, `create_project` cloning or creating the
   directory itself before registering it through `add_project`, and task
   create/update/delete writing directly to the project's local task store, which
@@ -1257,7 +1257,7 @@ class WorkspaceControlCapability(Capability):
         ) -> dict[str, Any]:
             """Mark sessions' linked board tasks done, clear unread, and optionally close panes.
 
-            Board "done" lives on each session's linked task file (`PCodeTask.done`).
+            Board "done" lives on each session's linked task file (`BoardTask.done`).
             Sessions with no linked board task still have their unread badge cleared (if
             `mark_read=True`) and pane closed (if `close_pane=True`), and are reported in
             `no_linked_task`.

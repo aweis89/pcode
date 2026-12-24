@@ -68,7 +68,7 @@ Tool arguments come back whole, so the main agent has a `message_user` tool
   `TextDelta` and `Message` events with `phase: "to_user"`, so the terminal, the
   journal and resume treat it like any reply. It lands before the rows of the calls
   beside it, which only start once the response ends.
-- **Pcode.app never folds it.** Its rows carry `PCodeNarration.toUserMarker` in their
+- **Pcode.app never folds it.** Its rows carry `Narration.toUserMarker` in their
   message ID, live and on replay. Peek lists it with the earlier replies, and the
   final answer leads.
 - **It is not limited to answers.** The model may send anything worth knowing now.

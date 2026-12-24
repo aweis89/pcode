@@ -6,7 +6,7 @@ description: See and drive the Pcode macOS app (app/macos/Pcode.xcodeproj, inclu
 # UI loop
 
 The Pcode app (`app/macos/Pcode.xcodeproj`, built by `app/scripts/build.sh`) has
-a debug socket (`app/macos/PCode/Ghostty/DebugSocket.swift`). Start
+a debug socket (`app/macos/Sources/Ghostty/DebugSocket.swift`). Start
 the app with `GHOSTTY_DEBUG_SOCKET=<path>` and `scripts/gdbg.py` can then read
 and drive it:
 - **What it gives you:** every terminal's frame, grid size, focus and text, plus
@@ -47,7 +47,7 @@ g() { .venv/bin/python -I scripts/gdbg.py --socket "$D/app.sock" "$@"; }
   g launch --app "$D/PcodeMytest.app" --log "$D/app.log"
 )
 g dump
-g views --depth 0            # look for PCodeWorkspaceView
+g views --depth 0            # look for WorkspaceView
 g snap "$D/window.png"       # then read_file the PNG
 ```
 
@@ -56,8 +56,8 @@ replaces.
 
 `launch` waits for a visible window, not a ready session. On a fresh launch,
 choose a throwaway project in the picker. Before judging session UI, verify
-`g dump` shows `responder=PCodeComposerTextView` with the composer focused,
-or find `PCodeComposerTextView` in `g views`. Zero terminal surfaces is normal
+`g dump` shows `responder=ComposerTextView` with the composer focused,
+or find `ComposerTextView` in `g views`. Zero terminal surfaces is normal
 until you open the shell split (⌘J), which is a Ghostty surface `text -s ID`
 can read.
 
@@ -147,7 +147,7 @@ launch. `--json` prints the raw reply.
   `/paste-image`, which takes the same save-and-insert path.
 - **`make app-test` builds what it needs.** It builds the app and the
   `PcodeTests` bundle incrementally in one of the shared build slots, as do `app/scripts/build.sh --no-install` and local `--out` builds
-  (pass `ONLY=PCodeFooTests` to run a single test class). You don't need to
+  (pass `ONLY=FooTests` to run a single test class). You don't need to
   run `build.sh --no-install` before `make app-test`.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
   task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`, and the inspector's

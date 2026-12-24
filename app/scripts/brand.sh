@@ -35,8 +35,8 @@ fi
 # Default web browser: System Settings only lists an app that claims the
 # http/https schemes *and* HTML documents. The HTML type ranks Alternate so it
 # doesn't take .html files until the user picks Pcode as default browser; then
-# PCodeAppHooksImpl.openDocument passes them on to the next browser.
-# PCodeSystemURLHandler receives the links. Test builds with their own
+# AppHooksImpl.openDocument passes them on to the next browser.
+# SystemURLHandler receives the links. Test builds with their own
 # BUNDLE_ID declare these too, so they and the real app see each other as
 # "another browser". Appended (not replaced) so Pcode-Info.plist's entries
 # survive; skipped when already present so rerunning on the same bundle is harmless.
@@ -51,7 +51,7 @@ if ! plutil -p "$plist" | grep -q '"https"'; then
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string http"
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:1 string https"
 fi
-# pcode://space/<name> (PCodeSystemURLHandler) lets global hotkey tools open a
+# pcode://space/<name> (SystemURLHandler) lets global hotkey tools open a
 # workspace space. Only the release bundle ID claims it: LaunchServices picks
 # an arbitrary claimant, so a dev or test build would otherwise steal it.
 # Searched within the URL types only: the bundle name is often "pcode" too.
@@ -65,7 +65,7 @@ if [ "$bundle_id" = com.pcode.terminal ] &&
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes array"
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string pcode"
 fi
-# PCodeFolderOrdering.dragType: the payload of a sidebar project drag. AppKit
+# FolderOrdering.dragType: the payload of a sidebar project drag. AppKit
 # only matches a drop against a type LaunchServices knows, so without this the
 # drag starts but no folder accepts it and it snaps back.
 if ! plutil -p "$plist" | grep -q '"com.pcode.sidebar-folder"'; then
@@ -165,11 +165,11 @@ if [ "$hardened_runtime" = "1" ]; then
     if [ -n "${PCODE_ENTITLEMENTS:-}" ]; then
         entitlements="$PCODE_ENTITLEMENTS"
     else
-        entitlements="$here/macos/PCodeRelease.entitlements"
+        entitlements="$here/macos/Release.entitlements"
         if [ "$identity" = "-" ]; then
             # Ad-hoc binaries carry no Team ID, so Hardened Runtime requires
             # disable-library-validation to load bundled frameworks.
-            # Real certificate builds use PCodeRelease.entitlements directly
+            # Real certificate builds use Release.entitlements directly
             # with library validation enabled.
             tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX")
             cp "$entitlements" "$tmp_entitlements"

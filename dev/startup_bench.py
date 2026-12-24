@@ -5,7 +5,7 @@
     uv run --no-sync python dev/startup_bench.py --only attach --idle 0
     uv run --no-sync python dev/startup_bench.py --direnv     # via `direnv exec`, as the app
 
-Each client is spawned the way `PCodeWorkspace.makePane` launches one: in a pty,
+Each client is spawned the way `Workspace.makePane` launches one: in a pty,
 `pcode --host` (a new session, so a cold host start) or `pcode --host -c <id>`
 (attach to the session's running host), with `PCODE_EDITOR_ONLY=1`,
 `PCODE_NATIVE_TRANSCRIPT=1`, `PCODE_HUSH_LOGIN=1` and a fresh `PCODE_HOST_ID`.

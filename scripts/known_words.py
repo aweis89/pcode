@@ -1,4 +1,4 @@
-"""Rebuild the words dictation leaves as heard (app/macos/PCode/PCodeSpeechKnownWords.swift).
+"""Rebuild the words dictation leaves as heard (app/macos/Sources/SpeechKnownWords.swift).
 
 Run on a Mac after changing the built-in names (`builtInTerms`, `popular`) or the matching rules:
 
@@ -17,8 +17,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "app/macos/PCode"
-OUTPUT = APP / "PCodeSpeechKnownWords.swift"
+APP = ROOT / "app/macos/Sources"
+OUTPUT = APP / "SpeechKnownWords.swift"
 
 BREW = "https://formulae.brew.sh/api/analytics/install-on-request/365d.json"
 PYPI = "https://hugovk.github.io/top-pypi-packages/top-pypi-packages.min.json"
@@ -58,7 +58,7 @@ ADDED = """
 
 FILTER = """
 import AppKit
-let names = PCodeSpeechCleanup.builtInTerms + PCodeSpeechNames.popular
+let names = SpeechCleanup.builtInTerms + SpeechNames.popular
 func isWord(_ word: String) -> Bool {
     [word, word.capitalized].contains {
         NSSpellChecker.shared.checkSpelling(
@@ -71,7 +71,7 @@ while let word = readLine() {
     guard !isWord(word) else { continue }
     // The matcher looks up a plural by its singular.
     let needed = (word.hasSuffix("s") ? [word] : [word, word + "s"]).contains { form in
-        PCodeSpeechNames.apply(form, names: names, unknown: [form], known: []).text != form
+        SpeechNames.apply(form, names: names, unknown: [form], known: []).text != form
     }
     if needed { print(word) }
 }
@@ -102,7 +102,7 @@ def needed(words: set[str]) -> list[str]:
     with tempfile.TemporaryDirectory() as folder:
         main, binary = Path(folder, "main.swift"), Path(folder, "filter")
         main.write_text(FILTER)
-        sources = [APP / f"PCodeSpeech{name}.swift" for name in ("Names", "Cleanup", "KnownWords")]
+        sources = [APP / f"Speech{name}.swift" for name in ("Names", "Cleanup", "KnownWords")]
         subprocess.run(["xcrun", "swiftc", "-O", "-o", binary, main, *sources], check=True)
         return subprocess.check_output([binary], input="\n".join(sorted(words)), text=True).split()
 
@@ -117,7 +117,7 @@ def render(words: list[str]) -> str:
     body = "\n".join([*lines, line])
     return f'''// Written by scripts/known_words.py. Edit that and run it again.
 
-extension PCodeSpeechNames {{
+extension SpeechNames {{
     /// Tools and people's names that aren't in the Mac dictionary and are spelled close to a
     /// built-in name ("podman", "Postman"), but are right as heard.
     static let known = Set("""

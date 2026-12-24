@@ -1,7 +1,7 @@
 # Passkeys / WebAuthn in the Pcode browser
 
 **Status: no managed passkey entitlement in local ad-hoc builds.** The observer
-in `PCodeBrowserPasskey.swift` leaves the WebAuthn request and its result alone.
+in `BrowserPasskey.swift` leaves the WebAuthn request and its result alone.
 On a non-conditional `NotAllowedError` or `NotSupportedError`, the user can open
 the site in Safari. These errors can also mean cancellation. Safari gets the path
 without query or fragment, never userinfo. Its cookies do not transfer back, so
@@ -39,7 +39,7 @@ Both are **provisioning-profile entitlements**. They need a Developer ID Team ID
 App ID with the capability enabled, plus a provisioning profile embedded in the app.
 Pcode is signed ad-hoc locally (`app/scripts/brand.sh`, `CODESIGN_IDENTITY=-`), and its
 release signing uses a bare entitlements file. If you add either key to
-`app/macos/PCodeRelease.entitlements` without a matching profile, AMFI refuses to launch
+`app/macos/Release.entitlements` without a matching profile, AMFI refuses to launch
 the app ("code signature invalid" / "No matching profile found"). That's why it isn't in
 this repo.
 
@@ -57,7 +57,7 @@ AuthenticationServices on recent macOS); not verified.
 2. Make a Developer ID provisioning profile for `com.pcode.terminal` that includes it.
 3. In the release build: embed the profile as `Contents/embedded.provisionprofile`, add
    `<key>com.apple.developer.web-browser.public-key-credential</key><true/>` to
-   `PCodeRelease.entitlements` (plus `com.apple.application-identifier` and
+   `Release.entitlements` (plus `com.apple.application-identifier` and
    `com.apple.developer.team-identifier`, which profile-backed entitlements need), and sign
    with the Developer ID identity. Local ad-hoc builds have to keep it out, so `brand.sh`
    needs a separate entitlements file (or to drop the key) when `CODESIGN_IDENTITY=-`.

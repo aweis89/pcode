@@ -1,47 +1,47 @@
 import SwiftUI
 
-// What the gallery adds on top of the app's `PCodeCanvasSpinners.swift`: the
+// What the gallery adds on top of the app's `CanvasSpinners.swift`: the
 // option list's model, preview palettes, the extra vector maths only the
 // unshipped candidates need, and a frozen-frame view for contact sheets.
 
-typealias RGB = PCodeGyroSpinner.RGB
+typealias RGB = GyroSpinner.RGB
 
 /// Deterministic 0..<1 hash of two integers, for stable pseudo-random patterns.
 func hash01(_ a: Int, _ b: Int) -> Double {
-    PCodeSpinMath.fract(sin(Double(a) * 127.1 + Double(b) * 311.7) * 43758.5453)
+    SpinMath.fract(sin(Double(a) * 127.1 + Double(b) * 311.7) * 43758.5453)
 }
 
-extension PCodeSpinVec3 {
-    static func - (a: PCodeSpinVec3, b: PCodeSpinVec3) -> PCodeSpinVec3 {
-        PCodeSpinVec3(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z)
+extension SpinVec3 {
+    static func - (a: SpinVec3, b: SpinVec3) -> SpinVec3 {
+        SpinVec3(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z)
     }
 
-    func dot(_ o: PCodeSpinVec3) -> Double { x * o.x + y * o.y + z * o.z }
-    func cross(_ o: PCodeSpinVec3) -> PCodeSpinVec3 {
-        PCodeSpinVec3(x: y * o.z - z * o.y, y: z * o.x - x * o.z, z: x * o.y - y * o.x)
+    func dot(_ o: SpinVec3) -> Double { x * o.x + y * o.y + z * o.z }
+    func cross(_ o: SpinVec3) -> SpinVec3 {
+        SpinVec3(x: y * o.z - z * o.y, y: z * o.x - x * o.z, z: x * o.y - y * o.x)
     }
-    var normalized: PCodeSpinVec3 {
+    var normalized: SpinVec3 {
         let l = sqrt(dot(self))
         return l > 1e-9 ? self * (1.0 / l) : .zero
     }
 
     /// Rotate about Y (yaw), then X (pitch), then Z (roll).
-    func rotated(yaw: Double, pitch: Double, roll: Double = 0) -> PCodeSpinVec3 {
+    func rotated(yaw: Double, pitch: Double, roll: Double = 0) -> SpinVec3 {
         let x1 = x * cos(yaw) + z * sin(yaw)
         let z1 = -x * sin(yaw) + z * cos(yaw)
         let y2 = y * cos(pitch) - z1 * sin(pitch)
         let z2 = y * sin(pitch) + z1 * cos(pitch)
         let x3 = x1 * cos(roll) - y2 * sin(roll)
         let y3 = x1 * sin(roll) + y2 * cos(roll)
-        return PCodeSpinVec3(x: x3, y: y3, z: z2)
+        return SpinVec3(x: x3, y: y3, z: z2)
     }
 }
 
 struct SpinnerOption: Identifiable {
     enum Kind {
-        /// `PCodeMorphSpinner`, the default.
+        /// `MorphSpinner`, the default.
         case shipped
-        case custom(PCodeSpinDraw)
+        case custom(SpinDraw)
     }
 
     let id: String
@@ -78,7 +78,7 @@ enum SpinPalette: String, CaseIterable, Identifiable {
 /// view integrates over time are all seeded with `t`, so a frame is a
 /// representative pose rather than an instant from a real run.
 struct StaticSpinnerView: View {
-    let draw: PCodeSpinDraw
+    let draw: SpinDraw
     let weights: [Double]
     let t: Double
     let c1: RGB
@@ -89,10 +89,10 @@ struct StaticSpinnerView: View {
 
     var body: some View {
         Canvas { gc, size in
-            let frame = PCodeSpinFrame(
+            let frame = SpinFrame(
                 size: size, t: t, dt: 0, w: weights, c1: c1, c2: c2, isLight: isLight, isStill: still
             )
-            let scratch = PCodeSpinScratch()
+            let scratch = SpinScratch()
             scratch.v = scratch.v.map { _ in t }
             draw(&gc, frame, scratch)
         }

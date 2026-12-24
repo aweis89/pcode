@@ -1,6 +1,6 @@
 # Native app plan: making Ghostty a leaf in Pcode.app
 
-Status: steps 1, 2, 3a and 3b shipped (the native transcript and composer, under `app/macos/PCode/`, are the only session UI). Step 4 shipped in December 2026: the app is its own Xcode project, with Ghostty reduced to `GhosttyKit` and a vendored surface layer. Check the current code before extending.
+Status: steps 1, 2, 3a and 3b shipped (the native transcript and composer, under `app/macos/Sources/`, are the only session UI). Step 4 shipped in December 2026: the app is its own Xcode project, with Ghostty reduced to `GhosttyKit` and a vendored surface layer. Check the current code before extending.
 
 ## Goal
 
@@ -21,7 +21,7 @@ open decision. Keeping Ghostty for the shell split is a valid end state.
 
 The Ghostty fork (`aweis89/ghostty-smooth`) was retired on 2026-11-30: the
 app now builds from upstream Ghostty plus a small patch series in
-`app/ghostty/patches`, and the debug socket and `PCodeHooks` moved into
+`app/ghostty/patches`, and the debug socket and `Hooks` moved into
 `app/macos`. Where this plan says "the fork" below, read "upstream plus our
 patches". Any terminal works for people who use pcode's terminal UI. pcode's terminal mode must
 keep working unchanged through every step: these changes are for the Swift app
@@ -31,10 +31,10 @@ only.
 
 - App container. The fork owns the Xcode project, `AppDelegate`, the menu,
   config (theme, fonts, keybinds) and the debug socket that `scripts/gdbg.py`
-  drives. Our Swift is copied in through the `PCodeAppHooks` seam.
+  drives. Our Swift is copied in through the `AppHooks` seam.
 - The hidden terminal behind the transcript. Each pane's surface runs the pcode
   TUI as scrollback only (`PCODE_DOCK=1`), with the native transcript mounted
-  over it in `PCodeDock.swift`. It gives the pcode process a pty and carries
+  over it in `Dock.swift`. It gives the pcode process a pty and carries
   the `pcode;...` APC messages.
 - The composer. The whole prompt_toolkit editor, task list and status bar run
   on a second surface (the dock). Popups that are not native pick lists open as
@@ -43,7 +43,7 @@ only.
 - The bottom shell split. This is the only real terminal use.
 
 Size of the coupling when surveyed: 16 of 28 Swift files reference Ghostty
-(`PCodeWorkspace.swift` alone 71 times). The fork is 137 commits and about
+(`Workspace.swift` alone 71 times). The fork is 137 commits and about
 6,350 lines ahead of upstream, of which about 4,450 are the Zig glide renderer
 that the app no longer shows anyone.
 
@@ -64,10 +64,10 @@ learns about its own session from escape codes in that surface's output.
 
 ### 1. Remove the terminal-render toggle (done)
 
-The native transcript is the only session view. `PCodeNativeTranscriptMode`,
-`PCodeUISurface`, `toggleLiveTranscript`, the Option-Cmd-T shortcut and button,
+The native transcript is the only session view. `NativeTranscriptMode`,
+`UISurface`, `toggleLiveTranscript`, the Option-Cmd-T shortcut and button,
 the debug `transcript` command and the old side-by-side
-`PCodeLiveTranscriptPaneView` are gone, and panes always get
+`LiveTranscriptPaneView` are gone, and panes always get
 `PCODE_NATIVE_TRANSCRIPT=1`. Merged in `a1f4acef`, together with a fix for
 copying text out of the native transcript.
 
@@ -107,7 +107,7 @@ What this buys even with Ghostty still in the app:
   (popups, completions, toasts).
 - Ghostty becomes swappable. Once it only hosts "a terminal that runs the
   editor" and "a terminal that runs a shell", replacing either is a local
-  change, not a rewrite of `PCodeWorkspace.swift`.
+  change, not a rewrite of `Workspace.swift`.
 
 What it does not buy: the app is still built on the fork's app shell, the Zig
 toolchain and the unstable embedding API, and terminal popups (the `*_ui.py`
@@ -119,7 +119,7 @@ What has to be built:
   just the editor, task list and status bar on its own terminal, with no
   scrollback. `dock.py` is most of this already, minus the handoff. It is still
   marked as a spike and has no tests.
-- A two-way Swift host client. `PCodeHostClient.swift` is read-only today
+- A two-way Swift host client. `HostClient.swift` is read-only today
   (`observe_transcript` v1). For 3a it mostly needs state mirroring
   (`SESSION_FIELDS` in `pcode.controller`), since the terminal editor still
   does the submitting.
@@ -166,13 +166,13 @@ What has to change:
   full-screen popup fallback's redraw. Terminal mode never sets the variable.
 - Popup, completion and toast layers are mounted per surface by the
   `surfaceOverlay` hook; on a card-sized editor surface they would be clipped.
-  Mount them at pane level in `PCodeSessionPaneView` instead (Swift only).
+  Mount them at pane level in `SessionPaneView` instead (Swift only).
 - Native states for what the hidden terminal shows today: startup output
   (project-trust prompt, "needs a model", config errors), no session id yet,
   host stopped/reconnecting (replacing the journal-tail fallback), session
   ended. `startup_pending`/`startup_error` already exist host-side.
 - Peek's scroll shield forwards to the hidden `pane.surface`
-  (`PCodePeek.swift`); repoint it at the transcript.
+  (`Peek.swift`); repoint it at the transcript.
 
 Unverified: whether a clipped, fixed-grid editor surface sits well inside the
 fork's split tree; host boot latency; what SIGUSR2 (Restart) does to a hosted
@@ -200,7 +200,7 @@ Decisions for the "always hosted" piece:
 Each piece merges to `master` on its own and leaves the app working; the old
 two-surface path stays the default until piece 6.
 
-1. Swift: decode `state` and `session_changed` in `PCodeHostEventDecoder` and
+1. Swift: decode `state` and `session_changed` in `HostEventDecoder` and
    publish busy/outcome on the transcript controller. Unit tests; no consumer.
 2. Swift: host-sourced pane state. Watch `hosts/<id>.json` for title, outcome
    and session id; pane activity and title prefer host data when hosted and
@@ -217,7 +217,7 @@ two-surface path stays the default until piece 6.
    surface laid out as the card; delete the dock handoff, `presizeHidden`'s
    dock branch and the spike hooks; repoint Peek; update the `ui-loop` skill.
    The Python handoff code stays for the standalone fork until that drops it.
-7. Not part of 3a: removing the dead seam hooks (`PCodeHooks` and their call
+7. Not part of 3a: removing the dead seam hooks (`Hooks` and their call
    sites in the Swift patch). Raise it with the owner once 3a is done; it depends on
    3b and step 4.
 
@@ -227,16 +227,16 @@ Replace the prompt_toolkit editor in the app with a Swift one that talks to the
 session host directly. The Python editor stays for terminal mode, untouched.
 
 Why: the editor surface is the last thing a pane waits on. Today every pane
-holds `PCodeStartupOverlay` until `pcode;ready` arrives from the editor-only
+holds `StartupOverlay` until `pcode;ready` arrives from the editor-only
 client. A native composer is focusable and editable on the first frame, for new
 and resumed sessions, and only the model turn itself waits for the host. It
-also removes the fixed-grid clipping and cursor-sync code in `PCodeDock.swift`
-and `PCodeCompletion.swift`.
+also removes the fixed-grid clipping and cursor-sync code in `Dock.swift`
+and `CompletionPopup.swift`.
 
 Scope decisions (owner, 2026-11-27):
 
 - Text view: plain `NSTextView` on TextKit 2, which the app already uses
-  (`PCodeTextKit2BlockView.swift`, `PCodePicker.swift`). STTextView is a code
+  (`TextKit2BlockView.swift`, `TerminalPicker.swift`). STTextView is a code
   editor (gutters, folding, large files) and a new dependency for a box that
   holds 1 to 40 lines.
 - No vi bindings at first. Native macOS and Emacs-style editing come with
@@ -270,7 +270,7 @@ Check each of these against the code before building on it.
   transcript events.
 - Native popups. Of the 14 popup call sites (`Popups.open`), eight already
   have a native view (Diffs, Tools, Agents, Conversation tree, Side questions,
-  Sessions, Settings, Copy) and three are pick lists that `PCodePicker` can
+  Sessions, Settings, Copy) and three are pick lists that `TerminalPicker` can
   show (Model, Links, Hosts/Attach). Three need a small new sheet: the secret
   prompt, Session info, and Jobs.
 
@@ -281,9 +281,9 @@ wait for the host to boot.
 
 - `@` file references are fully native. The Swift side lists the workspace
   (`git ls-files --cached --others --exclude-standard`, with the directory-walk
-  fallback `file_refs.py` uses), scores with `PCodePickMatch`, and inserts
+  fallback `file_refs.py` uses), scores with `PickMatch`, and inserts
   `./relative/path`. Typing `@` completes inline; the same index backs a file
-  picker (`PCodePicker`) for browsing with a wider list. No host involved.
+  picker (`TerminalPicker`) for browsing with a wider list. No host involved.
 - `/` commands come from a snapshot. Sharing the code is not an option: the
   catalog is built from Python objects, and importing that stack is the boot
   cost being avoided. Reimplementing it in Swift only works for skills
@@ -333,16 +333,16 @@ a second place.
 Each phase merges to `master` behind a `native_composer` preference and leaves
 the app working. The terminal editor stays the default until phase 5.
 
-0. Two-way client. `PCodeHostClient.swift` attaches as a full client and can
+0. Two-way client. `HostClient.swift` attaches as a full client and can
    send `submit`, `command`, `cancel` and the rest. It decodes session state
    (commands, arguments, models) and writes the per-workspace snapshot. The
    composer status fields that arrive today as `pcode;composer;` APCs
-   (`PCodeComposerStatus` in `PCodeDock.swift`: phase, send mode, queue,
+   (`ComposerStatus` in `Dock.swift`: phase, send mode, queue,
    steering, jobs, `/btw` counts, cache note) move to the socket. The host is
    spawned headless with `Process`, not on a Ghostty surface, and startup
    states (project trust, no model, config errors) get native cards from
    `startup_pending` and `startup_error`.
-1. Composer and keys. `PCodeComposerView` on `NSTextView`, growing with its
+1. Composer and keys. `ComposerView` on `NSTextView`, growing with its
    content, mounted on the first frame. The keybindings listed under scope.
    A pre-connect queue: a prompt or command sent before the host is up shows in
    the transcript at once and is flushed when the socket connects.
@@ -353,14 +353,14 @@ the app working. The terminal editor stays the default until phase 5.
    path inserted; the host already attaches any image path in a prompt, so
    there is no protocol change.
 3. Completion. `@` inline completion and the file picker from the native
-   index; `/` completion from the snapshot, then live. `PCodeCompletionLayer`
+   index; `/` completion from the snapshot, then live. `CompletionLayer`
    is reused, anchored with `firstRect(forCharacterRange:)`. Tab, Ctrl+L,
    Enter, Up/Down, Esc and click to accept.
 4. Tasks and status strip. The host pushes the plan; the strip shows the
    summary and the popover shows the list, as above. The status strip reads
    the socket only.
 5. Remaining popups and cutover. Route the eight commands that have native
-   views, drive the three pick lists through `PCodePicker`, add the three
+   views, drive the three pick lists through `TerminalPicker`, add the three
    sheets. Turn `native_composer` on by default and stop running the
    editor-only client in session panes. Ghostty is then used only for the
    shell split.
@@ -372,49 +372,49 @@ are enough to judge the native text view before building the rest.
 
 - Spawning: `pcode --host --spawn-only[=ask|trust|skip]` (`pcode.app_spawn`)
   spawns the host detached and prints one JSON line (`id`, `socket`, `log`,
-  `pid`, `existing`). The app runs it through `PCodeWorkspaceMode.launchConfig`
+  `pid`, `existing`). The app runs it through `WorkspaceMode.launchConfig`
   so the host gets the login-shell env and direnv. Project trust comes back as
   `{"trust": ...}` and is asked in a native card; the app reruns with `=trust`
   or `=skip`. No model means the host runs `PreviewRuntime`; `startup_error`
   shows as a card above the composer.
-- Pane model: `PCodeSessionPane.surface` is optional, and a native pane has
-  `composer: PCodeComposerSession` instead. Nothing runs a hidden terminal.
+- Pane model: `SessionPane.surface` is optional, and a native pane has
+  `composer: ComposerSession` instead. Nothing runs a hidden terminal.
   Focus goes through `pane.focusInput()`, "is this the input" checks go through
   `pane.ownsInput(_:)`, and size, occlusion and reconcile skip surface-less panes.
   The bottom shell split is still a Ghostty surface.
-- Client: `PCodeHostRPCClient` attaches as a full client (protocol 2) and
-  shares socket framing with the observer (`PCodeHostLineSocket`,
-  `PCodeLineBuffer`). The transcript keeps its own `observe_transcript`
+- Client: `HostRPCClient` attaches as a full client (protocol 2) and
+  shares socket framing with the observer (`HostLineSocket`,
+  `LineBuffer`). The transcript keeps its own `observe_transcript`
   connection, which already handles history, catch-up and reconnects. Host
-  requests all go to `PCodeHostRequests`: `run_command` handles `/quit`,
+  requests all go to `HostRequests`: `run_command` handles `/quit`,
   `/exit` and `/redraw` and shows a toast for the rest, `choose_model` returns
   nil, and `read_secret` opens an `NSAlert` with an `NSSecureTextField`.
-- Pre-connect queue: `PCodeComposerSession.outbox`. Prompts show at once as
-  local rows (`PCodeLiveTranscriptController.showLocalPrompt`), and the host's
+- Pre-connect queue: `ComposerSession.outbox`. Prompts show at once as
+  local rows (`LiveTranscriptController.showLocalPrompt`), and the host's
   echo (`turn_started` / `user`) replaces each one.
-- Hooks for later phases: `PCodeComposerTextView.onPasteImage`, `onTextChange`
-  and `caretScreenRect()` (completion anchor); `PCodeComposerSession.onHistory`
+- Hooks for later phases: `ComposerTextView.onPasteImage`, `onTextChange`
+  and `caretScreenRect()` (completion anchor); `ComposerSession.onHistory`
   for Up/Down history, `onSessionState` for the catalog snapshot, and `state.plan`
   for the task strip.
-- Phases 2 and 3 (same flag): `PCodeComposerSession+Input.swift` wires
-  `PCodePromptHistory` (Up/Down, drafts every `PCodeDraftStore.interval`, on
-  Ctrl+C, pane switch and close), `PCodePastedImage` (Cmd+V without text, drop,
-  `/paste-image`), and `PCodeComposerCompletion` (the `/` and `@` menu, drawn
-  with the terminal menu's `PCodeCompletionList`). The catalog snapshot is saved
+- Phases 2 and 3 (same flag): `ComposerSession+Input.swift` wires
+  `PromptHistory` (Up/Down, drafts every `DraftStore.interval`, on
+  Ctrl+C, pane switch and close), `PastedImage` (Cmd+V without text, drop,
+  `/paste-image`), and `ComposerCompletion` (the `/` and `@` menu, drawn
+  with the terminal menu's `CompletionList`). The catalog snapshot is saved
   on every `session_state` and loaded on the first frame. Cmd+Shift+A, or the
-  strip's `@ file` button, opens the workspace in `PCodePicker.showLocal`.
+  strip's `@ file` button, opens the workspace in `TerminalPicker.showLocal`.
 - Known gap: attaching counts as a terminal, so opening a session another
   client holds marks it seen and routes its popups to the app.
 
 #### Native command routes (phase 5)
 
-`PCodeNativeCommands.route(for:)` decides what the app does with each terminal
+`NativeCommands.route(for:)` decides what the app does with each terminal
 command, and `run(_:context:)` does it through a `Context` (built for a real
 pane by `Context.live(session:client:)`). Host popup requests have their own
 entry points on the same type. Sheets go over the window as AppKit sheets
-(`PCodeNativeSheetPresenter`), so the pane's views don't change.
-`PCodeHostRequests` calls these for `run_command` and the popup requests.
-The `/` menu and `/help` offer only `PCodeCommandCatalog.builtInCommands`, the
+(`NativeSheetPresenter`), so the pane's views don't change.
+`HostRequests` calls these for `run_command` and the popup requests.
+The `/` menu and `/help` offer only `CommandCatalog.builtInCommands`, the
 commands with a real route here, under the app's own names, arguments and
 descriptions. The rest of `TERMINAL_COMMANDS` are `hiddenCommands`: still routed
 if typed (mostly to a toast), never offered. Tests keep both lists in step with
@@ -422,20 +422,20 @@ the router and with `TERMINAL_COMMANDS`.
 
 | Command / request | Native route | Entry point |
 | --- | --- | --- |
-| `/help`, `/commands` | Commands sheet: the catalog by group, filterable | `PCodeHelpSheet` |
-| `/config` (bare) | Pcode.app Settings | `PCodeSettingsController.shared.show()` |
-| `/config ARGS` | `pcode config ARGS` run for its output: a toast if it's one line, a text sheet otherwise | `runConfig`, `PCodeTextSheet` |
+| `/help`, `/commands` | Commands sheet: the catalog by group, filterable | `HelpSheet` |
+| `/config` (bare) | Pcode.app Settings | `SettingsController.shared.show()` |
+| `/config ARGS` | `pcode config ARGS` run for its output: a toast if it's one line, a text sheet otherwise | `runConfig`, `TextSheet` |
 | `/bind`, `/unbind` | Not supported, toast: prompt_toolkit keybindings; the composer uses macOS text keys | |
 | `/quit`, `/exit` | Close the pane (stops its host) | `session.onCloseRequested` |
 | `/stop` (hidden) | Same as `/quit`: closing a native pane ends its host | `session.onCloseRequested` |
 | `/detach` | Not supported, toast: a native pane's host lives as long as the pane | |
-| `/status` | Session sheet: mirrored state at once, then the host's `query("session_overview")` rows | `PCodeSessionInfoSheet` |
+| `/status` | Session sheet: mirrored state at once, then the host's `query("session_overview")` rows | `SessionInfoSheet` |
 | `/tools` (`failed` still accepted) | Inspector Activity tab, commands filter (shell calls and jobs; other tools are in the transcript) | `pane.inspectorState` |
 | `/diffs` (or `/tools edits`) | Inspector Files tab, changed files as diffs | `pane.inspectorState` |
-| `/links` | Picker of URLs from the transcript's prompts and answers (newest first); Enter opens, `file://` links in the editor at their line | `PCodePicker.showLocal`, `PCodeExternalEditor.open(fileURL:)`, `NSWorkspace.open` |
-| `/copy` | Picker of answers, their code blocks nested; Enter copies | `PCodePicker.showLocal`, `NSPasteboard` |
+| `/links` | Picker of URLs from the transcript's prompts and answers (newest first); Enter opens, `file://` links in the editor at their line | `TerminalPicker.showLocal`, `ExternalEditor.open(fileURL:)`, `NSWorkspace.open` |
+| `/copy` | Picker of answers, their code blocks nested; Enter copies | `TerminalPicker.showLocal`, `NSPasteboard` |
 | `/paste-image` (hidden: ⌘V does it) | Composer image paste | `session.pasteImage(from:)` |
-| `/tree` | Conversation tree popup | `PCodeConversationTreePopup` |
+| `/tree` | Conversation tree popup | `ConversationTreePopup` |
 | `/agents` | Inspector Activity tab, agents filter | `pane.inspectorState` |
 | `/switch` (aliases `/resume`, `/attach`) | Picker of the sidebar's sessions, current and background-hosted ones marked; Enter switches to its pane | `workspace.history`, `workspace.open(_:)` |
 | `/switch ID` | Switches to that session: a background-hosted one by host or session id, any other by session id; exact, else a prefix of exactly one, as `find_host` | `attachTarget`, `workspace.allHistory`, `workspace.open(_:)` |
@@ -445,25 +445,25 @@ the router and with `TERMINAL_COMMANDS`.
 | `/restart` | Restart this pane's host | `session.requestRelaunch(isManual: true)` |
 | `/restart all` | Not supported, toast: Restart Pcode restarts every session | |
 | `/show-thinking [on\|off]` | `set_thinking` intent (the host pushes `thinking_mode` to the transcript) and `show_thinking` saved to preferences.json as `scrollback` or `off`; bare toggles | `context.notify`, `savePreference` |
-| `/group-tools [on\|off]` | The transcript's own toggle | `PCodeTranscriptPreferences.shared.groupTools` |
+| `/group-tools [on\|off]` | The transcript's own toggle | `TranscriptPreferences.shared.groupTools` |
 | `/show-activity`, `/show-tasks`, `/autohide-tasks` | Not supported, toast: no activity panel (the task strip is phase 4) | |
 | `/show-edits` | Not supported, toast: edits always show, folded, plus the Changes tab | |
 | `/show-commands` | Not supported, toast: shell output lives in the Commands tab | |
 | `/theme`, `/syntax`, `/theme-preview` | Not supported, toast: the app follows macOS appearance and its Ghostty theme | |
 | `/redraw` | Nothing to do | |
 | `choose_model(values, providers, current)` | Picker as `model_ui` builds it: `Provider · model`, current marked and selected, typed `provider:model-id` as a custom row; replies with the id or nil | `chooseModel(...)` |
-| `browse_jobs()` | Jobs sheet from `peek().jobs`: Watch/Unwatch (`watch_job`), Stop and Stop All (`stop_jobs`). Replied at once, so the host's command queue isn't held | `browseJobs`, `PCodeJobsSheet` |
-| `read_asides(tag)` | The `/btw` drawer, mounted at pane level for native panes (`PCodeDrawer(onFocusInput:)`); reply nil | `readAsides` → `Action.btw` → `session.openBtw()` |
-| `read_secret(...)` | Unchanged: `PCodeHostRequests.readSecret` | |
+| `browse_jobs()` | Jobs sheet from `peek().jobs`: Watch/Unwatch (`watch_job`), Stop and Stop All (`stop_jobs`). Replied at once, so the host's command queue isn't held | `browseJobs`, `JobsSheet` |
+| `read_asides(tag)` | The `/btw` drawer, mounted at pane level for native panes (`Drawer(onFocusInput:)`); reply nil | `readAsides` → `Action.btw` → `session.openBtw()` |
+| `read_secret(...)` | Unchanged: `HostRequests.readSecret` | |
 
 #### Cutover and what is still not native (2026-11-28)
 
 Session panes run no terminal for the session. The `native_composer`
 preference that brought back the editor-only terminal client was removed in
-December 2026, with `PCodeDock`, `PCodeDockedSurface`, the APC composer status
+December 2026, with `Dock`, `DockedSurface`, the APC composer status
 (`pcode;composer`, `pcode;ready`, `pcode;dock-rows`, `pcode;startup-input`),
 Peek's scroll shield, hidden-pane presizing and the in-place surface relaunch:
-`PCodeSessionPane.composer` is now required and the pane has no `surface`.
+`SessionPane.composer` is now required and the pane has no `surface`.
 
 The `/btw` drawer in native panes: `read_asides` (bare `/btw`) and a fresh
 answer (when the composer is empty) open the newest thread; Ctrl+\ steps
@@ -491,7 +491,7 @@ Still not native, or not verified natively:
   them by session or saved host id on relaunch.
 - The launcher's Enter can open two "New session" panes (seen with the flag on
   and off; not investigated).
-- Some `PCodeHooks` entries are dead since the flag-off path went
+- Some `Hooks` entries are dead since the flag-off path went
   (`clickableHeight`, `clicksThroughOnFocus`, `didMouseUp`, `willKeyDown`); they
   stay until the patch series drops their call sites.
 
@@ -509,7 +509,7 @@ The original plan and the spike that sized it follow.
 Things the fork provides today that would need rebuilding:
 
 - Theme and fonts. The transcript theme reads `ghostty.config` colors.
-- The debug socket (`app/macos/PCode/Ghostty/Debug*.swift`), which already
+- The debug socket (`app/macos/Sources/Ghostty/Debug*.swift`), which already
   lives here but builds on Ghostty's surface views.
 - App basics: menu, keybindings and window restoration.
 
@@ -525,7 +525,7 @@ layer. Against the lock at `6d244209`:
   Xcode project and no zig. The shell starts, text typed into it arrives and
   it renders with Metal. It needs `zig-out/share/ghostty` and `terminfo` in
   the bundle's `Resources`.
-- The whole app: all of `app/macos/PCode` (344 files) typechecks with no
+- The whole app: all of `app/macos/Sources` (344 files) typechecks with no
   errors against the vendored layer and a 34-line `Stubs.swift`, with the rest
   of upstream's Swift left out.
 
@@ -546,7 +546,7 @@ Not covered by the spike, and where the work is:
   launch, the main menu and its keybinding sync, quit confirmation, config
   reload, appearance sync, state restoration, open-file, the dock menu and
   secure input. About half of it is already an `if replacesTerminalWindows`
-  branch into `PCodeHooks`.
+  branch into `Hooks`.
 - The Xcode project (or SwiftPM package): the app target, the test target
   (160 test files `@testable import Ghostty`, so keep the module name or
   rename it in one pass), resources, entitlements and what `brand.sh` does.

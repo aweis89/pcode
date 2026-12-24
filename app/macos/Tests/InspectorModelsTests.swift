@@ -1,0 +1,948 @@
+import Foundation
+import SwiftUI
+import Testing
+@testable import Pcode
+
+struct InspectorModelsTests {
+    @Test func diffSelectionFormatsSingleAndMultiLineReferences() {
+        let single = DiffSelection(path: "src/auth.swift", startLine: 42, endLine: 42)
+        #expect(single.promptReference == "@src/auth.swift:L42")
+
+        let reversed = DiffSelection(path: "src/auth.swift", startLine: 58, endLine: 42)
+        #expect(reversed.startLine == 42)
+        #expect(reversed.endLine == 58)
+        #expect(reversed.promptReference == "@src/auth.swift:L42-L58")
+    }
+
+    @Test func fileDiffInfersLanguageAndFirstChangedLine() {
+        let hunk = DiffHunk(
+            id: "h1",
+            header: "@@ -10,3 +10,4 @@",
+            oldStart: 10,
+            oldCount: 3,
+            newStart: 10,
+            newCount: 4,
+            lines: [
+                DiffLine(id: "l1", kind: .context, oldLineNumber: 10, newLineNumber: 10, text: "let a = 1"),
+                DiffLine(id: "l2", kind: .added, oldLineNumber: nil, newLineNumber: 11, text: "let b = 2"),
+            ]
+        )
+        let diff = FileDiff(path: "app/macos/Sources/Auth.swift", hunks: [hunk])
+        #expect(diff.language == "swift")
+        #expect(diff.basename == "Auth.swift")
+        #expect(diff.parentDirectory == "app/macos/Sources")
+        #expect(diff.firstChangedLine == 11)
+    }
+
+    @Test @MainActor func inspectorStateResponsiveAndNavigationHelpers() {
+        #expect(InspectorState.shouldUseOverlay(containerWidth: 700))
+        #expect(!InspectorState.shouldUseOverlay(containerWidth: 940))
+
+        let key = InspectorState.openByDefaultKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+
+        let state = InspectorState(windowWidth: 2000)
+        #expect(!state.isOpen)
+        #expect(state.diffScope == .session)
+
+        state.toggleCollapsed(filePath: "a.swift")
+        #expect(state.collapsedFiles.contains("a.swift"))
+
+        state.openChanges(filePath: "a.swift", scope: .branch)
+        #expect(state.isOpen)
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+        #expect(state.diffScope == .branch)
+        #expect(state.focusedFilePath == "a.swift")
+        #expect(!state.collapsedFiles.contains("a.swift"))
+
+        state.toggleExpanded()
+        #expect(state.isExpanded)
+        state.close()
+        #expect(!state.isOpen)
+        #expect(!state.isExpanded)
+    }
+
+    @Test @MainActor func userChoiceBecomesTheDefaultForNewInspectors() {
+        let key = InspectorState.openByDefaultKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+
+        // Code-driven opens and closes leave the default alone.
+        let state = InspectorState(windowWidth: 2000)
+        state.openChanges()
+        #expect(!InspectorState(windowWidth: 2000).isOpen)
+        state.close()
+
+        state.toggle()
+        #expect(state.isOpen)
+        #expect(InspectorState(windowWidth: 2000).isOpen)
+        state.close()
+        #expect(InspectorState(windowWidth: 2000).isOpen)
+
+        state.setOpenByUser(false)
+        #expect(!InspectorState(windowWidth: 2000).isOpen)
+    }
+
+    /// The inspector starts closed in any window, and each size remembers its own choice.
+    @Test @MainActor func inspectorStartsClosedAndEachWindowSizeRemembersItsChoice() throws {
+        let suite = "PCodeInspectorOpenByDefaultTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func state(_ width: CGFloat) -> InspectorState {
+            InspectorState(windowWidth: width, openDefaults: defaults)
+        }
+
+        let threshold = InspectorState.openByDefaultMinWindowWidth
+        for width in [1512, threshold - 1, threshold, 2560] { #expect(!state(width).isOpen) }
+        #expect(!InspectorState.opensByDefault(windowWidth: nil, defaults: defaults))
+
+        // Opening it in a wide window sticks there and leaves laptops alone, and vice versa.
+        state(2560).setOpenByUser(true)
+        #expect(state(threshold).isOpen)
+        #expect(!state(threshold - 1).isOpen)
+        state(1512).setOpenByUser(true)
+        state(2560).setOpenByUser(false)
+        #expect(state(1470).isOpen)
+        #expect(!state(1920).isOpen)
+    }
+
+    /// Resizing across the threshold opens or closes the inspector by the same rule.
+    @Test @MainActor func resizingAcrossTheThresholdAppliesThatSizesDefault() throws {
+        let suite = "PCodeInspectorResizeTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: InspectorState.openByDefaultKey)
+        let state = InspectorState(windowWidth: 1920, openDefaults: defaults)
+        state.isExpanded = true
+        #expect(state.isOpen)
+        state.windowSizeClassChanged(windowWidth: 1512)
+        #expect(!state.isOpen)
+        #expect(!state.isExpanded)
+        state.windowSizeClassChanged(windowWidth: 1920)
+        #expect(state.isOpen)
+    }
+
+    /// A new session lists the workspace tree until its first edit, then its edits; a list
+    /// the user picked, or a file they opened to read, is left alone.
+    @Test @MainActor func newSessionListFollowsTheFirstEditUnlessTheUserChose() {
+        let state = InspectorState(windowWidth: 2000)
+        #expect(state.fileListFilter == .changed)
+        #expect(!state.fileListIsAutomatic)
+
+        state.beginAutomaticFileList()
+        #expect(state.fileListFilter == .all)
+        #expect(state.fileListIsAutomatic)
+        state.sessionEditsBegan(hasOpenFile: false)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.diffScope == .session)
+        #expect(!state.fileListIsAutomatic)
+
+        // A file the agent's reads opened doesn't hold the list back; the diff is asked for.
+        let followed = InspectorState(windowWidth: 2000)
+        followed.beginAutomaticFileList()
+        followed.sessionEditsBegan(hasOpenFile: true)
+        #expect(followed.fileListFilter == .changed)
+
+        // A file the user opened as source does.
+        let reading = InspectorState(windowWidth: 2000)
+        reading.beginAutomaticFileList()
+        reading.viewerMode = .source
+        reading.sessionEditsBegan(hasOpenFile: true)
+        #expect(reading.fileListFilter == .all)
+        #expect(!reading.fileListIsAutomatic)
+
+        // Picking a list, even the one already shown, is a choice.
+        let chosen = InspectorState(windowWidth: 2000)
+        chosen.beginAutomaticFileList()
+        chosen.fileListFilter = .all
+        #expect(!chosen.fileListIsAutomatic)
+        chosen.sessionEditsBegan(hasOpenFile: false)
+        #expect(chosen.fileListFilter == .all)
+
+        // A relaunched host's pane carries on where the old one was, either way.
+        let waiting = InspectorState(windowWidth: 2000)
+        waiting.beginAutomaticFileList()
+        let relaunched = InspectorState(windowWidth: 2000)
+        relaunched.adoptFileList(from: waiting)
+        #expect(relaunched.fileListFilter == .all)
+        #expect(relaunched.fileListIsAutomatic)
+        relaunched.sessionEditsBegan(hasOpenFile: false)
+        #expect(relaunched.fileListFilter == .changed)
+
+        let relaunchedChosen = InspectorState(windowWidth: 2000)
+        relaunchedChosen.adoptFileList(from: chosen)
+        #expect(relaunchedChosen.fileListFilter == .all)
+        #expect(!relaunchedChosen.fileListIsAutomatic)
+    }
+
+    @Test func changeKindMapsOperationStrings() {
+        #expect(FileChangeKind(operation: "write").badge == "A")
+        #expect(FileChangeKind(operation: "create").badge == "A")
+        #expect(FileChangeKind(operation: "delete").badge == "D")
+        #expect(FileChangeKind(operation: "rename").badge == "R")
+        #expect(FileChangeKind(operation: "edit").badge == "M")
+    }
+
+    @Test @MainActor func overlayDrawerWidthClampsNarrowAndWideContainers() {
+        // Very narrow container (< minSplitWidth 320): never overflows totalWidth.
+        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 240, fraction: 0.44) == 240)
+        // Normal overlay container (700pt): respects minSplitWidth and 0.85 cap.
+        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 700, fraction: 0.25) == 320)
+        #expect(InspectorSplit<EmptyView>.overlayDrawerWidth(in: 700, fraction: 0.95) == 700 * 0.85)
+    }
+
+    @Test @MainActor func diffWrapLinesPersistsAndDefaultsToOff() {
+        let key = InspectorState.diffWrapLinesKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        let fresh = InspectorState()
+        #expect(!fresh.wrapDiffLines)
+
+        fresh.wrapDiffLines = true
+        #expect(UserDefaults.standard.bool(forKey: key))
+
+        let reloaded = InspectorState()
+        #expect(reloaded.wrapDiffLines)
+    }
+
+    /// Following the edit stream must keep the viewport on its content when a section above
+    /// changes height (a streaming preview growing, then swapped for its finished diff), not
+    /// stay a fixed distance from the bottom and push what's on screen downward.
+    @Test @MainActor func diffContentAnchorTracksSectionsAboveChangingHeight() throws {
+        func hunk(_ prefix: String, lines count: Int) -> DiffHunk {
+            DiffHunk(
+                id: "\(prefix)-h",
+                header: "@@ -1,0 +1,\(count) @@",
+                oldStart: 1, oldCount: 0, newStart: 1, newCount: count,
+                lines: (0..<count).map {
+                    DiffLine(id: "\(prefix)-\($0)", kind: .added, oldLineNumber: nil, newLineNumber: $0 + 1, text: "line \($0)")
+                }
+            )
+        }
+        func snapshot(_ diffs: [FileDiff]) -> DiffLayoutSnapshot {
+            DiffLayoutSnapshot.build(
+                diffs: diffs, layout: .unified, collapsedFiles: [], expandedGaps: [:],
+                focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
+                lineRowHeight: 16, charAdvance: 7, bottomPadding: 16
+            )
+        }
+        let preview = FileDiff(id: "stream-preview:c1", path: "a.swift", hunks: [hunk("p", lines: 3)], isStreaming: true, callIDs: ["c1"])
+        let finished = FileDiff(id: "stream-edit:1:c1", path: "a.swift", hunks: [hunk("e", lines: 8)], callIDs: ["c1"])
+        let below = FileDiff(id: "stream-edit:2:c2", path: "b.swift", hunks: [hunk("b", lines: 20)], callIDs: ["c2"])
+
+        let before = snapshot([preview, below])
+        let after = snapshot([finished, below])
+        let belowTop = try #require(before.anchorYByID[below.id])
+        let viewportTop = belowTop + 40
+
+        let anchor = try #require(before.contentAnchor(atY: viewportTop))
+        #expect(anchor.offset == 40)
+        // The preview, once handed off to its call, and its finished edit are the same section.
+        // Here the finished one is five rows taller.
+        #expect(DiffLayoutSnapshot.anchorKey(for: preview) == DiffLayoutSnapshot.anchorKey(for: finished))
+        #expect(before.contentAnchor(atY: 30)?.key == DiffLayoutSnapshot.anchorKey(for: preview))
+        #expect(after.y(of: anchor) == viewportTop + 5 * 16)
+
+        // An offset past a section that shrank is clamped to it, and a vanished section has no anchor.
+        let deep = try #require(after.contentAnchor(atY: 100))
+        let shrunkY = try #require(before.y(of: deep))
+        #expect(shrunkY == belowTop)
+        #expect(snapshot([below]).y(of: deep) == nil)
+
+        // Through `apply`: following the bottom, the section above growing leaves the viewport
+        // on the same content instead of pushing it down and gliding back over it.
+        let theme = DiffTheme.make(isDark: true, surfaceBackground: .black, foreground: .white, codeFont: .monospacedSystemFont(ofSize: 11, weight: .regular))
+        let scrollView = DiffScrollView(theme: theme, syntaxStore: DiffSyntaxStore())
+        scrollView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.diffDocumentView
+        doc.apply(snapshot: before, layout: .unified, selection: nil, theme: theme, followBottom: true, allowSmoothGlide: false)
+        let clipBefore = scrollView.contentView.bounds.origin.y
+        #expect(clipBefore > belowTop)
+        doc.apply(snapshot: after, layout: .unified, selection: nil, theme: theme, followBottom: true, allowSmoothGlide: true)
+        let afterBelowTop = try #require(after.anchorYByID[below.id])
+        #expect(scrollView.contentView.bounds.origin.y - afterBelowTop == clipBefore - belowTop)
+    }
+
+    @Test @MainActor func diffLayoutSnapshotWrapsLongLinesAndMatchesCTLineCache() {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let theme = DiffTheme.make(
+            isDark: true,
+            surfaceBackground: .black,
+            foreground: .white,
+            codeFont: font
+        )
+        let shortLine = "let x = 1"
+        let longLine = "let veryLongIdentifier = someFunctionCall(firstArgument: 12345, secondArgument: \"hello world from pcode diff viewer\")"
+        let hunk = DiffHunk(
+            id: "h1",
+            header: "@@ -1,2 +1,2 @@",
+            oldStart: 1,
+            oldCount: 2,
+            newStart: 1,
+            newCount: 2,
+            lines: [
+                DiffLine(id: "l1", kind: .deleted, oldLineNumber: 1, newLineNumber: nil, text: shortLine),
+                DiffLine(id: "l2", kind: .added, oldLineNumber: nil, newLineNumber: 1, text: longLine),
+            ]
+        )
+        let diff = FileDiff(path: "src/example.swift", hunks: [hunk])
+        let wrapWidth: CGFloat = 180
+
+        let unwrapped = DiffLayoutSnapshot.build(
+            diffs: [diff],
+            layout: .unified,
+            collapsedFiles: [],
+            expandedGaps: [:],
+            focusedFilePath: nil,
+            updatedUnseenFiles: [],
+            copiedPath: nil,
+            lineRowHeight: theme.lineRowHeight,
+            charAdvance: theme.charAdvance,
+            bottomPadding: 16
+        )
+        let wrapped = DiffLayoutSnapshot.build(
+            diffs: [diff],
+            layout: .unified,
+            collapsedFiles: [],
+            expandedGaps: [:],
+            focusedFilePath: nil,
+            updatedUnseenFiles: [],
+            copiedPath: nil,
+            lineRowHeight: theme.lineRowHeight,
+            charAdvance: theme.charAdvance,
+            bottomPadding: 16,
+            wrapCodeWidth: wrapWidth,
+            codeFont: font
+        )
+
+        #expect(unwrapped.wrapCodeWidth == nil)
+        #expect(wrapped.wrapCodeWidth == wrapWidth)
+        // Row indices: 0 = fileHeader, 1 = hunkHeader, 2 = shortLine, 3 = longLine, 4 = spacer
+        #expect(unwrapped.heights[2] == theme.lineRowHeight)
+        #expect(unwrapped.heights[3] == theme.lineRowHeight)
+        #expect(wrapped.heights[2] == theme.lineRowHeight)
+        #expect(wrapped.heights[3] > theme.lineRowHeight)
+        #expect(wrapped.totalHeight > unwrapped.totalHeight)
+
+        // Verify DiffCTLineCache produces the exact same visual segment count as layout.
+        let cache = DiffCTLineCache()
+        let entry = cache.ctLine(
+            text: longLine,
+            tokens: nil,
+            lineKind: .added,
+            hunkKeyHash: 1,
+            lineIndex: 1,
+            theme: theme,
+            wrapWidth: wrapWidth
+        )
+        #expect(CGFloat(entry.ctLines.count) * theme.lineRowHeight == wrapped.heights[3])
+
+        // Side-by-side pairs shortLine (left) with longLine (right): height matches the taller side.
+        let wrappedSbs = DiffLayoutSnapshot.build(
+            diffs: [diff],
+            layout: .sideBySide,
+            collapsedFiles: [],
+            expandedGaps: [:],
+            focusedFilePath: nil,
+            updatedUnseenFiles: [],
+            copiedPath: nil,
+            lineRowHeight: theme.lineRowHeight,
+            charAdvance: theme.charAdvance,
+            bottomPadding: 16,
+            wrapCodeWidth: wrapWidth,
+            codeFont: font
+        )
+        #expect(wrappedSbs.heights[2] == wrapped.heights[3])
+
+        // Verify horizontal scroll is disabled and offsets reset while wrapping is enabled.
+        let scrollView = DiffScrollView(theme: theme, syntaxStore: DiffSyntaxStore())
+        scrollView.frame = CGRect(x: 0, y: 0, width: 280, height: 300)
+        scrollView.diffDocumentView.apply(
+            snapshot: unwrapped,
+            layout: .unified,
+            selection: nil,
+            theme: theme,
+            followBottom: false,
+            allowSmoothGlide: false
+        )
+        #expect(scrollView.diffDocumentView.canScrollHorizontally)
+        scrollView.diffDocumentView.adjustHorizontalScroll(deltaX: -60, locationInView: NSPoint(x: 100, y: 50))
+        #expect(scrollView.diffDocumentView.unifiedHorizontalOffset > 0)
+
+        scrollView.diffDocumentView.apply(
+            snapshot: wrapped,
+            layout: .unified,
+            selection: nil,
+            theme: theme,
+            followBottom: false,
+            allowSmoothGlide: false
+        )
+        #expect(!scrollView.diffDocumentView.canScrollHorizontally)
+        #expect(scrollView.diffDocumentView.unifiedHorizontalOffset == 0)
+
+        // Verify parity across edge cases: tabs, unbroken tokens, Unicode, embedded CR, and syntax tokens.
+        let edgeCases: [(String, [SyntaxToken]?)] = [
+            ("\t\tlet tabbed = value", nil),
+            (String(repeating: "a", count: 80), nil),
+            ("let greeting = \"こんにちは世界 🚀✨ — wrapping unicode text cleanly\"", nil),
+            ("first\rsecond", nil),
+            ("let keyword = \"highlighted string value that wraps across lines\"", [
+                SyntaxToken(content: "let", kind: .keyword),
+                SyntaxToken(content: " keyword = ", kind: .plain),
+                SyntaxToken(content: "\"highlighted string value that wraps across lines\"", kind: .string),
+            ]),
+        ]
+        for (idx, (sample, tokens)) in edgeCases.enumerated() {
+            let expectedLines = DiffLayoutSnapshot.wrappedLineCount(
+                for: sample,
+                wrapWidth: wrapWidth,
+                codeFont: font,
+                charAdvance: theme.charAdvance
+            )
+            let cached = cache.ctLine(
+                text: sample,
+                tokens: tokens,
+                lineKind: .added,
+                hunkKeyHash: 99,
+                lineIndex: idx,
+                theme: theme,
+                wrapWidth: wrapWidth
+            )
+            #expect(cached.ctLines.count == expectedLines)
+        }
+
+        // Verify resizing wrap width updates row heights cleanly.
+        let widerWidth: CGFloat = 600
+        let wrappedWider = DiffLayoutSnapshot.build(
+            diffs: [diff],
+            layout: .unified,
+            collapsedFiles: [],
+            expandedGaps: [:],
+            focusedFilePath: nil,
+            updatedUnseenFiles: [],
+            copiedPath: nil,
+            lineRowHeight: theme.lineRowHeight,
+            charAdvance: theme.charAdvance,
+            bottomPadding: 16,
+            wrapCodeWidth: widerWidth,
+            codeFont: font
+        )
+        #expect(wrappedWider.heights[3] < wrapped.heights[3])
+    }
+
+    @Test func diffThemeGutterScalesDynamicallyWithMaxLineNumber() {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let small = DiffTheme.make(
+            isDark: true,
+            surfaceBackground: .black,
+            foreground: .white,
+            codeFont: font,
+            maxLineNumber: 42
+        )
+        let medium = DiffTheme.make(
+            isDark: true,
+            surfaceBackground: .black,
+            foreground: .white,
+            codeFont: font,
+            maxLineNumber: 999
+        )
+        let large = DiffTheme.make(
+            isDark: true,
+            surfaceBackground: .black,
+            foreground: .white,
+            codeFont: font,
+            maxLineNumber: 12_345
+        )
+
+        // Single-column unified gutter = number column + marker column.
+        #expect(small.unifiedGutterWidth == small.unifiedNumWidth + small.unifiedMarkerWidth)
+        #expect(small.unifiedNumWidth < medium.unifiedNumWidth)
+        #expect(medium.unifiedNumWidth < large.unifiedNumWidth)
+        #expect(small.sideBySideNumWidth < large.sideBySideNumWidth)
+        // Compact default: 3-digit unified gutter stays well below the old ~90pt dual-column gutter.
+        #expect(medium.unifiedGutterWidth < 45)
+    }
+
+    @Test func diffThemeMaxLineNumberInspectsHunksAndExpandedGaps() {
+        let hunk = DiffHunk(
+            id: "h1",
+            header: "@@ -10,5 +12,8 @@",
+            oldStart: 10,
+            oldCount: 5,
+            newStart: 12,
+            newCount: 8,
+            lines: [
+                DiffLine(id: "l1", kind: .context, oldLineNumber: 10, newLineNumber: 12, text: "a"),
+                DiffLine(id: "l2", kind: .added, oldLineNumber: nil, newLineNumber: 19, text: "b"),
+            ]
+        )
+        let diff = FileDiff(path: "src/foo.swift", hunks: [hunk])
+        #expect(DiffTheme.maxLineNumber(in: [diff]) == 19)
+
+        let gapKey = DiffExpandedGapKey(fileID: diff.id, gapID: "gap-1")
+        let staleKey = DiffExpandedGapKey(fileID: "src/removed.swift", gapID: "gap-stale")
+        let expanded = [
+            gapKey: [
+                DiffLine(id: "g1", kind: .context, oldLineNumber: 1200, newLineNumber: 1205, text: "x"),
+            ],
+            staleKey: [
+                DiffLine(id: "g2", kind: .context, oldLineNumber: 99_999, newLineNumber: 99_999, text: "stale"),
+            ],
+        ]
+        #expect(DiffTheme.maxLineNumber(in: [diff], expandedGaps: expanded) == 1205)
+
+        // Pure-deletion hunk where oldLineNumber > newLineNumber still drives the gutter width.
+        let deletedHunk = DiffHunk(
+            id: "h-del",
+            header: "@@ -1000,5 +0,0 @@",
+            oldStart: 1000,
+            oldCount: 5,
+            newStart: 0,
+            newCount: 0,
+            lines: [
+                DiffLine(id: "d1", kind: .deleted, oldLineNumber: 1004, newLineNumber: nil, text: "gone"),
+            ]
+        )
+        let deletedDiff = FileDiff(path: "src/deleted.swift", kind: .deleted, hunks: [deletedHunk])
+        #expect(DiffTheme.maxLineNumber(in: [deletedDiff]) == 1004)
+    }
+
+    // MARK: - Two tabs: migration and entry points
+
+    @Test func oldTabNamesMapOntoFilesAndActivity() {
+        typealias Migration = InspectorTabMigration
+        #expect(InspectorTab.allCases == [.files, .activity, .gui])
+        #expect(Migration.migrate(rawValue: "changes") == Migration(tab: .files, fileFilter: .changed, viewerMode: .diff))
+        #expect(Migration.migrate(rawValue: "files") == Migration(tab: .files, fileFilter: .all, viewerMode: .source))
+        #expect(Migration.migrate(rawValue: "agents") == Migration(tab: .activity, activityFilter: .agents))
+        #expect(Migration.migrate(rawValue: "commands") == Migration(tab: .activity, activityFilter: .commands))
+        // Retired tabs (`tree`, `browser`) and anything unknown land on the default tab untouched.
+        #expect(Migration.migrate(rawValue: "tree") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "browser") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "nonsense") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "activity") == Migration(tab: .activity))
+        // Every current raw value survives a round trip.
+        for tab in InspectorTab.allCases where tab != .files {
+            #expect(Migration.migrate(rawValue: tab.rawValue).tab == tab)
+        }
+    }
+
+    @Test @MainActor func everyOpenPathBumpsTheRevealToken() {
+        // The `/btw` card hides an open inspector and closes when this token moves,
+        // so a request to show an already-open inspector must still bump it.
+        let state = InspectorState()
+        let opens: [(InspectorState) -> Void] = [
+            { $0.selectTab(.activity) }, { $0.openChanges() }, { $0.openSource() },
+            { $0.openAgent() }, { $0.openCommand() }, { $0.toggleExpanded() },
+        ]
+        for open in opens {
+            state.close()
+            let before = state.revealToken
+            open(state)
+            #expect(state.isOpen)
+            #expect(state.revealToken != before)
+            let again = state.revealToken
+            open(state)
+            #expect(state.revealToken != again)
+        }
+    }
+
+    @Test @MainActor func onlyASplitInspectorReservesTrailingWidth() {
+        // Peek and the usage panel center or anchor on the session, clear of this column.
+        typealias Split = InspectorSplit<EmptyView>
+        let wide: CGFloat = 1600
+        let state = InspectorState()
+        state.close()
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false) == 0)
+
+        state.selectTab(.activity)
+        let column = InspectorState.clampedWidth(in: wide, fraction: state.splitFraction)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false)
+            == column + ChromeStyle.panelChannelWidth)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: true) == 0)
+
+        let narrow = InspectorState.splitMinContainerWidth - 1
+        #expect(Split.reservedSplitWidth(state: state, in: narrow, suppressInspector: false) == 0)
+
+        state.toggleExpanded()
+        #expect(state.isExpanded)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false) == 0)
+        state.close()
+    }
+
+    @Test @MainActor func restoreTabAppliesTheMigratedFilters() {
+        let state = InspectorState()
+        state.restoreTab(rawValue: "files")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .all)
+        #expect(state.viewerMode == .source)
+
+        state.restoreTab(rawValue: "commands")
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .commands)
+        // Filters the name says nothing about are left as they were.
+        #expect(state.fileListFilter == .all)
+
+        state.restoreTab(rawValue: "tree")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .all)
+        #expect(state.activityFilter == .commands)
+
+        state.restoreTab(rawValue: "changes")
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+    }
+
+    @Test @MainActor func entryPointsLandOnTheRightTabAndFilter() {
+        let state = InspectorState()
+        state.close()
+
+        // A transcript read_file card: the source editor, whatever the list was showing.
+        state.fileListFilter = .all
+        state.openSource()
+        #expect(state.isOpen)
+        #expect(state.activeTab == .files)
+        #expect(state.viewerMode == .source)
+        #expect(state.fileListFilter == .all)
+
+        // The sidebar or an edit card: the changed files as a diff.
+        state.openChanges(filePath: "a.swift")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+        #expect(state.focusedFilePath == "a.swift")
+
+        // Clicking the already-focused file bumps fileScrollToken so the diff re-scrolls.
+        let beforeScrollToken = state.fileScrollToken
+        state.openChanges(filePath: "a.swift")
+        #expect(state.fileScrollToken == beforeScrollToken + 1)
+
+        // Opening a single-edit scope also uncollapses that call's diff ID.
+        state.collapsedFiles.insert("call-42")
+        state.openChanges(filePath: "a.swift", scope: .singleEdit(callID: "call-42"))
+        #expect(!state.collapsedFiles.contains("call-42"))
+
+        // A command card, while the list is filtered to agents: the filter gives way.
+        state.activityFilter = .agents
+        let beforeRevealToken = state.activityRevealToken
+        state.openCommand(callID: "c1")
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .all)
+        #expect(state.focusedCommandID == "c1")
+        #expect(state.activityRevealToken == beforeRevealToken + 1)
+
+        // Repeat click on the same command still bumps activityRevealToken.
+        state.openCommand(callID: "c1")
+        #expect(state.activityRevealToken == beforeRevealToken + 2)
+
+        state.activityFilter = .commands
+        state.openAgent(callID: "a1")
+        #expect(state.activityFilter == .all)
+        #expect(state.focusedAgentID == "a1")
+        #expect(state.activityRevealToken == beforeRevealToken + 3)
+
+        // A filter that already shows the kind is kept.
+        state.activityFilter = .agents
+        state.openAgent(callID: "a2")
+        #expect(state.activityFilter == .agents)
+    }
+
+    @Test @MainActor func overviewActivityListClearsPriorCommandAndAnswerTargets() {
+        let state = InspectorState()
+        state.openCommand(callID: "worker:command")
+        state.close()
+        state.activityFilter = .agents
+        state.openAgent(callID: nil)
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .agents)
+        #expect(state.focusedCommandID == nil)
+
+        state.openAgent(callID: "waiting", focusAnswer: true)
+        #expect(state.focusedAgentID == "waiting")
+        state.openAgent(callID: nil)
+        #expect(state.focusedAgentID == nil)
+        #expect(state.pendingAnswerAgentID == nil)
+    }
+
+    @Test func eventTargetsResolveRegistryIDsToInspectorCalls() {
+        let commands: [InspectorCommandItem] = [
+            .init(id: "old", command: "old", sequence: 1, jobID: "j1"),
+            .init(id: "call", command: "new", sequence: 2, jobID: "j1"),
+            .init(id: "nested", parentCallID: "worker", command: "child", sequence: 3, jobID: "j1"),
+            .init(id: "job:j12", command: "watched"),
+        ]
+        #expect(TranscriptEventTarget.command("j1", in: commands) == nil)
+        #expect(TranscriptEventTarget.command("j1", in: Array(commands.dropFirst())) == "call")
+        #expect(TranscriptEventTarget.command("j12", in: commands) == "job:j12")
+        #expect(TranscriptEventTarget.command("", in: commands) == nil)
+
+        let agents: [InspectorAgentItem] = [
+            .init(id: "delegate", workerID: "w1", role: "worker", status: .waiting, sequence: 2),
+            .init(id: "prior", workerID: "w1", role: "worker", status: .completed, sequence: 1),
+        ]
+        #expect(TranscriptEventTarget.worker("w1", in: agents) == nil)
+        #expect(TranscriptEventTarget.worker("w1", in: [agents[0]])?.id == "delegate")
+        #expect(TranscriptEventTarget.worker("w2", in: agents) == nil)
+    }
+
+    @Test func scheduleEventMatchesOnlyAnUnambiguousSessionSchedule() {
+        let schedules = [
+            Schedule(id: "a", title: "A", prompt: "check", sessionID: "one"),
+            Schedule(id: "b", title: "B", prompt: "review", sessionID: "one"),
+            Schedule(id: "c", title: "C", prompt: "review", runs: ["two"]),
+        ]
+        #expect(TranscriptEventTarget.schedule("review", sessionID: "one", in: schedules)?.id == "b")
+        #expect(TranscriptEventTarget.schedule("edited", sessionID: "one", in: schedules) == nil)
+        #expect(TranscriptEventTarget.schedule("review", sessionID: "two", in: schedules)?.id == "c")
+        #expect(TranscriptEventTarget.schedule("deleted", sessionID: "two", in: schedules) == nil)
+        #expect(TranscriptEventTarget.schedule("review", sessionID: nil, in: schedules) == nil)
+    }
+
+    @Test @MainActor func answerFocusDoesNotFollowOtherInspectorActions() {
+        let state = InspectorState(windowWidth: 2000)
+        state.openAgent(callID: "a", focusAnswer: true)
+        #expect(state.pendingAnswerAgentID == "a")
+        state.openAgent(callID: "a")
+        #expect(state.pendingAnswerAgentID == nil)
+        state.openAgent(callID: "a", focusAnswer: true)
+        state.openCommand(callID: "c")
+        #expect(state.pendingAnswerAgentID == nil)
+    }
+
+    @Test @MainActor func leavingTheFilesTabDismissesItsOverlays() {
+        let state = InspectorState()
+        state.isQuickOpenPresented = true
+        state.isFileListDropdownPresented = true
+        state.activeTab = .activity
+        #expect(!state.isQuickOpenPresented)
+        #expect(!state.isFileListDropdownPresented)
+
+        state.activeTab = .files
+        state.isFileListDropdownPresented = true
+        state.close()
+        #expect(!state.isFileListDropdownPresented)
+    }
+
+    @Test func fileListCollapsesBelowTheThreshold() {
+        typealias Files = InspectorFiles
+        #expect(Files.collapsesList(tabWidth: 320))
+        #expect(Files.collapsesList(tabWidth: Files.listCollapseWidth - 1))
+        #expect(!Files.collapsesList(tabWidth: Files.listCollapseWidth))
+
+        // Wide enough: the column shows unless the user hid it.
+        #expect(Files.showsListColumn(tabWidth: 600, showFileList: true))
+        #expect(!Files.showsListColumn(tabWidth: 600, showFileList: false))
+        // Too narrow: never a column, whatever the preference.
+        #expect(!Files.showsListColumn(tabWidth: 380, showFileList: true))
+
+        // About a third of the tab, within bounds, and the viewer keeps the larger share.
+        #expect(Files.listWidth(tabWidth: Files.listCollapseWidth) == Files.minListWidth)
+        #expect(Files.listWidth(tabWidth: 600) == 204)
+        #expect(Files.listWidth(tabWidth: 2000) == Files.maxListWidth)
+        for width in stride(from: Files.listCollapseWidth, through: 1600, by: 40) {
+            #expect(width - Files.listWidth(tabWidth: width) >= 270)
+        }
+    }
+
+    @Test func viewerModeFallsBackToSourceWithoutADiff() {
+        typealias Files = InspectorFiles
+        // Changed: Diff is always there (it is every changed file).
+        #expect(Files.isDiffAvailable(filter: .changed, selectedFileHasDiff: false))
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .changed, selectedFileHasDiff: false) == .diff)
+        // All: only for a file that has changes in the scope.
+        #expect(!Files.isDiffAvailable(filter: .all, selectedFileHasDiff: false))
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .all, selectedFileHasDiff: false) == .source)
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .all, selectedFileHasDiff: true) == .diff)
+        #expect(Files.effectiveViewerMode(requested: .source, filter: .all, selectedFileHasDiff: true) == .source)
+
+        #expect(Files.isEditStream(scope: .session, sessionMode: .stream))
+        #expect(!Files.isEditStream(scope: .session, sessionMode: .files))
+        #expect(!Files.isEditStream(scope: .branch, sessionMode: .stream))
+
+        // The list header's one-click segments.
+        #expect(Files.listSegment(filter: .changed, scope: .session) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .singleEdit(callID: "c")) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .branch) == .branch)
+        #expect(Files.listSegment(filter: .all, scope: .branch) == .all)
+        #expect(!Files.isEditStream(scope: .singleEdit(callID: "c"), sessionMode: .stream))
+    }
+
+    @Test func branchViewStateResolutionCoversLoadingErrorsAndNoBaseBranch() {
+        // Before the first load completes, stay in loading state (never flash empty/not-a-repo/no-base).
+        let initial = BranchViewState.resolve(
+            hasLoadedGit: false,
+            isLoadingGit: false,
+            hasGitRepo: false,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(initial.isLoading)
+        #expect(!initial.isNotAGitRepo)
+        #expect(!initial.lacksBaseBranch)
+        #expect(!initial.effectiveUncommittedOnly)
+
+        // Git error must not masquerade as lacksBaseBranch or isNotAGitRepo.
+        let errored = BranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: nil,
+            gitError: "git diff failed",
+            requestedUncommittedOnly: false
+        )
+        #expect(!errored.isLoading)
+        #expect(!errored.isNotAGitRepo)
+        #expect(!errored.lacksBaseBranch)
+        #expect(!errored.effectiveUncommittedOnly)
+        #expect(errored.gitError == "git diff failed")
+
+        // Non-git folder.
+        let nonGit = BranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: false,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!nonGit.isLoading)
+        #expect(nonGit.isNotAGitRepo)
+        #expect(!nonGit.lacksBaseBranch)
+
+        // Git repo with no detected base branch forces effectiveUncommittedOnly.
+        let noBase = BranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!noBase.isLoading)
+        #expect(!noBase.isNotAGitRepo)
+        #expect(noBase.lacksBaseBranch)
+        #expect(noBase.effectiveUncommittedOnly)
+
+        // Normal feature branch honors requestedUncommittedOnly.
+        let fullBranch = BranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: "main",
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!fullBranch.lacksBaseBranch)
+        #expect(!fullBranch.effectiveUncommittedOnly)
+        #expect(fullBranch.baseBranchName == "main")
+
+        let uncommitted = BranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: "main",
+            gitError: nil,
+            requestedUncommittedOnly: true
+        )
+        #expect(!uncommitted.lacksBaseBranch)
+        #expect(uncommitted.effectiveUncommittedOnly)
+    }
+
+    @Test func sourceModeAutoHidesFileListWhenViewingAFile() {
+        typealias Files = InspectorFiles
+        // Diff mode honors the general showFileList preference.
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .diff, hasOpenFile: true, showFileListInSource: false
+        ))
+        #expect(!Files.showsListColumn(
+            tabWidth: 640, showFileList: false, viewerMode: .diff, hasOpenFile: true, showFileListInSource: true
+        ))
+
+        // Source mode with an open file auto-hides the permanent list column by default,
+        // and pops it back open when showFileListInSource is toggled on.
+        #expect(!Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: false
+        ))
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: true
+        ))
+
+        // Source mode with no file open yet still honors showFileList so the user can pick one.
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: false, showFileListInSource: false
+        ))
+
+        // Narrow widths always collapse the column regardless of mode or toggle.
+        #expect(!Files.showsListColumn(
+            tabWidth: 380, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: true
+        ))
+    }
+
+    @Test func pathBreadcrumbSplitsWorkspaceAndDirectoriesCleanly() {
+        typealias Files = InspectorFiles
+        let nested = Files.pathBreadcrumb(
+            forDisplayPath: "app/macos/Sources/SidebarGrouping.swift",
+            workspaceName: "pcode"
+        )
+        #expect(nested == Files.PathBreadcrumb(
+            directories: ["pcode", "app", "macos", "PCode"],
+            filename: "SidebarGrouping.swift"
+        ))
+
+        let topLevel = Files.pathBreadcrumb(forDisplayPath: "README.md", workspaceName: "pcode")
+        #expect(topLevel == Files.PathBreadcrumb(directories: ["pcode"], filename: "README.md"))
+
+        let dotRelative = Files.pathBreadcrumb(forDisplayPath: "./src/main.py", workspaceName: "pcode")
+        #expect(dotRelative == Files.PathBreadcrumb(directories: ["pcode", "src"], filename: "main.py"))
+
+        let absolute = Files.pathBreadcrumb(forDisplayPath: "/tmp/scratch/foo.swift", workspaceName: "pcode")
+        #expect(absolute == Files.PathBreadcrumb(directories: ["tmp", "scratch"], filename: "foo.swift"))
+
+        let empty = Files.pathBreadcrumb(forDisplayPath: "", workspaceName: "pcode")
+        #expect(empty == Files.PathBreadcrumb(directories: [], filename: ""))
+    }
+
+    @Test func openTabsStripHidesForSingleOpenFile() {
+        #expect(!SourceViewer.showsOpenTabsStrip(openBufferCount: 0))
+        #expect(!SourceViewer.showsOpenTabsStrip(openBufferCount: 1))
+        #expect(SourceViewer.showsOpenTabsStrip(openBufferCount: 2))
+    }
+
+    @Test @MainActor func overlayBottomInsetClampsToTrayAndPreservesMinOverlayHeight() {
+        typealias Split = InspectorSplit<EmptyView>
+        #expect(Split.minOverlayHeight == 200)
+        // Terminal panes (or zero/negative tray measurements) keep full overlay height.
+        #expect(Split.overlayBottomInset(trayHeight: 0, containerHeight: 700) == 0)
+        #expect(Split.overlayBottomInset(trayHeight: -20, containerHeight: 700) == 0)
+        // Standard native composer tray + strip stays completely uncovered.
+        #expect(Split.overlayBottomInset(trayHeight: 148, containerHeight: 700) == 148)
+        // Tall tray + trust notice + open bottom shell still preserves at least `minOverlayHeight`.
+        #expect(Split.overlayBottomInset(trayHeight: 420, containerHeight: 500) == 300)
+        // Very short container never produces a negative inset.
+        #expect(Split.overlayBottomInset(trayHeight: 148, containerHeight: 180) == 0)
+
+        #expect(InspectorOverlayBottomInsetKey.defaultValue == 0)
+        var reduced: CGFloat = 0
+        InspectorOverlayBottomInsetKey.reduce(value: &reduced) { 132 }
+        InspectorOverlayBottomInsetKey.reduce(value: &reduced) { 96 }
+        #expect(reduced == 132)
+    }
+}

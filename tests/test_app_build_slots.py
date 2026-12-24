@@ -112,7 +112,7 @@ def test_a_slot_stays_taken_until_its_xcodebuild_exits(tmp_path, builds):
 FAKE_XCODEBUILD = """#!/bin/sh
 case "$*" in *-resolvePackageDependencies*) exit 0 ;; esac
 echo "$PWD" >> "$FAKE_LOG"
-echo "$PWD/app/macos/PCode/A.swift:1: error: nope"
+echo "$PWD/app/macos/Sources/A.swift:1: error: nope"
 printf '\\377 not UTF-8\\n'
 while [ -e "$FAKE_HOLD" ]; do sleep 0.1; done
 exit "${FAKE_EXIT:-0}"
@@ -151,8 +151,8 @@ class TestBuildScript:
         kit.write_text("#!/bin/sh\nln -sfn /kit app/macos/GhosttyKit\n")
         kit.chmod(0o755)
         for file in (
-            "app/macos/PCode/A.swift",
-            "app/macos/PCode/B.swift",
+            "app/macos/Sources/A.swift",
+            "app/macos/Sources/B.swift",
             "app/ghostty.lock",
             "tests/data/x.json",
             PINS,
@@ -175,11 +175,11 @@ class TestBuildScript:
         one, two = self.checkout(tmp_path, "one"), self.checkout(tmp_path, "two")
         assert self.build(one, env).returncode == 0
         slot = tmp_path / "home/Library/Caches/pcode/build-slots/1"
-        sources = slot / "src/app/macos/PCode"
+        sources = slot / "src/app/macos/Sources"
         (sources / "Gone.swift").write_text("another checkout's file")
         for file in sources.iterdir():
             os.utime(file, (1, 1))
-        (two / "app/macos/PCode/A.swift").write_text("diff\n")  # same size
+        (two / "app/macos/Sources/A.swift").write_text("diff\n")  # same size
 
         assert self.build(two, env).returncode == 0
         assert (sources / "A.swift").read_text() == "diff\n"
@@ -193,7 +193,7 @@ class TestBuildScript:
         one = self.checkout(tmp_path, "one")
         result = self.build(one, env, FAKE_EXIT="65")
         assert result.returncode == 65
-        assert f"{one.resolve()}/app/macos/PCode/A.swift:1: error: nope" in result.stdout
+        assert f"{one.resolve()}/app/macos/Sources/A.swift:1: error: nope" in result.stdout
         assert "build-slots/1/src" not in result.stdout
 
     def test_only_as_many_builds_run_as_there_are_slots(self, tmp_path, env):

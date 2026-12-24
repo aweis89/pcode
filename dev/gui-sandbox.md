@@ -2,7 +2,7 @@
 
 User docs: `docs/app/gui-sandbox.md`. This file is the contract between the
 Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
-(`app/macos/PCode/PCodeVirtualDisplay*.swift`, `PCodeGUISandbox*.swift`).
+(`app/macos/Sources/VirtualDisplay*.swift`, `GUISandbox*.swift`).
 
 ## Shape
 
@@ -24,7 +24,7 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
     that orders a window or asks for a screen acquires the display. Headless
     tests and test discovery don't need a monitor. If AppKit orders another
     window while the first is waiting for the display, its order waits too.
-  - Test processes (`PCodeTestDisplay`) post the distributed notification
+  - Test processes (`TestDisplay`) post the distributed notification
     `com.pcode.virtualDisplay.request`; the installed production app
     (`com.pcode.terminal`) makes or keeps the display, and the test adopts it.
     A test only creates its own when no Pcode.app answers within 5 s (so an

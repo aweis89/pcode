@@ -1,15 +1,15 @@
 // swift-tools-version:5.9
 // Every Swift library Pcode.app uses. Pcode.xcodeproj links this package's one
 // product, so a new library is a change here alone: add it below and to
-// PCodeDeps.swift, build with PCODE_UPDATE_PACKAGES=1, then commit the Package.resolved Xcode updates in
+// Deps.swift, build with PCODE_UPDATE_PACKAGES=1, then commit the Package.resolved Xcode updates in
 // Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm.
 import PackageDescription
 
 let package = Package(
-    name: "PCodeDeps",
+    name: "Deps",
     platforms: [.macOS("15.0")],
     products: [
-        .library(name: "PCodeDeps", targets: ["PCodeDeps"]),
+        .library(name: "Deps", targets: ["Deps"]),
     ],
     dependencies: [
         .package(url: "https://github.com/gonzalezreal/textual", exact: "0.5.0"),
@@ -20,7 +20,7 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "PCodeDeps",
+            name: "Deps",
             dependencies: [
                 .product(name: "Textual", package: "textual"),
                 .product(name: "Markdown", package: "swift-markdown"),

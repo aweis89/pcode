@@ -81,13 +81,13 @@ def test_fresh_environment(bench, monkeypatch, tmp_path):
 
 
 def test_native_view_ignores_covered_transcript(bench):
-    transcript = {"class": "container", "children": [{"class": "PCodeTranscriptScrollView"}]}
-    tree = {"class": "window", "children": [transcript, {"class": "PCodeComposerTextView"}]}
+    transcript = {"class": "container", "children": [{"class": "TranscriptScrollView"}]}
+    tree = {"class": "window", "children": [transcript, {"class": "ComposerTextView"}]}
     assert bench.selected_view(tree) == "activity"
     transcript["alpha"] = 0
     with pytest.raises(SystemExit, match="identify"):
         bench.selected_view(tree)
-    tree["children"].append({"class": "PCodeSelectableProseView"})
+    tree["children"].append({"class": "SelectableProseView"})
     assert bench.selected_view(tree) == "results"
     tree["children"][1]["hidden"] = True
     with pytest.raises(SystemExit, match="native composer"):
@@ -111,8 +111,8 @@ def test_window_rejects_dialogs_or_wrong_selection(bench, tmp_path, monkeypatch)
         {"windows": windows},
         {
             "tree": {
-                "class": "PCodeComposerTextView",
-                "children": [{"class": "PCodeTranscriptScrollView"}],
+                "class": "ComposerTextView",
+                "children": [{"class": "TranscriptScrollView"}],
             }
         },
     ]
@@ -123,14 +123,14 @@ def test_select_activity_rechecks_after_private_click(bench, tmp_path, monkeypat
     dump = {
         "windows": [{"title": "Offline performance check abc", "on_screen": False, "key": False}]
     }
-    transcript = {"class": "PCodeTranscriptScrollView", "frame": [250, 64, 942, 598]}
+    transcript = {"class": "TranscriptScrollView", "frame": [250, 64, 942, 598]}
     results = {
         "tree": {
-            "class": "PCodeComposerTextView",
-            "children": [dict(transcript, alpha=0), {"class": "PCodeSelectableProseView"}],
+            "class": "ComposerTextView",
+            "children": [dict(transcript, alpha=0), {"class": "SelectableProseView"}],
         }
     }
-    activity = {"tree": {"class": "PCodeComposerTextView", "children": [transcript]}}
+    activity = {"tree": {"class": "ComposerTextView", "children": [transcript]}}
     call = Mock(side_effect=[dump, results, {}, dump, activity])
     monkeypatch.setitem(bench.sys.modules, "gdbg", SimpleNamespace(call=call))
     monkeypatch.setattr(bench.time, "sleep", Mock())

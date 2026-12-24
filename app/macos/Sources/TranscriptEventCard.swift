@@ -1,0 +1,157 @@
+import AppKit
+
+/// Presentation only. Never infer authorship from the words in a human prompt.
+struct TranscriptEventCard {
+    let source: String
+    var title: String
+    var symbol: String
+    var target = ""
+    var action = ""
+    var preview = ""
+    var expanded = true
+    var quiet = false
+    /// Drawn without a tint, bar or background: it reports, and asks for nothing.
+    var neutral = false
+    var tint: NSColor?
+    var jobCount = 0
+    var nonZeroExits = 0
+
+    init?(source: String, text: String) {
+        self.source = source
+        let lines = text.split(separator: "\n", maxSplits: 1)
+        let first = lines.first.map(String.init) ?? ""
+        preview = first
+        switch source {
+        case "job":
+            // An exit code isn't a verdict (grep, diff and CI watchers all exit 1), so a
+            // non-zero one is only named in the text, never called a failure or coloured.
+            // A wake may carry more than one notice.
+            let notices = text.components(separatedBy: "\n\n").compactMap { part -> String? in
+                let line = String(part.prefix { !$0.isNewline })
+                guard line.hasPrefix("[j"), line.contains("] "), line.contains(" → ") else { return nil }
+                return line
+            }
+            // The label may hold an arrow of its own; the outcome follows the last one.
+            func outcome(_ line: String) -> Substring {
+                line.range(of: " → ", options: .backwards).map { line[$0.upperBound...] } ?? ""
+            }
+            let nonZero = notices.filter { outcome($0).hasPrefix("exit ") && !outcome($0).hasPrefix("exit 0 ") }
+            let stopped = notices.filter { outcome($0).hasPrefix("stopped ") }
+            let line = nonZero.first ?? stopped.first ?? first
+            if let end = line.firstIndex(of: "]"), line.hasPrefix("[j") {
+                target = String(line[..<end].dropFirst())
+                preview = String(line[end...].dropFirst(2))
+                // Outcome first: a narrow row cuts off the end, and the exit code is the only hint.
+                if let arrow = preview.range(of: " → ", options: .backwards) {
+                    var result = preview[arrow.upperBound...].components(separatedBy: ". Read ")[0]
+                    if result.hasSuffix(".") { result.removeLast() }
+                    preview = "\(result) · \(preview[..<arrow.lowerBound])"
+                }
+            }
+            jobCount = max(1, notices.count)
+            nonZeroExits = nonZero.count
+            quiet = !notices.isEmpty && notices.allSatisfy { outcome($0).hasPrefix("exit ") }
+            neutral = true
+            // The preview already says how it ended; the output is a click away.
+            expanded = notices.isEmpty
+            if notices.count > 1 {
+                title = Self.jobsLabel(count: notices.count, nonZeroExits: nonZeroExits)
+                if !stopped.isEmpty { title += " · \(stopped.count) stopped" }
+            } else {
+                title = stopped.isEmpty ? "Job finished" : "Job stopped"
+            }
+            symbol = stopped.isEmpty ? "circle" : "stop.circle"
+            action = "View output"
+        case "schedule":
+            title = "Scheduled follow-up"
+            symbol = "clock"
+            action = "Schedules"
+            expanded = false
+        case "conductor":
+            title = "From Conductor"
+            symbol = "point.3.connected.trianglepath.dotted"
+            action = "Conductor"
+        case "side":
+            title = "From side thread"
+            symbol = "arrow.turn.down.right"
+            tint = .systemOrange
+            action = "Side thread"
+        case "worker", "worker_message", "worker_question":
+            target = first
+            preview = lines.dropFirst().first.map { String($0.prefix { !$0.isNewline }) } ?? ""
+            let question = source == "worker_question"
+            quiet = source == "worker"
+            expanded = !quiet
+            title = question ? "Agent question" : quiet ? "Agent report" : "Message to agent"
+            symbol = question ? "questionmark.circle.fill" : quiet ? "doc.text" : "bubble.left"
+            if question { tint = .systemOrange }
+            action = question ? "Answer" : quiet ? "View report" : "View agent"
+        case "event_group":
+            title = text
+            symbol = "square.stack"
+            preview = ""
+            expanded = false
+            neutral = true
+            // The label made by `jobsLabel` is all a group carries; whether any is enough here.
+            nonZeroExits = text.contains(" non-zero exit") ? 1 : 0
+        default: return nil
+        }
+    }
+
+    /// How a job ended, for the tooltip and VoiceOver: its title no longer says.
+    var spokenOutcome: String { source == "job" && !preview.isEmpty ? ", " + preview : "" }
+
+    static func jobsLabel(count: Int, nonZeroExits: Int) -> String {
+        let label = "\(count) job\(count == 1 ? "" : "s") finished"
+        guard nonZeroExits > 0 else { return label }
+        return label + " · \(nonZeroExits) non-zero exit\(nonZeroExits == 1 ? "" : "s")"
+    }
+}
+
+extension TranscriptItem {
+    var eventCard: TranscriptEventCard? {
+        guard !promptSource.isEmpty, case .prompt(_, let text, _) = payload else { return nil }
+        return TranscriptEventCard(source: promptSource, text: text)
+    }
+}
+
+extension ToolGrouper.Projection {
+    /// Only adjacent routine events can roll up. Keep their original IDs and actions on expansion.
+    func groupingEvents(open: Set<String>) -> Self {
+        // Main-turn prompts carry the branch and navigation anchors. A multi-job
+        // wake already has its own compact summary; never merge separate turns.
+        func canFold(_ item: TranscriptItem) -> Bool {
+            !item.isMainTurnPrompt && item.eventCard?.quiet == true
+        }
+        guard items.indices.dropFirst().contains(where: { canFold(items[$0]) && canFold(items[$0 - 1]) }) else { return self }
+        var rows: [TranscriptItem] = []
+        var owners = groupIDByRawItemID
+        var i = 0
+        while i < items.count {
+            let item = items[i]
+            i += 1
+            guard canFold(item), i < items.count,
+                  items[i].depth == item.depth, canFold(items[i]) else {
+                rows.append(item)
+                continue
+            }
+            let start = i - 1
+            while i < items.count, items[i].depth == item.depth, canFold(items[i]) { i += 1 }
+            let run = items[start..<i]
+            let cards = run.compactMap(\.eventCard)
+            let jobs = cards.reduce(0) { $0 + $1.jobCount }
+            let nonZeroExits = cards.reduce(0) { $0 + $1.nonZeroExits }
+            let reports = cards.filter { $0.source != "job" }.count
+            let label = [jobs > 0 ? TranscriptEventCard.jobsLabel(count: jobs, nonZeroExits: nonZeroExits) : nil,
+                         reports > 0 ? "\(reports) agent report\(reports == 1 ? "" : "s")" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+            let id = "events-" + item.id
+            rows.append(TranscriptItem(id: id, payload: .prompt(label: "", text: label, isSide: false),
+                                            revision: UInt64(run.count), depth: item.depth,
+                                            isMainTurnPrompt: false, promptSource: "event_group"))
+            if open.contains(id) { rows.append(contentsOf: run) }
+            else { for child in run { owners[child.id] = id } }
+        }
+        return Self(items: rows, groupIDByRawItemID: owners, narrationIDByRawItemID: narrationIDByRawItemID)
+    }
+}

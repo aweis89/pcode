@@ -149,11 +149,11 @@ def selected_view(tree: dict) -> str:
                 yield from visible(child)
 
     classes = set(visible(tree))
-    if "PCodeComposerTextView" not in classes:
+    if "ComposerTextView" not in classes:
         raise SystemExit("No native composer in the test window")
-    if "PCodeTranscriptScrollView" in classes:
+    if "TranscriptScrollView" in classes:
         return "activity"
-    if "PCodeSelectableProseView" in classes:
+    if "SelectableProseView" in classes:
         return "results"
     raise SystemExit("Cannot identify the selected session view")
 
@@ -177,7 +177,7 @@ def window(socket: Path, hosts: dict, *, select_activity: bool = False) -> tuple
         # The switcher is centered directly above the mounted transcript. Send
         # one in-app click (not an OS event), then verify the view before sampling.
         def transcripts(node):
-            if node["class"] == "PCodeTranscriptScrollView":
+            if node["class"] == "TranscriptScrollView":
                 yield node["frame"]
             for child in node.get("children", []):
                 yield from transcripts(child)
