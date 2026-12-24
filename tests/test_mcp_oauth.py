@@ -407,7 +407,7 @@ def test_registration_forbidden_before_browser(monkeypatch, caplog):
     from mcp.client.auth.exceptions import OAuthRegistrationError
 
     from pcode.diagnostics import error_report
-    from pcode.mcp import error_message
+    from pcode.mcp_errors import error_message
 
     monkeypatch.setitem(globals(), "URL", "https://mcp.figma.com/mcp")
 

@@ -72,14 +72,8 @@ from pcode.edit_preview import StreamingEditPreview
 from pcode.inspection import ToolArchive
 from pcode.job_notices import JobNotices
 from pcode.jobs import registry as job_registry
-from pcode.mcp import (
-    OAUTH_PACKAGES,
-    MCPConnectError,
-    MCPState,
-    deferred_schemas_rejected,
-    find_cause,
-    registration_message,
-)
+from pcode.mcp import MCPConnectError, MCPState, deferred_schemas_rejected
+from pcode.mcp_errors import OAUTH_PACKAGES, find_cause, registration_message
 from pcode.mcp_notice import enabled_servers
 from pcode.native_results import (
     drop_orphaned_native_parts,

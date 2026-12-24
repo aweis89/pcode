@@ -532,7 +532,7 @@ _ACCOUNT_ROTATION_MARKERS = (
 
 def _is_mcp_error(error: BaseException) -> bool:
     """Whether `error` or its cause came from an MCP server/client, not the model provider."""
-    from pcode.mcp import OAUTH_PACKAGES
+    from pcode.mcp_errors import OAUTH_PACKAGES
 
     mcp_pkgs = ("mcp", "fastmcp", "pydantic_ai.mcp", "pcode.mcp", *OAUTH_PACKAGES)
     cur: BaseException | None = error

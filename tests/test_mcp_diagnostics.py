@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from pcode.app import PreviewApp
-from pcode.mcp import error_message
+from pcode.mcp_errors import error_message
 from pcode.sessions import SavedSession
 
 

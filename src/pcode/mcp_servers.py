@@ -685,7 +685,7 @@ class McpServers:
     def report_error(self, name: str, error: Exception) -> None:
         """Keep MCP setup tracebacks even though no model turn was started."""
         from pcode.diagnostics import error_report
-        from pcode.mcp import error_message, registration_message
+        from pcode.mcp_errors import error_message, registration_message
 
         message = error_message(error)
         self._store_error(name, message)
@@ -702,7 +702,7 @@ class McpServers:
 
     def _record_quiet_error(self, name: str, error: Exception) -> None:
         """Record an MCP failure for Pcode.app's popover without writing into the transcript."""
-        from pcode.mcp import error_message
+        from pcode.mcp_errors import error_message
 
         message = error_message(error)
         self._store_error(name, message)

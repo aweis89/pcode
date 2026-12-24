@@ -120,7 +120,7 @@ def mcp_login(name: str) -> int:
     try:
         asyncio.run(MCPState().enable(name, interactive=True))
     except Exception as error:
-        from pcode.mcp import error_message
+        from pcode.mcp_errors import error_message
 
         return _fail(error_message(error))
     print(f"Signed in to {name}.", flush=True)
