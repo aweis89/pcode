@@ -27,7 +27,6 @@ import math
 import os
 import re
 import tempfile
-import textwrap
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -409,17 +408,20 @@ def search_catalogs(
         ]
     else:
         tokens = set(_tokenize(cleaned))
-        if not tokens:
+        exact = any(cleaned == tool.name for c in catalogs.values() for tool in c.tools)
+        if not tokens and not exact:
             ordered = [
                 (server, tool)
                 for server in sorted(catalogs)
                 for tool in sorted(catalogs[server].tools, key=lambda t: t.name)
             ]
         else:
-            scored: list[tuple[int, str, str, CachedTool]] = []
+            scored: list[tuple[float, str, str, CachedTool]] = []
             for server, catalog in catalogs.items():
                 for tool in catalog.tools:
-                    score = _score_tool(cleaned, tokens, server, tool)
+                    # The way to the schema of a tool that was only summarized.
+                    named = cleaned == tool.name
+                    score = math.inf if named else _score_tool(cleaned, tokens, server, tool)
                     if score > 0:
                         scored.append((score, server, tool.name, tool))
             scored.sort(key=lambda item: (-item[0], item[1], item[2]))
@@ -448,7 +450,8 @@ def search_catalogs(
             summarized += 1
             entry = {"server": server, "tool": tool.name}
             if summary := " ".join((tool.description or "").split()):
-                entry["summary"] = textwrap.shorten(summary, SUMMARY_CHARS, placeholder="...")
+                cut = len(summary) > SUMMARY_CHARS
+                entry["summary"] = summary[: SUMMARY_CHARS - 3] + "..." if cut else summary
         result_tools.append(entry)
 
     payload: dict[str, Any] = {
@@ -483,7 +486,7 @@ def search_catalogs(
         if summarized:
             notes.append(
                 f"{summarized} have only a summary. To use one, search for its exact name "
-                "to get its input schema."
+                "on its server to get its input schema."
             )
         if notes:
             payload["note"] = " ".join(notes)

@@ -735,7 +735,18 @@ def test_a_long_search_result_keeps_the_best_schema_and_names_the_rest():
     assert found["tool"] == "delete_event" and found["input_schema"]
 
 
-def test_a_search_result_is_never_stored_away():
+@pytest.mark.parametrize("name", ["get_item", "getItem", "検索", "a_b_c_d_e_f_g_h_i_j_k_l_m"])
+def test_an_exact_name_always_gets_its_schema(name):
+    schema = {"type": "object", "properties": {"a": {"description": "x" * 9_000}}}
+    names = ["aaa", name, f"{name}_batch", name.swapcase() + "_", "getitem"]
+    catalog = ServerCatalog(tools=tuple(CachedTool(n, "説明" * 200, schema) for n in names))
+    first, *rest = search_catalogs({"s": catalog}, query=name)["tools"]
+    assert first["tool"] == name and first["input_schema"] == schema
+    assert all(entry["summary"].startswith("説明") for entry in rest)
+
+
+def test_only_an_absurd_search_result_is_stored_away():
     from pcode.tool_output_limits import create_tool_output_limits
 
-    assert create_tool_output_limits().per_tool["mcp_search"] == []
+    [band] = create_tool_output_limits().per_tool["mcp_search"]
+    assert band.over == 60_000
