@@ -2743,7 +2743,7 @@ class PromptLayout:
         self.kitty_spinners = kitty_spinners
         self.editor = _fit_editor(session)
         self.render_cache = None
-        self.root: HSplit | None = None  # set by `layout()`
+        self.root: MeasuredSplit | None = None  # set by `layout()`
         self.animation_task = None
         self.preview_body = lru_cache(maxsize=1)(_preview_body)
         self.live_delta = LiveDeltaPreview(lambda: self.session.app.invalidate())
@@ -4039,6 +4039,8 @@ class PromptLayout:
 
     def before_render(self, app) -> None:
         self.render_cache = {}
+        if self.root is not None:
+            self.root.begin_frame()
         self.btw.sync()
         transcript, activity = self.transcript, self.activity
         if (

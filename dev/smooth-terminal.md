@@ -34,7 +34,8 @@ open tmp/glide/Glide.app
 .venv/bin/pcode
 ```
 
-Glide reads the usual Ghostty config files. Cmd+R enters reader mode.
+Glide reads `~/.config/ghostty/config` like Ghostty, but its Application Support
+config is in `dev.pcode.glide`, so one kept under Ghostty's bundle ID is ignored. Cmd+R enters reader mode.
 
 ## Checking the motion without looking
 

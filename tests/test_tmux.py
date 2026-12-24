@@ -755,7 +755,7 @@ def test_markdown_code_stays_hidden_until_committed_once(pane, release):
 
 
 PACED_SCRIPT = """
-import pcode.ui
+import pcode.pacing
 from pcode.app import PreviewApp
 from pcode.preferences import save_preferences
 from pcode.runtime import Message, TextDelta
@@ -764,7 +764,7 @@ save_preferences(paced_scrollback="rows")
 # One row a frame and no catch-up: 600 rows take twenty seconds, so the test
 # sees the block half written however loaded the machine is. The second turn
 # lifts the limit once the test opens the gate, and the rest lands at once.
-pcode.ui.PACED_DRAIN_FRAMES = 10**9
+pcode.pacing.PACED_DRAIN_FRAMES = 10**9
 
 class Runtime:
     session = None
@@ -778,7 +778,7 @@ class Runtime:
             yield Message("")
         else:
             await gate()
-            pcode.ui.PACED_DRAIN_FRAMES = 1
+            pcode.pacing.PACED_DRAIN_FRAMES = 1
             yield Message("SECOND_TURN_DONE")
 
 PreviewApp(model="test:local", runtime=Runtime()).run()

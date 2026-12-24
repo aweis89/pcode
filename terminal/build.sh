@@ -14,12 +14,29 @@ cd "$(dirname "$0")/.."
 repo=$(pwd)
 mkdir -p "${1:-tmp/glide}"
 out=$(cd -P "${1:-tmp/glide}" && pwd)
+
+# The checkout and zig's cache are shared by every worktree (tmp/ is).
+lockdir="$repo/tmp/glide.building"
+mkdir -p tmp
+while ! mkdir "$lockdir" 2>/dev/null; do
+    holder=$(cat "$lockdir/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+        rm -rf "$lockdir"
+        continue
+    fi
+    echo "waiting for another Glide build (pid ${holder:-?}; if none is running, remove $lockdir)..." >&2
+    sleep 5
+done
+echo $$ > "$lockdir/pid"
+trap 'rm -rf "$lockdir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 lock=$(tr -d '[:space:]' < terminal/ghostty.lock)
 
 if [ -n "${GLIDE_SRC:-}" ]; then
     src=$(cd -P "$GLIDE_SRC" && pwd)
 else
-    mkdir -p tmp
     src=$(cd -P tmp && pwd)/glide-src
     if [ ! -d "$src/.git" ]; then
         git clone --quiet --filter=blob:none --no-checkout https://github.com/ghostty-org/ghostty.git "$src"

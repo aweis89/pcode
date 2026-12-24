@@ -9,7 +9,7 @@ support with 'smooth;?' (protocol 10). The renderer glides scrolled rows in,
 fades the bottom edge and reveals new rows on its own frame clock. The
 'reader' key table glides back through scrollback.
 ---
- src/Surface.zig                    |  293 ++++-
+ src/Surface.zig                    |  300 ++++-
  src/config/Config.zig              |  124 +-
  src/input/Binding.zig              |   47 +
  src/input/command.zig              |    5 +
@@ -26,13 +26,13 @@ fades the bottom edge and reveals new rows on its own frame clock. The
  src/renderer/shaders/shaders.metal |  228 +++-
  src/terminal/PageList.zig          |   73 +-
  src/terminal/page.zig              |    7 +-
- src/termio/stream_handler.zig      |  163 ++-
- 18 files changed, 4291 insertions(+), 75 deletions(-)
+ src/termio/stream_handler.zig      |  164 ++-
+ 18 files changed, 4299 insertions(+), 75 deletions(-)
  create mode 100644 src/renderer/ViewportGlide.zig
  create mode 100644 src/renderer/frame_log.zig
 
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 59ea36da8..219e9d965 100644
+index 59ea36da8..351862254 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
 @@ -41,6 +41,11 @@ const ProcessInfo = @import("pty.zig").ProcessInfo;
@@ -202,11 +202,11 @@ index 59ea36da8..219e9d965 100644
 +                self.renderer_state.scroll_offset_px = @floatCast(off);
 +            }
 +        }
-     }
- 
-     try self.queueRender();
- }
- 
++    }
++
++    try self.queueRender();
++}
++
 +/// A keybound viewport motion, glided (see `renderer.State.ViewportGlide`).
 +const ViewportMotion = union(enum) {
 +    by: f32,
@@ -258,10 +258,10 @@ index 59ea36da8..219e9d965 100644
 +        .smooth_cruise => try self.glideViewport(.cruise_boost),
 +        .smooth_cruise_speed => {},
 +        else => return self.performBindingAction(action),
-+    }
+     }
 +    return true;
 +}
-+
+ 
 +/// A key was let go: end a `smooth_hold` and a cruise boost, if running.
 +fn releaseViewportKey(self: *Surface) !void {
 +    var changed: ?CruiseState = null;
@@ -276,9 +276,9 @@ index 59ea36da8..219e9d965 100644
 +        if (!std.meta.eql(before, after)) changed = after;
 +    }
 +    if (changed) |state| self.showCruiseState(state);
-+    try self.queueRender();
-+}
-+
+     try self.queueRender();
+ }
+ 
 +/// What the reader sees of a cruise: whether it runs, boosted, and how fast.
 +const CruiseState = struct {
 +    cruising: bool,
@@ -345,7 +345,7 @@ index 59ea36da8..219e9d965 100644
      const grid = coord.convert(.grid, self.size).grid;
      return .{ .x = grid.x, .y = grid.y };
  }
-@@ -4965,6 +5188,10 @@ pub fn posToViewport(self: Surface, xpos: f64, ypos: f64) terminal.point.Coordin
+@@ -4965,6 +5188,17 @@ pub fn posToViewport(self: Surface, xpos: f64, ypos: f64) terminal.point.Coordin
  ///
  /// Precondition: the render_state mutex must be held.
  fn scrollToBottom(self: *Surface) !void {
@@ -353,10 +353,17 @@ index 59ea36da8..219e9d965 100644
 +        self.stopViewportGlide();
 +        try self.queueRender();
 +    }
++    if (self.renderer_state.scroll_offset_px != 0) {
++        // The part of a row a trackpad scroll left behind.
++        self.renderer_state.scroll_offset_px = 0;
++        self.mouse.pending_scroll_y = 0;
++        self.renderer_state.publishHit();
++        try self.queueRender();
++    }
      if (self.io.terminal.screens.active.viewportIsBottom()) return;
      self.io.terminal.scrollViewport(.{ .bottom = {} });
      try self.queueRender();
-@@ -5422,17 +5649,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+@@ -5422,17 +5656,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
              }, .unlocked);
          },
  
@@ -376,7 +383,7 @@ index 59ea36da8..219e9d965 100644
  
          .scroll_to_row => |n| {
              {
-@@ -5458,32 +5677,31 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+@@ -5458,32 +5684,31 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
          },
  
          .scroll_page_up => {
@@ -425,7 +432,7 @@ index 59ea36da8..219e9d965 100644
  
          .jump_to_prompt => |delta| {
              self.queueIo(.{
-@@ -6331,6 +6549,8 @@ fn completeClipboardPaste(
+@@ -6331,6 +6556,8 @@ fn completeClipboardPaste(
          self.renderer_state.mutex.lockUncancelable(global.io());
          defer self.renderer_state.mutex.unlock(global.io());
          const opts: input.paste.Options = .fromTerminal(&self.io.terminal);
@@ -434,7 +441,7 @@ index 59ea36da8..219e9d965 100644
  
          // If we have paste protection enabled, we detect unsafe pastes and return
          // an error. The error approach allows apprt to attempt to complete the paste
-@@ -6803,3 +7023,18 @@ test "promptClickRelativeRow" {
+@@ -6803,3 +7030,18 @@ test "promptClickRelativeRow" {
          try testing.expectEqual(case.expected, promptClickRelativeRow(&pages, prompt, click));
      }
  }
@@ -4885,7 +4892,7 @@ index a8baf03dc..08bbdd384 100644
      /// The semantic prompt state of the row. See `semantic_prompt`.
      pub const SemanticPrompt = enum(u2) {
 diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
-index 0990690bd..2dd17e332 100644
+index 0990690bd..884b2edf4 100644
 --- a/src/termio/stream_handler.zig
 +++ b/src/termio/stream_handler.zig
 @@ -65,7 +65,10 @@ pub const StreamHandler = struct {
@@ -4900,7 +4907,7 @@ index 0990690bd..2dd17e332 100644
  
      /// The DCS handler maintains DCS state. DCS is like CSI or OSC,
      /// but requires more stateful parsing. This is used by functionality
-@@ -519,7 +522,127 @@ pub const StreamHandler = struct {
+@@ -519,7 +522,128 @@ pub const StreamHandler = struct {
  
          // log.warn("APC command: {}", .{result});
          switch (result) {
@@ -4985,7 +4992,8 @@ index 0990690bd..2dd17e332 100644
 +                        else switch (active_top.upOverflow(@intCast(-r.top))) {
 +                            .offset => |p| p,
 +                            .overflow => |o| blk: {
-+                                start_idx = o.remaining;
++                                // Rows from before the oldest one, which may be all of them.
++                                start_idx = @min(o.remaining, r.count);
 +                                break :blk o.end;
 +                            },
 +                        };
@@ -5029,7 +5037,7 @@ index 0990690bd..2dd17e332 100644
              .kitty => |*kitty_cmd| {
                  if (self.terminal.kittyGraphics(global.io(), self.alloc, kitty_cmd)) |resp| {
                      var buf: [1024]u8 = undefined;
-@@ -639,6 +762,18 @@ pub const StreamHandler = struct {
+@@ -639,6 +763,18 @@ pub const StreamHandler = struct {
      }
  
      pub fn setMode(self: *StreamHandler, mode: terminal.Mode, enabled: bool) !void {
@@ -5048,7 +5056,7 @@ index 0990690bd..2dd17e332 100644
          // Note: this function doesn't need to grab the render state or
          // terminal locks because it is only called from process() which
          // grabs the lock.
-@@ -948,12 +1083,27 @@ pub const StreamHandler = struct {
+@@ -948,12 +1084,27 @@ pub const StreamHandler = struct {
          self.terminal.configureCharset(slot, set);
      }
  
@@ -5076,7 +5084,7 @@ index 0990690bd..2dd17e332 100644
          try self.setMouseShape(.text);
  
          // xterm goes back to 80 columns if DECCOLM had set 132.
-@@ -1533,12 +1683,17 @@ pub const StreamHandler = struct {
+@@ -1533,12 +1684,17 @@ pub const StreamHandler = struct {
                  self.surfaceMessageWriter(.{ .stop_command = code });
              },
  
