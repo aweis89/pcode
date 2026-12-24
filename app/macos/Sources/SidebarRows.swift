@@ -459,6 +459,11 @@ struct SessionRow<Actions: View>: View {
         )
     }
 
+    /// Said of nested rows too: a fork can sit under a grandparent while its parent is elsewhere.
+    private var forkOrigin: String? {
+        forkLink?.parent.map { "Forked from \($0.title)" }
+    }
+
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
             return "Forked from \(parent)"
@@ -494,7 +499,7 @@ struct SessionRow<Actions: View>: View {
         }
         if let forkLink, let onOpenFork {
             if let parent = forkLink.parent {
-                Button("Open Parent Session", action: { onOpenFork(parent.id) })
+                Button("Open Parent \(parent.title)", action: { onOpenFork(parent.id) })
             }
             ForEach(forkLink.forks) { fork in
                 Button("Open Fork \(fork.title)", action: { onOpenFork(fork.id) })
@@ -685,7 +690,9 @@ struct SessionRow<Actions: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Peek already names the session, and a tooltip would cover its card.
-                    .help(isPeeked ? "" : Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName))
+                    .help(isPeeked ? "" : [
+                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin,
+                    ].compactMap { $0 }.joined(separator: "\n"))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)
@@ -776,7 +783,9 @@ struct SessionRow<Actions: View>: View {
         // A click opens the session; it must not pull the keyboard off the composer or add
         // every sidebar row to the Tab focus graph.
         .focusable(false)
-        .accessibilityLabel(Self.accessibilityTitle(title: title, titleDetail: titleDetail, subtitle: subtitleText))
+        .accessibilityLabel(Self.accessibilityTitle(
+            title: title, titleDetail: titleDetail,
+            subtitle: [subtitleText, forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,

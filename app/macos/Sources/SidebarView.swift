@@ -316,7 +316,6 @@ private struct SidebarSessionList: View, Equatable {
     var body: some View {
         let isToDo = list.groupMode == .todo && !list.unreadFilterOn
         let todoSections = isToDo ? list.flatSections() : []
-        let families = list.forkFamilies(todoSections)
         let running = todoSections.filter { $0.kind == .running }
         let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty } == true
         let done = todoSections.filter { $0.kind == .done }
@@ -331,11 +330,11 @@ private struct SidebarSessionList: View, Equatable {
                         .padding(.trailing, 10)
                 }
             if hasRunningTray, let runningSection = running.first {
-                runningFooter(running, families: families, liveCount: runningSection.liveCount)
+                runningFooter(running, of: todoSections, liveCount: runningSection.liveCount)
             }
             VStack(spacing: 0) {
                 if isToDo {
-                    doneFooter(done, families: families, hasRunningTray: hasRunningTray)
+                    doneFooter(done, of: todoSections, hasRunningTray: hasRunningTray)
                 } else if !resources.sessionHistory.archivedHistory.isEmpty {
                     ArchivedSessionsFooter(count: resources.sessionHistory.archivedHistory.count) {
                         workspace.presentArchivedSessions()
@@ -488,6 +487,12 @@ private struct SidebarSessionList: View, Equatable {
                 }
                 // Following a fork link is asking where the relative is.
                 .onChange(of: list.revealSelectionSignal) { _, _ in
+                    if list.groupMode == .todo, !list.unreadFilterOn, let key = list.selectedRowKey,
+                       list.flatSections().contains(where: { section in
+                           section.kind == .done && section.entries.contains { $0.row.key == key }
+                       }) {
+                        doneCollapsed = false
+                    }
                     DispatchQueue.main.async {
                         DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
                     }
@@ -527,13 +532,13 @@ private struct SidebarSessionList: View, Equatable {
         let excluded: Set<SidebarFlatSectionKind> = list.groupMode == .todo ? [.running, .done] : [.done]
         let sections = list.flatSections()
         flatSections(
-            sections.filter { !excluded.contains($0.kind) }, families: list.forkFamilies(sections), now: now)
+            sections.filter { !excluded.contains($0.kind) }, of: sections, now: now)
     }
 
     /// To Do's running sessions, anchored above Done so active work stays distinct from To Do.
     private func runningFooter(
         _ running: [SidebarRowList.FlatSection],
-        families: SidebarForkFamilies,
+        of allSections: [SidebarRowList.FlatSection],
         liveCount: Int
     ) -> some View {
         let selectedKey = list.selectedRowKey
@@ -543,7 +548,7 @@ private struct SidebarSessionList: View, Equatable {
         return RunningFooter(count: liveCount, selectedRowKey: selectedRunningKey) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
-                    flatSections(running, families: families, now: now, showsHeaders: false)
+                    flatSections(running, of: allSections, now: now, showsHeaders: false)
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 8)
@@ -555,13 +560,14 @@ private struct SidebarSessionList: View, Equatable {
     /// To Do's finished sessions, where the other views have Archived.
     private func doneFooter(
         _ done: [SidebarRowList.FlatSection],
-        families: SidebarForkFamilies,
+        of allSections: [SidebarRowList.FlatSection],
         hasRunningTray: Bool
     ) -> some View {
         let archived = resources.sessionHistory.archivedHistory.count
         return DoneFooter(
             count: (done.first?.liveCount ?? 0) + list.olderCount,
             hasRunningTray: hasRunningTray,
+            revealSignal: list.revealSelectionSignal,
             collapsed: $doneCollapsed,
             customHeight: $doneCustomHeight,
             containerHeight: layoutHeight,
@@ -579,7 +585,7 @@ private struct SidebarSessionList: View, Equatable {
                             .padding(.leading, 8)
                             .padding(.vertical, 4)
                     }
-                    flatSections(done, families: families, now: now, showsHeaders: false)
+                    flatSections(done, of: allSections, now: now, showsHeaders: false)
                     if archived > 0 {
                         ArchivedSessionsFooter(count: archived) { workspace.presentArchivedSessions() }
                     }
@@ -593,7 +599,7 @@ private struct SidebarSessionList: View, Equatable {
 
     private func flatSections(
         _ sections: [SidebarRowList.FlatSection],
-        families: SidebarForkFamilies,
+        of allSections: [SidebarRowList.FlatSection],
         now: Date,
         showsHeaders: Bool = true
     ) -> some View {
@@ -605,7 +611,7 @@ private struct SidebarSessionList: View, Equatable {
             pendingSelection: workspace.pendingSelection,
             paneTitles: workspace.paneTitles,
             sections: sections,
-            families: families,
+            allSections: allSections,
             now: now,
             showsHeaders: showsHeaders,
             rowMenu: { rowMenu($0) }
@@ -965,8 +971,9 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     /// Re-resolves the short-id map when a pane is retitled (`SidebarTitleDetail`).
     @ObservedObject var paneTitles: PaneTitleSignal
     let sections: [SidebarRowList.FlatSection]
-    /// Forks across every section of the view, including those drawn elsewhere (To Do's trays).
-    let families: SidebarForkFamilies
+    /// Every section of the view, including those drawn elsewhere (To Do's trays): forks link
+    /// across them. Related here, not by the parent view, so a retitled session's links follow.
+    let allSections: [SidebarRowList.FlatSection]
     let now: Date
     var showsHeaders = true
     @ViewBuilder var rowMenu: (SidebarRow) -> RowMenu
@@ -1025,7 +1032,8 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
 
     /// No spacing of its own: a fork's connector has to reach the row above.
     private func rows(
-        _ entries: [SidebarRowList.FolderRow], in kind: SidebarFlatSectionKind, selected: UUID?,
+        _ entries: [SidebarRowList.FolderRow], in kind: SidebarFlatSectionKind,
+        families: SidebarForkFamilies, selected: UUID?,
         titleDetails: [String: String]
     ) -> some View {
         let nested = families.nested(entries)
@@ -1048,7 +1056,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         flatSection: kind,
                         doneAction: list.doneAction(for: entry.row),
                         titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
-                        forkLink: families.link(for: entry.row, isNested: isNested)
+                        forkLink: families.link(for: entry.row)
                     ),
                     menu: rowMenu
                 )
@@ -1065,6 +1073,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         let selected = workspace.selected
         let selectedKey = list.selectedRowKey
         let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
+        let families = list.forkFamilies(allSections)
         let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
@@ -1098,7 +1107,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                             .padding(.vertical, 4)
                     }
                     if !visible.isEmpty {
-                        rows(visible, in: section.kind, selected: selected, titleDetails: titleDetails)
+                        rows(visible, in: section.kind, families: families, selected: selected, titleDetails: titleDetails)
                             .transition(.identity)
                     }
                     if section.kind == .todo && visible.count < count {

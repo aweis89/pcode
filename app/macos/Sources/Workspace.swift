@@ -3846,12 +3846,12 @@ final class Workspace: ObservableObject {
 
     /// Go from a sidebar row to the session it was forked from, or to one of its forks.
     func openForkRelative(_ sessionID: String) {
+        sidebarList.revealWhenSelected(sessionID)
         if let row = sidebarList.rows.first(where: { $0.sessionID == sessionID }) {
             choose(row)
         } else {
             openSessionByID(sessionID)
         }
-        sidebarList.revealSelection()
     }
 
     /// Next/Previous Unread: the next unread session after the selected one, in sidebar
@@ -4089,6 +4089,7 @@ final class Workspace: ObservableObject {
         }
         selected = pane.id
         pendingSelection.settle()
+        sidebarList.didSelect(pane.sessionID)
         conductor.previousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).

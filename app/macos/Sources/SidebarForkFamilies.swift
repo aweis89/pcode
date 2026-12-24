@@ -19,7 +19,7 @@ struct SidebarForkLink: Equatable {
         }
     }
 
-    /// The session this row was forked from, unless the row is nested under it.
+    /// The session this row was forked from.
     var parent: Member?
     /// Unfinished forks listed in another section.
     var forks: [Member] = []
@@ -50,10 +50,14 @@ struct SidebarForkFamilies {
     private var listed: [String: Listed] = [:]
     private var order: [String] = []
     private var families: [String: [SidebarForkLink.Member]] = [:]
+    /// Unfinished forks by their closest relative above in each other list.
+    private var forksElsewhere: [String: [SidebarForkLink.Member]] = [:]
 
-    /// `lists` are the view's sections, or its one unsectioned list with a nil kind.
+    /// `lists` are the view's sections, or its one unsectioned list with a nil kind. Without
+    /// `links`, only `nested` can be asked, which spares resolving every relative's status.
     init(
-        _ lists: [(kind: SidebarFlatSectionKind?, entries: [Row])], facts: SidebarRowFacts, selectedKey: String? = nil
+        _ lists: [(kind: SidebarFlatSectionKind?, entries: [Row])], facts: SidebarRowFacts, selectedKey: String? = nil,
+        links: Bool = true
     ) {
         self.facts = facts
         var selected: String?
@@ -76,7 +80,31 @@ struct SidebarForkFamilies {
                 id = parent
             }
         }
-        families = buildFamilies()
+        cutLoops()
+        if links {
+            families = buildFamilies()
+            forksElsewhere = buildForksElsewhere()
+        }
+    }
+
+    /// Bad data can fork sessions from each other. Cut each loop in one fixed place, so the
+    /// rows come out in the same order however they went in.
+    private mutating func cutLoops() {
+        var checked: Set<String> = []
+        for id in Array(parents.keys) {
+            var path: [String] = []
+            var onPath: Set<String> = []
+            var current: String? = id
+            while let node = current, checked.insert(node).inserted {
+                path.append(node)
+                onPath.insert(node)
+                current = parents[node]
+            }
+            if let node = current, onPath.contains(node), let start = path.firstIndex(of: node),
+               let first = path[start...].min() {
+                parents[first] = nil
+            }
+        }
     }
 
     /// A blank draft is not a session yet, even when it was opened from one.
@@ -86,12 +114,11 @@ struct SidebarForkFamilies {
         return id
     }
 
-    /// Parent first, up to the oldest one known. Ends where bad data loops.
+    /// Parent first, up to the oldest one known.
     private func ancestors(of id: String) -> [String] {
         var result: [String] = []
-        var seen: Set<String> = [id]
         var current = id
-        while let parent = parents[current], seen.insert(parent).inserted {
+        while let parent = parents[current] {
             result.append(parent)
             current = parent
         }
@@ -99,12 +126,7 @@ struct SidebarForkFamilies {
     }
 
     private func root(of id: String) -> String {
-        let chain = [id] + ancestors(of: id)
-        // In a loop every member must agree on one root.
-        if let last = chain.last, let back = parents[last], let start = chain.firstIndex(of: back) {
-            return chain[start...].min() ?? last
-        }
-        return chain.last ?? id
+        ancestors(of: id).last ?? id
     }
 
     // MARK: Travelling together
@@ -161,19 +183,31 @@ struct SidebarForkFamilies {
     // MARK: Links
 
     /// What `row` shows of relatives that aren't drawn with it; nil outside a family.
-    func link(for row: SidebarRow, isNested: Bool = false) -> SidebarForkLink? {
-        guard !parents.isEmpty, let id = Self.sessionID(row), let own = listed[id],
-              let family = families[root(of: id)], family.count > 1 else { return nil }
-        let forks = family.filter { member in
-            guard member.id != id, let other = listed[member.id], other.kind != .done,
-                  own.kind == nil || other.list != own.list else { return false }
-            // Only on the closest relative in this list, not on every ancestor.
-            return ancestors(of: member.id).first { listed[$0]?.list == own.list } == id
-        }
+    func link(for row: SidebarRow) -> SidebarForkLink? {
+        guard !families.isEmpty, let id = Self.sessionID(row), listed[id] != nil,
+              let family = families[root(of: id)] else { return nil }
         return SidebarForkLink(
-            parent: isNested ? nil : parents[id].flatMap { parent in family.first { $0.id == parent } },
-            forks: forks, family: family,
-            isRelatedToSelection: selectedID.map { $0 != id && family.map(\.id).contains($0) } ?? false)
+            parent: parents[id].flatMap { parent in family.first { $0.id == parent } },
+            forks: forksElsewhere[id] ?? [], family: family,
+            isRelatedToSelection: selectedID.map { selected in
+                selected != id && family.contains { $0.id == selected }
+            } ?? false)
+    }
+
+    private func buildForksElsewhere() -> [String: [SidebarForkLink.Member]] {
+        var result: [String: [SidebarForkLink.Member]] = [:]
+        for member in families.values.joined() {
+            guard let own = listed[member.id], own.kind != .done else { continue }
+            // Forks in the same section are drawn there. Only the closest relative in each of
+            // the others counts this one, not every ancestor.
+            var counted: Set<Int> = own.kind == nil ? [] : [own.list]
+            for ancestor in ancestors(of: member.id) {
+                if let list = listed[ancestor]?.list, counted.insert(list).inserted {
+                    result[ancestor, default: []].append(member)
+                }
+            }
+        }
+        return result
     }
 
     private func buildFamilies() -> [String: [SidebarForkLink.Member]] {
@@ -191,8 +225,7 @@ struct SidebarForkFamilies {
             var children: [String: [String]] = [:]
             var tops: [String] = []
             for id in ids {
-                // `ancestors` stops at a loop's start, so a looped family needs its root as the top.
-                if let parent = parents[id], members.contains(parent), id != root(of: id) {
+                if let parent = parents[id], members.contains(parent) {
                     children[parent, default: []].append(id)
                 } else {
                     tops.append(id)
@@ -288,7 +321,7 @@ struct SidebarForksElsewhereButton: View {
         }
         .focusable(false)
         .help(help)
-        .accessibilityLabel("\(link.forks.count) fork\(link.forks.count == 1 ? "" : "s") in other sections")
+        .accessibilityLabel(help)
     }
 
     private var label: some View {

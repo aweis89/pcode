@@ -86,7 +86,7 @@ enum SidebarRowList {
         _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow], facts: SidebarRowFacts
     ) -> [FlatSection] {
         let rows = sections.map { section in section.ids.map { entries[$0] } }
-        let families = SidebarForkFamilies(zip(sections, rows).map { ($0.kind, $1) }, facts: facts)
+        let families = SidebarForkFamilies(zip(sections, rows).map { ($0.kind, $1) }, facts: facts, links: false)
         return zip(sections, rows).map { section, rows in
             (kind: section.kind, liveCount: section.liveCount, entries: families.nested(rows).map(\.entry))
         }
