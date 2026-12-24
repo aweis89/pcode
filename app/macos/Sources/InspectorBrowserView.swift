@@ -283,7 +283,8 @@ private struct BrowserPageView<TrailingControls: View>: View {
                 if !addressFocused {
                     BrowserPictureInPictureButton(tab: tab)
                         .padding(.vertical, -2) // a 20pt accessory inside the 4pt-padded pill
-                    if !isCompactToolbar {
+                    // Only with room to spare: ⋯ has the same choices.
+                    if (toolbarWidth ?? .infinity) >= inlineToolsThreshold + 23 {
                         BrowserAdaptiveDarkButton(
                             dark: tab.adaptiveDark, settings: settings, roomForLabel: (toolbarWidth ?? 0) >= 620
                         )

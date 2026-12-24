@@ -71,6 +71,7 @@ struct BrowserSidebarAddress: View {
                 .buttonStyle(.plain)
                 .help(displayedURL.isEmpty ? "Search or enter URL (⌘L)" : "\(displayedURL) (⌘L)")
                 BrowserPictureInPictureButton(tab: tab)
+                BrowserAdaptiveDarkButton(dark: tab.adaptiveDark, settings: tab.settings, roomForLabel: false)
                 if BrowserFill.showsInline(store) {
                     BrowserFillButton(store: store, embedded: true)
                 }

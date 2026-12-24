@@ -65,7 +65,10 @@ final class BrowserAdaptiveDark: ObservableObject {
 
     private weak var view: WKWebView?
     private var mode = BrowserAdaptiveDarkMode()
-    private var originalColorDepth = 0
+    private var captures = 0
+    private var showsOriginalColors = false
+    private var covering: Task<NSView?, Never>?
+    private var uncovering: Task<Void, Never>?
     private var subscriptions: Set<AnyCancellable> = []
 
     private static let setter = NSSelectorFromString("_setAXCustomColorModeEnabled:")
@@ -82,6 +85,8 @@ final class BrowserAdaptiveDark: ObservableObject {
         detach()
         guard Self.isSupported else { return }
         self.view = view
+        // A page opened from an adapted one starts with the opener's switch still on.
+        Self.setEnabled(false, on: view.configuration.preferences)
         mode = settings.settings.adaptiveDarkMode
         settings.$settings.map(\.adaptiveDarkMode).removeDuplicates().dropFirst()
             .sink { [weak self] next in
@@ -109,19 +114,27 @@ final class BrowserAdaptiveDark: ObservableObject {
 
     /// Runs `capture` with the page in its authored colors, so an agent's screenshot matches the
     /// styles it reads. A still of the adapted page covers the view meanwhile: a white flash in
-    /// a dark room is the very thing this mode prevents.
+    /// a dark room is the very thing this mode prevents. Overlapping captures share one still.
     func withOriginalColors<T>(_ capture: () async throws -> T) async rethrows -> T {
-        guard let view, isActive || originalColorDepth > 0 else { return try await capture() }
-        let cover = originalColorDepth == 0 ? await Self.cover(view) : nil
-        originalColorDepth += 1
+        guard let view, isActive || captures > 0 else { return try await capture() }
+        captures += 1
+        uncovering?.cancel()
+        let covering = self.covering ?? Task { await Self.cover(view) }
+        self.covering = covering
+        _ = await covering.value
+        showsOriginalColors = true
         sync()
         defer {
-            originalColorDepth -= 1
-            sync()
-            if let cover {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(150)) // the adapted page repaints first
-                    cover.removeFromSuperview()
+            captures -= 1
+            if captures == 0 {
+                showsOriginalColors = false
+                sync()
+                uncovering = Task { [weak self] in
+                    // Let the adapted page repaint first.
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    self?.covering = nil
+                    await covering.value?.removeFromSuperview()
                 }
             }
         }
@@ -148,7 +161,7 @@ final class BrowserAdaptiveDark: ObservableObject {
         let host = BrowserAdaptiveDarkMode.siteHost(for: view.url)
         // WebKit adapts pages in light appearance too, so following the appearance is up to us.
         let active = mode.enabled && view.effectiveAppearance.isDark && !mode.excludes(host: host)
-            && originalColorDepth == 0
+            && !showsOriginalColors
         if active != isActive {
             isActive = active
             Self.setEnabled(active, on: view.configuration.preferences)

@@ -131,6 +131,60 @@ struct BrowserAdaptiveDarkTests {
         #expect(BrowserTab.allowsPictureInPicture(on: opened.preferences))
     }
 
+    @Test(.enabled(if: BrowserAdaptiveDark.isSupported), arguments: [true, false])
+    func aPageOpenedFromAnAdaptedOneDoesNotStayDark(excluded: Bool) async throws {
+        let opener = Fixture("opener")
+        defer { opener.close() }
+        opener.settings.setAdaptiveDarkMode(true)
+        await Self.load(in: opener)
+        #expect(await Self.waitUntil { opener.tab.adaptiveDark.isActive })
+
+        // Lands either on a left-out site in a dark window, or on any site in a light one.
+        if excluded { opener.settings.setAdaptiveDarkModeExcluded(true, host: "other.test") }
+        let configuration = opener.tab.webView.configuration
+        let opened = BrowserTab(dataStore: configuration.websiteDataStore, settings: opener.settings)
+        defer { opened.teardown() }
+        let view = try #require(opened.makeOpenedWebView(configuration))
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 600, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: excluded ? .darkAqua : .aqua)
+        window.contentView = view
+        window.orderBack(nil)
+        view.loadHTMLString(Self.lightPage, baseURL: URL(string: "https://other.test/")!)
+        #expect(await Self.waitUntil { view.url?.host == "other.test" && !view.isLoading })
+        #expect(await Self.waitUntil { await Self.rendersLight(view) == true })
+        #expect(await Self.rendersLight(opener.tab.webView) == false)
+    }
+
+    @Test(.enabled(if: BrowserAdaptiveDark.isSupported))
+    func overlappingCapturesShareOneStillAndRestoreThePage() async {
+        let fixture = Fixture("overlap")
+        defer { fixture.close() }
+        fixture.settings.setAdaptiveDarkMode(true)
+        await Self.load(in: fixture)
+        let view = fixture.tab.webView
+        let dark = fixture.tab.adaptiveDark
+        #expect(await Self.waitUntil { await Self.rendersLight(view) == false })
+
+        func capture() async -> (light: Bool?, stills: Int) {
+            await dark.withOriginalColors {
+                (await Self.rendersLight(view), view.subviews.count { $0 is NSImageView })
+            }
+        }
+        async let first = capture()
+        async let second = capture()
+        for shot in await [first, second] {
+            #expect(shot.light == true)
+            #expect(shot.stills == 1)
+        }
+        #expect(await Self.waitUntil { await Self.rendersLight(view) == false })
+        #expect(await Self.waitUntil { !view.subviews.contains { $0 is NSImageView } })
+    }
+
     @Test
     func siteChoicesCoverSubdomainsAndLocalhostAndSurviveCoding() throws {
         var mode = BrowserAdaptiveDarkMode()
