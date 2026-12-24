@@ -404,6 +404,7 @@ def _withholds_schemas(model: Any) -> bool:
     deferred MCP servers are routed through the permanent `mcp_search` + `mcp_call`
     proxy tools so neither discovery nor `/mcp enable`/`disable` mutates `[tools]`.
     A fallback chain follows its first model, which serves most requests.
+    dev/dependencies.md says why both routes exist ("Why MCP tools have two routes").
     """
     for _ in range(8):
         if (active := getattr(model, "active_model", None)) is not None and active is not model:
