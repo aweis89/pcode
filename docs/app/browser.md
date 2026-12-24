@@ -240,6 +240,14 @@ To reuse a routine, ask the agent to start a named workflow, perform the steps a
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 
+## Darken light websites
+
+When Browser is dark, a moon appears in the address field. Click it to show light websites in dark colors, using the same Adaptive Dark Mode as Safari. It applies to open and new tabs right away, without a reload. Sites with their own dark mode keep it, and sites that ask to stay light do.
+
+If a site looks wrong, click the moon again and turn off **Adapt** for that site. The same menu turns the feature off everywhere. In a narrow window, find both under **⋯**.
+
+Screenshots the agent takes always show the page's original colors. Adaptive Dark Mode needs the WebKit that ships with Safari 27.3; without it, the moon isn't shown.
+
 ## PDFs, selections, and link previews
 
 - PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs, files over 64 MB and documents the native viewer can't read from the cache stay in WebKit's built-in viewer.
@@ -283,6 +291,7 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 | **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript, terminal, or `/links` open (using that project's profile when set to **Pcode Browser**) |
 | **Session Links** | **Automatic** (default), **Beside Sessions** or **Browser (Full Width)** (shown when links open in Pcode Browser) | Where a link clicked in a session appears. **Automatic** uses a Browser that's already showing, else opens Browser beside Sessions in a wide window and full width in a smaller one (see [open links from a session](#open-links-from-a-session)) |
 | **Route terminal CLI commands** | Off (default) or On (available when **Open Links In** is **Pcode Browser**) | Sets `$BROWSER` and prepends a `PATH` shim for `open` in new Pcode terminals and agent shells so CLI auth flows (`gcloud auth login`, `gh auth login`, `aws sso login`, bare `open https://...`) open in Pcode Browser using the project's profile in its Space. Files, folders, and `open` calls with flags (`-a`, `-b`, etc.) pass straight through to `/usr/bin/open`. Turning this off takes effect immediately, even in already-open terminals. |
+| **Darken light websites** | Off (default) or On (needs Safari 27.3's WebKit) | Shows light websites in dark colors while Browser is dark. See [Darken light websites](#darken-light-websites) |
 | **Archive Tabs** | **After 12 Hours** (default), **After 24 Hours**, **After 7 Days**, **After 30 Days**, or **Never** | How long an unpinned Browser tab can sit unused before it closes into the Archive |
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |

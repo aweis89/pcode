@@ -283,6 +283,12 @@ private struct BrowserPageView<TrailingControls: View>: View {
                 if !addressFocused {
                     BrowserPictureInPictureButton(tab: tab)
                         .padding(.vertical, -2) // a 20pt accessory inside the 4pt-padded pill
+                    if !isCompactToolbar {
+                        BrowserAdaptiveDarkButton(
+                            dark: tab.adaptiveDark, settings: settings, roomForLabel: (toolbarWidth ?? 0) >= 620
+                        )
+                        .padding(.vertical, -2)
+                    }
                     // Inside the pill's trailing edge, matching the main window's title bar.
                     if !isCompactToolbar {
                         Button(action: tab.reloadOrStop) {
@@ -814,6 +820,7 @@ struct BrowserPageMenuItems: View {
         BrowserSitePermissionItems(tab: tab)
         BrowserClearSiteDataItem(tab: tab)
         BrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)
+        BrowserAdaptiveDarkMenuItems(dark: tab.adaptiveDark, settings: tab.settings)
 
         Button {
             if !tab.isConsoleOpen {

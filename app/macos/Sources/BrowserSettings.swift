@@ -522,6 +522,8 @@ struct BrowserSettings: Codable, Equatable, Sendable {
     var saveAgentHistory: Bool = false
     /// Built-in ad/tracker blocking toggle and per-site allowlist.
     var contentBlocking = BrowserContentBlocking()
+    /// Darkens light websites while the browser is dark (`BrowserAdaptiveDark`).
+    var adaptiveDarkMode = BrowserAdaptiveDarkMode()
 
     init(
         profiles: [BrowserProfile] = [.defaultProfile],
@@ -586,6 +588,8 @@ struct BrowserSettings: Codable, Equatable, Sendable {
         saveAgentHistory = (try? container.decodeIfPresent(Bool.self, forKey: .saveAgentHistory)) ?? false
         contentBlocking = (try? container.decodeIfPresent(BrowserContentBlocking.self, forKey: .contentBlocking))
             ?? BrowserContentBlocking()
+        adaptiveDarkMode = (try? container.decodeIfPresent(BrowserAdaptiveDarkMode.self, forKey: .adaptiveDarkMode))
+            ?? BrowserAdaptiveDarkMode()
         normalize()
     }
 
@@ -1177,6 +1181,23 @@ final class BrowserSettingsStore: ObservableObject {
             }
         }
         return true
+    }
+
+    // MARK: Adaptive Dark Mode
+
+    func setAdaptiveDarkMode(_ enabled: Bool) {
+        update {
+            $0.adaptiveDarkMode.enabled = enabled
+            $0.adaptiveDarkMode.introduced = true
+        }
+    }
+
+    func dismissAdaptiveDarkModeOffer() {
+        update { $0.adaptiveDarkMode.introduced = true }
+    }
+
+    func setAdaptiveDarkModeExcluded(_ excluded: Bool, host: String) {
+        update { $0.adaptiveDarkMode.setExcluded(excluded, host: host) }
     }
 
     // MARK: Search

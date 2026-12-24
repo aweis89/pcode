@@ -310,6 +310,7 @@ final class BrowserPopupWindow {
     private var observations: [NSKeyValueObservation] = []
     private nonisolated(unsafe) var closeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var keyMonitor: Any?
+    let adaptiveDark = BrowserAdaptiveDark()
     private var passkeyMessageProxy: PasskeyMessageProxy?
     private var documentSerial = 0
     private var committedURL: URL?

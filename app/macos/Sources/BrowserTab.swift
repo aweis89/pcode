@@ -557,6 +557,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     private var frameMessageProxy: ScriptMessageProxy?
     private var passkeyMessageProxy: ScriptMessageProxy?
     private var videoMessageProxy: ScriptMessageProxy?
+    let adaptiveDark = BrowserAdaptiveDark()
     var contentBlockingSubscription: AnyCancellable?
     /// Swaps in a recompiled rule list (filter-list update, custom rules edit).
     var contentRuleListSubscription: AnyCancellable?
@@ -1073,6 +1074,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
     /// handle and `window.opener` works). Nil if this tab already has a web view or is closed.
     func makeOpenedWebView(_ configuration: WKWebViewConfiguration) -> WKWebView? {
         guard _webView == nil, !isClosed else { return nil }
+        BrowserAdaptiveDark.isolatePreferences(of: configuration)
         return makeWebView(configuration)
     }
 
@@ -1304,6 +1306,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         startAudioTracking(view)
         if !isExtensionPageView {
             setupContentBlocking()
+            if !settings.isBitwardenIsolated { adaptiveDark.attach(to: view, settings: settings) }
         }
         if #available(macOS 15.4, *), config.webExtensionController != nil || extensionWindow != nil {
             extensionPane?.syncExtensionWindows()
@@ -1413,6 +1416,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
             (extensionWindow as? BrowserExtensionWindow)?.dismissPopup(for: self)
         }
         extensionAppearance = nil
+        adaptiveDark.detach()
         titleObservation?.invalidate()
         titleObservation = nil
         urlObservation?.invalidate()

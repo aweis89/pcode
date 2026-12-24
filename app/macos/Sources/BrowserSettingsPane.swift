@@ -108,6 +108,18 @@ struct BrowserSettingsPane: View {
                 }
                 .pickerStyle(.menu)
                 .settingsAnchor("browser.addressBar")
+                if BrowserAdaptiveDark.isSupported {
+                    Toggle(isOn: Binding(
+                        get: { store.settings.adaptiveDarkMode.enabled },
+                        set: { store.setAdaptiveDarkMode($0) }
+                    )) {
+                        SettingLabel(
+                            "Darken light websites",
+                            detail: "Uses Safari's Adaptive Dark Mode while Browser is dark. "
+                                + "Use the moon in the address field to leave a site out.")
+                    }
+                    .settingsAnchor("browser.adaptiveDarkMode")
+                }
             }
 
             Section("Links") {

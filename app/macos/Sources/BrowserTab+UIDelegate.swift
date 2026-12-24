@@ -62,6 +62,7 @@ extension BrowserTab: WKUIDelegate {
                 || BrowserExtensions.isExtensionPage(navigationAction.request.url)
             if !isExtensionTarget {
                 configuration.userContentController = WKUserContentController()
+                BrowserAdaptiveDark.isolatePreferences(of: configuration)
             }
             let openerPopup = webView === self._webView ? nil : self.popups.first { $0.webView === webView }
             let openerByAgent = self.hasRecentAgentActivity()
@@ -95,6 +96,9 @@ extension BrowserTab: WKUIDelegate {
                 }
             )
             self.popups.append(popup)
+            if !isExtensionTarget, !self.settings.isBitwardenIsolated {
+                popup.adaptiveDark.attach(to: popup.webView, settings: self.settings)
+            }
             self.syncPopupContentBlocking(popup, for: navigationAction.request.url, reloadIfChanged: false)
             popup.show()
             return popup.webView

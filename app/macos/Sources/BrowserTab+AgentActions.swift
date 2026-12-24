@@ -614,7 +614,9 @@ extension BrowserTab {
                 if let capturer = screenshotCapturer {
                     capturedImage = try await capturer(view, config)
                 } else {
-                    capturedImage = try await view.takeSnapshot(configuration: config)
+                    capturedImage = try await adaptiveDark.withOriginalColors {
+                        try await view.takeSnapshot(configuration: config)
+                    }
                 }
             } catch {
                 captureError = "Screenshot failed: \(error.localizedDescription)"

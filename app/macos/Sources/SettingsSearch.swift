@@ -301,6 +301,8 @@ enum SettingsSearch {
                 Entry(.browser, "browser.profiles", "Browser profiles", in: "Profiles", ["manage profiles"]),
                 Entry(.browser, "browser.addressBar", "Address bar", in: "Appearance",
                       ["url bar", "location bar", "toolbar", "sidebar"]),
+                Entry(.browser, "browser.adaptiveDarkMode", "Darken light websites", in: "Appearance",
+                      ["adaptive dark mode", "night", "dim websites", "force dark", "moon"]),
                 Entry(.browser, "browser.openLinks", "Open links in", in: "Links",
                       ["default browser", "safari", "chrome", "session links", "web links", "$browser", "open command",
                        "terminal", "cli"]),

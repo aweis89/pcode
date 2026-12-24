@@ -286,6 +286,7 @@ private struct BrowserTitleBarTabChrome: View {
             )
             if !addressFocused && !compactBar {
                 BrowserPictureInPictureButton(tab: tab)
+                BrowserAdaptiveDarkButton(dark: tab.adaptiveDark, settings: tab.settings, roomForLabel: width >= 760)
                 if store.activeTab === tab && BrowserFill.showsInline(store) {
                     BrowserFillButton(store: store, embedded: true)
                 }
