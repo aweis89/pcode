@@ -116,17 +116,21 @@ final class Workspace: ObservableObject {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }
             hideDrawerForTerminalSpace()
-            // Maximizing a session hid its neighbours of both kinds, so they return together.
-            if oldValue.maximized, !spaceLayout.maximized, sessionSplit.zoomed { sessionSplit.toggleZoom() }
+            // Maximizing a session hides its neighbours of both kinds, so they return together.
+            if !oldValue.isSplit, spaceLayout.isSplit, sessionSplit.zoomed { sessionSplit.toggleZoom() }
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
             if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
-                if !spaceLayout.visible.contains(.browser), !browser.presentation.isPoppedOut {
-                    MainActor.assumeIsolated { browser.clearSplit() }
-                }
                 browser.notifyVisibilityChanged()
+            }
+            if !browser.presentation.isPoppedOut {
+                MainActor.assumeIsolated {
+                    browser.layoutChanged(
+                        isOpen: spaceLayout.contains(.browser), wasShown: oldValue.visible.contains(.browser),
+                        isShown: spaceLayout.visible.contains(.browser))
+                }
             }
             if oldValue.visible.contains(.terminal) != spaceLayout.visible.contains(.terminal)
                 || oldValue.visible.contains(.sessions) != spaceLayout.visible.contains(.sessions) {

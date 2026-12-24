@@ -218,8 +218,8 @@ struct LinkLayoutReturn: Equatable {
         return Self(restore: restore, applied: now, tabIDs: (base?.tabIDs ?? []).union([id]))
     }
 
-    /// Whether `layout` is still the one the link made.
-    func holds(for layout: SpaceLayout) -> Bool { applied.sameArrangement(as: layout) }
+    /// Whether `layout` is still the one the link made. Maximizing a pane doesn't change it.
+    func holds(for layout: SpaceLayout) -> Bool { applied.sameSurfaces(as: layout) }
 
     /// The layout to go back to once none of `tabIDs` is open, or nil to keep this one.
     func restoring(liveTabIDs: Set<UUID>) -> SpaceLayout? {

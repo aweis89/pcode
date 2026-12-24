@@ -373,9 +373,17 @@ extension Workspace {
             selected = focus
             selectedMaybeSeen()
         }
-        sessionSplit = split
+        sessionSplit = returning(split)
         syncOcclusion()
         saveSpacePresentation()
+    }
+
+    /// `split` as it comes back from under the grid: whole, if its maximized session's
+    /// neighbouring surface returned meanwhile.
+    private func returning(_ split: SessionSplit) -> SessionSplit {
+        var split = split
+        if spaceLayout.isSplit, split.zoomed { split.toggleZoom() }
+        return split
     }
 
     /// Leave the grid for `pane`, in the focused column of the split it was opened over.
@@ -392,7 +400,7 @@ extension Workspace {
         let next = grid.close(pane.id)
         if grid.tiles.isEmpty {
             runningGrid = nil
-            sessionSplit = grid.returnSplit
+            sessionSplit = returning(grid.returnSplit)
             return grid.returnSplit.focusedPaneID
         }
         runningGrid = grid

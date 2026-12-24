@@ -72,7 +72,9 @@ extension Workspace {
         case .session(let id):
             if let session = panes.first(where: { $0.id == id }) { closeSessionColumn(session) }
             return
-        case .surface(.terminal): return closeTerminalSpace()
+        case .surface(.terminal):
+            closeTerminalSpace()
+            if spaceLayout.focused == .sessions { return }  // It handed the keyboard over itself.
         case .surface(.board): closeBoard()
         case .surface(let surface): spaceLayout.remove(surface)
         }

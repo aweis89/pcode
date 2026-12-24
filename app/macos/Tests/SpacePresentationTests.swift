@@ -256,11 +256,12 @@ struct SpacePresentationTests {
 
         var saved = SpacePresentation()
         saved.columns = panes[1...3].map(SpacePane.init)
+        saved.zoomed = true
         saved.selection = SpacePane(panes[1])
         workspace.selected = nil
         workspace.resources.panes = [panes[0], panes[2], panes[3]]
         workspace.restoreSpacePanes(saved)
-        #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[3].id])
+        #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[3].id] && workspace.sessionSplit.zoomed)
         #expect(workspace.selectedPane === panes[2])
     }
 
@@ -328,6 +329,19 @@ struct SpacePresentationTests {
         #expect(workspace.sessionSplit.zoomed && workspace.spaceLayout.visible == [.sessions])
         workspace.toggleMaximize(workspace.focusedPane)
         #expect(!workspace.sessionSplit.zoomed && workspace.spaceLayout.isSplit)
+        // Two pages in Browser outlast being hidden, but not Browser closing.
+        workspace.spaceLayout.place(.browser, beside: .sessions)
+        workspace.browser.presentation.split.begin(primary: left.id, secondary: right.id)
+        workspace.toggleMaximize(workspace.focusedPane)
+        #expect(workspace.browser.presentation.split.isActive && workspace.browser.presentation.splitTabIDs.isEmpty)
+        workspace.toggleMaximize(workspace.focusedPane)
+        #expect(workspace.browser.presentation.splitTabIDs == [left.id, right.id])
+        workspace.toggleMaximize(workspace.focusedPane)
+        workspace.spaceLayout.remove(.browser)
+        #expect(!workspace.browser.presentation.split.isActive)
+        workspace.spaceLayout.place(.board, beside: .sessions)
+        #expect(!workspace.sessionSplit.zoomed)
+
         // Going to the hidden surface brings the sessions back too.
         workspace.toggleMaximize(workspace.focusedPane)
         workspace.spaceLayout.activate(.board)

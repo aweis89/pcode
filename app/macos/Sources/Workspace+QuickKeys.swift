@@ -324,7 +324,6 @@ extension Workspace {
 
     // MARK: Panes
 
-    /// Takes the focused pane out of the layout. What it showed keeps running.
     private func resizeFocusedPane(_ amount: CGFloat) {
         let left = spaceLayout.focused == spaceLayout.left
         spaceFraction = min(0.8, max(0.2, spaceFraction + (left ? amount : -amount)))

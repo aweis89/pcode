@@ -641,6 +641,15 @@ struct WorkspaceView: View {
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
+                        if workspace.runningGrid != nil, workspace.spaceLayout.isSplit, !titlesInTitleBar {
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                PaneControls(workspace: workspace, pane: .surface(.sessions))
+                            }
+                            .padding(.trailing, 4)
+                            .frame(height: 28)
+                            .paneHandleBackground(workspace, .sessions)
+                        }
                         ZStack {
                             if let grid = workspace.runningGrid, workspace.selectedPane != nil {
                                 RunningGridView(

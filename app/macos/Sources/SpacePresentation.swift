@@ -35,6 +35,8 @@ struct SpacePresentation: Codable {
     var selection: SpacePane?
     /// Every session of a side by side split, `selection` included, left to right.
     var columns: [SpacePane]?
+    /// One of `columns` is maximized over the others.
+    var zoomed: Bool?
     var shellDrawerVisible = false
     var paneReferences: [SpacePane] { [selection].compactMap { $0 } + (columns ?? []) }
     var sessionIDs: [String] { paneReferences.compactMap(\.sessionID) }
@@ -62,7 +64,7 @@ struct SpacePresentation: Codable {
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
-        case selection, columns, shellDrawerVisible, layout, fraction, boardProject, collapsed, unreadOnly
+        case selection, columns, zoomed, shellDrawerVisible, layout, fraction, boardProject, collapsed, unreadOnly
         case groupMode, sortMode, sidebarWidth, expandedBacklogs, collapsedSchedules, collapsedForks, expandedForks
     }
 
@@ -72,6 +74,7 @@ struct SpacePresentation: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         selection = try c.decodeIfPresent(SpacePane.self, forKey: .selection)
         columns = try c.decodeIfPresent([SpacePane].self, forKey: .columns)
+        zoomed = try c.decodeIfPresent(Bool.self, forKey: .zoomed)
         shellDrawerVisible = try c.decodeIfPresent(Bool.self, forKey: .shellDrawerVisible) ?? false
         layout = try c.decodeIfPresent(SpaceLayout.self, forKey: .layout) ?? SpaceLayout()
         fraction = try c.decodeIfPresent(CGFloat.self, forKey: .fraction) ?? 0.5
@@ -280,6 +283,7 @@ extension Workspace {
         state.selection = (savedPanes.first { $0.id == split.focusedPaneID } ?? selectedPane).map(SpacePane.init)
         if split.isSplit {
             state.columns = savedPanes.map(SpacePane.init)
+            state.zoomed = split.zoomed
         }
         state.shellDrawerVisible = shellDrawerVisible
         state.layout = spaceLayout
@@ -300,7 +304,7 @@ extension Workspace {
         state.navigation = navigator.history
         MainActor.assumeIsolated {
             state.browserTab = browser.presentation.focusStore?.activeTabID
-            if state.layout.visible.contains(.browser) { state.browserSplit = browser.presentation.split.snapshot }
+            if state.layout.contains(.browser) { state.browserSplit = browser.presentation.split.snapshot }
         }
         resources.spacePresentations[id] = state
     }
@@ -379,10 +383,10 @@ extension Workspace {
             shellDrawerVisible = state.shellDrawerVisible && !layout.visible.contains(.terminal)
             spaceFraction = min(0.95, max(0.05, state.fraction))
             browser.applySpaceSelection()
-            if layout.visible.contains(.browser), let split = state.browserSplit,
+            if layout.contains(.browser), let split = state.browserSplit,
                let focused = browser.presentation.split.restore(split, isAvailable: { browser.splitTab($0) != nil }) {
                 browser.focusSplitTab(focused)
-                browser.syncSplit()
+                if layout.visible.contains(.browser) { browser.syncSplit() }
             } else if let tab = state.browserTab {
                 browser.focusSplitTab(tab)
             }
@@ -446,7 +450,11 @@ extension Workspace {
         }) {
             selected = open(info, select: false)?.id
         }
-        if let selected, !columns.isEmpty { sessionSplit = .restored(columns, selected: selected) }
+        if let selected, !columns.isEmpty {
+            var split = SessionSplit.restored(columns, selected: selected)
+            if state?.zoomed == true { split.toggleZoom() }
+            sessionSplit = split
+        }
         ensureRestoredTerminalIfNeeded()
         syncOcclusion()
         selectedMaybeSeen()
