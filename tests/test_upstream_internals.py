@@ -64,7 +64,6 @@ PRIVATE_IMPORTS = {
 OWN_HELPERS = {
     "pcode.teams.NestedPolicyGuard": {
         "_child_guard",
-        "_policy",
         "_run_slots",
         "_slots",
         "_spent",
