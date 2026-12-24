@@ -238,8 +238,8 @@ def configure(arguments: Sequence[str]) -> str:
         value = canonical(key, value)
         _setting(key).validate(key, value)
         updates = {key: value}
-        if key == "model" and load_preferences().get("auto_model") == "on":
-            # Auto would go on choosing for new sessions, so the model set would do nothing.
+        if key in ("model", "team") and load_preferences().get("auto_model") == "on":
+            # Auto would go on choosing for new sessions, so what is set would do nothing.
             updates["auto_model"] = "off"
         update_preferences(updates)
         if key in PROFILE_SCOPED_SETTINGS and profile_preferences_path() is not None:

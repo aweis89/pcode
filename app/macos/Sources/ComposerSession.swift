@@ -1164,9 +1164,10 @@ final class ComposerSession: ObservableObject {
         }
         if let chosenModel = pendingModel {
             pendingModel = nil
-            let welcomeChoice = welcomeTeam?.spec ?? welcomeModel
+            let welcomeChoice = AutoPickInfo.decode(sessionState["auto"]) != nil
+                ? AutoPickInfo.spec : welcomeTeam?.spec ?? welcomeModel
             if replaced || chosenModel != welcomeChoice || !welcomeFallback.isEmpty {
-                if stillBooting {
+                if stillBooting || chosenModel == AutoPickInfo.spec {
                     let resolved = resolveModelChoice(chosenModel)
                     holdAwaitingConfig(model: resolved.model, team: resolved.team, trackTeam: true)
                 }
@@ -1212,6 +1213,11 @@ final class ComposerSession: ObservableObject {
             self?.awaitingConfigTeam = nil
             self?.awaitingConfigEffort = nil
             self?.awaitingConfigClearWork = nil
+            // A pick that failed changed nothing on the host, so no push is coming to
+            // replace the "Auto" shown meanwhile.
+            if let self, self.connection == .attached, self.state.model == AutoPickInfo.spec {
+                self.applySessionState(self.sessionState)
+            }
         }
         awaitingConfigClearWork = work
         // `auto_model.WAIT_SECONDS`, and the switch after it.
@@ -1879,6 +1885,13 @@ final class ComposerSession: ObservableObject {
         let teamDefinitionChanged = resolved.team != state.team || resolved.model != state.model
         guard choice != currentChoice || teamDefinitionChanged || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else {
             if savesPick { saveForNewSessions(.lead) }
+            return
+        }
+        if choice == AutoPickInfo.spec, state.auto != nil, let client, connection == .attached,
+           !state.startupPending, state.startupError.isEmpty {
+            // Picking again often gives the same model, which the host has no news to send
+            // about: leave what shows until it does.
+            deliver(.command("/model auto\(savesPick ? " --save" : "")", marksSent: false), to: client)
             return
         }
         var next = currentState

@@ -255,7 +255,7 @@ def session(tmp_path, monkeypatch, plans):
             return Agent("test")
 
         monkeypatch.setattr(app.controller, "build_agent", build_agent)
-        app.output = buffer
+        app.shown = buffer
         app.built = built
         return app
 
@@ -273,7 +273,7 @@ async def test_picking_auto_says_what_and_why(session, plans):
     state = app.controller.session_state()
     assert state["auto"]["model"] == CODEX
     assert "passed over claude-opus-5-6 (8% left (5h), resets in" in state["auto"]["reason"]
-    assert f"Auto picked {CODEX}" in app.output.getvalue()
+    assert f"Auto picked {CODEX}" in app.shown.getvalue()
     # This session only.
     assert load_preferences().get("auto_model", "off") == "off"
 
@@ -292,7 +292,7 @@ async def test_a_model_overrides_auto_here_and_leaves_the_default(session):
     assert app.controller.auto is None
     await commands.select("openai-codex:gpt-6.2-sol")
     assert app.controller.auto is None
-    assert "new sessions still start on Auto" in app.output.getvalue()
+    assert "new sessions still start on Auto" in app.shown.getvalue()
     assert default_startup_model() == "auto"
 
     await commands.select("openai-codex:gpt-6.2-sol --save")
@@ -351,7 +351,7 @@ async def test_status_lists_the_order_and_the_next_pick(session, plans):
     plans.left["claude"] = 8
     app = session()
     await app.controller.model_commands.auto("")
-    shown = app.output.getvalue()
+    shown = app.shown.getvalue()
     assert f"This session: {CLAUDE}, picked by you" in shown
     assert f"1. {CLAUDE}: 8% left (5h)" in shown
     assert f"2. {CODEX}: 90% left (5h)  <- picked next" in shown
@@ -395,3 +395,55 @@ def test_the_pickers_row_says_what_it_would_choose():
     assert row.label == "Auto · picks by remaining budget"
     assert row.detail == f"Now {CLAUDE}. Claude: 62% left (5h)"
     assert row.marker == "current"
+
+
+async def _failed_over(app):
+    """The running turn moved to a backup whose agent is not built yet."""
+    model = app.controller.session_model
+    model.failed_over(model.generation, model.model, "grok:grok-4.7")
+    return model
+
+
+@on_loop
+async def test_auto_off_during_a_failover_still_adopts_the_backup(session):
+    save_preferences(model=CLAUDE)
+    app = session()
+    await app.controller.model_commands.select("auto")
+    model = app.controller.session_model
+    generation = model.generation
+    await _failed_over(app)
+    await app.controller.model_commands.auto("off")
+    await model.adopt_failover(generation)
+    assert not model.adopting
+    assert app.built[-1] == "grok:grok-4.7"
+
+
+@on_loop
+async def test_a_plan_that_hit_its_limit_is_read_again(session, plans):
+    save_preferences(model=CLAUDE)
+    app = session()
+    await app.controller.model_commands.select("auto")
+    plans.left["claude"] = 0
+    await _failed_over(app)
+    deadline = time.monotonic() + 5
+    while auto_model._load_usage()["claude"]["tried"] and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    await app.controller.start_new("")
+    assert app.controller.model == CODEX
+    after = app.shown.getvalue().rpartition("New conversation")[2]
+    assert "Continuing" not in after
+
+
+@on_loop
+async def test_conductor_refuses_auto(session):
+    save_preferences(model=CLAUDE)
+    app = session()
+    app.controller.conductor_mode = True
+    with pytest.raises(ValueError, match="single model"):
+        await app.controller.model_commands.auto("use")
+
+
+def test_setting_a_team_turns_auto_off():
+    save_preferences(model=CLAUDE, auto_model="on")
+    configure(["set", "team", "duo"])
+    assert default_startup_model() == "team:duo"

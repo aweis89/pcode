@@ -19,6 +19,7 @@ only counts for the generation its turn started in.
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -262,7 +263,7 @@ class SessionModel:
         if self._auto is None:
             return
         try:
-            await self.activate(AUTO)
+            await self.activate(AUTO, fresh=True)
         except Exception as error:  # noqa: BLE001 - the model in use still works.
             self.view.warning(
                 f"Auto could not pick again, so this stays on {self.model}: {error_message(error)}"
@@ -293,12 +294,12 @@ class SessionModel:
                 else f"The request in flight finishes on {previous}; the next one uses {chosen}."
             )
 
-    async def activate(self, model: str, *, save: bool = False) -> None:
+    async def activate(self, model: str, *, save: bool = False, fresh: bool = False) -> None:
         """Run the conversation on `model` from its next request.
 
         A `team:NAME` runs it on the team's lead and makes the team the
         session's; any other model drops the team. `auto` runs it on the model
-        Auto picks now.
+        Auto picks now. `fresh` says the conversation is empty, for the note.
         """
         from pcode.auto_model import is_auto, pick
         from pcode.live import AgentRuntime
@@ -307,6 +308,8 @@ class SessionModel:
         controller = self.controller
         auto = None
         if is_auto(model):
+            if controller.conductor_mode:
+                raise ValueError("Conductor uses a single model; Auto is for project sessions.")
             generation = self._generation
             auto = await asyncio.to_thread(pick)
             if self._generation != generation:
@@ -363,9 +366,8 @@ class SessionModel:
             saving=factory is not None, starting=starting, recovering=recovering
         )
         self.view.session_changed()
-        self.view.note(
-            f"{self._note(model)} {self._scope(save)} Continuing the current conversation."
-        )
+        note = f"{self._note(model)} {self._scope(save)}"
+        self.view.note(note if fresh else f"{note} Continuing the current conversation.")
         controller.show_startup_context()
         controller.warn_without_credentials()
 
@@ -468,7 +470,7 @@ class SessionModel:
 
     def leave_auto(self) -> None:
         """Keep the model Auto chose as the user's own, in this session."""
-        self._generation += 1
+        # Not a new `generation`: a failover under way still has its agent to adopt.
         self._set_auto(None)
 
     def set_team(self, team: Team | None) -> None:
@@ -504,6 +506,10 @@ class SessionModel:
             return
         if not to_spec or to_spec == self.model:
             return
+        from pcode.auto_model import forget_usage
+
+        # Beside the loop: it takes a file lock.
+        threading.Thread(target=forget_usage, args=(from_spec,), daemon=True).start()
         # A turn can move twice; what it gives back is where it started.
         effort = self.controller.effort.forget()
         self._replaced = self._replaced or Replaced(self._choice, effort)

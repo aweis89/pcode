@@ -147,6 +147,13 @@ def record_usage(provider: str, summary: dict, path: Path | None = None) -> None
     _write_usage(provider, entry, path or _cache_path())
 
 
+def forget_usage(spec: str) -> None:
+    """`spec` just hit its limit: whatever was last read about its plan is out of date."""
+    provider = spec.partition(":")[0].partition("@")[0]
+    if provider in USAGE_PROVIDERS:
+        _write_usage(provider, {"at": 0, "tried": 0}, _cache_path())
+
+
 def _read(provider: str, path: Path) -> None:
     try:
         summary = usage_summary(provider)
