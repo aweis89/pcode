@@ -7,7 +7,7 @@ The native composer sits at the bottom of every session pane. You can type immed
 
 *The native composer: session title, Plan 4/4 meter, Side and Thinking toggles above; model, effort, context meter, Full access, and steering controls below.*
 
-In narrow panes, **Send** and **Stop** stay on the right. Open **…** for controls that no longer fit, such as send mode or thinking effort. Hover a shortened model label to see the full pairing. In Peek and Conductor, the label above the draft shows where your message will go.
+In narrow panes, **Send** and **Stop** stay on the right. Open **…** for controls that no longer fit, such as send mode or thinking effort. Hover a shortened model label to see both names in full. In Peek and Conductor, the label above the draft shows where your message will go.
 
 ## Composer styles
 
@@ -34,17 +34,19 @@ When pcode falls back to a backup model after a rate limit, the model pill tints
 
 ### Thinking effort
 
-The model pill also shows the model's thinking effort, like `Opus 5.6 · Medium`, and the `⌘L` picker lists the levels beside the models. They always apply to the checked model (the one in use), whichever row is highlighted. Click a level to use it, or press `→` in the search field, choose with the arrows, and press `Return`; `←` goes back to the models. Each model remembers its own level.
+The model pill also shows the model's thinking effort, like `Opus 5.6 · Medium`, and the `⌘L` picker lists the levels beside the models. They always apply to the checked model (the one in use), whichever row is highlighted. Click a level to use it, or press `→` in the search field, choose with the arrows, and press `Return`; `←` goes back to the models. The level is for this session; each model starts new sessions at the level saved for it.
 
 To change effort without opening the picker, step it with `⌥⌘N` / `⌥⌘P` or run `/effort`. Models without configurable effort show none.
 
-### Pairing a worker model with each lead
+### Lead and Workers
 
-The `⌘L` picker has two tabs, **Model** and **Workers**. Highlight a model, then press `Tab` (or click **Workers**) to choose the model sub-agents use when it leads. The Workers tab searches like the Model tab and takes a typed `provider:model-id` too. Its first row is **Same as lead**, models from the lead's own provider come next, and a checkmark marks the current choice. Press `Return` to save and go back to the Model tab, or `Tab` (or `Esc` once the search is empty) to go back without changing anything. The bottom of the picker shows the highlighted model's current worker and its effort.
+The top of the `⌘L` picker shows the two models this session uses: **Lead**, the one you talk to, and **Workers**, the ones its [sub-agents](../subagents.md) run on. Press `Tab` or click to switch which one you're changing. Moving through the list never changes what you're editing.
 
-On the Workers tab you can also set how hard those workers think: use the effort levels beside the list, or press `⌥⌘N` / `⌥⌘P`. **Auto** uses the worker model's own effort. The checked row shows the effort under its name. It's saved for the lead, so Fable's workers can run Opus at Low while Opus leading a session keeps its own effort. It stays with the lead if you later pair it with a different model. A chain has no effort to set, so there are no levels for one. The choice saves right away as a global pairing in `agents.json`, so it applies to every session led by that model, now and later, with no restart. Pairing `claude:claude-fable-5-2` also covers the same model from another provider unless that provider has its own pairing. Edit or remove pairings later in [Settings → Agents](settings.md#agents).
+Workers start as **Same as lead**, which follows the session's model when you switch it, and the row says which model that is now. Pick any other model to fix this session's workers to it, whatever leads. The effort levels beside the list set how hard the workers think; **Auto** leaves it to the worker model's own effort. A chain has none to set.
 
-When sub-agents default to a different model than the lead, the model pill shows both, like `Fable 5.2 → Opus 5.5`. Hover it to see where the worker came from: a pairing, this session's `/agents model` override, the Default in **Settings → Agents**, or quota spill when the lead's plan is running hot. Model teams (`team:NAME`) still show their own worker.
+`Return` or a click changes **this session only**. When that differs from what new sessions start with, the bottom of the picker shows both and offers **Use for New Sessions**. To pick a model and make it the default in one go, press `⌥Return`. Sessions that are already open never change.
+
+When workers run on a different model than the lead, the model pill shows both, like `Fable 5.2 → Opus 5.5`. Hover it to see where the worker came from: this session, your default, or quota spill when the lead's plan is running hot. Model teams (`team:NAME`) name their own worker, so there's nothing to set under Workers.
 
 ## Live mid-turn send modes: steer, queue, interrupt
 
@@ -80,10 +82,11 @@ While [sub-agents](../subagents.md) run, click the agent count (`2 agents`) to o
 To change delegation for just this session without touching your global defaults, use `/agents`:
 
 - `/agents off|auto|prefer|inherit` sets how much this session delegates.
-- `/agents model SPEC|same|inherit` pins this session's workers to a model, to the lead (`same`), or back to the global pairing and default (`inherit`).
+- `/agents model SPEC|same|inherit` sets this session's workers to a model, to the lead (`same`), or back to your default (`inherit`).
+- `/agents effort LEVEL` sets how hard they think.
 - `/agents status` shows what's in effect.
 
-Session overrides save to `<saved session directory>/agents.json` and beat any pairing. Anything left unset inherits from global `agents.json`.
+Session overrides save to `<saved session directory>/agents.json`, and `--save` on `model` or `effort` also makes it the default. Anything left unset inherits from global `agents.json`.
 
 ## Side threads
 

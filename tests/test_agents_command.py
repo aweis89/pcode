@@ -249,10 +249,10 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
 
     asyncio.run(app.controller.run_command("/agents model"))
     text = stream.getvalue()
-    assert "Sub-agent worker model: auto (global)" in text
+    assert "Sub-agent worker model: same (global)" in text
     assert "Effective: openai-codex:gpt-5.4 (Model team: duo)" in text
     assert "Allowed models: openai-codex:gpt-5.4, anthropic:claude-sonnet-4-6" in text
-    assert "inherit (global: auto)" in text
+    assert "inherit (global: same)" in text
 
     # Disallowed route is skipped; fallback session model outside allowlist is shown as blocked.
     app.controller.session_model.set_team(None)
@@ -262,10 +262,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
     stream.seek(0)
     stream.truncate()
     asyncio.run(app.controller.run_command("/agents model"))
-    assert (
-        "Effective: anthropic:claude-opus-4-6 (Default worker model) — blocked:"
-        in stream.getvalue()
-    )
+    assert "Effective: anthropic:claude-opus-4-6 (Same as lead) — blocked:" in stream.getvalue()
 
     # Model overrides, validation, chains, catalog warning, inherit, and allowed_models fail-closed.
     agent_policy.set_global("allowed_models", None)
@@ -291,30 +288,34 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
                 "openai:gpt-custom",
             ):
                 await controller.run_command(f"/agents model {spec}")
-                assert controller.session_state()["agents"]["model"] == spec
+                assert controller.session_state()["agents"]["model"] == (
+                    "same" if spec == "auto" else spec
+                )
 
             for bad in ("bare-name", "team:duo", "chain:nope", "same extra"):
                 await controller.run_command(f"/agents model {bad}")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-custom"
 
             await controller.run_command("/agents model inherit")
+            # A copy of the default, which a later default does not change.
             assert json.loads((saved.directory / "agents.json").read_text()) == {
                 "version": 1,
                 "usage": "prefer",
+                "model": "same",
+                "worker_effort": "default",
             }
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
 
             # allowed_models rejects unlisted specs while allowing listed specs and keywords.
             agent_policy.set_global("allowed_models", ["openai:gpt-5"])
             await controller.run_command("/agents model anthropic:claude-opus-4-6")
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-5"
-            # `auto` clears the session override, the same as inherit.
+            # `auto` goes back to the default, the same as inherit.
             await controller.run_command("/agents model auto")
-            assert controller.session_state()["agents"]["model"] == "auto"
-            assert controller.session_state()["agents"]["sources"]["model"] == "global"
-            assert "model" not in json.loads((saved.directory / "agents.json").read_text())
+            assert controller.session_state()["agents"]["model"] == "same"
+            assert controller.session_state()["agents"]["sources"]["model"] == "session"
 
             # Malformed allowed_models fails closed.
             (config_dir() / "agents.json").write_text(
@@ -322,7 +323,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             )
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "same"
-            assert controller.session_state()["agents"]["sources"]["model"] == "default"
+            assert controller.session_state()["agents"]["sources"]["model"] == "session"
 
         asyncio.run(run())
         out = stream.getvalue()
@@ -332,8 +333,6 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         assert "Unknown fallback chain: chain:nope" in out
         assert "not in allowed_models (openai:gpt-5)" in out
         assert "allowed_models) in agents.json is malformed" in out
-        assert "Sub-agent worker model for this session: inherit (effective: auto)." in out
-        assert "inherit (auto now means inherit) (effective: auto)." in out
     finally:
         saved.close()
 
@@ -356,7 +355,7 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         asyncio.run(app.controller.run_command("/agents status"))
         text = stream.getvalue()
         assert "Sub-agents usage: prefer (session)" in text
-        assert "Configured model: auto (global)" in text
+        assert "Configured model: same (global)" in text
         assert "Effective worker model: openai:gpt-5 (Model team: duo)" in text
         assert "Max concurrent: unlimited (global), 1 active" in text
         assert "Token budget: 25,000 (global), 1,250 used" in text
@@ -366,7 +365,7 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
 
         overview = dict(app.controller.overview.rows())["Sub-agents"]
         assert "prefer (session)" in overview
-        assert "model: auto" in overview
+        assert "model: same" in overview
         assert "max: unlimited" in overview
         assert "budget: 25,000" in overview
 
@@ -402,7 +401,15 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
         ]
 
     top = list(completer.get_completions(Document("/agents "), CompleteEvent()))
-    assert [item.text for item in top] == ["off", "auto", "prefer", "inherit", "model", "status"]
+    assert [item.text for item in top] == [
+        "off",
+        "auto",
+        "prefer",
+        "inherit",
+        "model",
+        "effort",
+        "status",
+    ]
     assert all(item.display_meta_text for item in top)
     assert complete("/agents p") == [("prefer", -1)]
     assert complete("/agents off ") == []
@@ -427,6 +434,7 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
         "prefer",
         "inherit",
         "model",
+        "effort",
         "status",
     ]
     assert [t for t, _ in complete("/agents model ", remote_comp)][:3] == [
@@ -525,61 +533,41 @@ def test_app_state_exposure_and_real_hosted_session(tmp_path):
         saved.close()
 
 
-def test_agents_model_save_pairs_with_the_lead(tmp_path):
+def test_agents_workers_are_the_sessions_own_until_saved(tmp_path):
     saved = SavedSession.create("anthropic:claude-opus-4-6", tmp_path, tmp_path / "sessions")
-    try:
-        app, stream = _make_app(tmp_path, runtime=_runtime(session=saved))
-        controller = app.controller
+    app, stream = _make_app(tmp_path, runtime=_runtime(session=saved))
+    controller = app.controller
 
-        async def run(*commands):
+    def run(*commands: str) -> None:
+        async def scenario():
             for command in commands:
                 await controller.run_command(command)
 
-        # A session override is cleared so the saved pairing takes effect.
-        asyncio.run(run("/agents model openai:gpt-5", "/agents model openai:gpt-5.4 --save"))
-        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") == "openai:gpt-5.4"
-        assert controller.session_state()["agents"]["session_overrides"] == {}
-        assert controller.session_state()["agents"]["pairing"] == "openai:gpt-5.4"
-        text = stream.getvalue()
-        assert (
-            "Saved pairing: when the lead is anthropic:claude-opus-4-6, workers use openai:gpt-5.4."
-            " Cleared this session's worker model override." in text
+        asyncio.run(scenario())
+
+    def workers(directory=None) -> tuple[str, str]:
+        policy = agent_policy.load_policy(directory)
+        return policy.model, policy.worker_effort
+
+    try:
+        run("/agents model openai:gpt-5.4", "/agents effort low")
+        assert workers(saved.directory) == ("openai:gpt-5.4", "low")
+        assert workers() == ("same", "default")
+        assert "Workers: openai:gpt-5.4, low effort. This session only." in " ".join(
+            stream.getvalue().split()
         )
-
-        # Without an override to clear, the reply doesn't claim one.
-        stream.seek(0)
-        stream.truncate()
-        asyncio.run(run("/agents model openai:gpt-5.4 --save"))
-        assert "Cleared this session's" not in stream.getvalue()
-
-        stream.seek(0)
-        stream.truncate()
-        asyncio.run(run("/agents status", "/agents model"))
-        text = stream.getvalue()
-        assert "Pairing: anthropic:claude-opus-4-6 → openai:gpt-5.4 (global)" in text
-        assert (
-            "Effective worker model: openai:gpt-5.4 (Pairing for anthropic:claude-opus-4-6)" in text
-        )
-        assert "Pairing for this lead: openai:gpt-5.4" in text
-
-        # A bare name takes the session's provider when the catalog lists it there.
-        asyncio.run(run("/agents model claude-sonnet-4-6 --save"))
-        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") == (
-            "anthropic:claude-sonnet-4-6"
-        )
-
-        stream.seek(0)
-        stream.truncate()
-        asyncio.run(run("/agents model same --save", "/agents model inherit --save"))
-        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") is None
-        text = stream.getvalue()
-        assert "Removed the worker pairing for anthropic:claude-opus-4-6" in text
-        assert "same --save to unpair" in text
-
-        # Team sessions refuse --save.
-        controller.session_model.set_team(Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5"))
-        asyncio.run(run("/agents model openai:gpt-5 --save"))
-        assert "--save pairs a worker with one lead model" in stream.getvalue()
-        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") is None
+        assert controller.session_state()["agents"]["worker_effort"] == "low"
+        # Bare --save makes both the default; another model drops the effort set for the last.
+        run("/agents model --save")
+        assert workers() == ("openai:gpt-5.4", "low")
+        run("/agents model claude-sonnet-4-6")
+        assert workers(saved.directory) == ("anthropic:claude-sonnet-4-6", "default")
+        assert workers() == ("openai:gpt-5.4", "low")
+        run("/agents model same --save")
+        assert workers(saved.directory) == workers() == ("same", "default")
+        run("/agents model inherit --save", "/agents effort huge")
+        assert "to set the default" in stream.getvalue()
+        assert "worker effort must be one of" in stream.getvalue()
+        assert workers() == ("same", "default")
     finally:
         saved.close()

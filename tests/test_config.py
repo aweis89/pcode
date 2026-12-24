@@ -43,7 +43,6 @@ def test_defaults_and_path_do_not_create_files():
         "sandbox": "off",
         "worker_isolation": "off",
         "worker_concurrency": "0",
-        "manager_worker_model": None,
         "manager_token_budget": "0",
         "subagent_models": "",
         "advisor_model": None,

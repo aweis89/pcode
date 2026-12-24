@@ -137,7 +137,7 @@ final class PCodePicker: ObservableObject {
     /// field has the keyboard (⌘⇧A for the composer's `@` popover).
     var closeChord: (key: String, modifiers: NSEvent.ModifierFlags)?
     /// Tab (`false`) or Shift-Tab (`true`) in the search field, for a list with a secondary
-    /// control (the model picker's Workers tab). Without one, the search line keeps the keys.
+    /// control (the model card's Workers list). Without one, the search line keeps the keys.
     var onTab: ((_ backward: Bool) -> Void)?
     /// A key the search field has, before the picker's own: true when it was taken (the model
     /// picker takes the effort chords).
@@ -216,7 +216,7 @@ final class PCodePicker: ObservableObject {
     // MARK: A layered list
 
     /// Show `list` (a `pcode.pick_ui.payload` object) over pcode's list without telling pcode
-    /// (the model picker's Workers tab). The search, keys and custom row work as on any list;
+    /// (the model card's Workers list). The search, keys and custom row work as on any list;
     /// a pick calls `pick` with the row's id instead of answering pcode, which returns nil when
     /// it is done (it calls `endLayer` to go back) or a message to show. Esc on an empty search
     /// goes back too. `tag` names the layer for the views (`layerTag`).
@@ -391,7 +391,7 @@ final class PCodePicker: ObservableObject {
             let row = Row(
                 id: item.id, label: item.label, detail: item.detail, marker: item.marker,
                 guide: nested ? guides[index] : "", confirm: item.confirm)
-            // A layer orders its own rows (the Workers tab puts the lead's provider first).
+            // A layer orders its own rows (the Workers list starts with Same as lead).
             if layer == nil, !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
                item.id != trimmed {
                 otherProviders.append(row)

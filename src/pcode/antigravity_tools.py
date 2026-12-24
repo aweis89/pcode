@@ -1071,14 +1071,6 @@ async def _emit_bridged(ctx: RunContext[Any], event: CustomEvent) -> None:
         await ctx.emit(event)
 
 
-def _session_model(ctx: RunContext[Any] | None) -> str:
-    """The session's current `antigravity:<model>` name, or "" when unknown."""
-    if ctx is None:
-        return ""
-    native = unwrap(getattr(ctx, "model", None))
-    return f"{native.system}:{native.model_name}" if native and native.model_name else ""
-
-
 def _subagent_names(ctx: RunContext[Any] | None) -> list[str]:
     if ctx is None:
         return []
@@ -1103,12 +1095,6 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
             f"Which pcode sub-agent runs it{available}; {DEFAULT_AGENT!r} is the general one."
         ),
     }
-    current = _session_model(ctx)
-    default_note = (
-        f" Omit it to use the session's current model ({current})."
-        if current
-        else " Omit it to use the session's current model."
-    )
     offered = ", ".join(offered_models())
     properties["model"] = {
         "type": "string",
@@ -1116,7 +1102,8 @@ def _delegation_schema(schema: dict, ctx: RunContext[Any] | None = None) -> dict
             "Optional model to run the sub-agent on, as provider:model"
             + (f", such as: {offered}." if offered else ".")
             + " A bare model name (no provider:) resolves against the session's provider first."
-            + default_note
+            + " Pass it only when the user asks for a specific model; which one workers use "
+            "otherwise is the user's setting."
             + " With continue_worker, omitting it keeps the worker's model."
         ),
     }

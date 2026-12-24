@@ -81,7 +81,7 @@ def test_persistent_is_session_only_and_excludes_fixed_effort(model):
         Document("/effort p"), CompleteEvent()
     )
     assert [item.text for item in completions] == ["persistent"]
-    app.handle("/effort high")
+    app.handle("/effort high --save")
     before = app.runtime.agent.model_settings
     app.handle("/effort persistent")
     app.handle("/persistent on")
@@ -146,7 +146,7 @@ def test_persistent_restores_this_sessions_effort_not_another_sessions_default()
     app, _ = make_app(model)
     app.handle("/effort high")
     app.handle("/persistent")
-    make_app(model)[0].handle("/effort low")
+    make_app(model)[0].handle("/effort low --save")
     assert app.controller.effort.restart_level == "high"
     app.handle("/persistent")
     assert app.current_effort() == "high"
@@ -381,7 +381,7 @@ def test_anthropic_effort_settings_and_restore(native_xhigh):
         }
     )
     original = agent.model_settings
-    app.controller.effort.set("xhigh")
+    app.controller.effort.set("xhigh --save")
     assert agent.model_settings == {
         "temperature": 0.5,
         "anthropic_effort": "xhigh" if native_xhigh else "max",
@@ -478,8 +478,42 @@ def test_task_session_effort_applies_to_its_model_only_and_is_never_saved():
     # Another model, or the session after /effort, falls back to the saved level.
     assert app.controller.effort.for_model("openai-codex:other") is None
     app.handle("/effort low")
-    assert app.controller.effort.own is None
     assert app.controller.effort.for_model("openai-codex:test") == "low"
+    assert app.controller.effort.for_model("openai-codex:other") is None
+    assert model_efforts() == {}
+
+
+def test_effort_is_the_sessions_own_until_saved():
+    from pcode.preferences import load_preferences, model_efforts
+
+    app, output = make_app()
+    app.handle("/effort high")
+    assert "this session only" in output.getvalue()
+    assert model_efforts() == {} and "model" not in load_preferences()
+    assert make_app()[0].current_effort() == "default"
+    # Bare --save keeps the level in use for new sessions, on this model alone.
+    app.handle("/effort --save")
+    assert model_efforts() == {"openai-codex:test": "high"} and "model" not in load_preferences()
+    assert make_app()[0].current_effort() == "high"
+    assert make_app("openai-codex:other")[0].current_effort() == "default"
+
+
+def test_a_picked_effort_comes_back_with_its_session_and_model():
+    app, _ = make_app()
+    app.handle("/effort high")
+    info = SimpleNamespace(model="openai-codex:test", effort=None)
+    app.controller._record_settings(info)
+    assert info.effort == "high"
+    resumed, _ = make_app()
+    resumed.controller.effort.adopt(info)
+    assert resumed.controller.effort.for_model("openai-codex:test") == "high"
+    # Not on another model, nor over a level this start asked for.
+    other, _ = make_app("openai-codex:other")
+    other.controller.effort.adopt(info)
+    assert other.controller.effort.own is None
+    resumed.controller.effort.start_at("low")
+    resumed.controller.effort.adopt(info)
+    assert resumed.controller.effort.own == "low"
 
 
 def test_task_session_effort_survives_picking_the_first_model_but_not_new():

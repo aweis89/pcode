@@ -99,7 +99,6 @@ def test_ui_preferences_stay_global_while_provider_settings_stay_profile_scoped(
         model_providers="antigravity,claude",
         advisor_model="anthropic:claude-fable-5-2",
         subagent_models="claude:claude-opus-5-5",
-        manager_worker_model="claude:claude-sonnet-5-5",
         theme="dark",
     )
 
@@ -110,7 +109,6 @@ def test_ui_preferences_stay_global_while_provider_settings_stay_profile_scoped(
             "model_providers": "google-cloud",
             "advisor_model": "google-cloud:gemini-4-neon",
             "subagent_models": "google-cloud:gemini-4-neon",
-            "manager_worker_model": "google-cloud:gemini-4-neon",
             "theme": "light",
         }
     )
@@ -120,7 +118,6 @@ def test_ui_preferences_stay_global_while_provider_settings_stay_profile_scoped(
     assert work_prefs["model_providers"] == "google-cloud"
     assert work_prefs["advisor_model"] == "google-cloud:gemini-4-neon"
     assert work_prefs["subagent_models"] == "google-cloud:gemini-4-neon"
-    assert work_prefs["manager_worker_model"] == "google-cloud:gemini-4-neon"
     assert work_prefs["theme"] == "light"
 
     # Theme updated globally, while every provider setting stayed isolated from Default.
@@ -131,7 +128,6 @@ def test_ui_preferences_stay_global_while_provider_settings_stay_profile_scoped(
     assert default_prefs["model_providers"] == "antigravity,claude"
     assert default_prefs["advisor_model"] == "anthropic:claude-fable-5-2"
     assert default_prefs["subagent_models"] == "claude:claude-opus-5-5"
-    assert default_prefs["manager_worker_model"] == "claude:claude-sonnet-5-5"
 
 
 def test_model_catalog_recent_provider_order_is_isolated_per_profile(tmp_path: Path):

@@ -183,7 +183,7 @@ def test_version_handling(extra, expected, caplog):
                 "profiles": {"aabb": {"routes": {"openai-codex": SECOND}, "updated_at": 9999}},
             },
             {"model": "openai:o3"},
-            "Model specified on this delegation",
+            "Chosen by the lead",
         ),
     ],
 )

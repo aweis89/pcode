@@ -34,9 +34,9 @@ struct PCodeNativePickerView: View {
     /// A close button in the header, for a sheet (a popover closes on a click outside).
     var onClose: (() -> Void)?
     var rowText: (PCodePicker.Row) -> RowText = Self.defaultText
-    /// A control over the search field (the model picker's Model | Workers tabs).
+    /// A control over the search field (the model card's Lead and Workers).
     var accessory: AnyView?
-    /// A control under the list (the model picker's Workers tab).
+    /// A control under the list (the model card's default for new sessions).
     var footer: AnyView?
     /// A column beside the list (the model card's effort levels), which takes the arrows
     /// while `picker.columnIndex` is set.
@@ -259,7 +259,7 @@ struct PCodeNativePickerView: View {
         RowText(title: row.label, subtitle: row.marker == PCodePicker.customMarker ? "Custom" : row.detail)
     }
 
-    /// A model row's name over its provider (and its detail, such as the Workers tab's effort):
+    /// A model row's name over its provider (and its detail):
     /// `anthropic:claude-x` is "claude-x" over "Anthropic", `team:duo` is "duo" over
     /// "Team · lead → worker"; a typed custom id says so.
     static func modelText(_ row: PCodePicker.Row) -> RowText {

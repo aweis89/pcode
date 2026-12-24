@@ -275,7 +275,7 @@ class AgentRuntime:
     ) -> None:
         self.agent = agent
         self.session = session
-        if session is not None:
+        if session is not None and session_factory is None:
             model, workspace, root = (
                 session.info.model,
                 Path(session.info.workspace),

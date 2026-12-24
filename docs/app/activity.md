@@ -4,7 +4,7 @@ Activity keeps the history of delegations. For live work, select a worker in the
 
 For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
-Choose a worker model in the **Workers** tab of the `⌘L` picker. For session overrides, see [Sub-agents](../subagents.md).
+Choose a session's worker model under **Workers** in the `⌘L` picker. See [Sub-agents](../subagents.md).
 
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-light.png#only-light)
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-dark.png#only-dark)

@@ -9,7 +9,7 @@ struct PCodeClosedSessionComposerTrayTests {
 
     private static let seed = PCodeSessionSeed(
         model: "antigravity:claude-opus-5-5", effort: "high", context: "21.1k/1m", sendMode: "interrupt")
-    private static let worker = PCodeEffectiveWorker(spec: "google-cloud:gemini-3.1-pro-preview", source: .pairing(lead: "antigravity:claude-opus-5-5"))
+    private static let worker = PCodeEffectiveWorker(spec: "google-cloud:gemini-3.1-pro-preview", source: .session)
 
     private static func content() -> Layout.Content {
         let display = PCodeNativeSessionPaneContent.modelPillDisplay(

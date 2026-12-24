@@ -141,7 +141,7 @@ def test_defaults_and_global_session_inheritance(tmp_path):
         "max_concurrent": "global",
         "token_budget": "global",
         "allowed_models": "global",
-        "workers": "default",
+        "worker_effort": "default",
     }
     assert pol.has_explicit_settings
 
@@ -280,7 +280,7 @@ def test_malformed_model_and_allowed_models_fail_closed(tmp_path):
 # --- Model enforcement, overrides, restrictions, fail-closed ---
 
 
-def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
+def test_policy_model_precedence_over_routing_and_team(tmp_path):
     session_dir = tmp_path / "sess"
     session_dir.mkdir()
     _write_spill()
@@ -299,30 +299,21 @@ def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
     out = asyncio.run(call_delegate({"task": "a"}))
     assert out["model"] == FIRST
 
-    # Explicit policy model beats routing, team, and hook-injected manager_worker_model.
+    # Explicit policy model beats routing, team, and a model another hook filled in.
     set_session(session_dir, "model", "anthropic:claude-haiku-4-5")
     out = asyncio.run(
         call_delegate({"task": "a", "model": "openai:gpt-5-mini"}, raw_args={"task": "a"})
     )
     assert out["model"] == "anthropic:claude-haiku-4-5"
-    assert cap.sources["c1"][1] == "Sub-agent policy (session)"
+    assert cap.sources["c1"][1] == "Worker model set for this session"
 
-    # Explicit policy model=same clears hook-injected manager_worker_model and skips routing/team.
+    # `same` follows the session's setup: quota spill, else the team's worker.
     set_session(session_dir, "model", "same")
-    out = asyncio.run(
-        call_delegate({"task": "a", "model": "openai:gpt-5-mini"}, raw_args={"task": "a"})
-    )
-    assert "model" not in out
-    assert cap.sources["c1"][1] == "Session model (policy: same)"
-
-    # Session model=auto is no choice: with spill off it falls through to the team.
+    assert asyncio.run(call_delegate({"task": "a"}))["model"] == FIRST
     _write_routing({"version": 1, "mode": "off", "models": [FIRST]})
-    set_session(session_dir, "model", "auto")
-    out = asyncio.run(call_delegate({"task": "a"}))
-    assert out["model"] == TEAM.worker
-    assert cap.sources["c1"][1] == f"Model team: {TEAM.name}"
+    assert asyncio.run(call_delegate({"task": "a"}))["model"] == TEAM.worker
 
-    # Clearing `model` (unset) restores legacy fallback: team, then hook-injected manager model.
+    # Clearing `model` (unset) reads as `same`.
     set_session(session_dir, "model", None)
     out = asyncio.run(call_delegate({"task": "a"}))
     assert out["model"] == TEAM.worker
@@ -535,74 +526,34 @@ def test_default_auto_preserves_user_message():
     assert [part.content for part in req.messages[0].parts] == ["fix parser"]
 
 
-def test_explicit_auto_and_team_same_align_prompt_call_and_status(tmp_path):
+def test_same_with_a_team_aligns_prompt_call_and_status(tmp_path):
     session_dir = tmp_path / "sess"
     session_dir.mkdir()
     tool_def = SimpleNamespace(name="delegate_task")
 
-    # 1. team + same: status, actual call, and prompt all point to session model (not team.worker).
-    set_session(session_dir, "model", "same")
-    eff = effective_worker_model(
-        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
-    )
-    assert eff.model == TEAM.lead and eff.source == "policy_same"
+    # Unset, `same`, and the `auto` of older files all follow the team.
     cap = TeamCapability(TEAM, session_dir=session_dir)
-    out = asyncio.run(
-        cap.before_tool_execute(
-            _ctx(model=TEAM.lead),
-            call=_call({"task": "x"}),
-            tool_def=tool_def,
-            args={"task": "x", "model": "openai:gpt-5-mini"},
+    for value in (None, "same", "auto"):
+        set_session(session_dir, "model", value)
+        eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
+        assert eff.model == TEAM.worker and eff.source == "team"
+        out = asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model=TEAM.lead),
+                call=_call({"task": "x"}),
+                tool_def=tool_def,
+                args={"task": "x"},
+            )
         )
-    )
-    assert "model" not in out
-    req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
-    asyncio.run(
-        cap.before_model_request(_ctx("r-same", model=TEAM.lead, messages=req.messages), req)
-    )
-    note = str(req.messages[0].parts[-1].content)
-    assert note.startswith(TEAM_REMINDER_TAG)
-    assert TEAM.lead in note and "`same`" in note and TEAM.worker not in note
-
-    # 2. team + session auto (no choice at that layer) without a route: the team's worker.
-    set_session(session_dir, "model", "auto")
-    eff_auto = effective_worker_model(
-        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
-    )
-    assert eff_auto.model == TEAM.worker and eff_auto.source == "team"
-    out_auto = asyncio.run(
-        cap.before_tool_execute(
-            _ctx(model=TEAM.lead),
-            call=_call({"task": "x"}),
-            tool_def=tool_def,
-            args={"task": "x", "model": "openai:gpt-5-mini"},
+        assert out["model"] == TEAM.worker
+        req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+        asyncio.run(
+            cap.before_model_request(
+                _ctx(f"r-{value}", model=TEAM.lead, messages=req.messages), req
+            )
         )
-    )
-    assert out_auto["model"] == TEAM.worker
-    req2 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
-    asyncio.run(
-        cap.before_model_request(_ctx("r-auto", model=TEAM.lead, messages=req2.messages), req2)
-    )
-    note2 = str(req2.messages[0].parts[-1].content)
-    assert note2.startswith(TEAM_REMINDER_TAG)
-    assert TEAM.worker in note2 and "no active route" not in note2
-
-    # 3. Unset model preserves legacy team/manager fallback in status, call, and prompt.
-    set_session(session_dir, "model", None)
-    eff_legacy_team = effective_worker_model(
-        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
-    )
-    assert eff_legacy_team.model == TEAM.worker and eff_legacy_team.source == "team"
-    eff_legacy_mgr = effective_worker_model(
-        TEAM.lead, directory=session_dir, team=None, manager_worker_model="openai:gpt-5-mini"
-    )
-    assert eff_legacy_mgr.model == "openai:gpt-5-mini" and eff_legacy_mgr.source == "manager"
-    req3 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
-    asyncio.run(
-        cap.before_model_request(_ctx("r-legacy", model=TEAM.lead, messages=req3.messages), req3)
-    )
-    note3 = str(req3.messages[0].parts[-1].content)
-    assert note3.startswith(TEAM_REMINDER_TAG) and TEAM.worker in note3
+        note = str(req.messages[0].parts[-1].content)
+        assert note.startswith(TEAM_REMINDER_TAG) and TEAM.worker in note
 
 
 def test_run_workflow_blocked_when_off_budget_spent_or_allowlist_unverified(tmp_path):
@@ -1252,49 +1203,41 @@ def test_effective_worker_model_and_format_status(tmp_path, monkeypatch):
     assert eff.source == "session"
     assert eff.allowed is True
 
-    # 2. Legacy manager_worker_model when no routing/team.
-    eff = effective_worker_model(
-        "openai:gpt-5", directory=session_dir, manager_worker_model="openai:gpt-5-mini"
-    )
-    assert eff.model == "openai:gpt-5-mini"
-    assert eff.source == "manager"
-
-    # 3. Team beats manager_worker_model.
-    eff = effective_worker_model(
-        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
-    )
+    # 2. A team's worker.
+    eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
     assert eff.model == TEAM.worker
     assert eff.source == "team"
 
-    # 4. Quota spill beats team when nothing is configured.
+    # 3. Quota spill beats team when nothing is configured.
     _write_spill()
     eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
     assert eff.model == FIRST
     assert eff.source == "routing_auto"
 
-    # 5. Explicit policy model beats routing and team.
+    # 4. Explicit policy model beats routing and team.
     set_session(session_dir, "model", "anthropic:claude-haiku-4-5")
     eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
     assert eff.model == "anthropic:claude-haiku-4-5"
     assert eff.source == "policy"
     assert "session" in eff.reason
 
-    # 6. Policy model=same overrides routing and team.
+    # 5. `same` goes back to spill, and to the lead without spill or a team.
     set_session(session_dir, "model", "same")
     eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
-    assert eff.model == TEAM.lead
-    assert eff.source == "policy_same"
+    assert eff.source == "routing_auto"
+    _write_routing({"version": 1, "mode": "off", "models": [FIRST]})
+    eff = effective_worker_model(TEAM.lead, directory=session_dir)
+    assert eff.model == TEAM.lead and eff.reason == "Same as lead"
 
-    # 7. Allowed models marks blocked when effective model is disallowed.
+    # 6. Allowed models marks blocked when effective model is disallowed.
     set_global("allowed_models", ["openai:gpt-5-mini"])
-    eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
+    eff = effective_worker_model(TEAM.lead, directory=session_dir)
     assert eff.allowed is False
     assert "not in allowed_models" in eff.blocked_reason
 
     status = format_policy_status(
         TEAM.lead,
         directory=session_dir,
-        team=TEAM,
         spent_tokens=12_345,
         active_workers=1,
     )
@@ -1305,7 +1248,7 @@ def test_effective_worker_model_and_format_status(tmp_path, monkeypatch):
     assert "12,345 used" in status
     assert "Allowed models (global): openai:gpt-5-mini" in status
 
-    # 8. usage=off reports none/off.
+    # 7. usage=off reports none/off.
     set_session(session_dir, "usage", "off")
     eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
     assert eff.model is None and eff.source == "off" and eff.allowed is False

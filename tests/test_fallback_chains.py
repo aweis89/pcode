@@ -531,12 +531,13 @@ def test_model_command_switches_directly_to_chain(tmp_path, monkeypatch):
     app, _ = _make_app()
     switched: list[str] = []
 
-    async def fake_switch(model: str) -> None:
-        switched.append(model)
+    async def fake_switch(model: str, *, save: bool) -> None:
+        switched.append((model, save))
 
     monkeypatch.setattr(app.controller.session_model, "switch", fake_switch)
     asyncio.run(app.controller.run_command("/model chain:work"))
-    assert switched == ["chain:work"]
+    asyncio.run(app.controller.run_command("/model chain:work --save"))
+    assert switched == [("chain:work", False), ("chain:work", True)]
 
 
 # --- Regression tests for failover resolution, lifecycle, unwrapping & live refresh ---
@@ -1538,7 +1539,7 @@ def test_subagent_profile_backup_failover_updates_live_status_journal_and_frontm
         "claude:claude-opus-5-5",
         "antigravity:gemini-4-neon",
     ]
-    assert records[0]["reason"] == "Default worker model"
+    assert records[0]["reason"] == "Same as lead"
     assert records[1]["reason"] == "Rate-limit fallback from claude:claude-opus-5-5"
     assert records[1]["lead"] == "claude:claude-opus-5-5"
 
@@ -2196,14 +2197,13 @@ def test_rate_limit_failover_adopts_fallback_model_and_syncs_next_turn(tmp_path,
     asyncio.run(controller.run_turn("second prompt"))
     assert calls == ["claude", "antigravity", "antigravity"]
 
-    # Explicitly confirming the fallback model clears the rate-limit indicator
-    # and persists defaults.
+    # Explicitly confirming the fallback model clears the rate-limit indicator.
     asyncio.run(controller.session_model.activate("antigravity:gemini-4-neon"))
     assert controller.model == "antigravity:gemini-4-neon"
     assert controller.rate_limit_fallback_from is None
     assert controller.session_state()["rate_limit_fallback_from"] == ""
     assert read_info(saved.directory).rate_limit_fallback_from is None
-    assert load_preferences().get("model") == "antigravity:gemini-4-neon"
+    assert load_preferences().get("model") == "claude:claude-opus-4-6"
 
 
 def test_rate_limit_failover_clears_on_switching_to_another_model_and_restores_on_resume(

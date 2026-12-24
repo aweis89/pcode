@@ -279,8 +279,8 @@ enum PCodeSettingsSearch {
         case .agents:
             return [
                 Entry(.agents, "agents.usage", "Delegation", in: "Usage", ["usage", "delegate", "sub-agent", "automatic"]),
-                Entry(.agents, "agents.workerModels", "Default worker model", in: "Worker Models",
-                      ["worker models", "pairings", "lead", "sub-agent model", "worker effort"]),
+                Entry(.agents, "agents.workerModels", "Default workers", in: "New Sessions",
+                      ["worker models", "lead", "sub-agent model", "worker effort"]),
                 Entry(.agents, "agents.concurrency", "Max concurrent workers", in: "Limits", ["parallel", "sub-agent limit"]),
                 Entry(.agents, "agents.tokens", "Token budget", in: "Limits", ["worker tokens", "cap"]),
                 Entry(.agents, "agents.advanced.spill", "Quota Spill", in: "Advanced", ["quota routing", "pool"]),

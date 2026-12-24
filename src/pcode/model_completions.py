@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from pcode.preferences import SAVE_FLAG
+
 
 class CatalogSession(Protocol):
     """A `SessionController`, or the `RemoteController` standing in for one."""
@@ -31,12 +33,19 @@ class ModelCompletions:
         return getattr(self.session, "conductor_mode", False)
 
     def model_command_completions(self, argument: str):
-        """Complete `/model` arguments: `team:NAME` and `chain:NAME` entries, then the catalog."""
+        """Complete `/model`: `team:NAME` and `chain:NAME` entries, the catalog, then `--save`."""
         from prompt_toolkit.completion import Completion
 
         from pcode.fallback_chains import CHAIN_PREFIX, list_chains
         from pcode.teams import is_team_spec, list_teams
 
+        if argument.count(" ") == 1:
+            fragment = argument.partition(" ")[2]
+            if SAVE_FLAG.startswith(fragment):
+                yield Completion(
+                    SAVE_FLAG, start_position=-len(fragment), display_meta="Also for new sessions"
+                )
+            return
         if " " in argument:
             return
         needle = argument.casefold()

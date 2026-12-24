@@ -90,7 +90,7 @@ struct PCodeSettingsSearchTests {
             ("jj", "editor.escape"),
             ("token budget", "agents.tokens"),
             ("quota spill", "agents.advanced.spill"),
-            ("pairings", "agents.workerModels"),
+            ("worker effort", "agents.workerModels"),
             ("keyboard terminal", "shortcuts.showTerminal"),
             ("api key", "profiles.env"),
             ("mcp servers", "profiles.mcp"),

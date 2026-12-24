@@ -11,7 +11,7 @@ struct PCodeModelEffortControls: View {
 }
 
 /// Owns what the controls depend on, so a row that lays them out several ways
-/// (`PCodeComposerStripFit`) measures and draws the same worker pairing.
+/// (`PCodeComposerStripFit`) measures and draws the same worker.
 struct PCodeModelEffortHost<Content: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession

@@ -103,7 +103,7 @@ workspace mode, with a pending-question panel. Keys: enter transcript,
   forced `context`/`done_when`; that cost prompt and judgement for little gain).
 - Review gate: a plan step linked to a worker cannot be completed until
   `review_worker(worker_id, verdict, note)` accepted it.
-- Preset: `manager_worker_model` default for `delegate_task.model`, worker
+- Preset: the session's worker model (`agents.json`) for `delegate_task.model`, worker
   isolation forced on for the session when `worktree` is on, a token budget
   (`manager_token_budget`) that refuses new delegations once spent.
 - Decisions live in the workspace's `.pcode/manager/` (per task); lessons in
