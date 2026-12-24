@@ -725,6 +725,9 @@ enum FloatingPlacement {
 struct FloatingCardOptions: Equatable {
     var edge: FloatingPlacement.Edge = .above
     var alignment: FloatingPlacement.Alignment = .leading
+    /// Opened by the pointer resting on its control: it leaves the keyboard where it is and
+    /// closes once the pointer has left both. A click on the control pins it open.
+    var hover = false
 }
 
 extension View {
@@ -732,15 +735,21 @@ extension View {
     /// as `.popover` would: a click outside or Esc closes it (setting
     /// `isPresented` false), a click on this view again toggles it, the keyboard
     /// goes to it while open and back to where it was when it closes.
+    ///
+    /// With `hover` the card only stays while the pointer is on it or this view, and
+    /// `onPin` reports a click on this view, after which it behaves like any other card.
     func floatingCard<Card: View>(
         isPresented: Binding<Bool>,
         edge: FloatingPlacement.Edge = .above,
         alignment: FloatingPlacement.Alignment = .leading,
+        hover: Bool = false,
+        onPin: (() -> Void)? = nil,
         @ViewBuilder card: @escaping () -> Card
     ) -> some View {
         modifier(FloatingCardModifier(
             isPresented: isPresented,
-            options: FloatingCardOptions(edge: edge, alignment: alignment),
+            options: FloatingCardOptions(edge: edge, alignment: alignment, hover: hover),
+            onPin: onPin,
             card: card))
     }
 }
@@ -748,6 +757,7 @@ extension View {
 private struct FloatingCardModifier<Card: View>: ViewModifier {
     @Binding var isPresented: Bool
     let options: FloatingCardOptions
+    let onPin: (() -> Void)?
     let card: () -> Card
 
     @StateObject private var controller = FloatingCardController()
@@ -761,6 +771,7 @@ private struct FloatingCardModifier<Card: View>: ViewModifier {
                     isPresented: isPresented,
                     options: options,
                     dismiss: { isPresented = false },
+                    onPin: onPin,
                     card: { AnyView(card()) })
             }
         }
@@ -774,6 +785,7 @@ private struct FloatingCardAnchor: NSViewRepresentable {
     let isPresented: Bool
     let options: FloatingCardOptions
     let dismiss: () -> Void
+    let onPin: (() -> Void)?
     let card: () -> AnyView
 
     func makeNSView(context: Context) -> FloatingAnchorView {
@@ -786,6 +798,7 @@ private struct FloatingCardAnchor: NSViewRepresentable {
         controller.anchor = view
         controller.options = options
         controller.onDismiss = dismiss
+        controller.onPin = onPin
         controller.update(content: isPresented ? card() : nil)
     }
 
@@ -876,7 +889,7 @@ final class FloatingPanel: NSPanel {
         setAccessibilitySubrole(.floatingWindow)
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { controller?.options.hover != true }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
@@ -937,6 +950,11 @@ final class FloatingPanel: NSPanel {
     }
 }
 
+/// A hover card's controls take the first click though its window is never key.
+private final class FloatingCardHost: NSHostingView<FloatingCardRoot> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Presents one card in a `FloatingPanel` for a `.floatingCard` modifier.
 ///
 /// A child panel rather than an overlay in the window: a pill sits deep in a pane
@@ -960,12 +978,19 @@ final class FloatingCardController: ObservableObject {
         return true
     }
 
+    /// Whether a card is open anywhere, which a hover card must not close.
+    static var isAnyOpen: Bool { active?.isOpen == true }
+
     weak var anchor: NSView?
     var options = FloatingCardOptions()
     var onDismiss: (() -> Void)?
+    var onPin: (() -> Void)?
 
     private var panel: FloatingPanel?
-    private var host: NSHostingView<FloatingCardRoot>?
+    private var host: FloatingCardHost?
+    /// Runs while a hover card is open.
+    private var pointerTimer: Timer?
+    private var pointerLeftAt: Date?
     private let model = FloatingCardModel()
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
@@ -989,10 +1014,11 @@ final class FloatingCardController: ObservableObject {
     var presentationIDForTesting: Int { model.presentationID }
 
     deinit {
-        let panel = panel, monitors = monitors, observers = observers
+        let panel = panel, monitors = monitors, observers = observers, pointerTimer = pointerTimer
         let framePosters = framePosters, configCancellable = configCancellable
         let teardown = {
             configCancellable?.cancel()
+            pointerTimer?.invalidate()
             monitors.forEach(NSEvent.removeMonitor)
             observers.forEach(NotificationCenter.default.removeObserver)
             for (view, posted) in framePosters { view.postsFrameChangedNotifications = posted }
@@ -1109,7 +1135,7 @@ final class FloatingCardController: ObservableObject {
             parent.addChildWindow(panel, ordered: .above)
         }
         panel.orderFront(nil)
-        panel.makeKey()
+        if options.hover { watchPointer() } else { panel.makeKey() }
         panel.displayIfNeeded()
         let reduceMotion = Motion.appKitReduceMotion
         withAnimation(Motion.popover(isOpen: true, reduceMotion: reduceMotion)) {
@@ -1180,7 +1206,7 @@ final class FloatingCardController: ObservableObject {
     private func makePanel() -> FloatingPanel {
         let panel = FloatingPanel()
         panel.controller = self
-        let host = NSHostingView(rootView: FloatingCardRoot(model: model))
+        let host = FloatingCardHost(rootView: FloatingCardRoot(model: model))
         // Measured, never resizing the panel itself: `reposition` sets its frame.
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
@@ -1300,7 +1326,51 @@ final class FloatingCardController: ObservableObject {
         }
     }
 
+    /// How long the pointer may be off a hover card before it closes, so cutting a corner
+    /// on the way to it doesn't.
+    private static let pointerGrace: TimeInterval = 0.3
+
+    /// Polled, because the panel's transparent rim covers the control: neither window's
+    /// tracking areas see the pointer cross from one to the other.
+    private func watchPointer() {
+        pointerLeftAt = nil
+        pointerTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pointerCheck(at: NSEvent.mouseLocation, now: Date()) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
+    }
+
+    /// Closes a hover card the pointer left. Not private so tests can move the pointer.
+    func pointerCheck(at point: NSPoint, now: Date) {
+        guard isOpen, options.hover, let panel, let anchor, let window = anchor.window else { return }
+        let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let card = panel.frame.insetBy(dx: FloatingCard.shadowMargin, dy: FloatingCard.shadowMargin)
+        // Grown by the gap between them, so there is no dead strip to cross.
+        if [anchorRect, card].contains(where: {
+            $0.insetBy(dx: -FloatingCard.gap, dy: -FloatingCard.gap).contains(point)
+        }) {
+            pointerLeftAt = nil
+        } else if let left = pointerLeftAt {
+            if now.timeIntervalSince(left) >= Self.pointerGrace { close(animated: true, notify: true) }
+        } else {
+            pointerLeftAt = now
+        }
+    }
+
+    /// Turns a hover card into an ordinary one: it takes the keyboard and stays.
+    private func pin() {
+        options.hover = false
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        panel?.makeKey()
+        onPin?()
+    }
+
     private func removeMonitors() {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -1348,6 +1418,10 @@ final class FloatingCardController: ObservableObject {
             if let anchor, let anchorWindow = anchor.window {
                 let anchorScreen = anchorWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
                 if anchorScreen.contains(screenPoint) {
+                    if options.hover {
+                        pin()
+                        return nil
+                    }
                     close(animated: true, notify: true)
                     return nil
                 }
@@ -1365,6 +1439,10 @@ final class FloatingCardController: ObservableObject {
         if let anchor, event.window === anchor.window,
            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
         {
+            if options.hover {
+                pin()
+                return nil
+            }
             close(animated: true, notify: true)
             return nil
         }

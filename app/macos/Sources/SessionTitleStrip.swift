@@ -25,8 +25,9 @@ struct SessionTitles: Equatable {
     /// A name with less room than this gets a row above its session instead. It fits the
     /// change counts and the split's buttons beside a short name.
     static let minTitleWidth: CGFloat = 230
-    /// With less than this, the changes beside a name drop their words.
-    static let minWidthForStatusWords: CGFloat = 360
+    /// With less than this, the changes beside a name drop their words. The focused
+    /// session's controls fold into one button rather than leave a long name less.
+    static let comfortableTitleWidth: CGFloat = 360
     /// Between a name and the controls after it.
     static let controlsGap: CGFloat = 10
 
@@ -34,10 +35,12 @@ struct SessionTitles: Equatable {
     /// Columns of this split that are off screen: zoomed away, or waiting for room.
     let hiddenCount: Int
 
-    /// How far the focused session's controls may reach in from the right.
-    func maxControlsWidth(in span: Span) -> CGFloat {
-        guard let last = slots.last else { return 0 }
-        return max(0, span.trailing - Self.controlsGap - last.minX - Self.minTitleWidth)
+    /// The room offered to the focused session's controls: what the last name, `titleIdeal`
+    /// wide in full, can spare, but never less than `minimum`, their folded width.
+    func controlsRoom(titleIdeal: CGFloat, minimum: CGFloat, in span: Span) -> CGFloat {
+        guard let last = slots.last else { return minimum }
+        let title = min(titleIdeal, Self.comfortableTitleWidth)
+        return max(minimum, span.trailing - Self.controlsGap - last.minX - title)
     }
 
     /// `slot` less whatever the controls, `controlsWidth` wide, cover of it.
@@ -82,33 +85,81 @@ extension Workspace {
     }
 }
 
-/// The names of the sessions on screen, each above its own in the window title bar. The
-/// space around them still drags the window.
-struct SessionTitleStrip: View {
+/// The names of the sessions on screen, each above its own in the window title bar, then the
+/// focused session's controls. The space around them still drags the window.
+struct SessionTitleStrip<Controls: View>: View {
     let workspace: Workspace
     let titles: SessionTitles
     let span: SessionTitles.Span
-    /// Measured width of the focused session's controls, which float over the last name's end.
-    let controlsWidth: CGFloat
+    /// The controls' width once folded.
+    let minControlsWidth: CGFloat
+    @ViewBuilder let controls: () -> Controls
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack(alignment: .leading) {
+        SessionTitleLayout(titles: titles, span: span, minControlsWidth: minControlsWidth) {
             ForEach(titles.slots) { slot in
                 if let pane = workspace.panes.first(where: { $0.id == slot.paneID }) {
-                    let width = titles.visibleWidth(of: slot, controlsWidth: controlsWidth, in: span)
                     SessionColumnTitle(
-                        workspace: workspace, pane: pane, columnID: slot.id, width: width,
+                        workspace: workspace, pane: pane, columnID: slot.id,
+                        // What it gets at best: its real width depends on what it asks for.
+                        width: titles.visibleWidth(of: slot, controlsWidth: minControlsWidth, in: span),
                         hiddenCount: slot.id == titles.slots.last?.id ? titles.hiddenCount : 0,
                         showsProject: true)
-                        .frame(width: width, alignment: .leading)
-                        .offset(x: slot.minX)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .sessionTitleSlot(slot)
                 }
             }
+            // In step with the columns below.
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: titles.slots.map(\.id))
+            controls()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        // In step with the columns below.
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: titles.slots.map(\.id))
+    }
+}
+
+private struct SessionTitleSlotKey: LayoutValueKey {
+    static let defaultValue: SessionTitles.Slot? = nil
+}
+
+extension View {
+    /// Marks a name for `SessionTitleLayout`.
+    func sessionTitleSlot(_ slot: SessionTitles.Slot) -> some View {
+        layoutValue(key: SessionTitleSlotKey.self, value: slot)
+    }
+}
+
+/// Names (`sessionTitleSlot`) and the controls after them, placed in one pass: a name gets
+/// exactly what the controls leave. Handing the controls' width over through state let a late
+/// report from the session losing focus draw the name underneath them.
+struct SessionTitleLayout: Layout {
+    let titles: SessionTitles
+    let span: SessionTitles.Span
+    let minControlsWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let last = subviews.first { $0[SessionTitleSlotKey.self] != nil && $0[SessionTitleSlotKey.self] == titles.slots.last }
+        let room = ProposedViewSize(
+            width: titles.controlsRoom(
+                titleIdeal: last?.sizeThatFits(.unspecified).width ?? 0, minimum: minControlsWidth, in: span),
+            height: bounds.height)
+        var controlsWidth: CGFloat = 0
+        for controls in subviews where controls[SessionTitleSlotKey.self] == nil {
+            controlsWidth = max(controlsWidth, controls.sizeThatFits(room).width)
+            controls.place(
+                at: CGPoint(x: bounds.minX + span.trailing, y: bounds.midY), anchor: .trailing, proposal: room)
+        }
+        for title in subviews {
+            guard let slot = title[SessionTitleSlotKey.self] else { continue }
+            title.place(
+                at: CGPoint(x: bounds.minX + slot.minX, y: bounds.minY),
+                proposal: ProposedViewSize(
+                    width: titles.visibleWidth(of: slot, controlsWidth: controlsWidth, in: span),
+                    height: bounds.height))
+        }
     }
 }
 
@@ -198,7 +249,7 @@ struct SessionColumnTitle: View {
 
     private var changes: some View {
         WorkTitleStatus(
-            pane: pane, workspace: workspace, showsWords: width >= SessionTitles.minWidthForStatusWords)
+            pane: pane, workspace: workspace, showsWords: width >= SessionTitles.comfortableTitleWidth)
             .layoutPriority(1)
     }
 

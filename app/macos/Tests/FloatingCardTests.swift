@@ -387,6 +387,53 @@ struct FloatingCardTests {
         controller.close(animated: false, notify: false)
     }
 
+    @MainActor
+    @Test func hoverCardFollowsThePointerUntilAClickPinsIt() async throws {
+        let (window, anchor) = makeHostWindow()
+        defer { window.orderOut(nil) }
+        let controller = FloatingCardController()
+        controller.anchor = anchor
+        controller.options = .init(edge: .below, alignment: .trailing, hover: true)
+        var dismissed = 0, pinned = 0
+        controller.onDismiss = { dismissed += 1 }
+        controller.onPin = { pinned += 1 }
+        func open() async {
+            controller.update(content: AnyView(Text("Row").frame(width: 200, height: 26)))
+            await drainMainQueue()
+        }
+        await open()
+        let panel = try #require(controller.panelForTesting)
+        #expect(controller.isOpen && !panel.canBecomeKey)
+
+        let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let onAnchor = NSPoint(x: anchorRect.midX, y: anchorRect.midY)
+        let onCard = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        let away = NSPoint(x: anchorRect.midX, y: anchorRect.maxY + 200)
+        let start = Date()
+        // A short trip outside on the way to the card doesn't close it; staying away does.
+        controller.pointerCheck(at: onAnchor, now: start)
+        controller.pointerCheck(at: away, now: start + 1)
+        controller.pointerCheck(at: onCard, now: start + 1.2)
+        controller.pointerCheck(at: away, now: start + 5)
+        #expect(controller.isOpen)
+        controller.pointerCheck(at: away, now: start + 5.5)
+        #expect(!controller.isOpen && dismissed == 1)
+
+        // A click on the control keeps the card, wherever the pointer goes next.
+        controller.close(animated: false, notify: false)
+        await open()
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: anchor.convert(NSPoint(x: 10, y: 10), to: nil), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+            pressure: 1))
+        #expect(controller.handleMouseDown(click) == nil)
+        #expect(controller.isOpen && pinned == 1 && panel.canBecomeKey)
+        controller.pointerCheck(at: away, now: start + 10)
+        controller.pointerCheck(at: away, now: start + 20)
+        #expect(controller.isOpen)
+        controller.close(animated: false, notify: false)
+    }
+
     @Test func paletteEdgeCasesHandleEmptyPaletteAndCustomStyle() {
         let bareDark = PickTheme.Base(
             background: ThemeRGB(red: 0.08, green: 0.09, blue: 0.10),
