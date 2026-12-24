@@ -99,9 +99,10 @@ Servers may remain running once readiness is verified; shut them down when no
 longer needed.
 """
 
-_TERMINAL_FORMAT_INSTRUCTIONS = (
-    "Responses are displayed in a terminal with Markdown rendering "
-    "and syntax highlighting. "
+_FORMAT_INSTRUCTIONS = (
+    # The same session can be read in both, so one wording has to suit both.
+    "Responses are displayed in a terminal or a desktop app, both with Markdown "
+    "rendering and syntax highlighting. "
     "Use fenced code blocks with a language tag for multiline code or shell examples, "
     "and inline backticks for identifiers and short commands. Close all code fences. "
     "Write ordinary prose outside code blocks. "
@@ -109,8 +110,12 @@ _TERMINAL_FORMAT_INSTRUCTIONS = (
     "Format for reading, not for show: skip headings in short replies, bold "
     "only the few words a skimmer must not miss, prefer short paragraphs to "
     "nested bullets, and use tables only to compare items across columns. "
-    "Full URLs are clickable in the terminal, so use them liberally and "
-    "prefer them over bare references like issue numbers or page titles. "
+    # Both make links clickable, and the app also previews files, commits and pull
+    # requests on hover.
+    "Link pages, issues and pull requests with descriptive text, such as "
+    "[PR #12: fix totals](https://github.com/org/repo/pull/12), rather than a bare "
+    "URL or an unlinked number. Name code as `path/to/file.py:42`, with the line when "
+    "you mean a specific place, and commits by their hash in backticks. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
     "Open the final reply with the outcome in a sentence or two that make sense "
@@ -127,7 +132,7 @@ _TERMINAL_FORMAT_INSTRUCTIONS = (
 # Sent to ACP clients (such as `antigravity:`) that run their own agent loop
 # and do not load pcode's deferred `PcodeDocs` capability.
 PCODE_CLIENT_INSTRUCTIONS = (
-    _TERMINAL_FORMAT_INSTRUCTIONS
+    _FORMAT_INSTRUCTIONS
     # The model is the intended extension author, so it needs to know the
     # mechanism exists without the reference text sitting in every prompt.
     + " pcode itself is extensible with small Python files (new slash commands, "
@@ -138,7 +143,7 @@ PCODE_CLIENT_INSTRUCTIONS = (
 # Used by pcode's own Pydantic AI agents (including `claude:` and workers),
 # which wire `PcodeDocs` (deferred) to advertise `extension_guide.md` on demand.
 AGENT_INSTRUCTIONS = (
-    _TERMINAL_FORMAT_INSTRUCTIONS
+    _FORMAT_INSTRUCTIONS
     # GPT-6 tends to edit through shell commands, bypassing captured edit diffs.
     + " Prefer edit_file and write_file for file changes over shell tools."
 )
