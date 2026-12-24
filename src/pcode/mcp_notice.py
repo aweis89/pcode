@@ -36,17 +36,19 @@ INSTRUCTIONS = (
 _servers: ContextVar[Callable[[], Mapping[str, str | None]]] = ContextVar(
     "mcp_servers", default=dict
 )
-_unavailable: ContextVar[Mapping[str, str]] = ContextVar("mcp_unavailable", default={})
+_unavailable: ContextVar[Callable[[], Mapping[str, str]]] = ContextVar(
+    "mcp_unavailable", default=dict
+)
 
 
 @asynccontextmanager
 async def enabled_servers(
     servers: Callable[[], Mapping[str, str | None]],
-    unavailable: Mapping[str, str] | None = None,
+    unavailable: Callable[[], Mapping[str, str]] = dict,
 ):
     """Publish a turn's enabled servers (name -> description) to its agents."""
     token = _servers.set(servers)
-    down = _unavailable.set(unavailable if unavailable is not None else {})
+    down = _unavailable.set(unavailable)
     try:
         yield
     finally:
@@ -96,5 +98,5 @@ class MCPServers(AbstractCapability):
         servers = tuple(_servers.get()().items())
         # "None enabled" only retracts an earlier list; it is never news on its own.
         if servers or last_reminder(request_context.messages, TAG):
-            append_reminder(ctx, request_context, TAG, render(servers, _unavailable.get()))
+            append_reminder(ctx, request_context, TAG, render(servers, _unavailable.get()()))
         return request_context

@@ -508,7 +508,7 @@ class AgentRuntime:
 
     def _mcp_connect_failed(self, name: str, error: BaseException) -> None:
         """One server is down; the turn continues with every other tool."""
-        text = self.mcp.unavailable[name]
+        text = self.mcp.statuses[name].error
         saved = self.session
         path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
         if path is not None:
@@ -831,7 +831,7 @@ class AgentRuntime:
                     agent,
                     held if isinstance(held, Model) else nullcontext(),
                     worker_toolsets([self.mcp.live()]),
-                    enabled_servers(self.mcp.servers, self.mcp.unavailable),
+                    enabled_servers(self.mcp.servers, lambda mcp=self.mcp: mcp.unavailable),
                     agent.run_stream_events(
                         None if joined else pending.pop(),
                         message_history=_for_run(messages),
@@ -2315,7 +2315,7 @@ class AgentRuntime:
             agent,
             chosen.model.model if chosen.model is not None else nullcontext(),
             worker_toolsets([self.mcp.live()]),
-            enabled_servers(self.mcp.servers, self.mcp.unavailable),
+            enabled_servers(self.mcp.servers, lambda mcp=self.mcp: mcp.unavailable),
         ):
             with (
                 continuation_ctx,

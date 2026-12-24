@@ -13,6 +13,7 @@ from turns import begin_turn
 
 from pcode.app import PreviewApp
 from pcode.mcp import config_path
+from pcode.mcp_status import server_statuses
 from pcode.queue_holds import HoldKind
 from pcode.runtime import Message
 from pcode.ui import create_prompt
@@ -55,6 +56,7 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
         class State:
             def __init__(self):
                 self.enabled = {}
+                self.statuses = server_statuses()
 
             async def enable(self, name, *, workspace=None):
                 assert name == "remote"
@@ -69,6 +71,7 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
                         await cleanup_finish.wait()
                     cleaned.set()
                 self.enabled[name] = object()
+                self.statuses.pop(name, None)
 
             def unsandboxed_stdio_servers(self):  # Asked by a session host as it starts.
                 return []
@@ -235,12 +238,14 @@ def test_default_servers_enable_at_startup_and_new_without_a_browser():
         class State:
             def __init__(self):
                 self.enabled = {}
+                self.statuses = server_statuses()
 
             async def enable(self, name, *, interactive=True, workspace=None):
                 calls.append((name, interactive))
                 if name == "remote" and not interactive and not saved["remote"]:
                     raise SignInRequired("needs browser")
                 self.enabled[name] = object()
+                self.statuses.pop(name, None)
 
             async def forget(self, name):
                 calls.append(("forget", name))
@@ -369,7 +374,7 @@ def test_mcp_session_state_and_quiet_ui_controls():
         class State:
             def __init__(self):
                 self.enabled = {}
-                self.unavailable = {}
+                self.statuses = server_statuses()
                 self.descriptions = {}
 
             async def enable(self, name, *, interactive=True, workspace=None):
@@ -378,10 +383,11 @@ def test_mcp_session_state_and_quiet_ui_controls():
                 if name == "datadog" and interactive:
                     saved_oauth["datadog"] = True
                 self.enabled[name] = object()
+                self.statuses.pop(name, None)
 
             def disable(self, name):
                 self.enabled.pop(name, None)
-                self.unavailable.pop(name, None)
+                self.statuses[name].clear()
 
             async def forget(self, name):
                 self.enabled.pop(name, None)
@@ -475,18 +481,18 @@ def test_mcp_session_state_and_quiet_ui_controls():
         ctrl.mcp_servers.set_enabled("ghost", True)
         if ctrl.mcp_servers.task is not None:
             await ctrl.holds.until_free(HoldKind.MCP)
-        assert "ghost" not in ctrl.mcp_servers._errors
-        assert "" not in ctrl.mcp_servers._errors
+        assert not runtime.mcp.statuses["ghost"].error
+        assert not runtime.mcp.statuses[""].error
 
         # Retrying an enabled server marked unavailable re-enables it cleanly.
         runtime.mcp.enable = State.enable.__get__(runtime.mcp, State)
         runtime.mcp.enabled["glean"] = object()
-        runtime.mcp.unavailable["glean"] = "connect timeout"
+        runtime.mcp.statuses["glean"].error = "connect timeout"
         ctrl.mcp_servers.set_enabled("glean", True)
         assert ctrl.mcp_servers.task is not None
         await ctrl.holds.until_free(HoldKind.MCP)
         assert "glean" in runtime.mcp.enabled
-        assert "glean" not in runtime.mcp.unavailable
+        assert not runtime.mcp.statuses["glean"].error
 
     asyncio.run(run())
 
@@ -515,7 +521,7 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
         class State:
             def __init__(self):
                 self.enabled = {}
-                self.unavailable = {}
+                self.statuses = server_statuses()
                 self.descriptions = {}
 
             async def enable(self, name, *, interactive=True, workspace=None):
@@ -538,7 +544,7 @@ def test_mcp_cancel_only_cancels_mcp_and_preserves_needs_sign_in():
             console=Console(file=StringIO(), color_system=None, width=140),
         )
         ctrl = app.controller
-        ctrl.mcp_servers._needs_sign_in.add("defaults")
+        ctrl.runtime.mcp.statuses["defaults"].needs_sign_in = True
 
         async def fake_turn():
             nonlocal turn_alive

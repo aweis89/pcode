@@ -28,6 +28,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pcode.commands import Command
 from pcode.controller import SessionController
 from pcode.jobs import JobRegistry
+from pcode.mcp_status import server_statuses
 from pcode.queue_holds import HoldKind
 from pcode.runtime import Message, TextDelta, ToolStarted, ToolSummary
 from pcode.ui import Activity
@@ -184,6 +185,7 @@ class Servers:
         self.runtime = runtime
         self.enabled: dict[str, object] = {}
         self.error: Exception | None = None
+        self.statuses = server_statuses()
 
     async def enable(self, name: str, **_options) -> None:
         await self.runtime.work(f"enabling {name}")

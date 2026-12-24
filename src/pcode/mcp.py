@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from pcode.mcp_errors import auth_failure, find_cause, registration_message
+from pcode.mcp_status import server_statuses
 from pcode.preferences import preferences_path
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}\Z")
@@ -932,9 +933,8 @@ def _isolated() -> type:
                     "tell the user what it needs."
                 )
             return ModelRetry(
-                self.state.unavailable.get(
-                    self.server, f"MCP server '{self.server}' failed to connect."
-                )
+                self.state.statuses[self.server].error
+                or f"MCP server '{self.server}' failed to connect."
             )
 
         @contextlib.contextmanager
@@ -954,7 +954,7 @@ def _isolated() -> type:
                 raise self.unavailable_error() from error
             else:
                 # Another session may have signed in, or a refresh failed only briefly.
-                self.state.needs_sign_in.pop(self.server, None)
+                self.state.statuses[self.server].needs_sign_in = False
 
         async def ensure_connected(self, *, raise_on_error: bool = False) -> bool:
             async with self._enter_lock:
@@ -991,7 +991,7 @@ def _isolated() -> type:
                         raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
                     return False
                 self._entered = True
-                self.state.unavailable.pop(self.server, None)
+                self.state.statuses[self.server].error = ""
                 return True
 
         @property
@@ -1264,14 +1264,8 @@ class MCPState:
         # Captured at enable, like the toolset, so a later config edit changes
         # neither until the server is disabled and enabled again.
         self.descriptions: dict[str, str] = {}
-        # Enabled servers whose latest connection attempt failed, with a message
-        # safe to show (fixed text and an exception type, nothing the server
-        # sent). Cleared by the next successful connection, retried on next turn.
-        self.unavailable: dict[str, str] = {}
-        # Servers whose saved sign-in no longer works, with the challenge (if any)
-        # that showed it. Kept until an enable answers that challenge, or a call works
-        # after all, so the user is told once rather than on every call.
-        self.needs_sign_in: dict[str, Any] = {}
+        # What is wrong with each server, enabled or not.
+        self.statuses = server_statuses()
         # In-memory tool catalogs for enabled servers; shared by parent, workers,
         # and /btw within the session so each server is listed at most once.
         self._catalogs: dict[str, Any] = {}
@@ -1286,6 +1280,11 @@ class MCPState:
         self._closed = False
         self._hold_locks: dict[str, asyncio.Lock] = {}
         self._releasing: set[asyncio.Task] = set()
+
+    @property
+    def unavailable(self) -> dict[str, str]:
+        """Enabled servers that failed when last used, and why. Retried each turn."""
+        return {name: error for name in self.enabled if (error := self.statuses[name].error)}
 
     async def hold(self, name: str, toolset: Any) -> bool:
         """Connect a stdio server once for the session, reconnecting a dead one.
@@ -1372,19 +1371,22 @@ class MCPState:
             message = f"MCP server '{name}' is unavailable. {reason}"
         if _mcp_toolset(self.enabled.get(name)) is not _mcp_toolset(toolset):
             return message  # Disabled or signed in again since: not news.
+        status = self.statuses[name]
         if sign_in:
-            told = name in self.needs_sign_in
-            auth = getattr(mcp_transport(toolset), "auth", None)
-            self.needs_sign_in[name] = getattr(auth, "challenge", None)
+            told = status.needs_sign_in
+            status.needs_sign_in = True
+            status.challenge = getattr(
+                getattr(mcp_transport(toolset), "auth", None), "challenge", None
+            )
         else:
-            told = self.unavailable.get(name) == message
-        self.unavailable[name] = message
+            told = status.error == message
+        status.error = message
         if not told:
             self.on_connect_failure(name, error)
         return message
 
     def connect_failed(self, name: str, error: BaseException) -> None:
-        self.unavailable[name] = (
+        self.statuses[name].error = (
             f"MCP server '{name}' failed to connect ({type(error).__name__}); "
             "continuing without its tools this turn."
         )
@@ -1477,8 +1479,8 @@ class MCPState:
         # Publish it only after successful login AND connection cleanup, retaining
         # the same OAuth object (and its loaded tokens) for subsequent turns.
         if (auth := getattr(mcp_transport(toolset), "auth", None)) is not None:
-            if name in self.needs_sign_in:
-                auth.replay(self.needs_sign_in[name])
+            if challenge := self.statuses[name].challenge:
+                auth.replay(challenge)
             try:
                 async with toolset:
                     await self._warm_catalog(name, toolset)
@@ -1490,7 +1492,7 @@ class MCPState:
                 if (sign_in := find_cause(error, SignInRequired)) is not None:
                     raise sign_in from error
                 raise
-        self.needs_sign_in.pop(name, None)
+        self.statuses.pop(name, None)
         self.enabled[name] = toolset
         if description:
             self.descriptions[name] = description
@@ -1500,7 +1502,7 @@ class MCPState:
         toolset = self.enabled.pop(name, None)
         self._release(name)
         self.descriptions.pop(name, None)
-        self.unavailable.pop(name, None)
+        self.statuses[name].clear()
         self.invalidate_catalog(name, toolset=toolset)
         servers = configured_servers()
         if name not in servers:
@@ -1525,7 +1527,7 @@ class MCPState:
         toolset = self.enabled.pop(name)
         self._release(name)
         self.descriptions.pop(name, None)
-        self.unavailable.pop(name, None)
+        self.statuses[name].clear()
         self.invalidate_catalog(name, toolset=toolset)
 
     def live(self):

@@ -207,7 +207,7 @@ def test_expired_sign_in_costs_only_its_call_until_enable_signs_in_again(monkeyp
         assert provider.authorization["scope"] == ["search.only"]
         assert provider.grants[-1] == "authorization_code"
         assert not _mcp(app, "mail")["needs_sign_in"]
-        assert runtime.mcp.needs_sign_in == {}
+        assert runtime.mcp.unavailable == {}
         returned.clear()
         await _turn(runtime)
         assert [part.content for part in returned] == ["search worked", "lookup worked"] * ROUNDS
@@ -273,7 +273,7 @@ def test_enable_signs_in_again_when_a_revoked_token_still_looks_valid(monkeypatc
         mcp = app.controller.mcp_servers
         await mcp.enable_defaults(["mail", "docs"])
         await _turn(runtime)
-        assert "old" not in repr(runtime.mcp.needs_sign_in["mail"])  # The token itself.
+        assert "old" not in repr(runtime.mcp.statuses["mail"].challenge)  # The token itself.
         mcp.manage("enable mail")
         await mcp.task
         assert provider.browser_visits == 1

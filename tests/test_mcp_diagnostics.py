@@ -9,6 +9,7 @@ import pytest
 
 from pcode.app import PreviewApp
 from pcode.mcp_errors import error_message
+from pcode.mcp_status import server_statuses
 from pcode.sessions import SavedSession
 
 
@@ -59,7 +60,9 @@ def test_mcp_failure_reports_redacted_frames(tmp_path, monkeypatch, storage, sta
 
     app = PreviewApp(
         model="test:local",
-        runtime=SimpleNamespace(session=saved, mcp=SimpleNamespace(enable=fail_initialize)),
+        runtime=SimpleNamespace(
+            session=saved, mcp=SimpleNamespace(enable=fail_initialize, statuses=server_statuses())
+        ),
     )
     app.transcript = Mock()
 
