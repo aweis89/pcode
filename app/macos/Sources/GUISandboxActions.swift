@@ -104,6 +104,12 @@ struct GUIActionTarget {
 
     private var allows: (pid_t) -> Bool { { session.allows($0) } }
 
+    /// Show an action on the recording, at a global point.
+    private func mark(_ point: CGPoint, _ make: (CGPoint) -> GUIRecordingMark) {
+        let local = VirtualDisplayGeometry.agentRect(fromGlobal: CGRect(origin: point, size: .zero), display: bounds).origin
+        session.recorder?.mark(make(local))
+    }
+
     func screenshot() async -> [String: Any] {
         do {
             let png = try await VirtualDisplayCapture.png(of: displayID, onlyPIDs: Set(session.runningPIDs()))
@@ -143,8 +149,10 @@ struct GUIActionTarget {
             }
             // A plain click on a pressable element: press it through AX, which works
             // even when the app isn't frontmost.
+            let pressedFrame = node.frame  // Pressing it can make it go away.
             if button == .left, clicks == 1, let element = node as? AXElement,
                element.actions.contains(kAXPressAction as String), element.perform(kAXPressAction as String) {
+                if !pressedFrame.isNull { mark(CGPoint(x: pressedFrame.midX, y: pressedFrame.midY)) { .click($0) } }
                 session.lastPID = node.pid
                 return ["ok": true, "message": "Pressed \(ref)."]
             }
@@ -165,6 +173,7 @@ struct GUIActionTarget {
             }
         }
         GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
+        mark(point) { .click($0) }
         session.lastPID = pid
         let what = params["ref"] as? String ?? "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))"
         return ["ok": true, "message": "Clicked \(what)\(clicks > 1 ? " \(clicks)x" : "")."]
@@ -199,6 +208,7 @@ struct GUIActionTarget {
             return refusal.reply
         }
         GUIInput.type(text, pid: pid)
+        session.recorder?.mark(.typed(text, submit: params["submit"] as? Bool == true))
         if params["submit"] as? Bool == true, let code = GUIInput.keyCode("return") {
             GUIInput.press(code, pid: pid)
         }
@@ -230,6 +240,7 @@ struct GUIActionTarget {
             return refusal.reply
         }
         GUIInput.press(code, flags: flags, pid: pid)
+        session.recorder?.mark(.pressed(key, modifiers: (params["modifiers"] as? [String]) ?? []))
         let combo = ((params["modifiers"] as? [String]) ?? []) + [key]
         return ["ok": true, "message": "Pressed \(combo.joined(separator: "+"))."]
     }
@@ -247,6 +258,7 @@ struct GUIActionTarget {
         let dx = (params["dx"] as? NSNumber)?.intValue ?? 0
         let dy = (params["dy"] as? NSNumber)?.intValue ?? 0
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
+        mark(point) { .scroll($0) }
         session.lastPID = pid
         return ["ok": true, "message": "Scrolled by (\(dx), \(dy))."]
     }

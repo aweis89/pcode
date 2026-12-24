@@ -674,7 +674,7 @@ final class SessionPane: ObservableObject, Identifiable {
                     guard let composer, composer.pendingApproval == nil else { return decide(nil) }
                     composer.pendingApproval = PendingApproval(
                         title: "Let the agent use the GUI Sandbox?",
-                        message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
+                        message: "It can launch apps on Pcode's hidden virtual display and click, type, take screenshots and record video in the apps it launches. It can't see or touch anything else.",
                         detail: "",
                         allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
                         settingsEntry: "agents.guiSandbox.enabled"

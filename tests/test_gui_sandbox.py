@@ -34,13 +34,14 @@ def run(recorder: Recorder, name: str, *args, **kwargs):
     return asyncio.run(tools(recorder)[name].function(*args, **kwargs))
 
 
-def test_capability_is_deferred_with_the_eight_tools():
+def test_capability_is_deferred_with_its_tools():
     cap = gui_sandbox_capability(SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI()))
     assert cap.id == "ext.gui_sandbox"
     assert cap.defer_loading is True
     assert set(cap.get_toolset().tools) == {
         "gui_launch",
         "gui_screenshot",
+        "gui_record",
         "gui_tree",
         "gui_click",
         "gui_type",
@@ -332,3 +333,22 @@ def test_host_gui_action_falls_through_failing_clients_and_reports_no_app():
     failing = _Host(_client(_Peer(error=ConnectionError("gone"))))
     reply = asyncio.run(HostView(failing).gui_action("status"))
     assert reply == {"ok": False, "code": "unavailable", "error": "gone"}
+
+
+def test_record_starts_and_stops_and_says_how_to_show_the_video():
+    recorder = Recorder({"ok": True, "message": "Recording."})
+    assert run(recorder, "gui_record", "start") == "Recording."
+    assert recorder.calls == [("record", {"on": True})]
+
+    path = "/Users/me/.local/state/pcode/recordings/gui-20261223-abc123.mp4"
+    recorder = Recorder({"ok": True, "path": path, "message": f"Saved a 0:12 recording to {path}."})
+    text = run(recorder, "gui_record", "stop")
+    assert recorder.calls == [("record", {"on": False})]
+    assert text.startswith(f"Saved a 0:12 recording to {path}.")
+    assert f"![what the video shows](<{path}>)" in text
+
+
+def test_closing_the_last_app_hands_over_its_recording():
+    reply = {"ok": True, "closed": [7], "message": "Closed 1 app(s).", "path": "/tmp/gui-1.mp4"}
+    assert "](</tmp/gui-1.mp4>)" in run(Recorder(reply), "gui_close")
+    assert run(Recorder({**reply, "path": None}), "gui_close") == "Closed 1 app(s)."

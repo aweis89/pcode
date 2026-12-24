@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ImageIO
 import Markdown
 import SwiftUI
@@ -191,11 +192,13 @@ enum MarkdownImage {
                 answers[index] = naturalSize(file).map { .size($0) } ?? .unavailable
             }
         }
-        _ = group.wait(timeout: .now() + .milliseconds(50))
+        // A video's size is inside its index, which takes AVFoundation longer to reach.
+        _ = group.wait(timeout: .now() + .milliseconds(files.contains(where: isVideo) ? 200 : 50))
         return files.enumerated().map { Preview(file: $1, extent: answers[$0] ?? .unknown) }
     }
 
     static func naturalSize(_ file: URL) -> CGSize? {
+        if isVideo(file) { return videoSize(file) }
         // Nearly every format has its size near the start; the rest need the whole file.
         for limit in [256 * 1024, Int.max] {
             guard let source = source(file, limit: limit) else { return nil }
@@ -213,6 +216,7 @@ enum MarkdownImage {
 
     /// Decode a bounded first frame. Call it off the UI thread.
     static func thumbnail(_ file: URL) -> CGImage? {
+        if isVideo(file) { return poster(file) }
         guard let source = source(file, limit: .max), pixelSize(source) != nil else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -230,25 +234,78 @@ enum MarkdownImage {
         return CGSize(width: width, height: height)
     }
 
-    /// The first `limit` bytes of a regular image file on a local disk. Don't feed a URL to
-    /// ImageIO or wait on a pipe if a path in an answer doesn't actually name one.
+    /// The first `limit` bytes of a regular image file on a local disk.
     private static func source(_ file: URL, limit: Int) -> CGImageSource? {
-        guard file.isFileURL, (file.host ?? "").isEmpty,
-              ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp"]
-                .contains(file.pathExtension.lowercased()) else { return nil }
+        guard ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tiff", "tif", "bmp"]
+                .contains(file.pathExtension.lowercased()),
+              let (handle, size) = open(file, maxBytes: 32 * 1024 * 1024) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: min(limit, size)) else { return nil }
+        return CGImageSourceCreateWithData(data as CFData, nil)
+    }
+
+    /// A regular file on a local disk, opened with its size. Don't feed a URL to ImageIO or
+    /// AVFoundation, or wait on a pipe, if a path in an answer doesn't actually name one.
+    private static func open(_ file: URL, maxBytes: Int) -> (FileHandle, Int)? {
+        guard file.isFileURL, (file.host ?? "").isEmpty else { return nil }
         var volume = statfs()
         guard statfs(file.path, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
-        let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        let fd = Darwin.open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_flags & UInt32(SF_DATALESS) == 0,
-              info.st_size > 0, info.st_size <= 32 * 1024 * 1024,
-              fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
-              let data = try? handle.read(upToCount: min(limit, Int(info.st_size))) else { return nil }
-        return CGImageSourceCreateWithData(data as CFData, nil)
+              info.st_size > 0, info.st_size <= maxBytes,
+              fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
+        return (handle, Int(info.st_size))
+    }
+
+    // MARK: Videos
+
+    /// A GUI Sandbox recording, or any other clip an answer shows. Quick Look plays it.
+    static func isVideo(_ file: URL) -> Bool {
+        ["mp4", "m4v", "mov"].contains(file.pathExtension.lowercased())
+    }
+
+    private static func video(_ file: URL) -> AVURLAsset? {
+        guard let (handle, _) = open(file, maxBytes: 1024 * 1024 * 1024) else { return nil }
+        try? handle.close()
+        // A movie can point at other files or the network; read only this one.
+        return AVURLAsset(url: file, options: [
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
+        ])
+    }
+
+    private static func videoSize(_ file: URL) -> CGSize? {
+        guard let track = video(file)?.tracks(withMediaType: .video).first else { return nil }
+        let size = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform).size
+        return size.width > 0 && size.height > 0 ? size : nil
+    }
+
+    /// The first frame with a play button on it.
+    private static func poster(_ file: URL) -> CGImage? {
+        guard let asset = video(file) else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1600, height: 1600)
+        guard let frame = try? generator.copyCGImage(at: .zero, actualTime: nil),
+              let context = CGContext(
+                data: nil, width: frame.width, height: frame.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+        context.draw(frame, in: bounds)
+        let radius = min(bounds.width, bounds.height) * 0.09
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        context.setFillColor(CGColor(gray: 0, alpha: 0.6))
+        context.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.move(to: CGPoint(x: center.x - radius * 0.32, y: center.y + radius * 0.48))
+        context.addLine(to: CGPoint(x: center.x - radius * 0.32, y: center.y - radius * 0.48))
+        context.addLine(to: CGPoint(x: center.x + radius * 0.52, y: center.y))
+        context.fillPath()
+        return context.makeImage()
     }
 }
 
@@ -289,7 +346,8 @@ final class MarkdownImageButton: NSButton {
                 guard let thumbnail else { return self.showUnavailable() }
                 self.image = NSImage(cgImage: thumbnail, size: .zero)
                 self.imagePosition = .imageOnly
-                self.setAccessibilityLabel("Enlarge \(file.lastPathComponent)")
+                let verb = MarkdownImage.isVideo(file) ? "Play" : "Enlarge"
+                self.setAccessibilityLabel("\(verb) \(file.lastPathComponent)")
             }
         }
     }

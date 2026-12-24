@@ -23,7 +23,7 @@ It's off until you turn it on, and each session asks before its first launch.
 2. Grant the two permissions it lists, from the **Grant…** buttons:
     - **Accessibility** lets Pcode move the agent's windows onto the display and
       read and drive their controls.
-    - **Screen Recording** is for screenshots and the Inspector preview. Only
+    - **Screen Recording** is for screenshots, recordings and the Inspector preview. Only
       the virtual display is ever captured, never your own screens.
 3. The first time an agent calls `gui_launch` in a session, the composer asks
    **Let the agent use the GUI Sandbox?** Allow it for that session, or don't.
@@ -48,6 +48,28 @@ Pcode from the list in System Settings > Privacy & Security and add it again.
   **Allow iOS Simulator** in the same settings section. Then an agent can call
   `gui_launch("simulator")`.
 
+## Recordings
+
+Ask the agent to show you what it built, and it can record a video of its apps
+and put it in its answer. Click the video to play it.
+
+> Add the sign-up form, then record yourself signing up with it.
+
+- **You can follow along:** each click, key press and scroll is marked on the
+  video, since the agent has no visible pointer.
+- **No waiting:** stretches where nothing on screen changes are cut.
+- **Only the session's own apps are in it**, never your screens or another
+  session's apps.
+
+While it records, the **GUI** tab shows **Stop Recording**. Pausing the agent,
+taking over, or closing the app also ends the recording, and the agent still
+gets what was recorded so far. A recording stops by itself at five minutes of
+video.
+
+Videos are MP4 files in `~/.local/state/pcode/recordings`, readable only by you,
+and deleted after 30 days. Copy one elsewhere to keep it or attach it to a pull
+request.
+
 ## Watching and taking over
 
 While a session has apps on the display, its Inspector gets a **GUI** tab with a
@@ -55,7 +77,7 @@ live preview. The preview streams only while the tab is showing.
 
 | Control | What it does |
 | --- | --- |
-| **Pause Agent** | Refuses the agent's clicks, typing and screenshots until you turn it off. |
+| **Pause Agent** | Refuses the agent's clicks, typing, screenshots and recordings until you turn it off. |
 | **Take Over** | Brings the session's apps to your main display and pauses the agent, so you can use them yourself. **Hand Back** returns them. |
 | **Rescue Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
 

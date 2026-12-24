@@ -105,6 +105,7 @@ final class GUISandbox: ObservableObject {
     /// and give up the display if nobody else is on it.
     func endSession(_ id: String) {
         guard let session = sessions.removeValue(forKey: id) else { return }
+        session.recorder?.finish()
         // Anything still waiting on the approval prompt gets no answer.
         let waiters = session.activationWaiters
         session.activationWaiters.removeAll()
@@ -181,6 +182,7 @@ final class GUISandbox: ObservableObject {
     /// request prunes it first, the next sweep won't see a change and stops its timer.
     private func pruneExited(_ session: GUISandboxSession) {
         if session.pruneExited(), session.apps.isEmpty {
+            session.recorder?.finish(note: "The app quit.")
             releaseIfUnused(session)
             updateSweep()
         }
@@ -194,7 +196,9 @@ final class GUISandbox: ObservableObject {
         for session in sessions.values where !session.apps.isEmpty {
             pruneExited(session)
             guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.hasAccessibility else { continue }
-            GUIWindowMover.gather(session.runningPIDs(), onto: bounds)
+            let pids = session.runningPIDs()
+            GUIWindowMover.gather(pids, onto: bounds)
+            session.recorder?.follow(Set(pids))
         }
         updateSweep()
     }
@@ -207,7 +211,9 @@ final class GUISandbox: ObservableObject {
     ) async -> [String: Any] {
         if action == "status" { return status(session) }
         if let refusal = await gate(action, session: session) { return refusal }
-        if action == "close" { return close(params, session: session) }
+        if action == "close" { return await closeSaving(params, session: session) }
+        // Collecting a recording always works: pausing or quitting the app ended it.
+        if action == "record", params["on"] as? Bool == false { return await stopRecording(session) }
         if session.paused {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."
@@ -224,6 +230,7 @@ final class GUISandbox: ObservableObject {
         let target = GUIActionTarget(session: session, displayID: id, bounds: bounds)
         switch action {
         case "screenshot": return await target.screenshot()
+        case "record": return await startRecording(session, displayID: id)
         case "tree": return target.tree(params)
         case "click": return target.click(params)
         case "type": return target.type(params)
@@ -273,7 +280,7 @@ final class GUISandbox: ObservableObject {
         if !Self.hasAccessibility {
             return Self.permissionFailure("accessibility")
         }
-        if action == "screenshot", !VirtualDisplayCapture.hasScreenRecording {
+        if ["screenshot", "record"].contains(action), !VirtualDisplayCapture.hasScreenRecording {
             return Self.permissionFailure("screen_recording")
         }
         return nil
@@ -301,6 +308,53 @@ final class GUISandbox: ObservableObject {
             }
         }
         return answer
+    }
+
+    // MARK: Recording
+
+    private func startRecording(_ session: GUISandboxSession, displayID: CGDirectDisplayID) async -> [String: Any] {
+        guard session.recorder?.isRecording != true, !session.startingRecording else {
+            return Self.failure(.badArgs, "This session is already recording.")
+        }
+        session.startingRecording = true
+        defer { session.startingRecording = false }
+        do {
+            let recorder = try await GUIRecorder.start(displayID: displayID, pids: Set(session.runningPIDs()))
+            session.recorder = recorder
+            // The pane closed, or the user paused it, while the capture started.
+            guard isLive(session), !session.paused, !session.apps.isEmpty else {
+                session.recorder = nil
+                if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }
+                return Self.failure(.paused, "The recording didn't start: the user paused the agent, or the app is gone.")
+            }
+        } catch {
+            return Self.failure(.noDisplay, "Couldn't record the virtual display: \(error.localizedDescription)")
+        }
+        return ["ok": true, "message": "Recording. Clicks, keys and scrolling are marked on the video, and still stretches are cut."]
+    }
+
+    private func stopRecording(_ session: GUISandboxSession) async -> [String: Any] {
+        guard let recorder = session.recorder else {
+            return Self.failure(.badArgs, "Nothing is being recorded.")
+        }
+        let recording = await recorder.finish().value
+        if session.recorder === recorder { session.recorder = nil }
+        guard let recording else { return Self.failure(.noDisplay, "The recording came out empty.") }
+        return ["ok": true, "path": recording.file.path, "seconds": recording.duration, "message": recording.message]
+    }
+
+    /// Closing the last app ends a recording. Save it first, while the app is still there,
+    /// and hand it over with the reply.
+    private func closeSaving(_ params: [String: Any], session: GUISandboxSession) async -> [String: Any] {
+        let pids = session.apps.map(\.pid)
+        let closesAll = params["pid"] == nil || pids.allSatisfy { Int($0) == (params["pid"] as? NSNumber)?.intValue }
+        guard closesAll, session.recorder != nil else { return close(params, session: session) }
+        let saved = await stopRecording(session)
+        var reply = close(params, session: session)
+        guard let path = saved["path"] else { return reply }
+        reply["path"] = path
+        reply["message"] = "\(reply["message"] ?? "") \(saved["message"] ?? "")"
+        return reply
     }
 
     private func close(_ params: [String: Any], session: GUISandboxSession) -> [String: Any] {

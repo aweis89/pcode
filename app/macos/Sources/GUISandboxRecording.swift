@@ -1,0 +1,407 @@
+import AppKit
+import AVFoundation
+import CoreMedia
+import ScreenCaptureKit
+
+/// Something the agent did, drawn on the recording: its input moves no pointer, so without
+/// this the app would seem to change by itself.
+enum GUIRecordingMark: Equatable {
+    /// At a point in agent pixels (`VirtualDisplayGeometry.agentSize`, top-left origin).
+    case click(CGPoint)
+    case scroll(CGPoint)
+    /// Keys or typed text, shown as a caption.
+    case caption(String)
+
+    static func typed(_ text: String, submit: Bool) -> Self {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let shown = line.count > 40 ? line.prefix(40) + "…" : line[...]
+        return .caption("Type “\(shown)”" + (submit ? " ⏎" : ""))
+    }
+
+    static func pressed(_ key: String, modifiers: [String]) -> Self {
+        let symbols = ["control": "⌃", "option": "⌥", "shift": "⇧", "cmd": "⌘"]
+        let held = ["control", "option", "shift", "cmd"].filter(modifiers.contains).compactMap { symbols[$0] }.joined()
+        let named = ["return": "⏎", "enter": "⏎", "tab": "⇥", "escape": "esc", "up": "↑", "down": "↓", "left": "←", "right": "→"]
+        let name = named[key.lowercased()] ?? (key.count == 1 ? key.uppercased() : key)
+        return .caption((modifiers.contains("fn") ? "fn " : "") + held + name)
+    }
+}
+
+/// How much of the time that passes goes into the video. An agent thinks for many seconds
+/// between actions; nobody wants to watch that, so a still stretch is cut short.
+struct GUIRecordingClock {
+    /// How long a still picture is kept after the last change or action.
+    static let stillness: TimeInterval = 1.5
+
+    private(set) var videoTime: TimeInterval = 0
+    private var last: TimeInterval?
+    private var lastActivity: TimeInterval = 0
+
+    /// Move to wall time `now`. False while the picture has been still too long to keep.
+    mutating func advance(to now: TimeInterval, active: Bool) -> Bool {
+        let step = last.map { max(0, now - $0) } ?? 0
+        if active || last == nil { lastActivity = now }
+        last = now
+        guard now - lastActivity <= Self.stillness else { return false }
+        // A late timer must not turn into a jump in the video.
+        videoTime += min(step, 0.25)
+        return true
+    }
+}
+
+/// A finished recording.
+struct GUIRecording: Equatable {
+    let file: URL
+    let duration: TimeInterval
+    /// Why it ended before the agent stopped it.
+    let note: String?
+
+    var length: String {
+        let seconds = Int(duration.rounded())
+        return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    }
+
+    var message: String {
+        "Saved a \(length) recording to \(file.path)." + (note.map { " \($0)" } ?? "")
+    }
+
+    /// `$XDG_STATE_HOME/pcode/recordings`, beside the pasted images and kept as long.
+    static var directory: URL {
+        PastedImage.pastesDirectory.deletingLastPathComponent().appendingPathComponent("recordings", isDirectory: true)
+    }
+    static let keepFor: TimeInterval = 30 * 24 * 60 * 60
+
+    /// A fresh private file to record into, dropping recordings past their time.
+    static func newFile(in directory: URL = directory, now: Date = Date()) throws -> URL {
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for old in (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where old.lastPathComponent.hasPrefix("gui-") && old.pathExtension == "mp4" {
+            let modified = try? old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if let modified, now.timeIntervalSince(modified) > keepFor { try? files.removeItem(at: old) }
+        }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        return directory.appendingPathComponent("gui-\(stamp.string(from: now))-\(UUID().uuidString.prefix(6).lowercased()).mp4")
+    }
+}
+
+/// Turns captured frames and marks into an H.264 file. Not thread-safe: `GUIRecorder` calls it
+/// on one queue. Takes the time as an argument, so tests can run it without a screen.
+final class GUIRecordingWriter {
+    static let framesPerSecond = 15.0
+    private static let markLife: TimeInterval = 1.2
+
+    let file: URL
+    private let size: CGSize
+    private let writer: AVAssetWriter
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private var clock = GUIRecordingClock()
+    private var frame: CVPixelBuffer?
+    private var frameChanged = false
+    private var marks: [(mark: GUIRecordingMark, start: TimeInterval)] = []
+    private var pendingMarks: [GUIRecordingMark] = []
+    private var lastWritten: TimeInterval?
+
+    var videoTime: TimeInterval { clock.videoTime }
+
+    init(file: URL, size: CGSize = VirtualDisplayGeometry.agentSize) throws {
+        self.file = file
+        self.size = size
+        writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        // Starts playing before it has fully loaded, wherever it gets attached.
+        writer.shouldOptimizeForNetworkUse = true
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 2_500_000],
+        ])
+        input.expectsMediaDataInRealTime = true
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: Int(size.width), kCVPixelBufferHeightKey as String: Int(size.height),
+        ])
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? VirtualDisplayError(description: "Could not start the video file.")
+        }
+        // Only this user may read what an app under test had on screen.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        writer.startSession(atSourceTime: .zero)
+    }
+
+    func push(_ buffer: CVPixelBuffer) {
+        frame = buffer
+        frameChanged = true
+    }
+
+    func mark(_ mark: GUIRecordingMark) { pendingMarks.append(mark) }
+
+    /// Write the picture as it is at `now`, when it changed or a mark is moving on it.
+    func tick(at now: TimeInterval) {
+        // Nothing counts until there is a picture: the video starts with the first frame.
+        guard frame != nil else { return }
+        let active = frameChanged || !marks.isEmpty || !pendingMarks.isEmpty
+        guard clock.advance(to: now, active: active) else { return }
+        for mark in pendingMarks {
+            // One caption at a time; the newer one says what is happening now.
+            if case .caption = mark { marks.removeAll { if case .caption = $0.mark { true } else { false } } }
+            marks.append((mark, clock.videoTime))
+        }
+        pendingMarks.removeAll()
+        // One more write after the last mark expires, to clear it.
+        let hadMarks = !marks.isEmpty
+        marks.removeAll { clock.videoTime - $0.start >= Self.markLife }
+        guard frameChanged || hadMarks || lastWritten == nil else { return }
+        write()
+    }
+
+    private func write() {
+        // Frame times must increase; a tick that finds the encoder busy tries again next time.
+        guard input.isReadyForMoreMediaData, lastWritten.map({ clock.videoTime > $0 }) ?? true,
+              let frame, let pool = adaptor.pixelBufferPool else { return }
+        var made: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let output = made else { return }
+        draw(frame, into: output)
+        if adaptor.append(output, withPresentationTime: Self.time(clock.videoTime)) {
+            lastWritten = clock.videoTime
+            frameChanged = false
+        }
+    }
+
+    private static func time(_ seconds: TimeInterval) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+
+    /// Close the file and return its length, or nil (and no file) if nothing was captured.
+    func finish() async -> TimeInterval? {
+        guard lastWritten != nil, writer.status == .writing else {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        // Holds the last picture to the end, long enough to see in the shortest clip.
+        let end = max(clock.videoTime, 0.5)
+        input.markAsFinished()
+        writer.endSession(atSourceTime: Self.time(end))
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return end
+    }
+
+    // MARK: Drawing
+
+    private func draw(_ source: CVPixelBuffer, into output: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(output, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(output, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        guard let from = CVPixelBufferGetBaseAddress(source), let to = CVPixelBufferGetBaseAddress(output) else { return }
+        let fromRow = CVPixelBufferGetBytesPerRow(source), toRow = CVPixelBufferGetBytesPerRow(output)
+        let rows = CVPixelBufferGetHeight(output)
+        let kept = min(rows, CVPixelBufferGetHeight(source))
+        for row in 0..<kept { memcpy(to + row * toRow, from + row * fromRow, min(fromRow, toRow)) }
+        if kept < rows { memset(to + kept * toRow, 0, (rows - kept) * toRow) }
+        guard !marks.isEmpty, let context = CGContext(
+            data: to, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: toRow,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        // Top-left origin, like the agent's coordinates.
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        for (mark, start) in marks {
+            draw(mark, progress: (clock.videoTime - start) / Self.markLife, in: context)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func draw(_ mark: GUIRecordingMark, progress: Double, in context: CGContext) {
+        let fade = 1 - max(0, progress - 0.6) / 0.4
+        switch mark {
+        case .click(let point), .scroll(let point):
+            let color = NSColor.systemOrange
+            let radius = 10 + 18 * min(1, progress * 2.5)
+            context.setFillColor(color.withAlphaComponent(0.35 * fade).cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - 9, y: point.y - 9, width: 18, height: 18))
+            context.setStrokeColor(color.withAlphaComponent(0.95 * fade).cgColor)
+            context.setLineWidth(3)
+            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            if case .scroll = mark { caption("Scroll", fade: fade) }
+        case .caption(let text):
+            caption(text, fade: fade)
+        }
+    }
+
+    /// A pill at the bottom of the picture.
+    private func caption(_ text: String, fade: Double) {
+        let string = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 20, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(fade),
+        ])
+        let bounds = string.size()
+        let pill = CGRect(
+            x: (size.width - bounds.width) / 2 - 16, y: size.height - bounds.height - 44,
+            width: bounds.width + 32, height: bounds.height + 14)
+        NSColor.black.withAlphaComponent(0.78 * fade).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+        string.draw(at: CGPoint(x: pill.minX + 16, y: pill.minY + 7))
+    }
+}
+
+/// One recording of a session's apps on the virtual display: only their windows, never
+/// another session's or the user's own screens. Ends once, for whichever reason comes first.
+@MainActor
+final class GUIRecorder: ObservableObject {
+    /// Longest video, and longest wait for one (still stretches aren't recorded).
+    static let maxVideo: TimeInterval = 5 * 60
+    static let maxWall: TimeInterval = 30 * 60
+
+    @Published private(set) var isRecording = true
+    private let capture: Capture
+    private var pids: Set<pid_t>
+    private let displayID: CGDirectDisplayID
+    private var finishing: Task<GUIRecording?, Never>?
+
+    private init(capture: Capture, displayID: CGDirectDisplayID, pids: Set<pid_t>) {
+        self.capture = capture
+        self.displayID = displayID
+        self.pids = pids
+        capture.onEnd = { [weak self] note in
+            DispatchQueue.main.async { MainActor.assumeIsolated { _ = self?.finish(note: note) } }
+        }
+    }
+
+    static func start(displayID: CGDirectDisplayID, pids: Set<pid_t>) async throws -> GUIRecorder {
+        let (filter, _) = try await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: pids)
+        let capture = try Capture(file: GUIRecording.newFile(), filter: filter)
+        do { try await capture.start() } catch {
+            await capture.discard()
+            throw error
+        }
+        return GUIRecorder(capture: capture, displayID: displayID, pids: pids)
+    }
+
+    func mark(_ mark: GUIRecordingMark) { if isRecording { capture.mark(mark) } }
+
+    /// Follow the session's apps: one that starts later is in the video, one that left isn't.
+    func follow(_ current: Set<pid_t>) {
+        guard isRecording, current != pids, !current.isEmpty else { return }
+        pids = current
+        Task {
+            guard let (filter, _) = try? await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: current),
+                  pids == current else { return }
+            await capture.update(filter)
+        }
+    }
+
+    /// Stop and save. Every caller gets the same result; the first one's note says why.
+    @discardableResult
+    func finish(note: String? = nil) -> Task<GUIRecording?, Never> {
+        if let finishing { return finishing }
+        isRecording = false
+        let capture = capture
+        let task = Task { () -> GUIRecording? in
+            await capture.finish().map { GUIRecording(file: capture.file, duration: $0, note: note) }
+        }
+        finishing = task
+        return task
+    }
+
+    /// The stream and the writer it feeds, on one queue.
+    private final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+        private let queue = DispatchQueue(label: "pcode.gui-sandbox.recording", qos: .userInitiated)
+        private let writer: GUIRecordingWriter
+        private var stream: SCStream?
+        private var timer: DispatchSourceTimer?
+        private let began = ProcessInfo.processInfo.systemUptime
+        private var ended = false
+        /// Called once, on the queue, when the recording has to end by itself.
+        var onEnd: ((String) -> Void)?
+        var file: URL { writer.file }
+
+        init(file: URL, filter: SCContentFilter) throws {
+            writer = try GUIRecordingWriter(file: file)
+            super.init()
+            let config = SCStreamConfiguration()
+            config.width = Int(VirtualDisplayGeometry.agentSize.width)
+            config.height = Int(VirtualDisplayGeometry.agentSize.height)
+            config.scalesToFit = true
+            config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(GUIRecordingWriter.framesPerSecond))
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.colorSpaceName = CGColorSpace.sRGB
+            config.showsCursor = false
+            config.queueDepth = 5  // The writer keeps the newest one.
+            let stream = SCStream(filter: filter, configuration: config, delegate: self)
+            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            self.stream = stream
+        }
+
+        func start() async throws {
+            try await stream?.startCapture()
+            queue.async { [self] in
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                let interval = 1 / GUIRecordingWriter.framesPerSecond
+                timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(10))
+                timer.setEventHandler { [weak self] in self?.tick() }
+                timer.resume()
+                self.timer = timer
+            }
+        }
+
+        func mark(_ mark: GUIRecordingMark) { queue.async { self.writer.mark(mark) } }
+
+        func update(_ filter: SCContentFilter) async { try? await stream?.updateContentFilter(filter) }
+
+        private func tick() {
+            let now = ProcessInfo.processInfo.systemUptime
+            writer.tick(at: now)
+            if writer.videoTime >= GUIRecorder.maxVideo || now - began >= GUIRecorder.maxWall {
+                end("It reached the longest a recording can be.")
+            }
+        }
+
+        private func end(_ note: String) {
+            guard !ended else { return }
+            ended = true
+            timer?.cancel()
+            onEnd?(note)
+        }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+            // An idle frame has no picture: nothing changed.
+            guard type == .screen, let pixels = buffer.imageBuffer else { return }
+            writer.push(pixels)
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: Error) {
+            queue.async { self.end("Screen capture stopped: \(error.localizedDescription)") }
+        }
+
+        func finish() async -> TimeInterval? {
+            try? await stream?.stopCapture()
+            await withCheckedContinuation { continuation in
+                queue.async { [self] in
+                    // The last action's result, up to this moment.
+                    if !ended { writer.tick(at: ProcessInfo.processInfo.systemUptime) }
+                    ended = true
+                    timer?.cancel()
+                    timer = nil
+                    continuation.resume()
+                }
+            }
+            stream = nil
+            return await writer.finish()
+        }
+
+        /// Capture never started: leave no file behind.
+        func discard() async { _ = await writer.finish() }
+    }
+}

@@ -73,6 +73,23 @@ the model) and `code`:
 | `launch_failed` | the app or binary did not start |
 | `unavailable` | Python-only: no attached Pcode.app answered (the app never sends it) |
 
+## Recording
+
+`GUISandboxRecording.swift`. `GUIRecorder` owns one `SCStream`, filtered like a
+screenshot to the session's processes (the sweep updates the filter as apps come
+and go), feeding `GUIRecordingWriter` on one queue. A 15 fps timer writes the
+newest frame only when it changed or a mark is animating, and `GUIRecordingClock`
+stops video time after 1.5 s of stillness. A blinking caret counts as a change, so
+a focused text field isn't cut.
+
+A recording ends once: `gui_record stop`, pause, take over, the last app closing or
+quitting, the session ending, a capture error, or the 5 minute video / 30 minute
+wall limit. `GUIRecorder.finish` returns the same result to every caller, and the
+session keeps it until the agent collects it.
+
+Test builds have no Screen Recording permission, so the tests feed the writer
+drawn frames; check real capture in the installed app.
+
 ## Actions
 
 | action | params | success reply |
@@ -80,12 +97,13 @@ the model) and `code`:
 | `status` | `{}` | `enabled, accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
 | `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
+| `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
 | `type` | `text, ref?, submit: bool` | `message` |
 | `press` | `key: str, modifiers: [cmd/shift/option/control/fn]` | `message` |
 | `scroll` | `x, y, dx, dy` (agent pixels; positive dy scrolls down) | `message` |
-| `close` | `pid?` (all of the session's apps when absent) | `closed: [int], message` |
+| `close` | `pid?` (all of the session's apps when absent) | `closed: [int], message`; `path` too if that ended a recording |
 
 `tree` lines look like `@g3 AXButton "Save" [120,40 80x24] focused` (bounds in
 agent pixels; `disabled`/`focused` flags only when set). Secure text fields

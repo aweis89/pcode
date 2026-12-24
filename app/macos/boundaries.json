@@ -134,6 +134,7 @@
       "OpenURLServer"
     ],
     "GUISandbox -> Core": [
+      "PastedImage",
       "SettingLabel"
     ],
     "LSP -> Core": [

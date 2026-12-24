@@ -107,6 +107,7 @@ private struct GUISandboxSessionView: View {
 
     private var controls: some View {
         HStack(spacing: 6) {
+            if let recorder = session.recorder { GUIRecordingControl(recorder: recorder) }
             if session.takenOver {
                 Button("Hand Back") { GUISandbox.shared.handBack(session) }
                     .help("Put the apps back on the GUI Sandbox and let the agent continue")
@@ -122,6 +123,20 @@ private struct GUISandboxSessionView: View {
                 .help("Bring every GUI Sandbox window to the main display")
         }
         .controlSize(.small)
+    }
+}
+
+/// Shows that the agent is recording, and stops it; the agent still gets what was recorded.
+private struct GUIRecordingControl: View {
+    @ObservedObject var recorder: GUIRecorder
+
+    var body: some View {
+        if recorder.isRecording {
+            Button { recorder.finish(note: "The user stopped it.") } label: {
+                Label("Stop Recording", systemImage: "record.circle").foregroundStyle(.red)
+            }
+            .help("The agent is recording its apps on the GUI Sandbox")
+        }
     }
 }
 
@@ -156,7 +171,7 @@ struct GUISandboxSettingsSection: View {
                     anchor: "Privacy_Accessibility")
                 permissionRow(
                     "Screen Recording", granted: screenRecording,
-                    detail: "Needed for screenshots and the Inspector preview. Only the virtual display is captured.",
+                    detail: "Needed for screenshots, recordings and the Inspector preview. Only the virtual display is captured.",
                     request: GUISandbox.requestScreenRecording,
                     anchor: "Privacy_ScreenCapture")
             }

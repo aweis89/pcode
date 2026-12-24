@@ -19,7 +19,15 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     @Published private(set) var apps: [App] = []
     /// Each launch uses this session's display holder before its app is admitted.
     var pendingLaunches = 0
-    @Published var paused = false
+    @Published var paused = false {
+        didSet {
+            // Pausing refuses screenshots, so a recording can't carry on either.
+            if paused { recorder?.finish(note: takenOver ? "The user took the app over." : "The user paused the agent.") }
+        }
+    }
+    /// The recording under way, or an ended one the agent hasn't collected yet.
+    @Published var recorder: GUIRecorder?
+    var startingRecording = false
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
     @Published var activation: Activation = .unasked

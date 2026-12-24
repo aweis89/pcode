@@ -17,7 +17,7 @@ from pcode.images import unsendable
 
 DESCRIPTION = (
     "Launch and drive macOS dev apps on a private virtual display owned by Pcode.app "
-    "(screenshots, accessibility tree, clicks, typing)."
+    "(screenshots, video recordings, accessibility tree, clicks, typing)."
 )
 
 INSTRUCTIONS = """\
@@ -26,7 +26,9 @@ Pcode.app, so you can test them without touching the user's screen. Start an app
 with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
 element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
-changes. Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
+changes. To show the user what you built or tested, record it: `gui_record` with \
+`start`, act it out, then `stop`, and put the saved video in your final answer. \
+Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
 apps you launched in this session can be targeted; never try to reach other apps. \
 Close your apps with `gui_close` when you are done."""
 
@@ -73,6 +75,17 @@ def format_gui_error(result: dict[str, Any]) -> str:
             ),
         }.get(str(code), "")
     return f"Error: {err} {hint}".rstrip()
+
+
+def _show_recording(result: dict[str, Any]) -> str:
+    """How to show a saved recording, when the reply carries one."""
+    path = result.get("path")
+    if not isinstance(path, str) or not path:
+        return ""
+    return (
+        " To show it, put this on a line of its own in your final answer: "
+        f"![what the video shows](<{path}>)"
+    )
 
 
 def gui_sandbox_capability(pcode: Any):
@@ -130,6 +143,20 @@ def gui_sandbox_capability(pcode: Any):
             f"Screenshot captured ({size}). {message}".rstrip(),
             content=[BinaryContent(data=png, media_type="image/png")],
         )
+
+    async def gui_record(action: Literal["start", "stop"]) -> str:
+        """Record a video of your apps on the virtual display, to show the user.
+
+        Clicks, keys and scrolling are marked on the video and still stretches are
+        cut, so take the time you need between steps. `stop` returns the saved
+        file. Only record what is worth watching: get the app ready first, then
+        record the part that matters.
+        """
+        result = await _call("record", on=action == "start")
+        if isinstance(result, str):
+            return result
+        message = sanitize_agent_text(str(result.get("message") or "")) or "Done."
+        return f"{message}{_show_recording(result)}"
 
     async def gui_tree(query: str | None = None, max_nodes: MaxNodes = 120) -> str:
         """List the launched apps' accessibility elements with `@gN` refs.
@@ -211,13 +238,14 @@ def gui_sandbox_capability(pcode: Any):
             return result
         message = sanitize_agent_text(str(result.get("message") or ""))
         closed = ", ".join(str(p) for p in result.get("closed") or []) or "none"
-        return message or f"Closed: {closed}."
+        return f"{message or f'Closed: {closed}.'}{_show_recording(result)}"
 
     return Capability(
         id=pcode.id,
         tools=[
             gui_launch,
             gui_screenshot,
+            gui_record,
             gui_tree,
             gui_click,
             gui_type,
