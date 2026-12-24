@@ -21,7 +21,7 @@ enum ComposerCompaction {
 
     static func effortName(_ effort: String) -> String {
         switch effort.lowercased() {
-        case "default": "Auto"
+        case "default": "Default"
         case "xhigh": "Extra high"
         case "low", "medium", "high", "persistent": effort.capitalized
         default: effort
@@ -34,7 +34,7 @@ enum ComposerCompaction {
         case "medium": "M"
         case "high": "H"
         case "xhigh": "XH"
-        case "default": "Auto"
+        case "default": "Default"
         case "persistent": "∞"
         default: effort
         }

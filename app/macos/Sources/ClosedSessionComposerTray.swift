@@ -63,7 +63,8 @@ struct ClosedSessionComposerTray: View {
             spillRoute: SessionAgents.spillRoute(
                 lead: seed.model, profileID: nil, routing: routing))
         let modelDisplay = NativeSessionPaneContent.modelPillDisplay(
-            model: seed.model, team: seed.team, worker: worker, servedModel: seed.servedModel)
+            model: seed.model, team: seed.team, worker: worker, servedModel: seed.servedModel,
+            auto: seed.auto)
         let effortLabel = SessionMetadataDisplay.normalizedEffort(seed.effort)
         let scale = ComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
         let content = Self.toolbarContent(seed: seed, modelDisplay: modelDisplay, effortLabel: effortLabel)
@@ -197,7 +198,8 @@ struct ClosedSessionComposerTray: View {
                         rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
                         interactive: true,
                         worker: worker,
-                        servedModel: seed.servedModel
+                        servedModel: seed.servedModel,
+                        auto: seed.auto
                     ) + ComposerModelPillLabel.effortTooltip(effortLabel)
                 )
             }

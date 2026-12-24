@@ -628,9 +628,10 @@ def test_mcp_call_accepts_null_arguments_and_latches_proxy_used(tmp_path):
     assert {"mcp_search", "mcp_call"} <= seen_tools[-1]
 
 
-def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
-    """`__aexit__` running concurrently with `ensure_connected()` closes the connection cleanly."""
-    from pcode.mcp import MCPState, _isolated
+def test_a_server_dropped_while_connecting_is_disconnected():
+    from pydantic_ai.exceptions import ModelRetry
+
+    from pcode.mcp_server import McpServer
 
     started = asyncio.Event()
     proceed = asyncio.Event()
@@ -646,18 +647,17 @@ def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
 
         async def __aexit__(self, *args):
             events.append("exit")
-            return None
 
     async def run():
-        wrapper = _isolated()(SlowConnect(), server="slow", state=MCPState())
-        connect_task = asyncio.create_task(wrapper.ensure_connected())
+        server = McpServer("slow", SlowConnect())
+        connecting = asyncio.create_task(server.connect())
         await started.wait()
-        exit_task = asyncio.create_task(wrapper.__aexit__(None, None, None))
+        closing = asyncio.create_task(server.aclose())
         await asyncio.sleep(0.01)
         proceed.set()
-        await asyncio.gather(connect_task, exit_task)
-        # Subsequent connect on a closed wrapper is refused.
-        assert await wrapper.ensure_connected() is False
+        await closing
+        with pytest.raises(ModelRetry, match="no longer enabled"):
+            await connecting
 
     asyncio.run(run())
     assert events == ["enter_start", "enter_done", "exit"]
@@ -666,9 +666,10 @@ def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
 def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
     from types import SimpleNamespace
 
-    from pcode.mcp import MCPState, _withholds_schemas
+    from pcode.mcp import _withholds_schemas
     from pcode.mcp_oauth import SignInRequired
     from pcode.mcp_proxy import CATALOG_VERSION, catalog_key
+    from pcode.mcp_server import McpServer
 
     # 1. URL query/userinfo secrets do not enter catalog_key; templates survive key rotation.
     raw = {"url": "https://api.example.com/mcp?key=${K}"}
@@ -697,16 +698,55 @@ def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
     failover = SimpleNamespace(models=[deferring, non_deferring], active_model=non_deferring)
     assert not _withholds_schemas(failover)
 
-    # 4. _warm_catalog propagates SignInRequired instead of swallowing it.
+    # 4. Signing in fails when only listing the tools shows it is needed.
     class OAuthListingToolset:
-        instructions = None
+        async def __aenter__(self):
+            return self
 
         async def list_tools(self):
             raise SignInRequired("sign in required")
 
-        def tool_for_tool_def(self, td, *, ctx):
-            return td
-
-    state = MCPState()
     with pytest.raises(SignInRequired):
-        asyncio.run(state._warm_catalog("remote", OAuthListingToolset()))
+        asyncio.run(McpServer("remote", OAuthListingToolset()).sign_in())
+
+
+def test_a_long_search_result_keeps_the_best_schema_and_names_the_rest():
+    def tool(name, size):
+        schema = {"type": "object", "properties": {"a": {"description": "x" * size}}}
+        return CachedTool(name, f"Edit an event. {name} " + "words " * 100, schema)
+
+    catalogs = {
+        "calendar": ServerCatalog(
+            tools=(tool("create_event", 20_000), tool("delete_event", 3_000), tool("event", 10)),
+            instructions="Use RFC 3339 times.",
+        )
+    }
+    result = search_catalogs(catalogs, query="create event")
+    best, *others = result["tools"]
+    # Whole however long, or nothing could be called.
+    assert best["tool"] == "create_event" and best["input_schema"]
+    assert {entry["tool"] for entry in others} == {"delete_event", "event"}
+    assert all("input_schema" not in entry and len(entry["summary"]) <= 160 for entry in others)
+    assert "2 have only a summary" in result["note"]
+    assert result["server_instructions"] == {"calendar": "Use RFC 3339 times."}
+
+    # Its exact name gets the schema of one that was only named.
+    found = search_catalogs(catalogs, query="delete_event")["tools"][0]
+    assert found["tool"] == "delete_event" and found["input_schema"]
+
+
+@pytest.mark.parametrize("name", ["get_item", "getItem", "検索", "a_b_c_d_e_f_g_h_i_j_k_l_m"])
+def test_an_exact_name_always_gets_its_schema(name):
+    schema = {"type": "object", "properties": {"a": {"description": "x" * 9_000}}}
+    names = ["aaa", name, f"{name}_batch", name.swapcase() + "_", "getitem"]
+    catalog = ServerCatalog(tools=tuple(CachedTool(n, "説明" * 200, schema) for n in names))
+    first, *rest = search_catalogs({"s": catalog}, query=name)["tools"]
+    assert first["tool"] == name and first["input_schema"] == schema
+    assert all(entry["summary"].startswith("説明") for entry in rest)
+
+
+def test_only_an_absurd_search_result_is_stored_away():
+    from pcode.tool_output_limits import create_tool_output_limits
+
+    [band] = create_tool_output_limits().per_tool["mcp_search"]
+    assert band.over == 60_000

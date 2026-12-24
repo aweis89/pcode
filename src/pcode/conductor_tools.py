@@ -693,11 +693,17 @@ def build_start_session_tool(
 
         from pcode import remote
         from pcode import worktree as worktree_mod
+        from pcode.auto_model import is_auto
         from pcode.gateway import send as gateway_send
         from pcode.gateway import send_nowait, wait_for_session_id
         from pcode.host_protocol import find_host, host_dir, socket_path
         from pcode.models import has_provider, qualify_model
-        from pcode.preferences import effort_setting, effort_unavailable, load_preferences
+        from pcode.preferences import (
+            default_session_model,
+            effort_setting,
+            effort_unavailable,
+            load_preferences,
+        )
         from pcode.remote import HostError
         from pcode.rpc import RemoteError
         from pcode.tasks import (
@@ -743,13 +749,15 @@ def build_start_session_tool(
 
         prefs = await asyncio.to_thread(load_preferences, workspace=workspace)
         default_model = (prefs.get("model") or "").strip()
-        chosen_model = explicit_model or (claimed.model if claimed else "") or default_model
+        chosen_model = explicit_model or (claimed.model if claimed else "")
+        chosen_model = chosen_model or default_session_model(prefs)
         if not chosen_model:
             _release_claim()
             raise ToolFailed(
                 "No model specified and no default model is configured for this project."
             )
-        chosen_model = qualify_model(chosen_model, default_model or None)
+        if not is_auto(chosen_model):
+            chosen_model = qualify_model(chosen_model, default_model or None)
 
         chosen_effort = explicit_effort or (claimed.effort if claimed else "")
         if has_provider(chosen_model):

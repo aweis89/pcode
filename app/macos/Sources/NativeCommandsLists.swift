@@ -75,10 +75,16 @@ extension NativeCommands {
     /// typed `provider:model-id` offered as a row of its own.
     static func modelList(
         _ models: [String], providers: [String], current: String?,
-        teams: [ModelTeamInfo] = []
+        teams: [ModelTeamInfo] = [], auto: AutoPickInfo? = nil
     ) -> [String: Any] {
         let teamsByName = Dictionary(teams.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let items = models.map { model -> [String: Any] in
+            if model == AutoPickInfo.spec {
+                return pickItem(
+                    id: model, label: "Auto", detail: (auto ?? .undecided).rowDetail,
+                    marker: model == current ? "current" : "",
+                    search: [model, "auto best available budget"])
+            }
             let parts = model.split(separator: ":", maxSplits: 1).map(String.init)
             let provider = parts.first ?? model
             let name = parts.count > 1 ? parts[1] : ""

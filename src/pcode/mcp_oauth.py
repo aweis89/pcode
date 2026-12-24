@@ -252,7 +252,7 @@ class LoopbackOAuth(OAuth):
         # The error that ended the latest sign-in attempt, until a request gets
         # through. A call that triggers it sees only "Connection closed" from the
         # MCP session, so the caller reads the real cause here (see
-        # `NamedServer.call_tool`). Shared by concurrent calls, so never cleared on
+        # `McpServer.call`). Shared by concurrent calls, so never cleared on
         # entry or on read.
         self.failure: Exception | None = None
         # The endpoint's last refusal, which names the scopes to ask for.

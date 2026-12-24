@@ -6,8 +6,9 @@ Providers without wire-level tool deferral (`claude:`, `google:`, `google-cloud:
 Routing deferred MCP servers through two permanent tools whose schemas never
 change eliminates both cache busts and schema bloat:
 
-- `mcp_search`: returns matching tool names, descriptions, and JSON input schemas
-  in the tool result (appended to history, leaving the cached prefix untouched).
+- `mcp_search`: returns the best matches' descriptions and JSON input schemas, and
+  names the rest, in the tool result (appended to history, leaving the cached
+  prefix untouched).
 - `mcp_call`: validates arguments against the cached schema, lazily connects the
   target server for the current turn, and invokes the tool.
 
@@ -48,6 +49,9 @@ CATALOG_VERSION = 1
 CATALOG_TTL_SECONDS = 24 * 3600
 DEFAULT_SEARCH_LIMIT = 10
 MAX_SEARCH_LIMIT = 25
+SEARCH_BUDGET_CHARS = 8_000
+"""How much of a search's reply is schemas; real ones run to 30,000 characters each."""
+SUMMARY_CHARS = 160
 
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -122,6 +126,9 @@ class ServerCatalog:
     instructions: str | None = None
     cached_at: float = 0.0
     from_cache: bool = False
+
+    def same_as(self, other: ServerCatalog) -> bool:
+        return self.tools == other.tools and self.instructions == other.instructions
 
     def by_name(self) -> dict[str, CachedTool]:
         return {tool.name: tool for tool in self.tools}
@@ -313,7 +320,7 @@ def delete_disk_catalog(
 def catalog_from_tools(
     tools: Mapping[str, Any], *, instructions: str | None = None
 ) -> ServerCatalog:
-    """Build a `ServerCatalog` from `raw_toolset.get_tools(ctx)` results."""
+    """Build a `ServerCatalog` from an `MCPToolset`'s `get_tools(ctx)`."""
     items: list[CachedTool] = []
     for raw_name, tool in tools.items():
         td = tool.tool_def
@@ -326,63 +333,6 @@ def catalog_from_tools(
                 return_schema=(
                     dict(td.return_schema) if isinstance(td.return_schema, dict) else None
                 ),
-            )
-        )
-    return ServerCatalog(
-        tools=tuple(items),
-        instructions=instructions
-        if isinstance(instructions, str) and instructions.strip()
-        else None,
-        cached_at=time.time(),
-        from_cache=False,
-    )
-
-
-def catalog_from_mcp_tools(
-    mcp_tools: list[Any], *, instructions: str | None = None
-) -> ServerCatalog:
-    """Build a `ServerCatalog` directly from `MCPToolset.list_tools()` items."""
-    items: list[CachedTool] = []
-    for mcp_tool in mcp_tools:
-        # Mirror MCPToolset's visibility filter: skip UI-only tools.
-        meta = getattr(mcp_tool, "meta", None)
-        ui = meta.get("ui") if isinstance(meta, dict) else None
-        visibility = ui.get("visibility") if isinstance(ui, dict) else None
-        if isinstance(visibility, (list, tuple)) and "model" not in visibility:
-            continue
-        input_schema = (
-            getattr(mcp_tool, "inputSchema", None)
-            or getattr(mcp_tool, "input_schema", None)
-            or {"type": "object", "properties": {}}
-        )
-        if not isinstance(input_schema, dict):
-            input_schema = {"type": "object", "properties": {}}
-        output_schema = getattr(mcp_tool, "outputSchema", None) or getattr(
-            mcp_tool, "output_schema", None
-        )
-        if not isinstance(output_schema, dict):
-            output_schema = None
-        annotations = getattr(mcp_tool, "annotations", None)
-        annotations_dict = (
-            annotations.model_dump(by_alias=True) if hasattr(annotations, "model_dump") else None
-        )
-        execution = getattr(mcp_tool, "execution", None)
-        task_support = (
-            getattr(execution, "task_support", None)
-            or getattr(execution, "taskSupport", None)
-            or (execution.get("taskSupport") if isinstance(execution, dict) else None)
-        )
-        items.append(
-            CachedTool(
-                name=mcp_tool.name,
-                description=getattr(mcp_tool, "description", None),
-                input_schema=dict(input_schema),
-                metadata={
-                    "meta": meta,
-                    "annotations": annotations_dict,
-                    "task": task_support == "required",
-                },
-                return_schema=dict(output_schema) if output_schema else None,
             )
         )
     return ServerCatalog(
@@ -442,7 +392,11 @@ def search_catalogs(
     limit: int = DEFAULT_SEARCH_LIMIT,
     unavailable: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Search across `catalogs` and return matches with full JSON input schemas."""
+    """Search across `catalogs`: the best matches with their schemas, the rest named.
+
+    The first match is always whole, however long, so searching for a tool's exact
+    name gets its schema. Others are while they fit in `SEARCH_BUDGET_CHARS`.
+    """
     clamped = max(1, min(MAX_SEARCH_LIMIT, int(limit)))
     cleaned = query.strip()
 
@@ -454,17 +408,20 @@ def search_catalogs(
         ]
     else:
         tokens = set(_tokenize(cleaned))
-        if not tokens:
+        exact = any(cleaned == tool.name for c in catalogs.values() for tool in c.tools)
+        if not tokens and not exact:
             ordered = [
                 (server, tool)
                 for server in sorted(catalogs)
                 for tool in sorted(catalogs[server].tools, key=lambda t: t.name)
             ]
         else:
-            scored: list[tuple[int, str, str, CachedTool]] = []
+            scored: list[tuple[float, str, str, CachedTool]] = []
             for server, catalog in catalogs.items():
                 for tool in catalog.tools:
-                    score = _score_tool(cleaned, tokens, server, tool)
+                    # The way to the schema of a tool that was only summarized.
+                    named = cleaned == tool.name
+                    score = math.inf if named else _score_tool(cleaned, tokens, server, tool)
                     if score > 0:
                         scored.append((score, server, tool.name, tool))
             scored.sort(key=lambda item: (-item[0], item[1], item[2]))
@@ -472,9 +429,10 @@ def search_catalogs(
 
     shown = ordered[:clamped]
     result_tools: list[dict[str, Any]] = []
-    matched_servers: set[str] = set()
+    instructions: dict[str, str] = {}
+    spent = 0
+    summarized = 0
     for server, tool in shown:
-        matched_servers.add(server)
         entry: dict[str, Any] = {
             "server": server,
             "tool": tool.name,
@@ -482,6 +440,18 @@ def search_catalogs(
         }
         if tool.description:
             entry["description"] = tool.description
+        guide = "" if server in instructions else catalogs[server].instructions or ""
+        cost = len(json.dumps(entry, default=str)) + len(guide)
+        if not result_tools or spent + cost <= SEARCH_BUDGET_CHARS:
+            spent += cost
+            if guide:
+                instructions[server] = guide
+        else:
+            summarized += 1
+            entry = {"server": server, "tool": tool.name}
+            if summary := " ".join((tool.description or "").split()):
+                cut = len(summary) > SUMMARY_CHARS
+                entry["summary"] = summary[: SUMMARY_CHARS - 3] + "..." if cut else summary
         result_tools.append(entry)
 
     payload: dict[str, Any] = {
@@ -490,11 +460,6 @@ def search_catalogs(
         "total_matches": len(ordered),
     }
 
-    instructions = {
-        server: catalogs[server].instructions
-        for server in sorted(matched_servers)
-        if catalogs[server].instructions
-    }
     if instructions:
         payload["server_instructions"] = instructions
     if unavailable:
@@ -511,11 +476,20 @@ def search_catalogs(
             payload["note"] = "Could not connect to the requested MCP server(s)."
         else:
             payload["note"] = "No tools available."
-    elif len(ordered) > clamped:
-        payload["note"] = (
-            f"Showing {clamped} of {len(ordered)} matching tools. "
-            "Pass a more specific query or server name to narrow results."
-        )
+    else:
+        notes = []
+        if len(ordered) > clamped:
+            notes.append(
+                f"Showing {clamped} of {len(ordered)} matching tools. "
+                "Pass a more specific query or server name to narrow results."
+            )
+        if summarized:
+            notes.append(
+                f"{summarized} have only a summary. To use one, search for its exact name "
+                "on its server to get its input schema."
+            )
+        if notes:
+            payload["note"] = " ".join(notes)
     return payload
 
 
@@ -583,7 +557,7 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
         ] = DEFAULT_SEARCH_LIMIT,
     ) -> dict[str, Any]:
         """Search enabled MCP servers for tools and return JSON input schemas for `mcp_call`."""
-        await live._sync_entered()
+        views = live.views()
         enabled = sorted(live.state.enabled)
         if not enabled:
             return {
@@ -612,11 +586,8 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
             targets = enabled
 
         async def fetch(name: str) -> tuple[str, ServerCatalog | None]:
-            entry = live._entered.get(name)
-            if entry is None:
-                return name, None
-            _, wrapper = entry
-            return name, await wrapper.catalog(ctx)
+            view = views.get(name)
+            return name, None if view is None else await view.catalog(ctx)
 
         fetched = await asyncio.gather(*(fetch(name) for name in targets))
         catalogs: dict[str, ServerCatalog] = {}
@@ -649,7 +620,7 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
         ] = None,
     ) -> Any:
         """Invoke a tool on an enabled MCP server after checking its schema via `mcp_search`."""
-        await live._sync_entered()
+        views = live.views()
         server_name = server.strip()
         if server_name not in live.state.enabled:
             enabled = sorted(live.state.enabled)
@@ -662,14 +633,10 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
                 f"MCP server {server_name!r} is not enabled (no MCP servers are enabled)."
             )
 
-        entry = live._entered.get(server_name)
-        if entry is None:
-            raise ModelRetry(f"MCP server {server_name!r} is not available.")
-        _, wrapper = entry
-
-        catalog = await wrapper.catalog(ctx)
+        view = views[server_name]
+        catalog = await view.catalog(ctx)
         if catalog is None:
-            raise wrapper.unavailable_error()
+            raise view.unavailable_error()
 
         raw_name = tool.strip()
         by_name = catalog.by_name()
@@ -681,9 +648,9 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
 
         # Stale disk cache recovery: refresh once if a tool isn't in a cached catalog.
         if raw_name not in by_name and catalog.from_cache:
-            refreshed = await wrapper.catalog(ctx, refresh=True)
+            refreshed = await view.catalog(ctx, refresh=True)
             if refreshed is None:
-                raise wrapper.unavailable_error()
+                raise view.unavailable_error()
             catalog = refreshed
             by_name = catalog.by_name()
             if raw_name not in by_name and raw_name.startswith(prefix):
@@ -705,11 +672,6 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
                 f"Expected input_schema: {json.dumps(cached_tool.input_schema)}"
             )
 
-        try:
-            return await wrapper.call_raw_tool(raw_name, call_args, ctx, cached_tool)
-        except ModelRetry as error:
-            if _looks_like_unknown_tool(error):
-                live.state.invalidate_catalog(server_name)
-            raise
+        return await view.call(cached_tool, call_args, ctx)
 
     return FunctionToolset([mcp_search, mcp_call], id="mcp_proxy")

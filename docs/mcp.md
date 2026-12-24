@@ -145,6 +145,6 @@ pcode appends a compact `<mcp-servers>` list (server names and optional short `"
 ## Activation and lifecycle
 
 - `/mcp enable` and `/mcp disable` work mid-turn and take effect on the next model request; queued messages wait for an enable to finish. Switching models preserves enabled servers.
-- Non-OAuth servers connect lazily on first catalog fetch or tool call; tool catalogs are cached per profile so unused servers don't spawn every turn, and connections close at turn end (local stdio processes do not linger between turns).
+- Non-OAuth servers connect lazily on first catalog fetch or tool call; tool catalogs are cached per profile so unused servers aren't started. Once open, a connection is shared by the whole conversation: local stdio processes run until the server is disabled or the conversation ends, and an HTTP connection unused for five minutes is dropped and reopened by the next call. If a connection drops during a tool call, pcode does not repeat the call, since it may already have taken effect; the model is told to check first.
 - If a server fails to connect, the turn continues without its tools and logs details to `errors.log` (local stdio stderr goes to `~/.local/state/pcode/mcp/NAME.log`; for `uvx` behind a proxy, pass `"--offline"` in `args`).
 - Disable and re-enable a server to reload config, env, or refreshed tool definitions.

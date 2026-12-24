@@ -297,19 +297,24 @@ def _prepare_workspace(workspace: Path) -> None:
 async def _new_session(store: ScheduleStore, schedule: Schedule):
     from pcode import worktree
     from pcode.models import qualify_model
-    from pcode.preferences import load_preferences
+    from pcode.preferences import default_session_model, load_preferences
 
     workspace = store.project
     if not workspace.is_dir():
         raise RunFailed(f"The project directory {workspace} no longer exists.", disable=True)
     _prepare_workspace(workspace)
-    default = (load_preferences(workspace=workspace).get("model") or "").strip()
-    model = schedule.model or default
+    preferences = load_preferences(workspace=workspace)
+    default = (preferences.get("model") or "").strip()
+    model = (
+        qualify_model(schedule.model, default or None)
+        if schedule.model
+        else default_session_model(preferences)
+    )
     if not model:
         raise RunFailed("No model: set one on the schedule or a default with /model.")
     use_worktree = schedule.worktree and worktree.main_checkout(workspace) is not None
     return await _boot(
-        model=qualify_model(model, default or None),
+        model=model,
         effort=schedule.effort or None,
         workspace=workspace,
         worktree=True if use_worktree else None,

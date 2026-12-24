@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from pcode.preferences import SAVE_FLAG
+from pcode.preferences import SAVE_FLAG, SETTINGS
 
 if TYPE_CHECKING:
     from pcode.controller import SessionController
@@ -25,6 +25,8 @@ class ModelCommands:
         self.controller = controller
         # The catalog as last read: (the session's model, when, the names).
         self._suggestions: tuple[str | None, float, list[str]] | None = None
+        # What Auto would choose, as last worked out: (when, the choice).
+        self._auto_choice: tuple[float, dict[str, str] | None] | None = None
 
     @property
     def view(self):
@@ -37,6 +39,32 @@ class ModelCommands:
     def forget_suggestions(self) -> None:
         """Read the catalog again next time: a chain, team or account changed."""
         self._suggestions = None
+        self._auto_choice = None
+
+    @property
+    def choice(self) -> str | None:
+        """The /model entry the session is on: `auto`, its team, or its model."""
+        from pcode.auto_model import AUTO
+
+        current = self.session_model
+        if current.auto is not None:
+            return AUTO
+        return current.team.spec if current.team else current.model
+
+    def auto_choice(self) -> dict[str, str] | None:
+        """What Auto would choose by the usage last read, or None when it is not offered.
+
+        Kept briefly: every push of the session's state asks.
+        """
+        from time import monotonic
+
+        from pcode.auto_model import preview
+        from pcode.models import active_providers
+
+        cached = self._auto_choice
+        if cached is None or monotonic() - cached[0] > 30:
+            cached = self._auto_choice = (monotonic(), preview(active_providers(None)))
+        return cached[1]
 
     async def select(self, argument: str) -> None:
         """Pick a model in the terminal, or switch directly when an argument is given.
@@ -48,13 +76,19 @@ class ModelCommands:
         save = SAVE_FLAG in words
         target = " ".join(word for word in words if word != SAVE_FLAG)
         if save and not target:
-            current = self.session_model
-            target = current.team.spec if current.team else current.model or ""
+            if self.session_model.auto is not None:
+                # Only the default changes: picking again could move this conversation.
+                self.session_model.save_default()
+                self.view.note(
+                    f"New sessions start on Auto. This one stays on {self.session_model.model}."
+                )
+                return
+            target = self.choice or ""
         if target:
             await self.session_model.switch(target, save=save)
             return
         model = await self.pick(
-            self.session_model.team.spec if self.session_model.team else self.session_model.model,
+            self.choice,
             teams=not self.controller.conductor_mode,
         )
         if model is not None:
@@ -63,8 +97,9 @@ class ModelCommands:
     async def pick(self, current: str | None, *, teams: bool = False) -> str | None:
         """The /model picker over the reachable providers and configured chains.
 
-        `teams` lists `team:NAME` entries first, for picking the session's model.
+        `teams` lists Auto and `team:NAME` entries first, for picking the session's model.
         """
+        from pcode import auto_model
         from pcode.fallback_chains import CHAIN_PREFIX, list_chains
         from pcode.models import active_providers, model_catalog
         from pcode.teams import TEAM_PREFIX, list_teams
@@ -76,6 +111,14 @@ class ModelCommands:
         if teams:
             names = await asyncio.to_thread(list_teams)
             chain_entries = [*(f"{TEAM_PREFIX}{name}" for name in names), *chain_entries]
+        auto = None
+        if teams:
+            self._auto_choice = None
+            auto = await asyncio.to_thread(self.auto_choice)
+        if auto:
+            chain_entries.insert(0, auto_model.AUTO)
+            # Not waited for: this list shows the last readings, a pick the new ones.
+            await asyncio.to_thread(lambda: auto_model.refresh(auto_model.candidates()))
         if not providers and not chain_entries:
             self.view.note(
                 "No active model providers. Use /login to sign in, "
@@ -89,6 +132,75 @@ class ModelCommands:
         if teams:
             picker_providers.add("team")
         return await self.view.choose_model(values, picker_providers, current)
+
+    async def auto(self, argument: str) -> None:
+        """`/auto`: what Auto prefers, what each plan has left, and what it would pick."""
+        from pcode.auto_model import AUTO
+
+        action, *rest = argument.split() or ["status"]
+        action = action.lower()
+        if action == "status" and not rest:
+            await self._auto_status()
+        elif action == "use" and rest in ([], [SAVE_FLAG]):
+            await self.session_model.switch(AUTO, save=bool(rest))
+        elif action == "off" and not rest:
+            if self.session_model.auto is None:
+                self.view.note("Auto is not choosing this session's model.")
+                return
+            self.session_model.leave_auto()
+            self.view.session_changed()
+            self.view.note(f"Staying on {self.session_model.model}. This session only.")
+        elif action == "order" and rest:
+            order = "" if rest == ["default"] else ",".join(rest)
+            SETTINGS["auto_model_order"].validate("auto_model_order", order)
+            if not self.controller.persist_defaults(auto_model_order=order):
+                return
+            self.forget_suggestions()
+            self.view.session_changed()
+            await self._auto_status()
+        elif action == "order":
+            await self._auto_status()
+        else:
+            raise ValueError(
+                "Usage: /auto [status | use [--save] | off | order [MODEL ... | default]]"
+            )
+
+    async def _auto_status(self) -> None:
+        from pcode import auto_model
+        from pcode.preferences import default_startup_model
+
+        found = await asyncio.to_thread(auto_model.survey)
+        self._auto_choice = None
+        chosen = auto_model.decide(found)
+        current = self.session_model
+        starts_on = await asyncio.to_thread(default_startup_model)
+        if current.auto is not None:
+            here = f"Auto picked {current.auto.model} ({current.auto.reason})"
+            if current.model != current.auto.model:
+                here += f", now on {current.model}"
+        else:
+            here = f"{current.model}, picked by you"
+        lines = [
+            f"This session: {here}",
+            f"New sessions: {'Auto' if auto_model.is_auto(starts_on) else starts_on or 'not set'}",
+            "",
+            f"Auto takes the first model whose plan has {auto_model.RESERVE_PERCENT}% or more "
+            "left, else the one with the most left:",
+        ]
+        for number, candidate in enumerate(found, 1):
+            state = candidate.budget.text() if candidate.available else "not set up here"
+            if candidate.available and candidate.budget.left is None and candidate.budget.error:
+                state += f": {candidate.budget.error}"
+            mark = "  <- picked next" if chosen and candidate.model == chosen.model else ""
+            lines.append(f"  {number}. {candidate.model}: {state}{mark}")
+        if not found:
+            lines.append("  No subscriptions are set up. Sign in with /login.")
+        lines += [
+            "",
+            "Change the order with /auto order MODEL ..., use it here with /auto use, or by "
+            f"default with /auto use {SAVE_FLAG}. Any /model pick overrides it for this session.",
+        ]
+        self.view.note("\n".join(lines))
 
     async def teams(self, argument: str) -> None:
         """`/team`: list, add, show, remove, use, or leave model teams."""

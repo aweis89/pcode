@@ -116,9 +116,17 @@ def mcp_login(name: str) -> int:
         return _fail(f"Unknown MCP server '{name}'.", 2)
     if _config(name, servers[name]).auth != "oauth":
         return _fail(f"MCP server '{name}' does not use OAuth sign-in.", 2)
+
+    async def sign_in():
+        state = MCPState()
+        try:
+            await state.enable(name, interactive=True)
+        finally:
+            await state.aclose()
+
     print(f"Opening your browser to sign in to {name}…", flush=True)
     try:
-        asyncio.run(MCPState().enable(name, interactive=True))
+        asyncio.run(sign_in())
     except Exception as error:
         from pcode.mcp_errors import error_message
 

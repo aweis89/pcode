@@ -11,18 +11,34 @@ HEADER = "Type provider:model-id for a custom model."
 EMPTY = "No matches. Try another filter or provider:model-id."
 
 
-def model_items(models: Iterable[str], current: str | None = None) -> list[PickItem]:
+def model_items(
+    models: Iterable[str], current: str | None = None, auto: dict[str, str] | None = None
+) -> list[PickItem]:
     """One row per model, matched by its id or by the provider's name and the model's.
 
-    So `anth opus` and `anthopus` both find anthropic:claude-opus-5.
+    So `anth opus` and `anthopus` both find anthropic:claude-opus-5. `auto` is
+    what Auto would choose now (`auto_model.preview`), for its row.
     """
     from pcode.accounts import parse_model_spec
+    from pcode.auto_model import is_auto
     from pcode.fallback_chains import is_chain_spec
     from pcode.teams import is_team_spec, list_teams, parse_team_name
 
     teams = None
     items = []
     for model in models:
+        if is_auto(model):
+            now = f"Now {auto['model']}. {auto['reason']}" if auto else ""
+            items.append(
+                PickItem(
+                    model,
+                    "Auto · picks by remaining budget",
+                    detail=now,
+                    marker="current" if model == current else "",
+                    search=f"{model}\nauto best available budget",
+                )
+            )
+            continue
         if is_team_spec(model):
             if teams is None:
                 teams = list_teams()
@@ -86,5 +102,5 @@ def custom_pattern() -> str:
     providers = "|".join(re.escape(provider) for provider in sorted(PROVIDERS))
     return (
         rf"(?:(?:{providers})(?:@(?:[A-Za-z0-9_-]+|\*))?:[A-Za-z0-9_.:/-]+"
-        r"|(?:chain|team):[A-Za-z0-9_-]+)"
+        r"|(?:chain|team):[A-Za-z0-9_-]+|auto)"
     )

@@ -1712,6 +1712,7 @@ class SessionHost:
             "model": self.controller.model or self.entry.model,
             "rate_limit_fallback_from": self.controller.rate_limit_fallback_from or "",
             "team": self.controller.team.as_dict() if self.controller.team else None,
+            "auto": self.controller.auto.as_dict() if self.controller.auto else None,
             "effort": self.controller.current_effort(),
             "context": self.controller.context_label().removeprefix(" · "),
             "state": self.entry.state,
@@ -2217,6 +2218,7 @@ class SessionHost:
             "model": state.get("model") or "",
             "rate_limit_fallback_from": state.get("rate_limit_fallback_from") or "",
             "team": state.get("team"),
+            "auto": state.get("auto"),
             "effort": state.get("effort") or "",
             "context": (state.get("context") or "").removeprefix(" · "),
         }

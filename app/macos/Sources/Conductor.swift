@@ -337,8 +337,8 @@ enum Conductor {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> SessionSeed {
         let dir = ensureDirectoryExists(profileID: profileID, environment: environment)
-        var seed = SessionSeed.load(directory: dir, projectPath: nil)
-        // Conductor keeps its own single model; teams are for project sessions.
+        var seed = SessionSeed.load(directory: dir, projectPath: nil, followsAuto: false)
+        // Conductor keeps its own single model; teams and Auto are for project sessions.
         seed.team = nil
         let ownModel = loadModel(environment: environment)
         if !ownModel.isEmpty {

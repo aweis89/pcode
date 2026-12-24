@@ -11,6 +11,7 @@ import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.profiles import ModelProfile
@@ -22,13 +23,10 @@ from pcode.commands import SlashCompleter
 from pcode.live import AgentRuntime
 from pcode.mcp import (
     MCPState,
-    _mcp_toolset,
-    _stdio_dead,
-    build_toolset,
     config_path,
     configured_servers,
-    mcp_transport,
 )
+from pcode.mcp_server import build_server
 
 
 def write_config(servers):
@@ -103,23 +101,22 @@ def test_only_selected_config_is_expanded_and_validated(monkeypatch):
 )
 def test_invalid_transport_does_not_expose_values(raw):
     with pytest.raises(ValueError) as error:
-        build_toolset("test", raw)
+        build_server("test", raw)
     assert "secret-value" not in str(error.value)
 
 
 def test_http_headers_and_stdio_environment(monkeypatch):
     monkeypatch.setenv("PCODE_TEST_MCP_TOKEN", "test-secret")
     monkeypatch.delenv("PCODE_UNSET_FOR_TEST", raising=False)
-    remote = build_toolset(
+    remote = build_server(
         "remote",
         {
             "url": "https://example.com/mcp",
             "headers": {"Authorization": "Bearer ${PCODE_TEST_MCP_TOKEN}"},
         },
     )
-    assert remote.prefix == "mcp_remote"
-    assert mcp_transport(remote).headers["Authorization"] == "Bearer test-secret"
-    local = build_toolset(
+    assert remote.transport.headers["Authorization"] == "Bearer test-secret"
+    local = build_server(
         "local",
         {
             "command": sys.executable,
@@ -129,7 +126,7 @@ def test_http_headers_and_stdio_environment(monkeypatch):
             },
         },
     )
-    transport = mcp_transport(local)
+    transport = local.transport
     assert transport.env["TOKEN"] == "test-secret"
     assert transport.env["DEFAULT"] == "fallback"
     assert transport.keep_alive is False
@@ -579,7 +576,7 @@ def test_real_stdio_tools_only_on_enabled_turns(stdio_server):
         [pid] = server_pids(stdio_server)
         os.kill(pid, 0)
         runtime.mcp.disable("local")
-        await asyncio.gather(*runtime.mcp._releasing)
+        await runtime.mcp._stopping[0].stopped()
         assert_processes_closed(stdio_server)
         await turn()
         assert requests[-1] == set()
@@ -605,7 +602,7 @@ def test_a_held_stdio_server_that_dies_reconnects_next_call(stdio_server):
         [first] = server_pids(stdio_server)
         os.kill(first, signal.SIGKILL)
         async with asyncio.timeout(10):
-            while not _stdio_dead(runtime.mcp._held["local"]):
+            while runtime.mcp.enabled["local"].connected:
                 await asyncio.sleep(0.01)
         await _collect(runtime.stream("two"))
         assert runtime.mcp.unavailable == {}
@@ -616,20 +613,16 @@ def test_a_held_stdio_server_that_dies_reconnects_next_call(stdio_server):
     asyncio.run(run())
 
 
-def test_session_holds_ignore_stale_wrappers_and_a_closed_session(stdio_server):
+def test_a_server_connects_once_and_never_again_after_it_is_dropped(stdio_server):
     async def run():
         state = MCPState()
         await state.enable("local")
         stale = state.enabled["local"]
         # Concurrent cold connects share one process.
-        assert await asyncio.gather(state.hold("local", stale), state.hold("local", stale)) == [
-            True,
-            True,
-        ]
+        assert sorted(await asyncio.gather(stale.connect(), stale.connect())) == [False, True]
         assert len(server_pids(stdio_server)) == 1
-        # FastMCP private state the hold reads: pinned so an upgrade fails here.
-        transport = mcp_transport(stale)
-        client = _mcp_toolset(stale).client
+        # FastMCP private state it reads: pinned so an upgrade fails here.
+        transport, client = stale.transport, stale.toolset.client
         assert transport._connect_task is not None and callable(transport._is_session_dead)
         assert client._session_state.session_task is not None
         assert isinstance(client._context_session_tasks, dict)
@@ -637,15 +630,17 @@ def test_session_holds_ignore_stale_wrappers_and_a_closed_session(stdio_server):
         state.disable("local")
         await state.enable("local")
         fresh = state.enabled["local"]
-        assert await state.hold("local", fresh)
+        assert await fresh.connect()
         live = server_pids(stdio_server)[-1]
-        # A run still holding the replaced wrapper neither spawns nor stops anything.
-        assert not await state.hold("local", stale)
+        # A run still holding the replaced server neither spawns nor stops anything.
+        with pytest.raises(ModelRetry, match="no longer enabled"):
+            await stale.connect()
         os.kill(live, 0)
         assert len(server_pids(stdio_server)) == 2
         await state.aclose()
         # A run that outlives the session cannot start a server nobody will stop.
-        assert not await state.hold("local", fresh)
+        with pytest.raises(ModelRetry, match="no longer enabled"):
+            await fresh.connect()
         assert len(server_pids(stdio_server)) == 2
         assert_processes_closed(stdio_server)
 
@@ -667,7 +662,7 @@ def test_a_new_conversation_stops_held_stdio_servers(stdio_server):
         await _collect(runtime.stream("hello"))
         runtime.reset()
         assert runtime.mcp is not old
-        await asyncio.gather(*old._releasing)
+        await old._stopping[0].stopped()
         assert_processes_closed(stdio_server)
 
     asyncio.run(run())
@@ -1025,6 +1020,10 @@ def test_a_connection_that_drops_mid_turn_does_not_fail_the_turn(stdio_server, p
     from pydantic_ai.toolsets import WrapperToolset
 
     class Dropped(WrapperToolset):
+        @property
+        def client(self):
+            return self.wrapped.client
+
         async def get_tools(self, ctx):
             if phase == "list":
                 raise ConnectionError("connection closed")
@@ -1045,7 +1044,8 @@ def test_a_connection_that_drops_mid_turn_does_not_fail_the_turn(stdio_server, p
     warnings = []
     runtime.warning_notice = warnings.append
     asyncio.run(runtime.mcp.enable("local"))
-    runtime.mcp.enabled["local"] = Dropped(runtime.mcp.enabled["local"])
+    server = runtime.mcp.enabled["local"]
+    server.toolset = Dropped(server.toolset)
 
     events = asyncio.run(_collect(runtime.stream("hello")))
     assert requests, events
@@ -1086,18 +1086,18 @@ def test_stdio_server_opt_in_sandbox_wraps_command_and_excludes_from_unsandboxed
 
     # HTTP server rejects sandbox: true.
     with pytest.raises(ValueError, match="Invalid MCP server"):
-        build_toolset("bad_http", {"url": "https://example.com/mcp", "sandbox": True})
+        build_server("bad_http", {"url": "https://example.com/mcp", "sandbox": True})
 
     state = MCPState()
     asyncio.run(state.enable("plain", workspace=tmp_path))
     asyncio.run(state.enable("confined", workspace=tmp_path))
     asyncio.run(state.enable("http", workspace=tmp_path))
 
-    plain_transport = mcp_transport(state.enabled["plain"])
+    plain_transport = state.enabled["plain"].transport
     assert plain_transport.command == sys.executable
     assert plain_transport.args == ["--version"]
 
-    confined_transport = mcp_transport(state.enabled["confined"])
+    confined_transport = state.enabled["confined"].transport
     assert confined_transport.command == "/usr/bin/sandbox-exec"
     assert confined_transport.args == ["-p", "(version 1)", sys.executable, "--version"]
 

@@ -38,13 +38,15 @@ struct ModelEffortHost<Content: View>: View {
                 rateLimitFallbackFrom: session.state.model.isEmpty
                     ? pane.rateLimitFallbackFrom : session.state.rateLimitFallbackFrom,
                 servedModel: session.state.model.isEmpty ? "" : session.state.servedModel,
+                auto: session.state.auto,
                 interactive: interactive, aboveEditor: aboveEditor))
         }
         .onChange(of: activeModel) { old, new in
-            guard interactive, !old.isEmpty, !new.isEmpty else { return }
+            guard interactive, !old.isEmpty, !new.isEmpty, new != AutoPickInfo.spec else { return }
             let parts = SessionMetadataDisplay.splitModel(new)
             let provider = parts.provider.map { ComposerCompaction.providerLabel($0) + " · " } ?? ""
-            session.showToast(provider + NativeSessionPaneContent.modelLabel(parts.name), seconds: 2)
+            let auto = session.state.auto == nil ? "" : "Auto picked "
+            session.showToast(auto + provider + NativeSessionPaneContent.modelLabel(parts.name), seconds: 2)
         }
     }
 }
@@ -57,6 +59,7 @@ struct ModelEffortRow: View {
     let worker: EffectiveWorker?
     let rateLimitFallbackFrom: String
     let servedModel: String
+    let auto: AutoPickInfo?
     let interactive: Bool
     let aboveEditor: Bool
     @Environment(\.colorScheme) private var scheme
@@ -69,9 +72,10 @@ struct ModelEffortRow: View {
         ComposerModelPill(
             session: session, model: model, team: team, worker: worker,
             display: NativeSessionPaneContent.modelPillDisplay(
-                model: model, team: team, worker: worker, servedModel: servedModel),
+                model: model, team: team, worker: worker, servedModel: servedModel, auto: auto),
             rateLimitFallbackFrom: rateLimitFallbackFrom,
             servedModel: servedModel,
+            auto: auto,
             interactive: interactive, isDark: scheme == .dark,
             layout: ComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal),
             aboveEditor: aboveEditor, effort: effort, effortLabel: effortLabel)

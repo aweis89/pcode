@@ -155,7 +155,9 @@ struct ModelPickerRoles: View {
         let state = session.state
         switch role {
         case .lead:
-            return summary(state.model, effort: SessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased())
+            if state.model == AutoPickInfo.spec { return "Auto" }
+            let prefix = state.auto == nil ? "" : "Auto · "
+            return prefix + summary(state.model, effort: SessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased())
         case .workers:
             if let team = state.team { return SessionAgents.shortModelName(team.worker) }
             if session.effectiveAgentsPolicy.effectiveUsage == .off { return "Off" }
@@ -222,6 +224,7 @@ struct ModelPickerDefaultsRow: View {
 /// The lead and workers new sessions start with, read from the settings files.
 struct NewSessionDefaults: Equatable {
     var team: ModelTeamInfo?
+    var auto = false
     var model = ""
     var effort: String?
     var workers = WorkerChoice()
@@ -231,7 +234,7 @@ struct NewSessionDefaults: Equatable {
         let seed = SessionSeed.load(directory: session.directory, projectPath: session.projectPath)
         let settings = AgentSettings.load()
         return Self(
-            team: seed.team, model: seed.model, effort: normalized(seed.effort),
+            team: seed.team, auto: seed.auto != nil, model: seed.model, effort: normalized(seed.effort),
             workers: WorkerChoice(model: settings.model, effort: settings.workerEffort))
     }
 
@@ -248,6 +251,8 @@ struct NewSessionDefaults: Equatable {
             // Persistent reasoning is only ever a session's own, and a backup model is a
             // rate limit's choice, not the user's.
             guard !state.model.isEmpty, state.rateLimitFallbackFrom.isEmpty else { return false }
+            // Which model Auto runs a session on is not a choice to save.
+            if auto || state.auto != nil { return auto != (state.auto != nil) }
             let current = Self.normalized(state.effort)
             return model != state.model || team != state.team || (current != "persistent" && effort != current)
         }
@@ -260,12 +265,13 @@ struct NewSessionDefaults: Equatable {
         case .workers: workers = session.workers
         case .lead:
             (team, model, effort) = (session.state.team, session.state.model, Self.normalized(session.state.effort))
+            auto = session.state.auto != nil
         }
     }
 
     func summary(_ role: ModelPickerRole) -> String {
         switch role {
-        case .lead: team.map { "Team \($0.name)" } ?? ModelPickerRoles.summary(model, effort: effort)
+        case .lead: auto ? "Auto" : team.map { "Team \($0.name)" } ?? ModelPickerRoles.summary(model, effort: effort)
         case .workers: ModelPickerRoles.summary(workers)
         }
     }

@@ -81,6 +81,7 @@ def make_app(width=80, workspace=None):
                 "/syntax",
                 "/theme-preview",
                 "/redraw",
+                "/auto",
                 "/team",
                 "/sandbox",
                 "/trust",

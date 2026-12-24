@@ -96,6 +96,10 @@ struct ComposerModelPillDisplay: Equatable {
     let model: String
     let isTeam: Bool
     let worker: String?
+    /// Auto chose the model, which the pill says before its name.
+    var isAuto = false
+
+    static let autoPrefix = "Auto ·"
 }
 
 /// Shared model pill label for both the live native composer and the dormant closed-session tray.
@@ -132,6 +136,12 @@ struct ComposerModelPillLabel: View {
                 Image(systemName: "person.2")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary.opacity(0.75))
+            }
+            if display.isAuto {
+                Text(ComposerModelPillDisplay.autoPrefix)
+                    .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
             if let provider = display.provider {
                 if showsLogo, let logo = ProviderLogo(provider: provider) {
@@ -877,6 +887,7 @@ struct ComposerModelPill: View {
     let display: ComposerModelPillDisplay?
     let rateLimitFallbackFrom: String
     let servedModel: String
+    let auto: AutoPickInfo?
     let interactive: Bool
     let isDark: Bool
     let layout: ComposerToolbarLayout
@@ -897,11 +908,12 @@ struct ComposerModelPill: View {
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(
                 model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
-                interactive: interactive, worker: worker, servedModel: servedModel)
+                interactive: interactive, worker: worker, servedModel: servedModel, auto: auto)
                 + ComposerModelPillLabel.effortTooltip(effort)
             let chosen = team.map { "\($0.lead) → \($0.worker)" }
                 ?? worker.map { "\(model) → \($0.spec)" } ?? model
-            let accessibility = servedModel.isEmpty ? chosen : "\(servedModel), answering instead of \(chosen)"
+            let named = auto != nil && model != AutoPickInfo.spec ? "Auto, \(chosen)" : chosen
+            let accessibility = servedModel.isEmpty ? named : "\(servedModel), answering instead of \(chosen)"
             let effortValue = effort.map { "\(ComposerCompaction.effortName($0)) effort" } ?? ""
             Group {
                 if interactive {
