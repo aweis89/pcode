@@ -903,7 +903,7 @@ struct InspectorModelsTests {
             workspaceName: "pcode"
         )
         #expect(nested == Files.PathBreadcrumb(
-            directories: ["pcode", "app", "macos", "PCode"],
+            directories: ["pcode", "app", "macos", "Sources"],
             filename: "SidebarGrouping.swift"
         ))
 

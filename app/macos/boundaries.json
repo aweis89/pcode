@@ -1,7 +1,6 @@
 {
   "edges": {
     "Browser -> Core": [
-      "DebugSocket",
       "AddressAccessoryButtonStyle",
       "BoardMenu",
       "CardDivider",
@@ -18,6 +17,7 @@
       "ComposerSession",
       "ComposerStyle",
       "ComposerSurface",
+      "DebugSocket",
       "DividerControls",
       "FallbackCatalog",
       "FallbackChainInfo",
@@ -38,7 +38,6 @@
       "PeekController",
       "PendingSelection",
       "PickMatch",
-      "TerminalPicker",
       "Profile",
       "ProfileStore",
       "ProfilesConfig",
@@ -56,14 +55,15 @@
       "SidebarAutoHide",
       "SpaceDraft",
       "SpaceLayout",
-      "WorkspaceSurface",
       "SwipeMarker",
+      "TerminalPicker",
       "TitleBarButtonStyle",
       "TranscriptTheme",
       "Typography",
       "Workspace",
       "WorkspaceController",
-      "WorkspaceMode"
+      "WorkspaceMode",
+      "WorkspaceSurface"
     ],
     "Core -> Browser": [
       "BitwardenBrowser",
@@ -137,12 +137,12 @@
       "SettingLabel"
     ],
     "LSP -> Core": [
-      "PCode",
       "ExternalEditor",
       "FolderTrust",
       "FolderTrustStatus",
       "InspectorFilesStore",
       "OpenFileBuffer",
+      "PCode",
       "SettingsController",
       "SettingsSearch"
     ],

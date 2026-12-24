@@ -92,7 +92,7 @@ enum ExternalEditor {
         "/Applications/Sublime Text.app/Contents/SharedSupport/bin",
     ]
 
-    /// Returns the preferred editor command string by checking `UserDefaults` (`ExternalEditor`),
+    /// Returns the preferred editor command string by checking `UserDefaults` (`PCodeExternalEditor`),
     /// then `$VISUAL`, then `$EDITOR`.
     static func preferredEditorCommand(
         userDefaults: UserDefaults = .standard,

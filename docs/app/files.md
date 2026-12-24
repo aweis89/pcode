@@ -86,7 +86,7 @@ The Source editor runs your installed language servers on demand for `⌘`-click
 
 ## Opening files in an external editor (`⌘O`)
 
-Press `⌘O` (in Diff or Source) to open the active file at the current line outside Pcode.app. Pcode resolves your editor in order: the `ExternalEditor` user default, `$VISUAL`, then `$EDITOR`.
+Press `⌘O` (in Diff or Source) to open the active file at the current line outside Pcode.app. Pcode resolves your editor in order: the `PCodeExternalEditor` user default, `$VISUAL`, then `$EDITOR`.
 
 It checks `$PATH` plus standard macOS CLI locations (Homebrew, `/usr/local/bin`, `~/.local/bin`, and app bundles for VS Code, Cursor, Zed, and Sublime Text) and passes the right line-jump flag automatically (`--goto path:line` for VS Code/Cursor/Windsurf/VSCodium, `path:line` for Zed/Sublime/TextMate, `--line line path` for JetBrains IDEs/Fleet, and `+line path` for BBEdit).
 

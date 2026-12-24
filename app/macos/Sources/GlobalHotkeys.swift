@@ -30,7 +30,7 @@ struct GlobalHotkey: Codable, Equatable {
 
 /// Settings › Keyboard Shortcuts › Global: one hotkey per workspace space that
 /// works from any app, bringing Pcode forward on that space (the same route as
-/// `pcode://space/<name>`). Saved in `UserDefaults["GlobalHotkeys"]` as
+/// `pcode://space/<name>`). Saved in `UserDefaults["PCodeGlobalHotkeys"]` as
 /// `{space: hotkey}`; none are bound by default. Registered with Carbon's
 /// `RegisterEventHotKey`, which needs no Accessibility permission.
 @MainActor

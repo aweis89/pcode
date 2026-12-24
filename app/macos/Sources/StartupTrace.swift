@@ -5,7 +5,7 @@ import Foundation
 /// process started, to stderr and `$TMPDIR/pcode-startup.log`.
 ///
 /// Turn on with `PCODE_STARTUP_TRACE=1` in the app's environment or
-/// `defaults write <bundle-id> StartupTrace -bool YES`. Every call is a
+/// `defaults write <bundle-id> PCodeStartupTrace -bool YES`. Every call is a
 /// cheap no-op otherwise.
 enum StartupTrace {
     static let enabled: Bool = {

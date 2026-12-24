@@ -29,11 +29,11 @@ REPO = Path(__file__).resolve().parent.parent
 AREAS = [
     (
         "Browser",
-        r"^PCode(Browser|GlobalBrowser|WindowBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
+        r"^(Browser|GlobalBrowser|WindowBrowser|InspectorBrowser|Credential|Bitwarden|DomainSuffix|OpenURLServer|SystemURLHandler)",
     ),
     ("LSP", r"^LSP"),
-    ("GUISandbox", r"^PCode(GUISandbox|VirtualDisplay)"),
-    ("Speech", r"^PCode(Dictation|Speech|Narration)"),
+    ("GUISandbox", r"^(GUISandbox|VirtualDisplay)"),
+    ("Speech", r"^(Dictation|Speech|Narration)"),
 ]
 # Top-level declarations only, on purpose: nested types are reached through their outer
 # name, and private ones can't be used from another file.
@@ -43,7 +43,8 @@ TYPE_DECL = re.compile(
     re.M,
 )
 STRING_START = re.compile(r'(#*)("""|")')
-IDENT = re.compile(r"\b[A-Z]\w*\b")
+# Not after a dot: `ClientCapabilities.Workspace` isn't our Workspace.
+IDENT = re.compile(r"(?<!\.)\b[A-Z]\w*\b")
 # Environment objects only; an explicit @ObservedObject (SurfaceColors) is deliberate.
 GHOSTTY_OBSERVER = re.compile(r"@EnvironmentObject\s+(?:private\s+)?var\s+\w+\s*:\s*Ghostty\.App\b")
 ENV_OBJECT = re.compile(r"\.environmentObject\(")
@@ -97,6 +98,8 @@ def strip(text: str) -> str:
                 else:
                     i += 1
             out.append(" ")
+        elif text.startswith("#/", i):  # a regex literal, which can hold a lone quote
+            i = text.index("/#", i + 2) + 2
         elif opening := STRING_START.match(text, i):
             hashes, quotes = opening.groups()
             out.append('""')

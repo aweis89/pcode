@@ -4,7 +4,7 @@ import WebKit
 
 // Settings for the side-pane browser: profiles, which sites the agent may open,
 // and the address bar's search engine. One `Codable` value lives in
-// `UserDefaults` under `BrowserSettings`; `BrowserSettingsStore.shared`
+// `UserDefaults` under `PCodeBrowserSettings`; `BrowserSettingsStore.shared`
 // is the app-wide observable copy that the Settings window edits.
 // dev/agentic-browser-plan.md ("v2.5") is the shared design.
 

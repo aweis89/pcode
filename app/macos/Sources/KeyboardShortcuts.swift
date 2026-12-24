@@ -290,7 +290,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     }
 }
 
-/// The user's shortcut overrides, saved in `UserDefaults["KeyboardShortcuts"]` as
+/// The user's shortcut overrides, saved in `UserDefaults["PCodeKeyboardShortcuts"]` as
 /// `{action id: chord}`, where a missing id means the default and `null` means unbound.
 /// Menu items registered with `bind(_:to:)` follow changes; SwiftUI views observe it.
 final class ShortcutStore: ObservableObject, @unchecked Sendable {

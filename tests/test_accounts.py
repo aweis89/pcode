@@ -538,11 +538,7 @@ def test_swift_login_profile_providers_match_python():
     from pcode.accounts import API_KEY_PROVIDERS
 
     swift = (
-        Path(__file__).resolve().parents[1]
-        / "app"
-        / "macos"
-        / "PCode"
-        / "CommandCatalog.swift"
+        Path(__file__).resolve().parents[1] / "app" / "macos" / "Sources" / "CommandCatalog.swift"
     ).read_text(encoding="utf-8")
     match = re.search(r"static let loginProfileProviders = \[(.*?)\]", swift, re.DOTALL)
     assert match is not None

@@ -15,12 +15,10 @@ spec.loader.exec_module(boundaries)
 
 @pytest.fixture
 def tree(tmp_path):
-    root = tmp_path / "PCode"
+    root = tmp_path / "Sources"
     root.mkdir()
     (root / "Workspace.swift").write_text("final class Workspace {}\n")
-    (root / "BrowserTab.swift").write_text(
-        "struct BrowserTab { let w: Workspace }\n"
-    )
+    (root / "BrowserTab.swift").write_text("struct BrowserTab { let w: Workspace }\n")
     baseline = tmp_path / "boundaries.json"
     assert boundaries.main(["--root", str(root), "--baseline", str(baseline), "--update"]) == 0
     return root, baseline
@@ -51,17 +49,13 @@ def test_a_new_cross_area_reference_fails_until_the_baseline_is_updated(tree, ca
 def test_references_within_an_area_and_removed_ones_pass(tree):
     root, baseline = tree
     (root / "BrowserTab.swift").write_text("struct BrowserTab {}\n")
-    (root / "BrowserSplit.swift").write_text(
-        "struct BrowserSplit { let t: BrowserTab }\n"
-    )
+    (root / "BrowserSplit.swift").write_text("struct BrowserSplit { let t: BrowserTab }\n")
     assert check(root, baseline) == 0
 
 
 def test_views_read_theme_colours_instead_of_observing_the_app(tree, capsys):
     root, baseline = tree
-    (root / "Toast.swift").write_text(
-        "struct T { @EnvironmentObject var ghostty: Ghostty.App }\n"
-    )
+    (root / "Toast.swift").write_text("struct T { @EnvironmentObject var ghostty: Ghostty.App }\n")
     assert check(root, baseline) == 1
     assert "Toast.swift observes Ghostty.App" in capsys.readouterr().err
 
@@ -69,6 +63,7 @@ def test_views_read_theme_colours_instead_of_observing_the_app(tree, capsys):
 @pytest.mark.parametrize(
     "source",
     [
+        'let r = #/a"b/#\nlet t: BrowserTab\n',
         'let g = "src/*.swift"\nlet t: BrowserTab\nlet z = "a*/b"\n',
         'let u = "https://x"; let t: BrowserTab\n',
         'let s = "tab \\(BrowserTab.self) open"\n',
@@ -86,19 +81,15 @@ def test_names_only_in_comments_and_strings_are_not_references(tree):
     root, baseline = tree
     (root / "SidebarView.swift").write_text(
         '/* BrowserTab */ // BrowserTab\nlet a = "BrowserTab \\(1 + (2)) x"\n'
-        'let b = """\nPCodeBrowserTab\n"""\n'
+        'let b = """\nBrowserTab\n"""\n'
     )
     assert check(root, baseline) == 0
 
 
 def test_listed_observers_pass_and_update_never_allows_environment_objects(tree, capsys):
     root, baseline = tree
-    (root / "Dock.swift").write_text(
-        "struct D { @EnvironmentObject var ghostty: Ghostty.App }\n"
-    )
-    (root / "WorkspaceController.swift").write_text(
-        "let b = view.environmentObject(ghostty)\n"
-    )
+    (root / "Dock.swift").write_text("struct D { @EnvironmentObject var ghostty: Ghostty.App }\n")
+    (root / "WorkspaceController.swift").write_text("let b = view.environmentObject(ghostty)\n")
     boundaries.main(["--root", str(root), "--baseline", str(baseline), "--update"])
     saved = json.loads(baseline.read_text())
     assert saved["ghostty_observers"] == ["Dock.swift"]
@@ -115,9 +106,7 @@ def test_roots_hand_out_the_app_through_pcode_ghostty(tree, capsys):
     root, baseline = tree
     (root / "SurfaceColors.swift").write_text("let a = content.environmentObject(ghostty)\n")
     assert check(root, baseline) == 0
-    (root / "WorkspaceController.swift").write_text(
-        "let b = view.environmentObject(ghostty)\n"
-    )
+    (root / "WorkspaceController.swift").write_text("let b = view.environmentObject(ghostty)\n")
     assert check(root, baseline) == 1
     assert ".pcodeGhostty(ghostty)" in capsys.readouterr().err
 
