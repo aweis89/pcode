@@ -542,7 +542,8 @@ class SessionController:
     - `turns` (`pcode.running_turn.Turns`): the message being worked on, from
       being taken off the queue until it has settled, and why it was stopped.
     - `holds` (`pcode.queue_holds.QueueHolds`): what keeps queued messages from
-      starting: startup, a slash command, MCP work, a history rewrite, a move.
+      starting: startup, a slash command, MCP work, a compaction, a change of
+      branch, a move.
     - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
@@ -2080,6 +2081,7 @@ class SessionController:
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
+        await self.holds.until_free(HoldKind.BRANCH)  # Else it lands in a session that left.
         if self.turns.is_compacting:
             self.view.note("Waiting for the turn's compaction to finish before moving.")
             await self.turns.compacted()
@@ -4705,7 +4707,10 @@ class SessionController:
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
-        draft = await self.runtime.navigate(identity, edit=edit)
+        if self.holds.held(HoldKind.BRANCH):
+            raise ValueError("The conversation is already changing branch; try again in a moment.")
+        with self.holds.take(HoldKind.BRANCH):
+            draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()
         self.activity.turn_outcome = ""
         self.clear_auth_failure()

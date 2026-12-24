@@ -461,6 +461,8 @@ class SideQuestions:
         """
         if action == "merge" and (self.activity.busy or self.activity.queued):
             raise ValueError("Merging into the conversation waits for the running turn")
+        if action == "merge" and self.controller.holds.held(HoldKind.BRANCH):
+            raise ValueError("The conversation is already changing branch; try again in a moment")
         follows = self.asides.follows(thread)
         root = self.asides.thread(thread)[0]
         tree = getattr(self.runtime, "tree", None)
@@ -479,21 +481,26 @@ class SideQuestions:
         `ValueError` says why it cannot be yet.
         """
         if action == "merge":
-            self.check_bridge(thread, action)
-            # Outside the command queue, so hold prompts back the way a
-            # history task does: none may start on the tree while it moves.
-            with self.controller.holds.take(HoldKind.HISTORY):
-                await self.merge_thread(thread)
+            await self.merge_thread(thread)
         elif action == "summary":
             self.start_summary(Bridge(thread, "summary", instructions))
         else:
             raise ValueError(f"Unknown way to keep a side thread: {action}")
 
     async def merge_thread(self, thread: str) -> None:
-        """Continue the conversation from a side thread, which is already a branch of it."""
+        """Continue the conversation from a side thread, which is already a branch of it.
+
+        Asked for in the drawer it runs outside the command queue, so it holds back
+        messages and commands: none may read or rewrite the history while it moves.
+        """
+        follows = self.check_bridge(thread)
+        with self.controller.holds.take(HoldKind.BRANCH):
+            await self._merge(follows)
+
+    async def _merge(self, follows: Aside) -> None:
         from pcode.diagnostics import strip_controls
 
-        follows = self.check_bridge(thread)
+        thread = follows.thread
         await self.records_settled()
         if not follows.recorded:
             raise ValueError("This thread is not in the conversation tree, so it cannot be merged")
