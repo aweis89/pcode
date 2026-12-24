@@ -60,7 +60,7 @@ the model) and `code`:
 | code | meaning |
 | --- | --- |
 | `disabled` | Settings > Agents > GUI Sandbox is off |
-| `declined` | the user declined this session's activation (sticks for the session) |
+| `declined` | the user declined this session's activation (sticks for the session, unless Settings switches to Allow Without Asking) |
 | `unanswered` | the activation prompt was dismissed, replaced, or another prompt was showing; asked again next time |
 | `permission` | a TCC permission is missing; `permission` is `accessibility` or `screen_recording` |
 | `not_allowed` | the target PID isn't one this session launched (or is refused outright) |

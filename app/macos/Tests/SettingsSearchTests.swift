@@ -34,7 +34,7 @@ struct SettingsSearchTests {
     @Test func guiSandboxRowsNestUnderTheAgentsSectionAnchor() throws {
         #expect(Search.entry(id: "agents.guiSandbox") == nil)
         let rows = Search.entries.compactMap(\.anchor).filter { Search.anchor($0, isWithin: "agents.guiSandbox") }
-        #expect(Set(rows) == ["agents.guiSandbox.enabled", "agents.guiSandbox.simulator", "agents.guiSandbox.rescue"])
+        #expect(Set(rows) == ["agents.guiSandbox.access", "agents.guiSandbox.simulator", "agents.guiSandbox.rescue"])
     }
 
     @Test func entryIdsResolvePanesAndRows() throws {
@@ -71,8 +71,8 @@ struct SettingsSearchTests {
 
     @Test func sandboxFindsBothSandboxes() {
         let hits = ids("sandbox")
-        #expect(Array(hits.prefix(2)) == ["general.sandbox", "agents.guiSandbox.enabled"])
-        #expect(ids("gui sandbox").first == "agents.guiSandbox.enabled")
+        #expect(Array(hits.prefix(2)) == ["general.sandbox", "agents.guiSandbox.access"])
+        #expect(ids("gui sandbox").first == "agents.guiSandbox.access")
         #expect(ids("simulator").first == "agents.guiSandbox.simulator")
     }
 
@@ -124,7 +124,7 @@ struct SettingsSearchTests {
         #expect(ids("notification sounds").contains("notifications.sounds"))
         let permissions = Set(ids("permissions"))
         #expect(permissions.isSuperset(of: [
-            "notifications.permission", "general.modelAccess", "agents.guiSandbox.enabled", "browser.agentAccess",
+            "notifications.permission", "general.modelAccess", "agents.guiSandbox.access", "browser.agentAccess",
         ]))
         // A pane's name lists the pane first.
         for pane in SettingsPane.allCases {
@@ -147,7 +147,7 @@ struct SettingsSearchTests {
         sources.settings = Search.entries
         let palette = CommandPalette(query: "sandbox", sources: sources)
         let sandbox = try entry("general.sandbox")
-        let gui = try entry("agents.guiSandbox.enabled")
+        let gui = try entry("agents.guiSandbox.access")
         #expect(palette.items.first == .setting(sandbox))
         #expect(palette.items.contains(.setting(gui)))
         #expect(palette.items.last == .searchContent("sandbox"))

@@ -4,23 +4,46 @@ import ApplicationServices
 /// The GUI Sandbox: agents launch dev apps onto Pcode's virtual display and drive them
 /// there, without touching the user's screens. Protocol: `dev/gui-sandbox.md`.
 ///
-/// Off until the user turns it on (Settings > Agents), and each session asks once in its
-/// composer before its first launch. Every action is scoped to the asking session's own
-/// apps (`GUISandboxSession`); the virtual display exists only while some session
-/// has apps on it.
+/// By default each session asks once in its composer before its first launch; Settings >
+/// Agents can allow it without asking, or turn it off (`Access`). Every action is scoped
+/// to the asking session's own apps (`GUISandboxSession`); the virtual display exists
+/// only while some session has apps on it.
 @MainActor
 final class GUISandbox: ObservableObject {
     static let shared = GUISandbox()
 
-    static let enabledKey = "guiSandbox.enabled"
-    static let simulatorKey = "guiSandbox.allowSimulator"
+    /// Who may use the sandbox: the one setting behind it.
+    enum Access: String, CaseIterable, Identifiable {
+        case ask, allow, off
 
-    @Published var enabled: Bool {
-        didSet {
-            defaults.set(enabled, forKey: Self.enabledKey)
-            if !enabled { turnOff() }
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .ask: "Ask Each Session"
+            case .allow: "Allow Without Asking"
+            case .off: "Off"
+            }
         }
     }
+
+    static let accessKey = "guiSandbox.access"
+    /// The on/off toggle `access` replaced; read only until a choice is saved.
+    static let legacyEnabledKey = "guiSandbox.enabled"
+    static let simulatorKey = "guiSandbox.allowSimulator"
+
+    @Published var access: Access {
+        didSet {
+            defaults.set(access.rawValue, forKey: Self.accessKey)
+            switch access {
+            case .ask: break
+            case .allow: settlePrompts(true)
+            case .off: turnOff()
+            }
+        }
+    }
+
+    var enabled: Bool { access != .off }
 
     @Published var allowSimulator: Bool {
         didSet {
@@ -41,7 +64,7 @@ final class GUISandbox: ObservableObject {
     init(display: VirtualDisplay = .shared, defaults: UserDefaults = .standard) {
         self.display = display
         self.defaults = defaults
-        enabled = defaults.bool(forKey: Self.enabledKey)
+        access = Self.savedAccess(defaults)
         allowSimulator = defaults.bool(forKey: Self.simulatorKey)
         display.addRescuer("gui-sandbox") { [weak self] _ in
             MainActor.assumeIsolated { self?.rescueAll() }
@@ -52,6 +75,17 @@ final class GUISandbox: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closeAll() }
         }
+    }
+
+    /// Only an explicit "off" from the old toggle carries over: having it on still meant asking.
+    private static func savedAccess(_ defaults: UserDefaults) -> Access {
+        if let saved = defaults.string(forKey: accessKey).flatMap(Access.init) { return saved }
+        return defaults.object(forKey: legacyEnabledKey) as? Bool == false ? .off : .ask
+    }
+
+    /// The setting changed under prompts still showing: answer them and take them down.
+    private func settlePrompts(_ answer: Bool?) {
+        for session in sessions.values where session.activation == .asking { session.settlePrompt?(answer) }
     }
 
     /// Whether `session` is still the live one for its pane, with the sandbox on: an
@@ -130,6 +164,7 @@ final class GUISandbox: ObservableObject {
 
     /// The setting went off. The coding sessions live on, so what they recorded is kept.
     private func turnOff() {
+        settlePrompts(nil)
         let recorders = sessions.compactMapValues(\.recorder)
         for recorder in recorders.values { recorder.finish(note: "The GUI Sandbox was turned off.") }
         closeAll()
@@ -273,6 +308,8 @@ final class GUISandbox: ObservableObject {
         }
         if action == "close" { return nil }
         switch session.activation {
+        case _ where access == .allow:
+            break
         case .declined:
             return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
         case .granted:
@@ -282,6 +319,8 @@ final class GUISandbox: ObservableObject {
             case true?: break
             case false?:
                 return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
+            case nil where !enabled:
+                return Self.failure(.disabled, "The GUI Sandbox is off in Pcode.app.")
             case nil:
                 return Self.failure(.unanswered, "The user hasn't allowed the GUI Sandbox for this session yet.")
             }

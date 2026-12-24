@@ -434,6 +434,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.access = .off
         let session = sandbox.session("s", directory: "/tmp")
         let status = await sandbox.perform("status", params: [:], session: session)
         #expect(status["ok"] as? Bool == true)
@@ -445,7 +446,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func declinedActivationSticksForTheSession() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.enabled = true
+        sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         var asked = 0
         session.requestActivation = { decide in asked += 1; decide(false) }
@@ -456,10 +457,58 @@ struct GUISandboxLifecycleTests {
         #expect(asked == 1)
     }
 
+    @Test @MainActor func accessAsksByDefaultAndKeepsAnOldExplicitOff() {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        func access() -> GUISandbox.Access {
+            GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite).access
+        }
+        #expect(access() == .ask)
+        suite.set(true, forKey: GUISandbox.legacyEnabledKey)
+        #expect(access() == .ask)
+        suite.set(false, forKey: GUISandbox.legacyEnabledKey)
+        #expect(access() == .off)
+        GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite).access = .allow
+        #expect(access() == .allow)
+    }
+
+    @Test @MainActor func allowingWithoutAskingNeverPromptsEvenAfterADecline() async {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        let session = sandbox.session("s", directory: "/tmp")
+        var asked = 0
+        session.requestActivation = { decide in asked += 1; decide(false) }
+        _ = await sandbox.perform("tree", params: [:], session: session)
+        #expect(asked == 1)
+        sandbox.access = .allow
+        // Past the approval: what's refused next (a permission, or no app yet) depends on the Mac.
+        let reply = await sandbox.perform("tree", params: [:], session: session)
+        #expect(["permission", "no_app"].contains(reply["code"] as? String))
+        #expect(asked == 1)
+    }
+
+    @Test(arguments: [(GUISandbox.Access.allow, true), (.off, nil)] as [(GUISandbox.Access, Bool?)])
+    @MainActor func changingTheSettingSettlesAShowingPrompt(
+        access: GUISandbox.Access, expected: Bool?
+    ) async {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        let session = sandbox.session("s", directory: "/tmp")
+        var settled: [Bool?] = []
+        session.requestActivation = { [weak session] decide in
+            session?.settlePrompt = { settled.append($0); decide($0) }
+        }
+        async let reply = sandbox.perform("tree", params: [:], session: session)
+        for _ in 0..<50 where session.activationWaiters.isEmpty { await Task.yield() }
+        sandbox.access = access
+        let code = await reply["code"] as? String
+        #expect(settled == [expected])
+        #expect(access == .off ? code == "disabled" : ["permission", "no_app"].contains(code))
+    }
+
     @Test @MainActor func concurrentActionsShareOnePromptAndADismissalIsNotADecline() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.enabled = true
+        sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         var pending: [(Bool?) -> Void] = []
         session.requestActivation = { pending.append($0) }
@@ -481,7 +530,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func endingASessionReleasesWaitersOnItsPrompt() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.enabled = true
+        sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         session.requestActivation = { _ in }  // Never answered.
         async let reply = sandbox.perform("tree", params: [:], session: session)
@@ -500,7 +549,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func closeRefusesPIDsTheSessionDidNotLaunch() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.enabled = true
+        sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         let reply = await sandbox.perform("close", params: ["pid": NSNumber(value: getpid())], session: session)
         #expect(reply["code"] as? String == "not_allowed")
