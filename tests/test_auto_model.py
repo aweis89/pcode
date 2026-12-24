@@ -118,6 +118,15 @@ def test_the_reason_names_what_was_passed_over():
     assert pick.reason == "Codex: 70% left (5h); passed over claude-opus-5-6 (8% left (5h))"
 
 
+def test_the_reason_claims_no_more_than_was_read():
+    unread = [_candidate(CLAUDE, None), _candidate(CODEX, None)]
+    assert decide(unread, NOW).reason == "Claude: usage unknown"
+    spent = [_candidate(CLAUDE, 0), _candidate(CODEX, None)]
+    assert decide(spent, NOW).reason == "Codex: usage unknown; the plans it could read are used up"
+    low = [_candidate(CLAUDE, 8), _candidate(CODEX, 3)]
+    assert decide(low, NOW).reason == "Claude: 8% left (5h); no plan has more left"
+
+
 def test_a_provider_that_is_not_set_up_is_never_picked():
     assert decide([_candidate(CLAUDE, 99, available=False)], NOW) is None
     pick = decide([_candidate(CLAUDE, 99, available=False), _candidate(CODEX, 3)], NOW)

@@ -65,6 +65,7 @@ struct ModelRowIcon: View {
     static func symbol(_ provider: String) -> String {
         switch provider {
         case "team": "person.2"
+        case AutoPickInfo.spec: "wand.and.stars"
         case "chain": "link"
         case ModelPickerWorkers.sameID: "equal"
         default: "cpu"

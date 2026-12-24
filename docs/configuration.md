@@ -92,7 +92,7 @@ Each profile can store its own API keys, tokens, and `${VAR}` MCP secrets withou
 - Values live owner-only under `~/.config/pcode/profiles/` and are never displayed again after saving. Variables already exported in the process environment win (marked overridden in `/env`), so a repo's `.envrc` can still override a profile. Sessions started in another profile's folder drop the first profile's variables.
 - pcode reads `/env` changes immediately; shell commands see `--shell` changes starting with the next session.
 
-Non-default profiles also store their own model and provider defaults (`model`, `team`, `model_providers`, `advisor_model`, `subagent_models`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
+Non-default profiles also store their own model and provider defaults (`model`, `team`, `auto_model`, `auto_model_order`, `model_providers`, `advisor_model`, `subagent_models`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
 
 ## Per-repository overrides
 
@@ -127,6 +127,8 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `model` | `null` (offline preview) | Model name, normally `provider:model` |
+| `auto_model` | `off` | Start new sessions on [Auto](providers.md#auto-pick-by-remaining-budget), which picks a model by remaining subscription budget; set by `/model auto --save` |
+| `auto_model_order` | empty | Models Auto picks from, best first, comma-separated (`/auto order`); empty uses your saved model, then one per other subscription |
 | `team` | unset | Compatibility: [`/team`](model-teams.md#model-teams) new sessions start on; set by `/model team:NAME` (prefer [Sub-agents](subagents.md)) |
 | `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (fallback for models without a level saved by `/effort LEVEL --save`) |
 | `conductor_model` | empty | Model for Pcode.app's global Conductor (`⌥⌘K`); empty falls back to `model`. User-only |

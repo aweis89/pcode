@@ -118,19 +118,28 @@ struct CommandCatalog: Equatable, Sendable {
         var models: [String] = []
         /// Configured model teams (`[{"name", "lead", "worker"}]`), for picker display.
         var teams: [ModelTeamInfo] = []
+        /// What Auto would choose, for the picker's row before a host attaches; nil when not offered.
+        var autoChoice: AutoPickInfo?
+
+        enum CodingKeys: String, CodingKey {
+            case commands, arguments, skills, models, teams
+            case autoChoice = "auto_choice"
+        }
 
         init(
             commands: [SlashCommand] = [],
             arguments: [String: [String]] = [:],
             skills: [String] = [],
             models: [String] = [],
-            teams: [ModelTeamInfo] = []
+            teams: [ModelTeamInfo] = [],
+            autoChoice: AutoPickInfo? = nil
         ) {
             self.commands = commands
             self.arguments = arguments
             self.skills = skills
             self.models = models
             self.teams = teams
+            self.autoChoice = autoChoice
         }
 
         init(from decoder: Decoder) throws {
@@ -141,12 +150,13 @@ struct CommandCatalog: Equatable, Sendable {
             skills = values.lossyStrings(.skills)
             models = values.lossyStrings(.models)
             teams = values.lossyArray(.teams)
+            autoChoice = try? values.decodeIfPresent(AutoPickInfo.self, forKey: .autoChoice)
         }
 
         /// From a `session_state` payload already parsed with `JSONSerialization`;
         /// nil when it holds no catalog.
         init?(sessionState: [String: Any]) {
-            let parts = sessionState.filter { ["commands", "arguments", "skills", "models", "teams"].contains($0.key) }
+            let parts = sessionState.filter { ["commands", "arguments", "skills", "models", "teams", "auto_choice"].contains($0.key) }
             guard parts["commands"] != nil, JSONSerialization.isValidJSONObject(parts),
                   let data = try? JSONSerialization.data(withJSONObject: parts),
                   let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) else { return nil }
@@ -515,7 +525,8 @@ struct CatalogStore: Sendable {
             commands: snapshot.commands,
             arguments: snapshot.arguments,
             models: snapshot.models,
-            teams: snapshot.teams
+            teams: snapshot.teams,
+            autoChoice: snapshot.autoChoice
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

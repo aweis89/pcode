@@ -102,6 +102,46 @@ same card sets the model's [reasoning effort](#reasoning-effort).
   `-m`/`--model` and `--continue` never change saved defaults;
   `pcode config unset KEY` resets a default.
 
+## Auto: pick by remaining budget
+
+With two or more subscriptions signed in (Claude Code, OpenAI Codex, Antigravity,
+Grok Build), the model picker starts with **Auto**. It chooses a model from the one
+with room left, so a session doesn't start on a plan that is about to run out:
+
+```text
+❯ /model auto
+Auto picked openai-codex:gpt-6.3-astra. Codex: 70% left (weekly); passed over
+claude-opus-5-6 (8% left (5h), resets in 2h 10m). This session only.
+```
+
+Auto goes down its list and takes the first model whose plan has at least 20% left in
+every limit (5-hour, weekly, monthly). If none does, it takes the one with the most left.
+
+- **It picks once per conversation**: when you choose it, when a session starts on it,
+  and again on `/new`. It never moves a conversation midway, which would throw away the
+  prompt cache. Choose Auto again to have it check now. If a plan still runs out mid-session,
+  your [backups](#fallback-chains-sub-agents-and-advisor) take over.
+- **It shows its work.** The transcript says what it picked and what it passed over, and the
+  model reads `Auto · …` for as long as Auto is choosing. `/auto` lists each
+  model with what its plan has left, and marks the next pick.
+- **Any other pick overrides it, here only.** Choose a model from the picker, or run
+  `/auto off` to keep the current one. New sessions still start on Auto if that is your default.
+- **Make it the default** with `/model auto --save`, or **Use for New Sessions** in
+  Pcode.app's picker. Saving another model turns it off.
+
+By default your saved model comes first, then one model from each of your other
+subscriptions. Set your own order, best first:
+
+```text
+❯ /auto order claude:claude-opus-latest openai-codex:gpt-6.2-sol
+❯ /auto order default
+```
+
+Antigravity and Grok Build run their own agent loop without some of pcode's tools, so leave
+them out of the order if you only want them on request. Usage is read for each provider's
+default account, at most every five minutes; a plan that can't be read is only used when
+the others are empty. An API-key model in the order counts as always having room.
+
 ## Fallback chains, sub-agents, and advisor
 
 **Fallback chains (`chain:NAME`)** let a session roll over automatically when a

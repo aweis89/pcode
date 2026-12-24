@@ -266,7 +266,7 @@ struct NativePickerView: View {
         let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else {
             var text = defaultText(row)
-            if row.id == ModelPickerWorkers.sameID { text.provider = row.id }
+            if row.id == ModelPickerWorkers.sameID || row.id == AutoPickInfo.spec { text.provider = row.id }
             return text
         }
         let custom = row.marker == TerminalPicker.customMarker

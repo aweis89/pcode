@@ -297,9 +297,11 @@ def decide(candidates: list[Candidate], now: float | None = None) -> AutoPick | 
     name = _NAMES.get(best.budget.provider, best.budget.provider)
     reason = f"{name}: {best.budget.text(now)}"
     if not best.budget.has_room:
-        if len(usable) > 1:
-            known = best.budget.left is not None
-            reason += "; no plan has more left" if known else "; no other plan has any left"
+        others = [candidate for candidate in usable if candidate is not best]
+        if others and best.budget.left is not None:
+            reason += "; no plan has more left"
+        elif any(candidate.budget.left == 0 for candidate in others):
+            reason += "; the plans it could read are used up"
         return AutoPick(best.model, reason)
     passed = usable[: usable.index(best)]
     if passed:

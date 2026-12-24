@@ -25,6 +25,8 @@ Anywhere in a prompt (or in `/side`), type `$` to complete a `$provider:model` I
 
 To switch the session's model across every connected provider (Claude Code, OpenAI Codex, Antigravity, Anthropic, OpenAI, Google, Bedrock, OpenRouter, Ollama, plus [model teams](../model-teams.md#model-teams) and fallback chains), press `⌘L` or click the model pill. The catalog is cached locally, so `⌘L` works immediately on a brand-new session before it attaches, and you can type any custom `provider:model-id`, `team:NAME`, or `chain:...` directly.
 
+With two or more subscriptions, the list starts with **Auto**, which picks a model by how much of each plan is left. Its row says what it would choose now. While Auto is choosing, the pill reads `Auto · …`; hover it to see why. Pick any model to override it for this session. **Use for New Sessions** is the only thing that changes your default. See [Auto](../providers.md#auto-pick-by-remaining-budget).
+
 ![Model popover listing Antigravity, Claude Code, and OpenAI Codex models together](../assets/screenshots/app/model-picker-light.png#only-light){ .shot-compact }
 ![Model popover listing Antigravity, Claude Code, and OpenAI Codex models together](../assets/screenshots/app/model-picker-dark.png#only-dark){ .shot-compact }
 

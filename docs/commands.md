@@ -7,7 +7,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | Group | Commands |
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
-| **Model** | `/model`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
+| **Model** | `/model`, `/auto`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
@@ -27,6 +27,7 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/chain [list | add NAME MODEL ... | show NAME | remove NAME | use NAME]`: manage named cross-provider rate-limit fallback chains (`chain:NAME`). See [Fallback chains](providers.md#fallback-chains-sub-agents-and-advisor).
 - `/model`: searchable picker for configured providers, fallback chains (`chain:NAME`), and model teams (`team:NAME`). Keeps the conversation and applies from the next request even mid-turn. Changes this session only; `/model NAME --save` (or `/model --save` for the model in use) also makes it the default for new sessions.
   - **One-turn inline override:** put `$PROVIDER:MODEL` anywhere in a prompt (with optional `+EFFORT`, such as `fix this $openai:gpt-5+high`) or a bare `+EFFORT` word. That turn runs on that model/effort and the next prompt returns to the conversation's model. `$` autocompletes model names. Unmatched `$` tokens (`$HOME`, `$opus`) stay literal text. One-turn overrides queue as their own turn rather than steering a running turn, start without the conversation's prompt cache, and skip automatic compaction.
+- `/auto [status | use [--save] | off | order MODEL ...]`: what each subscription has left and which model [Auto](providers.md#auto-pick-by-remaining-budget) would pick; use it here, keep its pick as your own, or change its order.
 - `/team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]`: compatibility command for named lead-plus-worker [model teams](model-teams.md#model-teams) (for new setups, see [Sub-agents](subagents.md)).
 - `/effort [low|medium|high|xhigh|default|persistent] [--save]`: set this session's reasoning effort, and with `--save` the model's default ([details](providers.md#reasoning-effort)).
 - `/persistent [on|off]`: toggle GPT-6.3 Astra's persistent reasoning for this session. `/persistent on` is equivalent to `/effort persistent`.
