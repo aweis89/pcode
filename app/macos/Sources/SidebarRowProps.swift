@@ -124,6 +124,8 @@ struct SidebarRowProps: Equatable {
         var flatSection: SidebarFlatSectionKind? = nil
         /// Short id drawn beside a title that can't tell the row apart (`SidebarTitleDetail`).
         var titleDetail: String? = nil
+        /// Fork relatives drawn elsewhere, in the lists that cross folders.
+        var forkLink: SidebarForkLink? = nil
     }
 
     /// Carried for the row's actions and menu; compared by `isSameRow`.
@@ -200,6 +202,7 @@ struct SidebarRowProps: Equatable {
         flatSection: SidebarFlatSectionKind? = nil,
         doneAction: DoneAction? = nil,
         titleDetail: String? = nil,
+        forkLink: SidebarForkLink? = nil,
         currentDate: () -> Date = Date.init
     ) -> SidebarRowProps {
         let resolution = source.statusResolution(for: row)
@@ -272,7 +275,8 @@ struct SidebarRowProps: Equatable {
             forkLayout: forkEntry.map(forkLayout(of:)),
             activitySince: activitySince,
             flatSection: flatSection,
-            titleDetail: titleDetail)
+            titleDetail: titleDetail,
+            forkLink: forkLink)
         return SidebarRowProps(row: row, forkEntry: forkEntry, state: state)
     }
 

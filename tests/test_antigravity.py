@@ -272,6 +272,18 @@ def test_an_idle_conversation_process_is_kept_while_agy_still_works(
     assert run(go()) == (True, True)
 
 
+def test_a_read_only_session_never_starts_an_agent_with_its_own_tools(
+    fake_agy, tmp_path, monkeypatch
+):
+    from pcode import sandbox
+
+    monkeypatch.setattr(sandbox, "READ_ONLY", True)
+    connection = antigravity.Connection(str(tmp_path))
+    with pytest.raises(antigravity.AcpError, match="read-only comparison"):
+        run(connection.start())
+    assert connection.process is None
+
+
 def test_a_tool_call_agy_never_finishes_stops_holding_its_process(fake_agy, tmp_path):
     connection = antigravity.Connection(str(tmp_path))
     connection._track({"sessionUpdate": "tool_call", "toolCallId": "t", "status": "pending"})

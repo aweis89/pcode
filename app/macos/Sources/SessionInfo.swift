@@ -44,6 +44,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let project: String?
     /// The session this one was forked from (`/fork`, `--fork`), if any.
     let forkedFrom: String?
+    /// Shared by the read-only sessions of one model comparison (`ModelComparison`), if any.
+    let comparison: String?
     /// When the session was archived (`pcode --archive-session`); nil while it is listed.
     let archivedAt: String?
     /// Precomputed at decode time off the main thread.
@@ -54,6 +56,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, effort, team, auto, context, status, project
+        case comparison
         case rateLimitFallbackFrom = "rate_limit_fallback_from"
         case servedModel = "served_model"
         case forkedFrom = "forked_from"
@@ -83,6 +86,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         project = try c.decodeIfPresent(String.self, forKey: .project)
         forkedFrom = (try c.decodeIfPresent(String.self, forKey: .forkedFrom))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        comparison = (try c.decodeIfPresent(String.self, forKey: .comparison))
             .flatMap { $0.isEmpty ? nil : $0 }
         archivedAt = (try c.decodeIfPresent(String.self, forKey: .archivedAt))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -116,6 +121,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
         status = row.status
         project = row.project
         forkedFrom = row.forkedFrom
+        comparison = row.comparison
         archivedAt = row.archivedAt
         normalizedProjectPath = row.normalizedProjectPath
         worktreeName = row.worktreeName
@@ -479,7 +485,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 9
+        static let indexVersion = 10
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -513,6 +519,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
             let status: String
             let project: String?
             let forkedFrom: String?
+            let comparison: String?
             let archivedAt: String?
             let normalizedProjectPath: String
             let worktreeName: String?
@@ -537,6 +544,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
                 status = info.status
                 project = info.project
                 forkedFrom = info.forkedFrom
+                comparison = info.comparison
                 archivedAt = info.archivedAt
                 normalizedProjectPath = info.normalizedProjectPath
                 worktreeName = info.worktreeName

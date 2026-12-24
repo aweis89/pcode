@@ -528,7 +528,7 @@ struct InspectorModelsTests {
 
     @Test func oldTabNamesMapOntoFilesAndActivity() {
         typealias Migration = InspectorTabMigration
-        #expect(InspectorTab.allCases == [.files, .activity, .gui])
+        #expect(InspectorTab.allCases == [.files, .activity, .gui, .live])
         #expect(Migration.migrate(rawValue: "changes") == Migration(tab: .files, fileFilter: .changed, viewerMode: .diff))
         #expect(Migration.migrate(rawValue: "files") == Migration(tab: .files, fileFilter: .all, viewerMode: .source))
         #expect(Migration.migrate(rawValue: "agents") == Migration(tab: .activity, activityFilter: .agents))

@@ -790,7 +790,7 @@ struct NativeSessionPaneContent: View {
         let status = session.composerStatus
         if let draftProject {
             // Yield the checkout label before truncating the model name.
-            draftProject.pcodeIdealWidth(atMost: 220)
+            draftProject.pcodeIdealWidth(atMost: 330)
             if modelControls != nil && (!session.state.model.isEmpty || !pane.modelName.isEmpty) {
                 Divider().frame(height: 14)
             }
@@ -866,7 +866,7 @@ struct NativeSessionPaneContent: View {
         let iconName = sandbox.locked
             ? "lock.shield.fill"
             : (sandbox.enabled ? "checkmark.shield" : "shield.slash")
-        let labelText = sandbox.enabled ? "Sandbox" : "Full access"
+        let labelText = sandbox.label
         let pillTint: Color = sandbox.enabled ? .green : .primary
         let scale = controlScale
         let pill = HStack(spacing: 3.5) {
@@ -1103,7 +1103,8 @@ struct DraftProjectControls: View {
             .modifier(ComposerControl())
             .help("\(workspace.projectPath(for: pane))\n" + ShortcutAction.openProject.help("Choose project"))
             .layoutPriority(1)
-            if session.canChooseWorktree {
+            // Compared models share the checkout they read, so there is none to choose.
+            if session.canChooseWorktree, !session.isComparing {
                 Menu {
                     Picker("Checkout", selection: $session.worktreeChoice) {
                         Text("Project Default").tag(ComposerSession.WorktreeChoice.automatic)
@@ -1126,6 +1127,7 @@ struct DraftProjectControls: View {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
+            CompareModelsControl(session: session)
         }
         .font(.system(size: 12, weight: .medium))
         .controlSize(.small)
@@ -1135,7 +1137,7 @@ struct DraftProjectControls: View {
     }
 
     /// The look both pickers share: icon, medium-weight title and a down chevron.
-    private static func pillLabel(_ title: String?, systemImage: String) -> some View {
+    static func pillLabel(_ title: String?, systemImage: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: systemImage)
             if let title { Text(title).frame(minWidth: 28) }

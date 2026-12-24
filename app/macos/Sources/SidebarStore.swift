@@ -119,6 +119,20 @@ final class SidebarStore: ObservableObject {
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
 
+    /// Bumped once a fork link's session is selected: its row may be scrolled out of view,
+    /// or not be drawn until then (folded, or behind Show more).
+    @Published private(set) var revealSelectionSignal = 0
+    private var sessionToReveal: String?
+
+    func revealWhenSelected(_ sessionID: String) {
+        sessionToReveal = sessionID
+    }
+
+    func didSelect(_ sessionID: String?) {
+        if let sessionToReveal, sessionToReveal == sessionID { revealSelectionSignal += 1 }
+        sessionToReveal = nil
+    }
+
     func signalNothingUnread() {
         nothingUnreadSignal += 1
     }
@@ -526,6 +540,12 @@ final class SidebarStore: ObservableObject {
                 filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky, heldKey: todoHeldKey)
         }
         return SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky)
+    }
+
+    /// How the forks in `sections`, all of this view's, relate.
+    func forkFamilies(_ sections: [SidebarRowList.FlatSection]) -> SidebarForkFamilies {
+        SidebarForkFamilies(
+            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey)
     }
 
     /// Visual display items for `group` as this window lays it out. `collapsedParents`

@@ -55,6 +55,27 @@ Each session's name and status sit in the title bar, right above it. When the co
 
 Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
+## Compare models on the same question
+
+Ask two or three models the same thing and read each answer yourself, instead of trusting one of them to sum up the rest. It suits questions where a second opinion matters: a design choice, a stubborn bug, a review.
+
+In a new session, click **Compare** beside the project, pick another model, and send your message. Each model gets its own session, side by side. They answer independently, so no model is swayed by another's answer. To take a model out before you send, open **Compare** and pick it again.
+
+Each column has its own editor, so you can follow up with one model as usual. The bar above the columns acts on all of them:
+
+| Button | What it does |
+| --- | --- |
+| **Ask All** | Sends the message you've typed in the focused column to every model, once. |
+| **Discuss** | Runs one round: each model reads the others' latest answers, checks their claims, and says what it would change. Click again for another round. |
+| **Build on This** | Copies the focused session into its own worktree, where the model can start on the work. The comparison stays as it was. |
+| **Show Side by Side** | Brings back the comparison's other sessions when they aren't all on screen. |
+
+**Compared sessions are read-only.** They share your checkout, so none of them can change its files, even with the sandbox off. They can read, search and run commands, and write only to temp and cache directories. They can't use MCP servers or start or message other sessions, and `/new` is off: open a new session instead. Commands can still reach the network. For changes, use **Build on This**.
+
+Antigravity, Grok and model teams can't be compared: Antigravity and Grok bring their own file tools, which Pcode can't hold to read-only. Each model's usage counts separately, and a discussion round sends every answer to every other model.
+
+For a quick second opinion in the middle of a conversation, use a [side thread](../side-questions.md) instead. It already knows the conversation so far.
+
 ## Work side by side
 
 Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
@@ -196,7 +217,15 @@ Press `⇧⌘B` (or pick **Fork Session…** from a row's menu) to branch a conv
 
 In a git repository with commits, the fork automatically starts in a new git worktree branched from the current commit, leaving uncommitted changes behind. In a non-git folder, the fork shares the directory.
 
-Forks nest under their source session in the sidebar and collapse cleanly when idle. For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
+In the sidebar, forks sit directly under the session they came from:
+
+- **Projects** collapses idle forks to keep the list short.
+- **To Do** and **Status** keep forks with their parent while both are in the same section. When they aren't, for example because the fork is still running, the fork's row names its parent and the parent shows how many unfinished forks are elsewhere. Click either to jump to the other.
+- **Recent** and **Unread Only** stay in time order and show the same links.
+
+Links related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
+
+For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
 
 ## Background processes and restart survival
 

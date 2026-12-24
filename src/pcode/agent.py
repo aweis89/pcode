@@ -398,6 +398,8 @@ class SandboxFileGuard(AbstractCapability):
         if not sandbox.is_enabled():
             return args
         name = tool_def.name
+        if refusal := sandbox.read_only_refusal(name):
+            raise ModelRetry(refusal)
         if name not in sandbox.WRITE_TOOLS and name not in sandbox.READ_TOOLS:
             return args
         paths = args.get("paths")
@@ -412,6 +414,8 @@ class SandboxFileGuard(AbstractCapability):
         for raw in raws:
             target = sandbox.tool_target(str(raw), active_workspace)
             if name in sandbox.WRITE_TOOLS and not current.can_write(target):
+                if sandbox.READ_ONLY:
+                    raise ModelRetry(sandbox.READ_ONLY_REASON)
                 if current.guards(target):
                     reason = f"{raw} is in a protected location."
                 else:

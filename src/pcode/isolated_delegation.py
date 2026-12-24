@@ -141,10 +141,11 @@ def isolation_enabled() -> bool:
 
     Never under a remote profile: a task worktree runs the project's
     `worktree-setup` outside the sandbox, from a branch the model can commit to.
+    Nor in a read-only session, whose workers have nothing to put in one.
     """
-    from pcode import remote_profile
+    from pcode import remote_profile, sandbox
 
-    if remote_profile.active() is not None:
+    if remote_profile.active() is not None or sandbox.READ_ONLY:
         return False
     preferences = load_preferences()
     if force_isolation and preferences.get("worktree", SETTINGS["worktree"].default) == "on":

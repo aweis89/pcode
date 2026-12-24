@@ -49,7 +49,7 @@ def _shell_policy(cwd: Path):
     if current is not None or not sandbox.is_enabled():
         return current
     config = sandbox.load_config()
-    if config.get("shell_sandbox", True) is False:
+    if not sandbox.shell_sandboxed(config):
         return None
     if sandbox.backend() is None:
         raise ValueError("Shell commands are disabled: no OS sandbox is available")

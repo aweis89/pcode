@@ -24,6 +24,8 @@ The test: leave ten agents working across five projects. A minute later you shou
 
 **To Do is a worklist.** An opt-in view over the same sessions: Pinned, To Do and Running, with Done folded in a footer where the other views have Archived. Done is a lighter put-away than Archive and is undone by the next turn. The rules live in `SessionDone.swift`. A mark is compared by turn count, never by `updated`, so renames and background saves can't reopen a session. A blocker that comes up after a manual mark brings the session back. A delivery acts once per change, never against a later decision by the user, and never moves the row being read. The first time the view is shown, sessions already read get done marks (`SessionDone.starting`), so it doesn't open on a backlog; after that, reading never marks anything done. The other views ignore Done entirely.
 
+**Fork families travel together within a section, never across.** In To Do and Status a fork is listed under its parent, and the family stands where its first member would, which is the one exception to each section's own order. A section says what state a session is in, so a running fork doesn't pull its finished parent out of Done; the two rows link to each other instead. Following a link may scroll the sidebar and open Done, since the user asked where the session is. Recent and Unread Only are ordered by time and only link. The rules live in `SidebarForkFamilies.swift`.
+
 **Recent is a timeline.** Order by creation, message submission or a new response, not opening, reading, background saves or host state. **Unread Only** is a temporary newest-first filter; retain the opened item until navigating away. Keep keyboard navigation in visible order.
 
 ## Delivery and verification
