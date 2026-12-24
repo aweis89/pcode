@@ -19,8 +19,8 @@ struct ComposerCompactionTests {
         #expect(Compaction.providerLabel("anthropic") == "Anthropic")
         #expect(Compaction.providerLabel("custom-provider") == "custom-provider")
         let levels = ["default", "low", "medium", "high", "xhigh", "persistent", "other"]
-        #expect(levels.map(Compaction.effortName) == ["Auto", "Low", "Medium", "High", "Extra high", "Persistent", "other"])
-        #expect(levels.map(Compaction.effortBadge) == ["Auto", "L", "M", "H", "XH", "∞", "other"])
+        #expect(levels.map(Compaction.effortName) == ["Default", "Low", "Medium", "High", "Extra high", "Persistent", "other"])
+        #expect(levels.map(Compaction.effortBadge) == ["Default", "L", "M", "H", "XH", "∞", "other"])
     }
 
     @Test func defaultSendModeHasNoToolbarPill() {

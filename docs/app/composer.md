@@ -44,7 +44,7 @@ To change effort without opening the picker, step it with `⌥⌘N` / `⌥⌘P` 
 
 The top of the `⌘L` picker shows the two models this session uses: **Lead**, the one you talk to, and **Workers**, the ones its [sub-agents](../subagents.md) run on. Press `Tab` or click to switch which one you're changing. Moving through the list never changes what you're editing.
 
-Workers start as **Same as lead**, which follows the session's model when you switch it, and the row says which model that is now. Pick any other model to fix this session's workers to it, whatever leads. The effort levels beside the list set how hard the workers think; **Auto** leaves it to the worker model's own effort. A chain has none to set.
+Workers start as **Same as lead**, which follows the session's model when you switch it, and the row says which model that is now. Pick any other model to fix this session's workers to it, whatever leads. The effort levels beside the list set how hard the workers think; **Default** leaves it to the worker model's own effort. A chain has none to set.
 
 `Return` or a click changes **this session only**. When that differs from what new sessions start with, the bottom of the picker shows both and offers **Use for New Sessions**. To pick a model and make it the default in one go, press `⌥Return`. Sessions that are already open never change.
 
