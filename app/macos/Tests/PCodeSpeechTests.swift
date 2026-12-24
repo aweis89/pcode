@@ -594,6 +594,19 @@ struct PCodeSpeechTests {
         #expect(type(&watch, edited) == nil)
     }
 
+    /// The bundled word list isn't in the test app; these are some of its words.
+    private static let known = PCodeSpeechNames.Known(
+        lines: Data("\nnpx\npodman\nwebhook\nkubelet\nsshd\npandya\n".utf8))
+
+    @MainActor private func match(_ raw: String, _ prefs: PCodeSpeechPreferences? = nil) -> PCodeSpeechNames.Result {
+        let prefs = prefs
+            ?? PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        return PCodeSpeechNames.apply(
+            raw, names: prefs.listedNames(),
+            unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")),
+            known: Self.known)
+    }
+
     /// Real recogniser output, matched against the list everyone starts with.
     @Test(arguments: [
         ("Should we decouple more from Ghosti?", "Should we decouple more from Ghostty?"),
@@ -602,39 +615,60 @@ struct PCodeSpeechTests {
         ("Can you use cubactyl for that?", "Can you use kubectl for that?"),
         ("Do giglab first, then giglab two.", "Do GitLab first, then GitLab two."),
         ("The Dejango app runs on Versell.", "The Django app runs on Vercel."),
+        ("Open Gosti\nthen  close the Ghostys.", "Open Ghostty\nthen  close the Ghosttys."),
         // Real words, names heard right, forms of a name, other names and odd words all stay.
         ("Put it on the table in the cloud.", nil),
         ("Ghostty and GitHub are open, Jira isn't.", nil),
         ("Those PRs and IPs use WebP.", nil),
+        ("Compare the npms and the clis.", nil),
         ("It runs dockerized on Monday, says Paul.", nil),
-        ("Those reassimable parts cost $15 at 2nd and/or 3rd.", nil),
+        ("Run npx, open the webhook and restart sshd.", nil),
+        ("Podman and two kubelets, asked Pandya.", nil),
+        ("The reent and the reep.", nil),
+        ("Those reassimable parts cost $15 at 2nd and/or 3rd, $gosti.", nil),
         ("", nil),
     ])
     @MainActor func swapsNonWordsForTheClosestName(raw: String, fixed: String?) {
-        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
-        let unknown = PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US"))
-        #expect(PCodeSpeechNames.apply(raw, names: prefs.listedNames(), unknown: unknown) == fixed ?? raw)
+        #expect(match(raw).text == fixed ?? raw)
     }
 
     @Test func matchingLeavesATieAlone() {
-        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab", "GitHab"], unknown: ["gitxab"]) == "open gitxab")
-        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab"], unknown: ["gitxab"]) == "open GitLab")
-        #expect(PCodeSpeechNames.apply("open gitxab", names: ["GitLab"], unknown: []) == "open gitxab")
+        func apply(_ names: [String], unknown: Set<String> = ["gitxab"], known: PCodeSpeechNames.Known? = Self.known) -> String {
+            PCodeSpeechNames.apply("open gitxab", names: names, unknown: unknown, known: known).text
+        }
+        #expect(apply(["GitLab", "GitHab"]) == "open gitxab")
+        #expect(apply(["GitLab"]) == "open GitLab")
+        #expect(apply(["GitLab"], unknown: []) == "open gitxab")
+        // Without the list of words to leave alone, it changes nothing.
+        #expect(apply(["GitLab"], known: nil) == "open gitxab")
     }
 
     /// Fixing a name once also fixes the next way it is misheard.
     @Test @MainActor func aLearnedNameIsMatchedToo() {
         let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
-        func match(_ raw: String) -> String {
-            PCodeSpeechNames.apply(
-                raw, names: prefs.listedNames(),
-                unknown: PCodeSpeechPreferences.unknownWords(in: raw, locale: Locale(identifier: "en_US")))
-        }
-        #expect(match("deploy it to Netlafee") == "deploy it to Netlafee")
+        #expect(match("deploy it to Netlafee", prefs).text == "deploy it to Netlafee")
         prefs.learn(heard: "Netlifigh", meant: "Netlify")
-        #expect(match("deploy it to Netlafee") == "deploy it to Netlify")
+        #expect(match("deploy it to Netlafee", prefs).text == "deploy it to Netlify")
+        // The correction keeps working without the term.
+        prefs.removeTerm("Netlify")
+        #expect(match("deploy it to Netlify", prefs).text == "deploy it to Netlify")
+        prefs.addTerm("Srinath Rao")
+        #expect(match("ask Srinath Rao today", prefs).text == "ask Srinath Rao today")
         prefs.useBuiltInTerms = false
-        #expect(match("open Gosti") == "open Gosti")
+        #expect(match("open Gosti", prefs).text == "open Gosti")
+    }
+
+    /// Undoing a wrong swap keeps the word that was heard, and never teaches "npm" → "npz".
+    @Test @MainActor func undoingASwapTeachesTheHeardWord() {
+        let matched = match("run npz now")
+        #expect(matched == .init(text: "run npm now", heard: ["npm": "npz"]))
+        func offer(_ edited: String) -> PCodeDictationWatch.Offer? {
+            var watch = PCodeDictationWatch(
+                baseline: matched.text, dictated: NSRange(location: 0, length: 11), swaps: matched.heard)
+            return watch.update(edited)
+        }
+        #expect(offer("run npz now") == .term("npz"))
+        #expect(offer("run nginx now") == .pair(heard: "npz", meant: "nginx"))
     }
 
     @Test @MainActor func learnedNamesJoinTheCustomTerms() {

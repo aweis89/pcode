@@ -466,10 +466,13 @@ struct PCodeDictationWatch: Equatable {
     /// The draft at the last update, and the edited span then (in that draft).
     private var last: String
     private var lastSpan: NSRange?
+    /// What was heard for each name `PCodeSpeechNames` put in, by the name's key.
+    private let swaps: [String: String]
 
     static let maxWords = 4
 
-    init(baseline: String, dictated: NSRange) {
+    init(baseline: String, dictated: NSRange, swaps: [String: String] = [:]) {
+        self.swaps = swaps
         self.baseline = baseline
         self.dictated = dictated
         last = baseline
@@ -537,6 +540,11 @@ struct PCodeDictationWatch: Equatable {
             let respelled = !meant.contains(" ") && meant != meant.lowercased()
             let sentenceCapital = heard.lowercased() == meant.lowercased() && Self.startsSentence(old, at: oldSpan.location)
             return respelled && !sentenceCapital ? .term(meant) : nil
+        }
+        // The name was our own guess. Putting back what was heard makes that a name too, so it
+        // is left alone from now on; anything else is what the heard word should have been.
+        if let original = swaps[heardKey] {
+            return PCodeSpeechGuard.key(original) == meantKey ? .term(meant) : .pair(heard: original, meant: meant)
         }
         // A rephrase ("fix" → "repair") or a longer or shorter form ("able" → "unable",
         // "repo" → "repos") is the user changing their words, not fixing a mishearing.

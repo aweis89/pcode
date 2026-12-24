@@ -295,9 +295,11 @@ final class PCodeDictation: ObservableObject {
             let prefs = PCodeSpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
             raw = PCodeSpeechCorrections.apply(raw, prefs.corrections)
+            var swaps: [String: String] = [:]
             if prefs.cleanup {
-                raw = PCodeSpeechNames.apply(
+                let matched = PCodeSpeechNames.apply(
                     raw, names: prefs.listedNames(), unknown: PCodeSpeechPreferences.unknownWords(in: raw))
+                (raw, swaps) = (matched.text, matched.heard)
             }
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
@@ -321,6 +323,7 @@ final class PCodeDictation: ObservableObject {
                 // The words as heard are the fallback, should cleanup have reworded the command.
                 command = PCodeSpeechCommand.commandLine(in: text, catalog: catalog)
                     ?? PCodeSpeechCommand.commandLine(in: raw, catalog: catalog)
+                    ?? PCodeSpeechCommand.commandLine(in: heard, catalog: catalog)
             }
             let landed = self.transaction?.commit(text, as: command) ?? false
             let body = self.transaction?.landedBody
@@ -335,7 +338,7 @@ final class PCodeDictation: ObservableObject {
             }
             // Corrections are learned in composers; the panel's text is sent straight away.
             if landed, !send, command == nil, let body, let composer = session as? PCodeComposerSession {
-                self.watchForCorrections(in: composer, dictated: body)
+                self.watchForCorrections(in: composer, dictated: body, swaps: swaps)
             }
             if text.isEmpty {
                 session?.dictationToast("Didn't catch anything.", seconds: 3)
@@ -458,10 +461,10 @@ final class PCodeDictation: ObservableObject {
     }
 
     /// A dictation just landed at `dictated` in `session`'s draft: watch it for fixes.
-    func watchForCorrections(in session: PCodeComposerSession, dictated: NSRange) {
+    func watchForCorrections(in session: PCodeComposerSession, dictated: NSRange, swaps: [String: String] = [:]) {
         stopWatching()
         guard let draft = session.textView?.string else { return }
-        watch = PCodeDictationWatch(baseline: draft, dictated: dictated)
+        watch = PCodeDictationWatch(baseline: draft, dictated: dictated, swaps: swaps)
         watchSession = session
     }
 

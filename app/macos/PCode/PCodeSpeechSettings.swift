@@ -112,10 +112,11 @@ final class PCodeSpeechPreferences: ObservableObject {
             || (words.count > 1 && words.allSatisfy { $0.first?.isUppercase == true })
     }
 
-    /// Every name to look for: `terms`, and with the built-in list on, other popular ones.
+    /// Every name to look for: `terms`, names from learned corrections and, with the built-in
+    /// list on, other popular ones.
     func listedNames() -> [String] {
         var seen = Set<String>()
-        return (terms() + (useBuiltInTerms ? PCodeSpeechNames.popular : []))
+        return (terms() + corrections.map(\.meant).filter(Self.isName) + (useBuiltInTerms ? PCodeSpeechNames.popular : []))
             .filter { seen.insert($0.lowercased()).inserted }
     }
 
@@ -188,9 +189,9 @@ struct PCodeSpeechSettingsPane: View {
                     PCodeSettingLabel(
                         "Fix names and filler words",
                         detail: PCodeSpeechCleanup.isAvailable
-                            ? "Swaps misheard names for the ones listed below. Apple Intelligence then tidies the rest on "
+                            ? "Swaps misheard names for popular ones and the ones you add below. Apple Intelligence then tidies the rest on "
                                 + "this Mac: misspellings, spoken symbols, repeats and filler words."
-                            : "Swaps misheard names for the ones listed below. To tidy filler words and repeats too, turn "
+                            : "Swaps misheard names for popular ones and the ones you add below. To tidy filler words and repeats too, turn "
                                 + "on Apple Intelligence in System Settings.")
                 }
                 .disabled(!prefs.enabled || !PCodeDictation.isSupported)
