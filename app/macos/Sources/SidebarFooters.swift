@@ -210,6 +210,8 @@ struct DoneFooter<Content: View>: View {
 
     let count: Int
     let hasRunningTray: Bool
+    /// Changes when a fork link asks to see the session it selected.
+    let revealSignal: Int
     @Binding var collapsed: Bool
     @Binding var customHeight: Double
     let containerHeight: CGFloat
@@ -245,6 +247,14 @@ struct DoneFooter<Content: View>: View {
         if atTop && !atBottom { return .downOnly }
         if atBottom && !atTop { return .upOnly }
         return .both
+    }
+
+    /// Does nothing unless the selected row is in here. Two hops: the drawer takes its height
+    /// from its content once that is measured.
+    private func revealSelected(in proxy: ScrollViewProxy) {
+        DispatchQueue.main.async {
+            DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
+        }
     }
 
     private func applyResize(_ proposed: CGFloat) {
@@ -331,11 +341,16 @@ struct DoneFooter<Content: View>: View {
                 }
             }
             if !collapsed {
-                ScrollView(.vertical) {
-                    content()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            if abs(height - contentHeight) > 0.5 { contentHeight = height }
-                        }
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        content()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                if abs(height - contentHeight) > 0.5 { contentHeight = height }
+                            }
+                    }
+                    // The link itself may have just opened Done.
+                    .onAppear { revealSelected(in: proxy) }
+                    .onChange(of: revealSignal) { _, _ in revealSelected(in: proxy) }
                 }
             }
         }

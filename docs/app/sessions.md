@@ -217,7 +217,15 @@ Press `⇧⌘B` (or pick **Fork Session…** from a row's menu) to branch a conv
 
 In a git repository with commits, the fork automatically starts in a new git worktree branched from the current commit, leaving uncommitted changes behind. In a non-git folder, the fork shares the directory.
 
-Forks nest under their source session in the sidebar and collapse cleanly when idle. For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
+In the sidebar, forks sit directly under the session they came from:
+
+- **Projects** collapses idle forks to keep the list short.
+- **To Do** and **Status** keep forks with their parent while both are in the same section. When they aren't, for example because the fork is still running, the fork's row names its parent and the parent shows how many unfinished forks are elsewhere. Click either to jump to the other.
+- **Recent** and **Unread Only** stay in time order and show the same links.
+
+Links related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
+
+For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
 
 ## Background processes and restart survival
 
