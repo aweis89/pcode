@@ -1,5 +1,5 @@
 # Developer words and people's names that dictation leaves as they were heard (PCodeSpeechNames).
-# From cspell-dicts 04b42068da70 (software-terms, fullstack, npm, k8s, python, aws, google, docker, django,),
+# From cspell-dicts 04b42068da70 (software-terms, fullstack, npm, k8s, python, aws, google, docker, django,
 # data-science, node, git, companies, people-names), MIT, see developer-words-LICENSE.txt; the names are US census data.
 # Lowercase letters and digits only, plus a few added by hand.
 000ff1ce
