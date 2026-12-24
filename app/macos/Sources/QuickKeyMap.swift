@@ -158,7 +158,7 @@ struct QuickKeyMap: Equatable {
         .init(.workspace, "wk", .app(.splitBoard), "Board"),
         .init(.workspace, "wh", .app(.focusLeftSpace), "Focus left"),
         .init(.workspace, "wl", .app(.focusRightSpace), "Focus right"),
-        .init(.workspace, "wz", .quick(.zoomPane), "Zoom or restore"),
+        .init(.workspace, "wz", .quick(.zoomPane), "Maximize or restore"),
         .init(.workspace, "wo", .quick(.onlyPane), "Keep only this pane"),
         .init(.workspace, "wq", .quick(.closePane), "Close pane"),
         .init(.workspace, "wr", .quick(.swapPanes), "Swap or rotate"),

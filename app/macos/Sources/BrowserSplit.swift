@@ -289,6 +289,23 @@ extension WindowBrowser {
         }
     }
 
+    /// Take one page out of the split, keeping its tab open and the other page on screen.
+    func closeSplitPage(_ side: BrowserSplit.Side) {
+        let split = presentation.split
+        guard split.isActive else { return }
+        split.focus(side.other)
+        guard let kept = split.end() else { return }
+        keepSplitTab(kept)
+        clearSplit(owner: split.owner)
+    }
+
+    /// False when Browser shows a single page.
+    func closeFocusedSplitPage() -> Bool {
+        guard presentation.split.isActive else { return false }
+        closeSplitPage(presentation.split.focused)
+        return true
+    }
+
     func syncSplit() {
         let split = presentation.split
         let ids: Set<UUID> = split.snapshot.map { [$0.leading, $0.trailing] } ?? []

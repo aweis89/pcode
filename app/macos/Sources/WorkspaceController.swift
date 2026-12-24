@@ -317,7 +317,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
     // MARK: First Responder
 
     /// ⌘W: a picker or popup with the keyboard closes itself; otherwise the
-    /// focused shell, or the session (the composer stands for its session).
+    /// focused shell, then its pane while the window is split or on another surface. Only a
+    /// session alone in the window ends (the composer stands for its session).
     @IBAction func close(_ sender: Any) {
         if WorkspacePreview.dismissActive(in: window) { return }
         if let picker = PCode.keyboardPicker(in: window) {
@@ -334,18 +335,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         if MainActor.assumeIsolated({ workspace.dismissTopmostPopup() }) {
             return
         }
-        if workspace.showingGlobalBrowser && !workspace.browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated {
-                workspace.browser.dismiss()
-            }
-            return
-        }
-        if workspace.spaceLayout.focused == .terminal {
-            if let surface = workspace.activeTerminalSurface?.surface {
-                workspace.ghostty.requestClose(surface: surface)
-            } else {
-                workspace.spaceLayout.remove(.terminal)
-            }
+        if workspace.spaceLayout.focused == .terminal, let surface = workspace.activeTerminalSurface?.surface {
+            workspace.ghostty.requestClose(surface: surface)
             return
         }
         if workspace.isTerminalDrawerMounted, let shell = workspace.activeTerminalSurface, let surface = shell.surface,
@@ -354,15 +345,13 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.ghostty.requestClose(surface: surface)
             return
         }
-        guard let pane = workspace.selectedPane else { return }
-        // A split gives up one column at a time; its session keeps running in the sidebar.
-        if workspace.runningGrid != nil {
+        if workspace.spaceLayout.focused == .sessions, workspace.runningGrid != nil, let pane = workspace.selectedPane {
             MainActor.assumeIsolated { workspace.removeFromRunningGrid(pane) }
-        } else if workspace.sessionSplit.isSplit {
-            MainActor.assumeIsolated { workspace.closeFocusedColumn() }
-        } else {
-            workspace.requestClose(pane)
+            return
         }
+        // A split gives up one pane at a time; what it showed keeps running.
+        if MainActor.assumeIsolated({ workspace.closeFocusedPane() }) { return }
+        if let pane = workspace.selectedPane { workspace.requestClose(pane) }
     }
 
     @IBAction func closeWindow(_ sender: Any) {

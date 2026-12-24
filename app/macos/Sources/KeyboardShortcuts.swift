@@ -223,7 +223,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .rotateSplits: "Rotate session split"
         case .moveSplitLeft: "Move session left"
         case .moveSplitRight: "Move session right"
-        case .zoomSplit: "Zoom focused session"
+        case .zoomSplit: "Maximize or restore pane"
         case .toggleBoard: "Task board"
         case .toggleGlobalBrowser: "Browser"
         case .findBrowserTab: "Find browser tab"

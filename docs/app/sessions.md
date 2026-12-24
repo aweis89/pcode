@@ -48,10 +48,10 @@ Each session's name and status sit in the title bar, right above it. When the co
 | To | Do this |
 | --- | --- |
 | Focus the session to the left or right | `⌃⌘[` / `⌃⌘]` |
-| Swap sides | Drag a session's name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
+| Move a session | Drag its name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
 | Rotate every session one place right | `⌃⌥⌘R` |
-| Zoom one session, then restore the split | `⌃⌥⌘\` |
-| Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
+| Maximize one session, then restore the split | `⌃⌥⌘\`, the diagonal arrows above it, or double-click its name |
+| Take a session out of the split | `⌘W`, or the `×` above it. It keeps running. |
 
 Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
@@ -91,9 +91,9 @@ For a quick second opinion in the middle of a conversation, use a [side thread](
 
 ## Work side by side
 
-Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
+Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
-**Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
+**Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button in its corner if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
 
 **Open more terminal tabs with the `+` in the header.** Terminals belong to the Space, not to an individual session, so switching sessions keeps your active terminal right where you left it and closing a session leaves its terminals running. A new tab starts in the current tab's directory (or the active session's directory for the first tab); when your selected session is in a different worktree or folder, click its directory chip in the terminal header to open a new tab straight into it. Open terminal tabs are also searchable in `⌘K`. Closing the last tab hides the terminal.
 
@@ -107,7 +107,13 @@ hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
 end)
 ```
 
-Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. When links open in Pcode Browser, clicking a web link in a session opens Browser beside it in a wide window and full width in a smaller one (see [open links from a session](browser.md#open-links-from-a-session)).
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths.
+
+Every pane has the same two buttons in its top right corner. The diagonal arrows maximize it, and restore the split when you click them again. The `×` closes the pane and nothing else: sessions and shells keep running, and Browser tabs stay open. `⌘W` closes the focused pane the same way (in Terminal, it closes the current tab first). It ends a session only when that session is alone in the window.
+
+The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. In Browser, use the grip beside the buttons. The layout menu next to the notification bell goes back to a single pane, picks what sits side by side, and swaps or evens out the two sides.
+
+Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. When links open in Pcode Browser, clicking a web link in a session opens Browser beside it in a wide window and full width in a smaller one (see [open links from a session](browser.md#open-links-from-a-session)).
 
 Conductor and `/btw` side threads resize too: drag the card's left edge to give it half the pane or more.
 

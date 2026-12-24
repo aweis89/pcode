@@ -60,10 +60,10 @@ enum WindowTitleBarMetrics {
     static func trailingClearance(
         sessionVisible: Bool,
         showingBrowserToolbar: Bool,
-        hasSplit: Bool = false,
+        restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (hasSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
@@ -145,13 +145,19 @@ struct WindowTitleBar: View {
         WindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar,
-            hasSplit: workspace.spaceLayout.right != nil,
+            restoresSplit: restoresSplit,
             hasQuickKeys: quickKeys.showsHints
         )
     }
 
     private var showingGlobalBrowserTitle: Bool {
         !workspace.spaceLayout.isSplit && workspace.spaceLayout.focused == .browser
+    }
+
+    /// A maximized pane keeps its own Restore button, unless this bar is its only header.
+    private var restoresSplit: Bool {
+        workspace.spaceLayout.maximized
+            && (showingBrowserToolbar || (workspace.spaceLayout.focused == .sessions && !workspace.sessionSplit.isSplit))
     }
 
     private var showingBrowserToolbar: Bool {
@@ -268,12 +274,10 @@ struct WindowTitleBar: View {
                         trailingToggles(workspace.isTerminalDrawerMounted, false)
                     }
                 }
-                let layout = workspace.spaceLayout
-                if layout.right != nil {
+                if restoresSplit {
                     titleBarToggle(
-                        layout.maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                        help: layout.maximized ? "Restore Split" : "Maximize \(layout.focused.rawValue.capitalized)"
-                    ) { workspace.toggleSpaceMaximize() }
+                        "arrow.down.right.and.arrow.up.left", help: ShortcutAction.zoomSplit.help("Restore split")
+                    ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
                 if quickKeys.showsHints { QuickKeysButton(workspace: workspace) }
                 SpaceLayoutMenu(workspace: workspace, spaces: spaces)
@@ -450,17 +454,25 @@ struct SpaceSwitcher: View {
         .accessibilityValue(focused ? "Focused" : visible ? "Visible" : "Hidden")
         .accessibilityAddTraits(focused ? .isSelected : [])
         .help(focused ? name : "\(name) · Option-click or drag to split; drag along the tabs to reorder")
+        .contextMenu { menu(space) }
         .onDrop(of: [WorkspaceSurface.dragType], delegate: SpaceReorderDrop(
             target: space, switcherID: switcherID, order: $order, animated: !reduceMotion))
-        .onDrag {
-            SpaceReorderDrop.active = (space, switcherID)
-            let provider = NSItemProvider()
-            let data = Data(space.rawValue.utf8)
-            provider.registerDataRepresentation(forTypeIdentifier: WorkspaceSurface.dragType, visibility: .ownProcess) { completion in
-                completion(data, nil)
-                return nil
-            }
-            return provider
+        .onDrag { space.dragProvider(from: switcherID) }
+    }
+
+    @ViewBuilder private func menu(_ space: WorkspaceSurface) -> some View {
+        let layout = workspace.spaceLayout
+        Button("Open") { workspace.activateSurface(space) }.disabled(layout.focused == space)
+        if layout.right != nil, layout.visible.contains(space) {
+            Divider()
+            PaneMenuItems(workspace: workspace, pane: .surface(space))
+        } else {
+            Button("Open in Split") { workspace.splitWith(space) }.disabled(layout.focused == space)
+        }
+        if space == .browser {
+            Divider()
+            Button("Open in Separate Window") { workspace.browser.popOut() }
+                .disabled(workspace.browser.presentation.isPoppedOut)
         }
     }
 }
@@ -469,7 +481,7 @@ struct SpaceSwitcher: View {
 /// its source here when it starts, and drag sessions never overlap, so a stale value is
 /// always replaced before the next tab drag arrives: a drag from another window's switcher
 /// (or one that ended in a split or was cancelled) never reorders this switcher.
-private struct SpaceReorderDrop: DropDelegate {
+struct SpaceReorderDrop: DropDelegate {
     @MainActor static var active: (space: WorkspaceSurface, switcher: UUID)?
 
     let target: WorkspaceSurface
@@ -504,26 +516,15 @@ private struct SpaceLayoutMenu: View {
     @ObservedObject var workspace: Workspace
     let spaces: [WorkspaceSurface]
 
-    private func command(_ action: ShortcutAction) -> some View {
-        Button(ShortcutStore.shared.help(action.title, action)) { workspace.performShortcut(action) }
-            .disabled(!workspace.canPerform(action))
-    }
-
     var body: some View {
         let layout = workspace.spaceLayout
         return Menu {
-            if workspace.sessionSplit.isSplit {
-                Section("Sessions") {
-                    command(.rotateSplits)
-                    command(.moveSplitLeft)
-                    command(.moveSplitRight)
-                    command(.zoomSplit)
-                    Button("Remove Focused Session from Split") { workspace.closeFocusedColumn() }
+            Button("Single Pane") { workspace.closeOtherPanes() }
+                .disabled(!workspace.isSplit(workspace.focusedPane))
+            Menu("Side by Side With") {
+                ForEach(spaces.filter { !layout.visible.contains($0) }, id: \.rawValue) { space in
+                    Button(space.rawValue.capitalized) { workspace.splitWith(space) }
                 }
-                Divider()
-            }
-            ForEach(spaces.filter { $0 != layout.focused }, id: \.rawValue) { space in
-                Button("Split with \(space.rawValue.capitalized)") { workspace.splitWith(space) }
             }
             Divider()
             Group {
@@ -531,20 +532,6 @@ private struct SpaceLayoutMenu: View {
                 Button("Equal Widths") { workspace.equalizeSpaces() }
             }
             .disabled(!layout.isSplit)
-            Button(layout.maximized ? "Restore Split" : "Maximize Focused Pane") {
-                workspace.toggleSpaceMaximize()
-            }
-            .disabled(!layout.isSplit && !layout.maximized)
-            if layout.isSplit {
-                Button("Close \(layout.focused.rawValue.capitalized) Pane") {
-                    workspace.spaceLayout.remove(layout.focused)
-                }
-            }
-            Button("Close Other Pane") { workspace.closeOtherSpace() }
-                .disabled(!layout.isSplit && !layout.maximized)
-            Divider()
-            Button("Pop Out Browser") { workspace.browser.popOut() }
-                .disabled(workspace.browser.presentation.isPoppedOut)
         } label: {
             Image(systemName: "rectangle.split.2x1")
                 .font(ChromeStyle.titleBarIconFont)
@@ -1236,7 +1223,7 @@ private struct ActiveSessionTitleContent: View {
                 .frame(minWidth: 0, alignment: .leading)
                 .clipped()
             // A split's names carry their own, each above its column.
-            if !workspace.sessionSplit.isSplit {
+            if !workspace.namesPanes {
                 SteadyIdealWidth(minIdeal: 170) {
                     WorkTitleStatus(pane: pane, workspace: workspace)
                 }
@@ -1315,8 +1302,8 @@ private struct ActiveSessionTitleContent: View {
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
                     .clipped()
                 Group {
-                    // The rows above a session split's columns name them, each with its status.
-                    if workspace.sessionSplit.isSplit {
+                    // In a split, the row above each session names it, with its status.
+                    if workspace.namesPanes {
                         Color.clear.frame(width: 0, height: 0)
                     } else {
                         titleCluster

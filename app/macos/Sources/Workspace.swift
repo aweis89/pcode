@@ -116,6 +116,8 @@ final class Workspace: ObservableObject {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }
             hideDrawerForTerminalSpace()
+            // Maximizing a session hid its neighbours of both kinds, so they return together.
+            if oldValue.maximized, !spaceLayout.maximized, sessionSplit.zoomed { sessionSplit.toggleZoom() }
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }

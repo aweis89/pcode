@@ -106,7 +106,7 @@ extension Workspace {
         case .quick(.newSession): return quickProjectName.map { "New session in \($0)" } ?? "New session…"
         case .quick(.jump): return browserOwnsSidebar ? "Jump to tab…" : binding.title
         case .quick(.zoomPane):
-            return spaceLayout.maximized || sessionSplit.zoomed ? "Restore split" : "Zoom"
+            return isMaximized(focusedPane) ? "Restore split" : "Maximize"
         case .quick(.swapPanes): return quickColumns ? "Rotate sessions" : "Swap sides"
         case .app(.toggleShell) where binding.scope == .surface(.terminal):
             return spaceLayout.focused == .terminal ? "Dock below sessions" : "Hide drawer"
@@ -157,7 +157,7 @@ extension Workspace {
              .newTerminalTab: return true
         case .lastSession: return previousSelection != nil
         case .nextSession, .previousSession: return steppedRows.contains { $0.key != sidebarList.selectedRowKey }
-        case .zoomPane: return spaceLayout.right != nil || sessionSplit.isSplit
+        case .zoomPane: return isSplit(focusedPane)
         case .onlyPane, .closePane, .swapPanes: return spaceLayout.isSplit || quickColumns
         case .equalPanes, .widerPane, .narrowerPane: return spaceLayout.isSplit
         case .nextWindow: return Self.quickWindows.count > 1
@@ -225,15 +225,9 @@ extension Workspace {
         case .settings: SettingsController.shared.show()
         case .shortcutSettings: SettingsController.shared.show(.forPane(.shortcuts))
 
-        case .zoomPane:
-            if spaceLayout.right != nil { toggleSpaceMaximize() } else { arrangeSessionColumns(.zoomSplit) }
-        case .onlyPane:
-            if quickColumns {
-                splitPanes.filter { $0 !== selectedPane }.forEach(closeSessionColumn)
-            } else {
-                closeOtherSpace()
-            }
-        case .closePane: closeQuickPane()
+        case .zoomPane: toggleMaximize(focusedPane)
+        case .onlyPane: closeOtherPanes()
+        case .closePane: close(focusedPane)
         case .swapPanes: if quickColumns { arrangeSessionColumns(.rotateSplits) } else { swapSpaces() }
         case .equalPanes: equalizeSpaces()
         case .widerPane: resizeFocusedPane(0.05)
@@ -294,7 +288,7 @@ extension Workspace {
         editor.window?.makeFirstResponder(editor)
     }
 
-    private func focusSurfaceInput() {
+    func focusSurfaceInput() {
         switch spaceLayout.focused {
         case .sessions: selectedPane?.focusInput()
         case .board: boardKeyboard.takeFocus()
@@ -331,16 +325,6 @@ extension Workspace {
     // MARK: Panes
 
     /// Takes the focused pane out of the layout. What it showed keeps running.
-    private func closeQuickPane() {
-        if quickColumns { return closeFocusedColumn() }
-        switch spaceLayout.focused {
-        case .terminal: closeTerminalSpace()
-        case .board: closeBoard()
-        case .sessions, .browser: spaceLayout.remove(spaceLayout.focused)
-        }
-        if spaceLayout.focused == .sessions { selectedPane?.focusInput() }
-    }
-
     private func resizeFocusedPane(_ amount: CGFloat) {
         let left = spaceLayout.focused == spaceLayout.left
         spaceFraction = min(0.8, max(0.2, spaceFraction + (left ? amount : -amount)))

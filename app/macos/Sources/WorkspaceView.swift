@@ -266,7 +266,7 @@ struct WorkspaceView: View {
     }
 
     private func titleSpan(windowWidth: CGFloat, detailMinX: CGFloat) -> SessionTitles.Span? {
-        guard workspace.sessionSplit.isSplit || workspace.spaceLayout.isSplit else { return nil }
+        guard workspace.namesPanes else { return nil }
         return .init(
             detailMinX: detailMinX,
             detailWidth: windowWidth - detailMinX - ChromeStyle.panelOuterInset,
@@ -274,7 +274,7 @@ struct WorkspaceView: View {
                 windowInset: WindowTitleBar.windowInset(for: workspace),
                 sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
-                sessionVisible: true, showingBrowserToolbar: false, hasSplit: workspace.spaceLayout.right != nil,
+                sessionVisible: true, showingBrowserToolbar: false,
                 hasQuickKeys: quickKeys.showsHints))
     }
 
@@ -591,7 +591,9 @@ struct WorkspaceView: View {
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .browser:
                 GlobalBrowserView(browser: workspace.browser, sidebar: sidebar, store: workspace.browser.displayedStore,
-                                       swipe: .workspace(workspace))
+                                       swipe: .workspace(workspace),
+                                       paneControls: workspace.spaceLayout.right == nil
+                                           ? nil : AnyView(BrowserPaneControls(workspace: workspace)))
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             }
@@ -663,6 +665,12 @@ struct WorkspaceView: View {
                                         background: surfaceColors.background,
                                         isDark: panelIsDark
                                     )
+                                    .overlay(alignment: .topTrailing) {
+                                        // No session, so no name above to hold them.
+                                        if workspace.spaceLayout.isSplit {
+                                            PaneControls(workspace: workspace, pane: .surface(.sessions)).padding(8)
+                                        }
+                                    }
                                 if !workspace.sessionSearch.isActive { peekOverlay() }
                             }
                         }
@@ -867,13 +875,17 @@ private struct TerminalSpaceHeader: View {
             Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
                 .help("Move terminal below sessions")
                 .accessibilityLabel("Move terminal below sessions")
-            let closeLabel = workspace.spaceLayout.isSplit ? "Close terminal split" : "Close terminal"
-            Button { workspace.closeTerminalSpace() } label: { Image(systemName: "xmark") }
-                .help(closeLabel)
-                .accessibilityLabel(closeLabel)
+            if workspace.spaceLayout.right != nil {
+                PaneControls(workspace: workspace, pane: .surface(.terminal))
+            } else {
+                PaneControlButton(symbol: "xmark", label: "Close terminal", help: "Close terminal") {
+                    workspace.closeTerminalSpace()
+                }
+            }
         }
         .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
-        .padding(.horizontal, 10).frame(height: 28)
+        .padding(.leading, 10).padding(.trailing, 8).frame(height: 28)
+        .paneHandleBackground(workspace, .terminal)
     }
 }
 

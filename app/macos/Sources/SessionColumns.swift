@@ -38,7 +38,7 @@ struct SessionColumns: View {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, column in
                 if let pane = workspace.panes.first(where: { $0.id == column.paneID }) {
                     VStack(spacing: 0) {
-                        if workspace.sessionSplit.isSplit, !titlesInTitleBar {
+                        if workspace.namesPanes, !titlesInTitleBar {
                             SessionColumnTitle(
                                 workspace: workspace, pane: pane, columnID: column.id, width: columnWidth,
                                 hiddenCount: index == shown.count - 1
@@ -188,6 +188,9 @@ extension Workspace {
         sessionSplit.paneIDs.compactMap { id in panes.first { $0.id == id } }
     }
 
+    /// Whether each session on screen has its name above it, with its pane's controls.
+    var namesPanes: Bool { sessionSplit.isSplit || spaceLayout.isSplit }
+
     /// The columns the Sessions space shows when it is `width` wide.
     func sessionColumns(in width: CGFloat) -> [SessionSplit.Column] {
         columns(of: sessionSplit, in: width, besideSurface: spaceLayout.isSplit)
@@ -321,10 +324,6 @@ extension Workspace {
         close(pane)
     }
 
-    @MainActor func closeFocusedColumn() {
-        if let pane = selectedPane { closeSessionColumn(pane) }
-    }
-
     @MainActor func moveSessionColumn(_ id: UUID, onto target: UUID) {
         sessionSplit.move(id, onto: target)
         sessionColumnsChanged()
@@ -335,7 +334,6 @@ extension Workspace {
         case .rotateSplits: sessionSplit.rotate()
         case .moveSplitLeft: sessionSplit.moveFocused(-1)
         case .moveSplitRight: sessionSplit.moveFocused(1)
-        case .zoomSplit: sessionSplit.toggleZoom()
         default: return
         }
         sessionColumnsChanged()
@@ -376,7 +374,7 @@ extension Workspace {
         }
     }
 
-    private func sessionColumnsChanged() {
+    func sessionColumnsChanged() {
         syncOcclusion()
         saveSpacePresentation()
     }

@@ -223,10 +223,9 @@ extension Workspace {
 
     func swapSpaces() { spaceLayout.swapSides() }
     func equalizeSpaces() { spaceFraction = 0.5 }
-    func toggleSpaceMaximize() { spaceLayout.maximize() }
     func closeOtherSpace() { spaceLayout.keep(spaceLayout.focused) }
     @MainActor func toggleSpaceSplit() {
-        if spaceLayout.maximized { toggleSpaceMaximize() }
+        if spaceLayout.maximized { spaceLayout.maximize() }
         else if spaceLayout.isSplit { closeOtherSpace() }
         else {
             let partner = spaceLayout.reopen(boardEnabled: TaskBoardVisibility.shared.enabled)

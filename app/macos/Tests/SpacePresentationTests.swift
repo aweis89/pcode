@@ -250,7 +250,7 @@ struct SpacePresentationTests {
         #expect(workspace.isShowingColumn(panes[2].id) && !workspace.isShowingColumn(panes[1].id))
 
         // Leaving the split keeps the session open, and focus moves to a column still in it.
-        workspace.closeFocusedColumn()
+        #expect(workspace.closeFocusedPane())
         #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[1].id])
         #expect(workspace.selectedPane === panes[2] && workspace.panes.contains { $0 === panes[0] })
 
@@ -262,6 +262,81 @@ struct SpacePresentationTests {
         workspace.restoreSpacePanes(saved)
         #expect(workspace.splitPanes.map(\.id) == [panes[2].id, panes[3].id])
         #expect(workspace.selectedPane === panes[2])
+    }
+
+    /// ⌘W takes the focused pane off the screen, and ends a session only when it is alone.
+    @Test @MainActor func closingAndMaximizingPanesNeverEndsASession() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        let root = Paths.normalize("/tmp/panes-\(UUID())")
+        let panes = (0..<2).map { index in
+            let hostID = "c01c000\(index)"
+            let session = ComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return SessionPane(composer: session, directory: root, projectPath: root, sessionID: "pane-\(index)")
+        }
+        defer {
+            workspace.browserRegistry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
+        }
+        workspace.presentedSpaceID = workspace.browserRegistry.activeSpaceID
+        workspace.resources.panes = panes
+        workspace.selected = panes[0].id
+        workspace.detailSize = CGSize(width: 1200, height: 800)
+
+        // Alone, the session is the only thing left to close.
+        #expect(!workspace.closeFocusedPane())
+
+        for neighbor in [WorkspaceSurface.board, .browser] {
+            // The session closes from beside its neighbour, which then has the window.
+            workspace.spaceLayout.place(neighbor, beside: .sessions)
+            #expect(workspace.focusedPane == .surface(.sessions) && workspace.closeFocusedPane())
+            #expect(workspace.spaceLayout.visible == [neighbor])
+            // So does the neighbour, alone or beside the session.
+            #expect(workspace.closeFocusedPane() && workspace.spaceLayout.visible == [.sessions])
+            workspace.spaceLayout.split(with: neighbor)
+            #expect(workspace.closeFocusedPane() && workspace.spaceLayout.visible == [.sessions])
+        }
+        #expect(workspace.panes.count == 2 && workspace.selectedPane === panes[0])
+
+        // The window's own ⌘W, with a session selected behind the Board.
+        let controller = WorkspaceController(workspace: workspace)
+        workspace.spaceLayout.activate(.board)
+        controller.close(self)
+        #expect(workspace.spaceLayout.visible == [.sessions] && workspace.panes.count == 2)
+        workspace.spaceLayout.place(.board, beside: .sessions)
+        controller.close(self)
+        #expect(workspace.spaceLayout.visible == [.board] && workspace.panes.count == 2)
+        workspace.spaceLayout.keep(.sessions)
+
+        // One of two pages in Browser goes before Browser itself, and its tab stays open.
+        let store = workspace.browser.globalStore
+        let left = store.newTab(), right = store.newTab()
+        workspace.spaceLayout.split(with: .browser)
+        workspace.browser.presentation.split.begin(primary: left.id, secondary: right.id)
+        controller.close(self)
+        #expect(!workspace.browser.presentation.split.isActive && workspace.spaceLayout.focused == .browser)
+        #expect(workspace.browser.displayedStore.activeTabID == left.id && store.tabs.contains { $0.id == right.id })
+        controller.close(self)
+        #expect(workspace.spaceLayout.visible == [.sessions] && workspace.panes.count == 2)
+
+        // Maximizing one of several sessions hides the others and the surface beside them.
+        workspace.sessionSplit.open(panes[1].id)
+        workspace.spaceLayout.place(.board, beside: .sessions)
+        workspace.toggleMaximize(.session(panes[1].id))
+        #expect(workspace.selectedPane === panes[1])
+        #expect(workspace.sessionSplit.zoomed && workspace.spaceLayout.visible == [.sessions])
+        workspace.toggleMaximize(workspace.focusedPane)
+        #expect(!workspace.sessionSplit.zoomed && workspace.spaceLayout.isSplit)
+        // Going to the hidden surface brings the sessions back too.
+        workspace.toggleMaximize(workspace.focusedPane)
+        workspace.spaceLayout.activate(.board)
+        #expect(!workspace.sessionSplit.zoomed && workspace.spaceLayout.isSplit)
+
+        workspace.spaceLayout.activate(.sessions)
+        workspace.closeOtherPanes()
+        #expect(!workspace.sessionSplit.isSplit && workspace.spaceLayout.visible == [.sessions])
+        #expect(workspace.panes.count == 2 && workspace.selectedPane === panes[1])
     }
 
     /// A split closes inspectors its columns have no room for; leaving it puts them back.
@@ -325,11 +400,11 @@ struct SpacePresentationTests {
         #expect(!first.isOpen && first.closedForSplit)
 
         // Unzooming narrows a column whose inspector fitted while it had the whole width.
-        workspace.arrangeSessionColumns(.zoomSplit)
+        workspace.toggleMaximize(workspace.focusedPane)
         first.reveal()
         workspace.closeInspectorsWithoutRoom()
         #expect(first.isOpen)
-        workspace.arrangeSessionColumns(.zoomSplit)
+        workspace.toggleMaximize(workspace.focusedPane)
         workspace.closeInspectorsWithoutRoom()
         #expect(!first.isOpen && first.closedForSplit)
 

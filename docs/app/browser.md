@@ -26,7 +26,7 @@ The browser assistant can use browser tools, not your terminal, project files or
 
 ## Compare pages side by side
 
-Use the split button in Browser to choose a second tab or open a new one, or drag a tab from the sidebar onto the left or right edge of the page to open it on that side. Dropping a tab on a page that's already split replaces that side. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
+Use the split button in Browser to choose a second tab or open a new one, or drag a tab from the sidebar onto the left or right edge of the page to open it on that side. Dropping a tab on a page that's already split replaces that side. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view. To close one side, click its `×` or focus it and press `⌘W`; its tab stays open.
 
 ## Open links from a session
 

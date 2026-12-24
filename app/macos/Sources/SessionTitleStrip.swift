@@ -70,7 +70,7 @@ extension Workspace {
     /// Title-bar places for the sessions on screen, or nil when the window isn't split or
     /// they don't fit.
     func sessionTitles(in span: SessionTitles.Span, controls: CGFloat) -> SessionTitles? {
-        guard sessionSplit.isSplit || spaceLayout.isSplit, spaceLayout.visible.contains(.sessions) else { return nil }
+        guard namesPanes, spaceLayout.visible.contains(.sessions) else { return nil }
         let space = spaceLayout.width(of: .sessions, in: span.detailWidth, fraction: spaceFraction)
         let onRight = spaceLayout.isSplit && spaceLayout.right == .sessions
         let columns = sessionColumnLayout(in: space)
@@ -112,8 +112,8 @@ struct SessionTitleStrip: View {
     }
 }
 
-/// A session's status and name while the window is split. In a session split it is also the
-/// column's drag handle and carries its zoom and close buttons.
+/// A session's status and name while the window is split, and its pane's controls at the far
+/// end. The name is the pane's handle: drag it to move the pane, double-click to maximize.
 struct SessionColumnTitle: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var pane: SessionPane
@@ -129,22 +129,32 @@ struct SessionColumnTitle: View {
     @State private var dropTarget: UUID?
 
     var body: some View {
-        if workspace.sessionSplit.isSplit {
-            label
-                .onDrop(of: [SessionColumnDrop.dragType], delegate: SessionColumnDrop(
-                    workspace: workspace, column: { _ in columnID }, target: $dropTarget))
-                .onDrag { SessionColumnDrop.provider(for: columnID) }
-        } else {
-            HStack(spacing: 0) {
-                label
-                changes
+        let paneID = workspace.sessionsPane(pane.id)
+        HStack(spacing: 4) {
+            Group {
+                if workspace.sessionSplit.isSplit {
+                    label
+                        .onDrop(of: [SessionColumnDrop.dragType], delegate: SessionColumnDrop(
+                            workspace: workspace, column: { _ in columnID }, target: $dropTarget))
+                        .onDrag { SessionColumnDrop.provider(for: columnID) }
+                } else {
+                    label.onDrag { WorkspaceSurface.sessions.dragProvider() }
+                }
             }
+            .contextMenu { PaneMenuItems(workspace: workspace, pane: paneID) }
+            .layoutPriority(1)
+            // The space between still drags the window in the title bar.
+            Spacer(minLength: 0)
+            PaneControls(workspace: workspace, pane: paneID)
+                .layoutPriority(2)
+                .padding(.trailing, fillsRow ? 4 : 0)
         }
     }
 
     private var label: some View {
         let split = workspace.sessionSplit.isSplit
         let focused = pane.id == workspace.selected
+        let highlighted = focused && (split || workspace.spaceLayout.focused == .sessions)
         let title = workspace.displayTitle(for: pane)
         let status = workspace.statusResolution(for: .pane(pane))
         return HStack(spacing: 7) {
@@ -168,18 +178,14 @@ struct SessionColumnTitle: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                     .help(workspace.sessionSplit.zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
             }
-            if split {
-                changes
-                buttons.opacity(focused || hovered ? 1 : 0)
-            }
+            changes
         }
         .padding(.horizontal, 8)
         .frame(height: 22)
         .background {
-            // Only a session split has a focused one to tell apart.
             RoundedRectangle(cornerRadius: ChromeStyle.titleBarCornerRadius, style: .continuous)
                 .fill(dropTarget != nil ? Color.accentColor.opacity(0.17)
-                    : Color.primary.opacity(split && focused ? 0.08 : hovered ? 0.04 : 0))
+                    : Color.primary.opacity(highlighted ? 0.08 : hovered ? 0.04 : 0))
         }
         .frame(maxWidth: fillsRow ? .infinity : nil, alignment: .leading)
         .frame(height: fillsRow ? 28 : nil)
@@ -189,9 +195,11 @@ struct SessionColumnTitle: View {
             workspace.activateSurface(.sessions)
             workspace.focusSessionColumn(pane)
         }
-        .help(split ? "\(title)\n\(project)\nDrag to move this session" : "\(title)\n\(project)")
-        // A lone session's name has nothing to click, so it drags the window like the bar around it.
-        .allowsHitTesting(split)
+        // Simultaneous, so a single click focuses at once instead of waiting for a second.
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            workspace.toggleMaximize(workspace.sessionsPane(pane.id))
+        })
+        .help("\(title)\n\(project)\nDrag to move this pane; double-click to maximize")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(split && focused ? "\(title), focused" : title)
     }
@@ -213,26 +221,5 @@ struct SessionColumnTitle: View {
             .foregroundStyle(focused ? Color.primary.opacity(0.92) : .secondary)
             .lineLimit(1)
             .truncationMode(.tail)
-    }
-
-    private var buttons: some View {
-        let zoomed = workspace.sessionSplit.zoomed
-        return HStack(spacing: 7) {
-            Button {
-                workspace.focusSessionColumn(pane)
-                workspace.arrangeSessionColumns(.zoomSplit)
-            } label: {
-                Image(systemName: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            }
-            .help(ShortcutStore.shared.help(zoomed ? "Restore split" : "Zoom", .zoomSplit))
-            .accessibilityLabel(zoomed ? "Restore split" : "Zoom session")
-            Button { workspace.closeSessionColumn(pane) } label: { Image(systemName: "xmark") }
-                .help("Remove from split; the session stays open")
-                .accessibilityLabel("Remove from split")
-        }
-        .buttonStyle(.borderless)
-        .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(.secondary)
-        .fixedSize()
     }
 }

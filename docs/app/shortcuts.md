@@ -21,7 +21,7 @@ typing in the composer or a shell, and the cursor stays where it was.
 | `⌃` then `c` | Show or hide Conductor |
 | `⌃` then `h` / `l` | Focus the pane to the left / right |
 | `⌃` then `1`–`9` | Move to another message editor: sessions side by side, [`/btw`](../side-questions.md), Conductor. With more than one on screen, each shows its number |
-| `⌃` then `w` | Zoom, swap, resize and close panes, or switch windows |
+| `⌃` then `w` | Maximize, swap, resize and close panes, or switch windows |
 | `⌃` then `g` | Go to the next unread, another session, a Space or Settings |
 | `⌃` then `/` | Search everything (the command palette) |
 | `⌃` `⌃` | Back to the last session, and again to return |
@@ -115,7 +115,7 @@ first use of the gesture.
 | `⌃⌘[` / `⌃⌘]` | Focus the pane to the left / right |
 | `⌃⌥⌘[` / `⌃⌥⌘]` | Move the focused session left / right in a session split |
 | `⌃⌥⌘R` | Rotate a session split: every session moves one place right |
-| `⌃⌥⌘\` | Zoom the focused session, or restore the split |
+| `⌃⌥⌘\` | Maximize the focused pane, or restore the split |
 | `⌘J` | Toggle the shell drawer or move the focused Terminal back below its session |
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
@@ -126,7 +126,7 @@ first use of the gesture.
 | `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
 | `⌥⌘G` | Show or hide **Browser** for this Space |
 | `⌃⌘G` | Find an open browser tab |
-| `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or session. In a session split, take the focused session out of the split and leave it running. |
+| `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or pane. In any split, only the pane closes and its session keeps running. A session alone in the window ends. |
 | `⇧⌘,` | Reload Ghostty configuration |
 
 ## Projects, sessions, Peek, and Unread
