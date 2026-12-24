@@ -14,19 +14,27 @@ gui_click(ref="@g2")                  → Pressed @g2.
 gui_screenshot()                      → (a 1440x810 PNG of the virtual display)
 ```
 
-## Turning it on
+## Allowing it
 
-It's off until you turn it on, and each session asks before its first launch.
+The first time an agent uses the GUI Sandbox in a session, the composer asks
+**Let the agent use the GUI Sandbox?** Allow it for that session, or don't.
 
-1. Open **Settings > Agents > GUI Sandbox** and turn on **Let agents use the
-   GUI Sandbox**.
-2. Grant the two permissions it lists, from the **Grant…** buttons:
-    - **Accessibility** lets Pcode move the agent's windows onto the display and
-      read and drive their controls.
-    - **Screen Recording** is for screenshots, recordings and the Inspector preview. Only
-      the virtual display is ever captured, never your own screens.
-3. The first time an agent calls `gui_launch` in a session, the composer asks
-   **Let the agent use the GUI Sandbox?** Allow it for that session, or don't.
+To change that, choose **Change in Settings…** on the prompt, or open
+**Settings > Agents > GUI Sandbox** and set **Let agents use the GUI Sandbox**:
+
+| Choice | What happens |
+| --- | --- |
+| **Ask Each Session** (default) | Each session asks once. Restarting Pcode or reopening the session asks again. |
+| **Allow Without Asking** | Agents use it straight away, in every session. |
+| **Off** | Agents can't use it, and aren't offered a prompt. Apps they already launched are closed. |
+
+It also needs two macOS permissions, granted from the **Grant…** buttons in the
+same section:
+
+- **Accessibility** lets Pcode move the agent's windows onto the display and
+  read and drive their controls.
+- **Screen Recording** is for screenshots, recordings and the Inspector preview. Only
+  the virtual display is ever captured, never your own screens.
 
 If you build Pcode.app yourself, macOS ties these permissions to the app's
 signature, so a locally signed build may need them granted again after a
