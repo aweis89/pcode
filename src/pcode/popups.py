@@ -206,6 +206,7 @@ class Popups:
         try:
             async with output.lock:
                 async with suspended_editor(session.app):
+                    output.release_screen()
                     # A separate parser prevents the editor's escape-flush timer
                     # from stealing the modal's first Escape key.
                     stdin = getattr(session.app.input, "stdin", None)

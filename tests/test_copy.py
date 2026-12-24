@@ -430,3 +430,36 @@ def test_copy_browser_highlights_the_write_up():
         browser.list.buffer.cursor_down(1)
         first, last = pane.span(pane.mark, 60)
         assert "Merged" not in "\n".join(row.text for row in pane.rows(60)[first : last + 1])
+
+
+def test_reader_mode_copy_key_chooses_a_response_whatever_the_draft():
+    from pcode.commands import CommandRegistry
+    from pcode.ui import create_prompt
+
+    asked: list[str] = []
+
+    async def run():
+        with create_pipe_input() as pipe:
+            prompt = create_prompt(
+                CommandRegistry(),
+                on_submit=lambda text: None,
+                on_copy_response=lambda: asked.append(prompt.default_buffer.text),
+                input=pipe,
+                output=DummyOutput(),
+            )
+
+            async def feed():
+                # Glide's reader mode sends F20 for its `y`.
+                pipe.send_text("draft\x1b[34~")
+                while not asked:
+                    await asyncio.sleep(0.01)
+                prompt.app.exit(result="")
+
+            task = asyncio.ensure_future(feed())
+            try:
+                await asyncio.wait_for(prompt.prompt_async(), timeout=5)
+            finally:
+                task.cancel()
+
+    asyncio.run(run())
+    assert asked == ["draft"]

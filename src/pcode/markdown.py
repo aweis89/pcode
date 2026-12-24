@@ -6,13 +6,15 @@ from dataclasses import dataclass
 from markdown_it import MarkdownIt
 from markdown_it.common.normalize_url import validateLink as _default_validate_link
 from rich.console import Console, ConsoleOptions, JustifyMethod, RenderResult
-from rich.markdown import HorizontalRule
+from rich.markdown import CodeBlock, HorizontalRule
 from rich.markdown import Markdown as RichMarkdown
 from rich.rule import Rule
 from rich.style import Style
 from rich.text import Text
 
 from pcode.block import RULE
+from pcode.row_marks import row_mark
+from pcode.smooth_scroll import MARK_BLOCK
 
 _FILE_URL = re.compile(r"^file://", re.IGNORECASE)
 
@@ -74,6 +76,14 @@ _PARSER = _parser(linkify=True)
 _PLAIN_PARSER = _parser(linkify=False)
 
 
+class _BlockCodeBlock(CodeBlock):
+    """A code block whose first row is a reader-mode block mark (`pcode.row_marks`)."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield from row_mark(MARK_BLOCK)
+        yield from super().__rich_console__(console, options)
+
+
 class _SolidHorizontalRule(HorizontalRule):
     """A ``---`` rule drawn with pcode's box-drawing `RULE`, not Rich's ASCII ``-``.
 
@@ -92,6 +102,8 @@ class Markdown(RichMarkdown):
 
     elements = {
         **RichMarkdown.elements,
+        "fence": _BlockCodeBlock,
+        "code_block": _BlockCodeBlock,
         "hr": _SolidHorizontalRule,
     }
 

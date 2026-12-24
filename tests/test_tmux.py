@@ -816,7 +816,7 @@ def test_paced_scrollback_rolls_a_block_out_and_keeps_taking_input(pane, release
 
 
 TYPED_SCRIPT = """
-import pcode.ui
+import pcode.pacing
 from pcode.app import PreviewApp
 from pcode.preferences import save_preferences
 from pcode.runtime import Message, TextDelta
@@ -824,8 +824,8 @@ from pcode.runtime import Message, TextDelta
 save_preferences(paced_scrollback="typed")
 # One character a step and no catch-up: the paragraph takes over a minute, so
 # the test sees it half typed however loaded the machine is, until the gate.
-pcode.ui.TYPED_CHARS_PER_STEP = 1
-pcode.ui.TYPED_DRAIN_STEPS = 10**9
+pcode.pacing.TYPED_CHARS_PER_STEP = 1
+pcode.pacing.TYPED_DRAIN_STEPS = 10**9
 
 class Runtime:
     session = None
@@ -834,7 +834,7 @@ class Runtime:
         words = " ".join(f"TYPED_W{i:03d}" for i in range(120))
         yield TextDelta(words + "\\n\\nTYPED_DONE\\n\\n")
         await gate()
-        pcode.ui.TYPED_CHARS_PER_STEP = 10**6
+        pcode.pacing.TYPED_CHARS_PER_STEP = 10**6
         yield Message("")
 
 PreviewApp(model="test:local", runtime=Runtime()).run()
