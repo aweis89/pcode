@@ -149,8 +149,10 @@ enum PathLink {
         isViewableFile: (String) -> Bool = ExternalEditor.canOpenInInspectorFiles(atPath:)
     ) -> URL? {
         guard isMarker(marker) else { return nil }
-        // URLComponents reads a host-less `pcode-path:src/a.py` path reliably; URL.path may not.
-        guard let raw = URLComponents(url: marker, resolvingAgainstBaseURL: false)?.path,
+        // URLComponents reads a host-less `pcode-path:src/a.py#L4` reliably; `URL.path` and
+        // `URL.fragment` may not.
+        let components = URLComponents(url: marker, resolvingAgainstBaseURL: false)
+        guard let raw = components?.path,
               !raw.isEmpty, !raw.contains("\0") else { return nil }
 
         let candidates: [String]
@@ -167,7 +169,7 @@ enum PathLink {
             let standardized = (candidate as NSString).standardizingPath
             guard isViewableFile(standardized) else { continue }
             var string = URL(fileURLWithPath: standardized).absoluteString
-            if let fragment = marker.fragment, !fragment.isEmpty {
+            if let fragment = components?.fragment, !fragment.isEmpty {
                 string += "#" + fragment
             }
             return URL(string: string)

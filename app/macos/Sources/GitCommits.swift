@@ -75,6 +75,13 @@ extension GitDiffProvider {
             }
             let files = parseGitDiffOutput(show.stdoutString, repoRoot: repoRoot, sessionDirectory: directory)
                 .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+                // Lists put the file written last first; when these were says nothing here.
+                .map { file in
+                    FileDiff(
+                        id: file.id, path: file.path, absolutePath: file.absolutePath, kind: file.kind,
+                        added: file.added, removed: file.removed, hunks: file.hunks, rawPatch: file.rawPatch,
+                        lastModifiedAt: .distantPast, truncated: file.truncated, language: file.language)
+                }
             return GitDiffResult(hasGitRepo: true, files: files, baseBranchName: nil, error: nil)
         } catch {
             return GitDiffResult(

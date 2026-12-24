@@ -10,7 +10,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
     static let textInsetY: CGFloat = 2
 
     var referenceMarkers: Set<URL> {
-        textView.textContentStorage.attributedString.map(ReferenceLink.markers(in:)) ?? []
+        textView.textContentStorage.attributedString.map { ReferenceLink.markers(in: $0) } ?? []
     }
 
     func showReferences(_ confirmed: Set<URL>) {

@@ -516,6 +516,10 @@ final class TableGridView: NSView {
         let container: NSTextContainer
         let plainStart: Int
         let plainLength: Int
+        private static let linkKey = NSAttributedString.Key("PCodeCellLink")
+
+        /// The paths, task IDs and hashes marked in the cell (`ReferenceLink`).
+        var markers: Set<URL> { ReferenceLink.markers(in: storage, key: Self.linkKey) }
 
         init(_ attributed: NSAttributedString, width: CGFloat, plainStart: Int, plainLength: Int) {
             storage = NSTextStorage(attributedString: attributed)
@@ -525,6 +529,14 @@ final class TableGridView: NSView {
             storage.addLayoutManager(layoutManager)
             self.plainStart = plainStart
             self.plainLength = plainLength
+            // TextKit 1 paints `.link` text blue and underlined, real or not. The renderer has
+            // already coloured links, so keep where they lead under a key it leaves alone.
+            let all = NSRange(location: 0, length: storage.length)
+            attributed.enumerateAttribute(.link, in: all) { value, range, _ in
+                guard let value else { return }
+                storage.addAttribute(Self.linkKey, value: value, range: range)
+            }
+            storage.removeAttribute(.link, range: all)
         }
 
         /// This cell's characters within `range` of the table's `plainText`.
@@ -594,7 +606,7 @@ final class TableGridView: NSView {
             guard storage.length > 0, !confirmed.isEmpty else { return [] }
             layoutManager.ensureLayout(for: container)
             var lines: [(minX: CGFloat, maxX: CGFloat, baseline: CGFloat, color: NSColor?)] = []
-            storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, run, _ in
+            storage.enumerateAttribute(Self.linkKey, in: NSRange(location: 0, length: storage.length)) { value, run, _ in
                 guard let url = value as? URL, confirmed.contains(url) else { return }
                 let color = storage.attribute(.foregroundColor, at: run.location, effectiveRange: nil) as? NSColor
                 let kern = (storage.attribute(.kern, at: NSMaxRange(run) - 1, effectiveRange: nil) as? CGFloat) ?? 0
@@ -621,7 +633,7 @@ final class TableGridView: NSView {
             guard glyphRect.contains(point) else { return nil }
             let index = layoutManager.characterIndexForGlyph(at: glyph)
             guard index < storage.length else { return nil }
-            let raw = storage.attribute(.link, at: index, effectiveRange: nil)
+            let raw = storage.attribute(Self.linkKey, at: index, effectiveRange: nil)
             let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
             guard let url,
                   TranscriptMarkdown.isAllowedLinkURL(url) || ReferenceLink.isMarker(url)
@@ -908,7 +920,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     var referenceMarkers: Set<URL> {
-        gridView.cells.joined().reduce(into: []) { $0.formUnion(ReferenceLink.markers(in: $1.storage)) }
+        gridView.cells.joined().reduce(into: []) { $0.formUnion($1.markers) }
     }
 
     func showReferences(_ confirmed: Set<URL>) {

@@ -166,9 +166,14 @@ enum LinkPeekContent {
         for (offset, line) in excerpt.lines.enumerated() {
             let number = excerpt.firstLine + offset
             let label = String(repeating: " ", count: digits - "\(number)".count) + "\(number)  "
-            let isNamed = excerpt.named?.contains(number) ?? true
             out.append(s.run("\n\(label)", s.dim, oneLine: true))
-            out.append(s.run(line, isNamed ? s.primary : s.secondary, oneLine: true))
+            let start = out.length
+            out.append(s.run(line, s.primary, oneLine: true))
+            if excerpt.named?.contains(number) == true {
+                out.addAttribute(
+                    .backgroundColor, value: theme.accent.withAlphaComponent(theme.isDark ? 0.30 : 0.18),
+                    range: NSRange(location: start, length: out.length - start))
+            }
         }
         return out
     }

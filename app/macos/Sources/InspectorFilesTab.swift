@@ -519,7 +519,6 @@ struct InspectorFilesTabView: View {
 
     private var collapsedListTitle: String {
         if state.fileListFilter == .changed && state.diffScope.isSingleEdit { return "Edit" }
-        if state.fileListFilter == .changed && commitHash != nil { return state.diffScope.displayTitle }
         switch viewerMode {
         case .source:
             return filesStore.activeBuffer?.basename ?? "Files"

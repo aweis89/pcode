@@ -84,9 +84,9 @@ enum ReferenceLink {
         return CommitLink.resolvedLinkURL(url, in: view)
     }
 
-    static func markers(in text: NSAttributedString) -> Set<URL> {
+    static func markers(in text: NSAttributedString, key: NSAttributedString.Key = .link) -> Set<URL> {
         var found: Set<URL> = []
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+        text.enumerateAttribute(key, in: NSRange(location: 0, length: text.length)) { value, _, _ in
             if let url = value as? URL, isMarker(url) { found.insert(url) }
         }
         return found

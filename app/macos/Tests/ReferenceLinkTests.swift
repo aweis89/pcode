@@ -100,6 +100,8 @@ import Testing
         #expect(summary.author == "Ada")
         #expect(summary.files == [.init(path: "b.txt", added: 2, removed: 0)])
         #expect(await provider.fetchCommit(merge, in: repo.path).files.map(\.path) == ["b.txt"])
+        // In path order wherever the inspector lists them, whichever was written last.
+        #expect(await provider.fetchCommit(first, in: repo.path).files.allSatisfy { $0.lastModifiedAt == .distantPast })
         #expect(await provider.fetchCommit(first, in: repo.path).files.map(\.added) == [1])
         #expect(await provider.commitSummary("deadbeef0", in: repo.path) == nil)
     }
@@ -209,6 +211,53 @@ import Testing
         let past = LinkPeekContent.Excerpt(text: text, startLine: 99, endLine: nil)
         #expect(past.firstLine == 1 && past.named == nil)
         #expect(LinkPeekContent.Excerpt(text: "", startLine: 1, endLine: nil).lines.isEmpty)
+    }
+
+    @Test func pullRequestCardSaysWhatGitHubSaid() throws {
+        let asked = CreatedPullRequest(
+            repo: "org/repo", number: 12, url: try #require(URL(string: "https://github.com/org/repo/pull/12")),
+            isConfirmed: true, startedAt: .distantPast)
+        func card(_ status: CreatedPRStore.Status?, isAsking: Bool = false) -> String {
+            LinkPeekContent.pullRequest(
+                .init(asked, status: status), isAsking: isAsking, typography: typography, theme: theme).string
+        }
+        func status(_ state: BranchPR.State, isDraft: Bool) -> CreatedPRStore.Status {
+            .init(
+                repo: "org/repo", number: 12, title: "Fix totals", state: state, isDraft: isDraft,
+                createdAt: "", checks: "NONE", reviews: "NONE")
+        }
+        #expect(card(nil, isAsking: true) == "org/repo #12\nAsking GitHub…")
+        #expect(card(nil) == "org/repo #12\nCouldn't get its status from GitHub")
+        #expect(card(status(.open, isDraft: true)) == "Fix totals\norg/repo #12 · Draft")
+        #expect(card(status(.merged, isDraft: true)) == "Fix totals\norg/repo #12 · Merged")
+    }
+
+    @Test func aLineInAnAnswerIsTheOneItsCardShows() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("card-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try (1...40).map { "line \($0)" }.joined(separator: "\n")
+            .write(to: directory.appendingPathComponent("a.py"), atomically: true, encoding: .utf8)
+        let marker = try #require(PathLink.markerURL(forPathText: "a.py:12"))
+        let url = try #require(PathLink.resolve(marker, baseDirectories: [directory.path]))
+        guard case let .file(path, start, end) = LinkPeekTarget.Content(url) else {
+            Issue.record("not a file: \(url)")
+            return
+        }
+        #expect(start == 12)
+        #expect(LinkPeekContent.Excerpt(path: path, startLine: start, endLine: end)?.named == 12...12)
+    }
+
+    @Test func tableLinksAreMarkedByTheAppNotByTextKit() throws {
+        let marker = try #require(PathLink.markerURL(forPathText: "src/a.py"))
+        let text = TranscriptMarkdown.attributedString(forInlineCell: "`src/a.py`", typography: typography, theme: theme)
+        let cell = TableGridView.CellText(text, width: 200, plainStart: 0, plainLength: text.length)
+        // TextKit 1 would paint `.link` blue and underlined, file or no file.
+        #expect(cell.storage.attribute(.link, at: 0, effectiveRange: nil) == nil)
+        #expect(cell.markers == [marker])
+        #expect(cell.underlines(of: []).isEmpty)
+        #expect(cell.underlines(of: [marker]).count == 1)
+        #expect(cell.linkURL(at: CGPoint(x: 5, y: 8)) == marker)
     }
 
     @Test func fileCardPrefersTheSessionsChange() {
