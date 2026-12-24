@@ -1171,7 +1171,7 @@ final class Workspace: ObservableObject {
             return
         }
         var next = spaceLayout
-        let narrow = (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth
+        let narrow = (window?.frame.width ?? .infinity) < LinkLayoutContext.splitMinimumWidth
         let needsSplit = requireSplit && !next.visible.contains(.sessions) && !narrow
         if !next.visible.contains(.browser) || needsSplit {
             if narrow || (!requireSplit && !next.visible.contains(.sessions)) {
@@ -1211,7 +1211,7 @@ final class Workspace: ObservableObject {
             }
             return
         }
-        let narrow = (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth
+        let narrow = (window?.frame.width ?? .infinity) < LinkLayoutContext.splitMinimumWidth
         guard !narrow, (!spaceLayout.isSplit || isRequestHuman) else {
             if isRequestHuman { pane.pendingBrowserReveal = true }
             return

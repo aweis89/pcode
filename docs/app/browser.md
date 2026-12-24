@@ -33,7 +33,9 @@ Use the split button in Browser to choose a second tab or open a new one, or dra
 With **Open Links In** set to **Pcode Browser**, a web link clicked in a live session's Peek card, transcript, inspector, terminal or `/links` opens as one of that session's tabs, with its profile and sign-ins. Where it shows up depends on what's already on screen:
 
 - If Browser is already showing, beside Sessions or in its own window, the link opens there as a new tab. If Browser is split into two pages, it replaces the side you last used.
-- Otherwise Browser opens beside Sessions. In a narrow window, or when Sessions isn't showing, Browser takes the whole window instead.
+- Otherwise it depends on the window's width. In a wide window (1800 points or more, such as a maximized window on a desktop display), Browser opens beside Sessions. In a smaller one, including a full-screen window on a MacBook at its default resolution, or when Sessions isn't showing, Browser takes the whole window.
+
+To get the split on a laptop too, `⌥`-click the link or set **Session Links** to **Beside Sessions**. Windows under 1000 points are too narrow for both, so Browser still takes the whole window there.
 
 In Peek, the link belongs to the session you're previewing, not the one selected behind it. If the session is closed, the link opens in the current Space's Browser with the project's profile, without reopening the session. Use `⌘`-click to open it in the background.
 
@@ -279,7 +281,7 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 | Setting | Options and default | What it controls |
 | --- | --- | --- |
 | **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript, terminal, or `/links` open (using that project's profile when set to **Pcode Browser**) |
-| **Session Links** | **Automatic** (default) or **Browser (Full Width)** (shown when links open in Pcode Browser) | Where a link clicked in a session appears. **Automatic** uses a Browser that's already showing, else opens Browser beside Sessions (see [open links from a session](#open-links-from-a-session)) |
+| **Session Links** | **Automatic** (default), **Beside Sessions** or **Browser (Full Width)** (shown when links open in Pcode Browser) | Where a link clicked in a session appears. **Automatic** uses a Browser that's already showing, else opens Browser beside Sessions in a wide window and full width in a smaller one (see [open links from a session](#open-links-from-a-session)) |
 | **Route terminal CLI commands** | Off (default) or On (available when **Open Links In** is **Pcode Browser**) | Sets `$BROWSER` and prepends a `PATH` shim for `open` in new Pcode terminals and agent shells so CLI auth flows (`gcloud auth login`, `gh auth login`, `aws sso login`, bare `open https://...`) open in Pcode Browser using the project's profile in its Space. Files, folders, and `open` calls with flags (`-a`, `-b`, etc.) pass straight through to `/usr/bin/open`. Turning this off takes effect immediately, even in already-open terminals. |
 | **Archive Tabs** | **After 12 Hours** (default), **After 24 Hours**, **After 7 Days**, **After 30 Days**, or **Never** | How long an unpinned Browser tab can sit unused before it closes into the Archive |
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |

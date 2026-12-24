@@ -68,8 +68,10 @@ extension View {
 /// Open Links In is Pcode Browser. The tab always belongs to the session (its profile,
 /// space and agent access); this only picks where it's displayed.
 enum SessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    /// The Browser pane if one is showing, else Browser beside Sessions.
+    /// The Browser pane if one is showing, else beside Sessions or full width by window size.
     case automatic
+    /// Browser beside Sessions whenever both fit.
+    case beside
     /// Browser on its own, full width.
     case browser
 
@@ -78,6 +80,7 @@ enum SessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .automatic: "Automatic"
+        case .beside: "Beside Sessions"
         case .browser: "Browser (Full Width)"
         }
     }
@@ -85,8 +88,12 @@ enum SessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .automatic:
-            "Opens in the Browser pane if one is showing, else puts Browser beside Sessions. "
+            "Opens in the Browser pane if one is showing, else beside Sessions in a wide window "
+                + "and full width in a laptop-sized one. "
                 + "⌘-click opens in the background, ⇧-click full width, ⌥-click beside Sessions."
+        case .beside:
+            "Opens in the Browser pane if one is showing, else puts Browser beside Sessions, "
+                + "unless the window is too narrow for both. ⇧-click opens full width."
         case .browser:
             "Switches to Browser for every link, or uses the Browser that's already showing. "
                 + "⌥-click opens Browser beside Sessions."
@@ -96,6 +103,7 @@ enum SessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable {
     var disposition: LinkDisposition {
         switch self {
         case .automatic: .automatic
+        case .beside: .besideSessions
         case .browser: .fullWidth
         }
     }
@@ -104,7 +112,8 @@ enum SessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         switch raw {
         case "browser": self = .browser
-        // Legacy "sidepanel" setting migrates to Automatic (Browser beside Sessions).
+        case "beside": self = .beside
+        // Includes the legacy "sidepanel" setting.
         default: self = .automatic
         }
     }
@@ -147,17 +156,26 @@ struct LinkLayoutContext: Equatable {
     var browserVisible: Bool
     var browserPoppedOut = false
     var sessionsVisible: Bool
-    /// Too narrow for two usable panes.
-    var narrow: Bool
+    var windowWidth: CGFloat
     /// False while the agent is driving the session's browser or a fill or handoff waits:
     /// untargeted agent actions land on the active tab, so the link mustn't become it.
     var canActivate: Bool
+
+    /// Below this window width, two panes would leave neither usable.
+    static let splitMinimumWidth: CGFloat = 1000
+    /// From this window width, a page beside Sessions still gets a desktop-sized pane, so
+    /// Automatic splits. Above any MacBook's default resolution (1728 pt on the 16-inch),
+    /// below a maximized window on a 1920 pt display.
+    static let automaticSplitMinimumWidth: CGFloat = 1800
+
+    var canSplit: Bool { sessionsVisible && windowWidth >= Self.splitMinimumWidth }
+    var splitsAutomatically: Bool { sessionsVisible && windowWidth >= Self.automaticSplitMinimumWidth }
 }
 
 extension LinkPresentation {
     /// Respect a layout the person already made; create a sensible one when they haven't.
     /// `explicit` is a modifier click or menu choice; otherwise the disposition came from the
-    /// setting, and a Browser that's already showing wins over going full width.
+    /// setting, and a Browser that's already showing wins over changing the layout.
     static func resolve(
         _ disposition: LinkDisposition, in context: LinkLayoutContext, explicit: Bool = true
     ) -> Self {
@@ -168,17 +186,15 @@ extension LinkPresentation {
         case .background:
             return .background
         case .besideSessions:
-            if context.browserPoppedOut { return .visibleBrowser }
-            if !context.sessionsVisible || context.narrow { return .fullWidth }
-            return .besideSessions
+            if context.browserPoppedOut || (!explicit && context.browserVisible) { return .visibleBrowser }
+            return context.canSplit ? .besideSessions : .fullWidth
         case .fullWidth:
             // Don't drag a Browser the person put in its own window back into this one.
             if context.browserPoppedOut || (!explicit && context.browserVisible) { return .visibleBrowser }
             return .fullWidth
         case .automatic:
             if context.browserVisible { return .visibleBrowser }
-            if !context.sessionsVisible || context.narrow { return .fullWidth }
-            return .besideSessions
+            return context.splitsAutomatically ? .besideSessions : .fullWidth
         }
     }
 }
@@ -213,15 +229,12 @@ struct LinkLayoutReturn: Equatable {
 
 @MainActor
 extension Workspace {
-    /// Below this window width, two panes would leave neither usable.
-    static let linkSplitMinimumWidth: CGFloat = 1000
-
     func linkLayoutContext(for pane: SessionPane) -> LinkLayoutContext {
         LinkLayoutContext(
             browserVisible: spaceLayout.visible.contains(.browser) || browser.presentation.isPoppedOut,
             browserPoppedOut: browser.presentation.isPoppedOut,
             sessionsVisible: spaceLayout.visible.contains(.sessions),
-            narrow: (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth,
+            windowWidth: window?.frame.width ?? .infinity,
             canActivate: pane.browserStore.canActivateUserLink)
     }
 

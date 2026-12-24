@@ -7,30 +7,47 @@ import Testing
 struct SessionLinkRoutingTests {
     private func context(
         browser: Bool = false, poppedOut: Bool = false, sessions: Bool = true,
-        narrow: Bool = false, canActivate: Bool = true
+        width: CGFloat = 1920, canActivate: Bool = true
     ) -> LinkLayoutContext {
         LinkLayoutContext(
             browserVisible: browser || poppedOut, browserPoppedOut: poppedOut, sessionsVisible: sessions,
-            narrow: narrow, canActivate: canActivate)
+            windowWidth: width, canActivate: canActivate)
     }
 
     @Test func automaticRespectsTheLayoutAlreadyThere() {
         #expect(LinkPresentation.resolve(.automatic, in: context()) == .besideSessions)
         #expect(LinkPresentation.resolve(.automatic, in: context(browser: true)) == .visibleBrowser)
         #expect(LinkPresentation.resolve(.automatic, in: context(poppedOut: true)) == .visibleBrowser)
-        #expect(LinkPresentation.resolve(.automatic, in: context(narrow: true)) == .fullWidth)
         #expect(LinkPresentation.resolve(.automatic, in: context(sessions: false)) == .fullWidth)
+    }
+
+    @Test func automaticSplitsOnlyInWideWindows() {
+        // Full-screen windows on a 14-inch and a 16-inch MacBook.
+        for width: CGFloat in [900, 1512, 1728] {
+            #expect(LinkPresentation.resolve(.automatic, in: context(width: width)) == .fullWidth)
+            #expect(LinkPresentation.resolve(.automatic, in: context(browser: true, width: width)) == .visibleBrowser)
+        }
+        for width: CGFloat in [1800, 2560] {
+            #expect(LinkPresentation.resolve(.automatic, in: context(width: width)) == .besideSessions)
+        }
+        // Asking for the split, by ⌥-click or the setting, still gets it on a laptop.
+        for explicit in [true, false] {
+            #expect(LinkPresentation.resolve(
+                .besideSessions, in: context(width: 1512), explicit: explicit) == .besideSessions)
+        }
     }
 
     @Test func explicitChoicesAndBusyBrowsers() {
         #expect(LinkPresentation.resolve(.background, in: context(browser: true)) == .background)
         #expect(LinkPresentation.resolve(.besideSessions, in: context(browser: true)) == .besideSessions)
         #expect(LinkPresentation.resolve(.besideSessions, in: context(poppedOut: true)) == .visibleBrowser)
-        #expect(LinkPresentation.resolve(.besideSessions, in: context(narrow: true)) == .fullWidth)
+        #expect(LinkPresentation.resolve(.besideSessions, in: context(width: 999)) == .fullWidth)
         #expect(LinkPresentation.resolve(.fullWidth, in: context(browser: true)) == .fullWidth)
         #expect(LinkPresentation.resolve(.fullWidth, in: context(poppedOut: true)) == .visibleBrowser)
         // From the setting, a Browser already on screen is used as is.
         #expect(LinkPresentation.resolve(.fullWidth, in: context(browser: true), explicit: false) == .visibleBrowser)
+        #expect(LinkPresentation.resolve(
+            .besideSessions, in: context(browser: true, sessions: false), explicit: false) == .visibleBrowser)
         #expect(LinkPresentation.resolve(.fullWidth, in: context(), explicit: false) == .fullWidth)
         // The agent is driving: the link can't become the active tab, so it opens in the background.
         #expect(LinkPresentation.resolve(.automatic, in: context(browser: true, canActivate: false)) == .background)
@@ -186,6 +203,8 @@ struct SessionLinkRoutingTests {
         settings.sessionLinks = .browser
         let data = try JSONEncoder().encode(settings)
         #expect(try JSONDecoder().decode(BrowserSettings.self, from: data).sessionLinks == .browser)
+        let beside = Data(#"{"openLinksIn":"pcode","sessionLinks":"beside"}"#.utf8)
+        #expect(try JSONDecoder().decode(BrowserSettings.self, from: beside).sessionLinks == .beside)
         let legacySidepanel = Data(#"{"openLinksIn":"pcode","sessionLinks":"sidepanel"}"#.utf8)
         #expect(try JSONDecoder().decode(BrowserSettings.self, from: legacySidepanel).sessionLinks == .automatic)
         let legacy = Data(#"{"openLinksIn":"pcode","sessionLinks":"bogus"}"#.utf8)
