@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ScreenCaptureKit
 import Testing
 @testable import Pcode
 
@@ -126,4 +127,86 @@ struct GUISandboxRecordingTests {
         #expect(MarkdownImage.naturalSize(file) == nil)
         #expect(MarkdownImage.thumbnail(file) == nil)
     }
+
+    @Test func ticksTooCloseTogetherKeepTheFileAndTheLastFrame() async throws {
+        let file = Self.file()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = try GUIRecordingWriter(file: file)
+        writer.push(try Self.frame(gray: 40))
+        try await Self.run(writer, from: 0, for: 1)
+        // Closer than one step of the video's clock, and the last thing that happens.
+        for (step, gray) in [(1, 90), (2, 200)] as [(Int, UInt8)] {
+            writer.push(try Self.frame(gray: gray))
+            writer.tick(at: 1 + Double(step) * 0.0002)
+        }
+        let seconds = try #require(await writer.finish())
+        #expect(try await Self.color(of: file, at: seconds - 0.02, x: 700, y: 400).redComponent > 0.6)
+    }
+
+    /// A sandbox whose session "s" has one (made-up) app and is recording it.
+    @MainActor private static func recording(pid: pid_t = getpid()) throws -> (GUISandbox, GUISandboxSession, URL) {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: NoDisplay()), defaults: suite)
+        sandbox.enabled = true
+        let session = sandbox.session("s", directory: "/tmp")
+        session.admit(pid, name: "App", simulator: true)  // Never quit by the sandbox.
+        let file = file()
+        let capture = try GUIRecorder.Capture(file: file, filter: SCContentFilter())
+        capture.feed(try frame(gray: 40))
+        session.recorder = GUIRecorder(capture: capture, displayID: 0, shown: [pid])
+        return (sandbox, session, file)
+    }
+
+    @Test @MainActor func losingTheLastAppEndsTheRecordingAndItCanBeCollected() async throws {
+        let (sandbox, session, file) = try Self.recording()
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(session.recorder?.isRecording == true)
+        session.forget(getpid())
+        #expect(session.recorder?.isRecording == false)
+        // No permission in tests, and none is needed to collect it.
+        let reply = await sandbox.perform("record", params: ["on": false], session: session)
+        #expect(reply["path"] as? String == file.path)
+        #expect((reply["message"] as? String)?.contains("The app is gone.") == true)
+        let again = await sandbox.perform("record", params: ["on": false], session: session)
+        #expect(again["ok"] as? Bool == false)
+    }
+
+    @Test @MainActor func turningTheSandboxOffKeepsTheRecordingForItsSession() async throws {
+        let (sandbox, session, file) = try Self.recording()
+        defer { try? FileManager.default.removeItem(at: file) }
+        sandbox.enabled = false
+        #expect(session.recorder?.isRecording == false)
+        let next = sandbox.session("s", directory: "/tmp")
+        #expect(next !== session)
+        let reply = await sandbox.perform("record", params: ["on": false], session: next)
+        #expect(reply["path"] as? String == file.path)
+        #expect((reply["message"] as? String)?.contains("turned off") == true)
+    }
+
+    @Test @MainActor func closingAfterTheAppQuitHandsOverTheRecording() async throws {
+        // A process that has exited: its number belongs to nobody.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        let (sandbox, session, file) = try Self.recording(pid: process.processIdentifier)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reply = await sandbox.perform("close", params: [:], session: session)
+        #expect(reply["ok"] as? Bool == true)
+        #expect(reply["path"] as? String == file.path)
+        #expect(session.recorder == nil)
+    }
+}
+
+private final class NoDisplay: VirtualDisplayBackend {
+    func create(name: String, size: CGSize) -> Result<(id: CGDirectDisplayID, handle: AnyObject), VirtualDisplayError> {
+        .failure(.init(description: "none"))
+    }
+    func place(_ id: CGDirectDisplayID, at origin: CGPoint) {}
+    func physicalDisplayBounds(excluding id: CGDirectDisplayID?) -> [CGRect] { [] }
+    func bounds(of id: CGDirectDisplayID) -> CGRect { .zero }
+    func existingDisplay() -> CGDirectDisplayID? { nil }
+    func isOnline(_ id: CGDirectDisplayID) -> Bool { false }
+    func requestFromProvider() -> Bool { false }
+    func withCreationLock<T>(_ body: () -> T) -> T { body() }
 }

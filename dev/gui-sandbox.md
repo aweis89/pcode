@@ -84,7 +84,8 @@ a focused text field isn't cut.
 
 A recording ends once: `gui_record stop`, pause, take over, the last app closing or
 quitting, the session ending, a capture error, or the 5 minute video / 30 minute
-wall limit. `GUIRecorder.finish` returns the same result to every caller, and the
+wall limit. `GUISandboxSession.forget` covers every way the last app can go.
+`GUIRecorder.finish` returns the same result to every caller, and the
 session keeps it until the agent collects it.
 
 Test builds have no Screen Recording permission, so the tests feed the writer

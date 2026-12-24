@@ -66,6 +66,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         processes.removeValue(forKey: pid)
         apps.removeAll { $0.pid == pid }
         if lastPID == pid { lastPID = apps.last?.pid }
+        // However the last app went, nothing is left to record.
+        if apps.isEmpty { recorder?.finish(note: "The app is gone.") }
     }
 
     func isSimulator(_ pid: pid_t) -> Bool { allowlist.simulator == pid }

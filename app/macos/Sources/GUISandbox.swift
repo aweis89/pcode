@@ -18,7 +18,7 @@ final class GUISandbox: ObservableObject {
     @Published var enabled: Bool {
         didSet {
             defaults.set(enabled, forKey: Self.enabledKey)
-            if !enabled { closeAll() }
+            if !enabled { turnOff() }
         }
     }
 
@@ -30,6 +30,8 @@ final class GUISandbox: ObservableObject {
     }
 
     @Published private(set) var sessions: [String: GUISandboxSession] = [:]
+    /// Recordings that turning the sandbox off ended, for each session to still collect.
+    private var uncollected: [String: GUIRecorder] = [:]
     let preview = VirtualDisplayPreview()
     let display: VirtualDisplay
     private let defaults: UserDefaults
@@ -91,6 +93,7 @@ final class GUISandbox: ObservableObject {
             return existing
         }
         let made = GUISandboxSession(id: id, directory: directory)
+        made.recorder = uncollected.removeValue(forKey: id)
         sessions[id] = made
         return made
     }
@@ -104,6 +107,7 @@ final class GUISandbox: ObservableObject {
     /// The session closed: quit what it launched (rescuing anything that won't quit),
     /// and give up the display if nobody else is on it.
     func endSession(_ id: String) {
+        uncollected[id] = nil
         guard let session = sessions.removeValue(forKey: id) else { return }
         session.recorder?.finish()
         // Anything still waiting on the approval prompt gets no answer.
@@ -121,6 +125,14 @@ final class GUISandbox: ObservableObject {
 
     func closeAll() {
         for id in Array(sessions.keys) { endSession(id) }
+    }
+
+    /// The setting went off. The coding sessions live on, so what they recorded is kept.
+    private func turnOff() {
+        let recorders = sessions.compactMapValues(\.recorder)
+        for recorder in recorders.values { recorder.finish(note: "The GUI Sandbox was turned off.") }
+        closeAll()
+        uncollected.merge(recorders) { _, new in new }
     }
 
     /// Bring every sandboxed window to the main display (the manual "Rescue Windows").
@@ -182,7 +194,6 @@ final class GUISandbox: ObservableObject {
     /// request prunes it first, the next sweep won't see a change and stops its timer.
     private func pruneExited(_ session: GUISandboxSession) {
         if session.pruneExited(), session.apps.isEmpty {
-            session.recorder?.finish(note: "The app quit.")
             releaseIfUnused(session)
             updateSweep()
         }
@@ -210,10 +221,11 @@ final class GUISandbox: ObservableObject {
         _ action: String, params: [String: Any], session: GUISandboxSession
     ) async -> [String: Any] {
         if action == "status" { return status(session) }
+        // Collecting a recording always works, whatever ended it: a pause, the app quitting,
+        // a permission taken away or the sandbox turned off.
+        if action == "record", params["on"] as? Bool == false { return await stopRecording(session) }
         if let refusal = await gate(action, session: session) { return refusal }
         if action == "close" { return await closeSaving(params, session: session) }
-        // Collecting a recording always works: pausing or quitting the app ended it.
-        if action == "record", params["on"] as? Bool == false { return await stopRecording(session) }
         if session.paused {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."
@@ -320,17 +332,20 @@ final class GUISandbox: ObservableObject {
         defer { session.startingRecording = false }
         do {
             let recorder = try await GUIRecorder.start(displayID: displayID, pids: Set(session.runningPIDs()))
-            session.recorder = recorder
             // The pane closed, or the user paused it, while the capture started.
             guard isLive(session), !session.paused, !session.apps.isEmpty else {
-                session.recorder = nil
                 if let left = await recorder.finish().value { try? FileManager.default.removeItem(at: left.file) }
                 return Self.failure(.paused, "The recording didn't start: the user paused the agent, or the app is gone.")
             }
+            let earlier = session.recorder
+            session.recorder = recorder
+            let started = "Recording. Clicks, keys and scrolling are marked on the video, and still stretches are cut."
+            // One that ended by itself and was never collected.
+            guard let earlier, let saved = await earlier.finish().value else { return ["ok": true, "message": started] }
+            return ["ok": true, "path": saved.file.path, "message": "\(started) Your previous recording: \(saved.message)"]
         } catch {
             return Self.failure(.noDisplay, "Couldn't record the virtual display: \(error.localizedDescription)")
         }
-        return ["ok": true, "message": "Recording. Clicks, keys and scrolling are marked on the video, and still stretches are cut."]
     }
 
     private func stopRecording(_ session: GUISandboxSession) async -> [String: Any] {
@@ -339,18 +354,23 @@ final class GUISandbox: ObservableObject {
         }
         let recording = await recorder.finish().value
         if session.recorder === recorder { session.recorder = nil }
-        guard let recording else { return Self.failure(.noDisplay, "The recording came out empty.") }
+        guard let recording else { return Self.failure(.noDisplay, "Nothing was captured, or the video couldn't be saved.") }
         return ["ok": true, "path": recording.file.path, "seconds": recording.duration, "message": recording.message]
     }
 
     /// Closing the last app ends a recording. Save it first, while the app is still there,
     /// and hand it over with the reply.
     private func closeSaving(_ params: [String: Any], session: GUISandboxSession) async -> [String: Any] {
+        // An app that already quit must not count as one that stays.
+        pruneExited(session)
         let pids = session.apps.map(\.pid)
         let closesAll = params["pid"] == nil || pids.allSatisfy { Int($0) == (params["pid"] as? NSNumber)?.intValue }
-        guard closesAll, session.recorder != nil else { return close(params, session: session) }
-        let saved = await stopRecording(session)
+        guard closesAll, let recorder = session.recorder else { return close(params, session: session) }
+        _ = await recorder.finish().value
         var reply = close(params, session: session)
+        // A refused close leaves the recording to be collected.
+        guard reply["ok"] as? Bool == true else { return reply }
+        let saved = await stopRecording(session)
         guard let path = saved["path"] else { return reply }
         reply["path"] = path
         reply["message"] = "\(reply["message"] ?? "") \(saved["message"] ?? "")"

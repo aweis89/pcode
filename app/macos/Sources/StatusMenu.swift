@@ -137,6 +137,7 @@ struct StatusMenuView: View {
 
     @ObservedObject var store: AgentStatusStore
     let close: () -> Void
+    @State private var listHeight: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -151,12 +152,13 @@ struct StatusMenuView: View {
                     .foregroundStyle(.secondary)
                     .padding(14)
             } else {
-                // Shrinks to a short list, scrolls a long one.
-                ViewThatFits(in: .vertical) {
-                    sections
-                    ScrollView { sections }
+                // Shrinks to a short list, scrolls a long one. One copy of the rows either
+                // way (not `ViewThatFits`), so a half-typed reply survives the list growing.
+                ScrollView {
+                    sections.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
-                .frame(maxHeight: 460)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(listHeight, 460))
             }
             Divider()
             footer
@@ -297,12 +299,8 @@ private struct StatusMenuApproval: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Shown whole (scrolling if long): nobody should allow half a command.
-            ViewThatFits(in: .vertical) {
-                text
-                ScrollView { text }
-            }
-            .frame(maxHeight: Self.textHeight)
-            .onGeometryChange(for: Bool.self) { $0.size.height >= Self.textHeight - 0.5 } action: { scrolls = $0 }
+            // Measured from the text, not its box: the hint must not change the answer.
+            FittedScroll(maxHeight: Self.textHeight, overflowing: $scrolls) { text }
             if scrolls {
                 Label("Scroll to read all of it", systemImage: "arrow.up.and.down")
                     .font(.system(size: 11, weight: .medium))

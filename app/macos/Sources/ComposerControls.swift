@@ -356,7 +356,7 @@ struct ApprovalCard: View {
 /// Selectable, wrapping text that is only as tall as it needs to be, and scrolls once it
 /// passes `maxHeight`. A bare `ScrollView` always grows to its cap, which left short
 /// approval messages in a mostly empty box.
-private struct FittedScroll<Content: View>: View {
+struct FittedScroll<Content: View>: View {
     let maxHeight: CGFloat
     /// Set to whether the text is taller than `maxHeight`.
     var overflowing: Binding<Bool>? = nil

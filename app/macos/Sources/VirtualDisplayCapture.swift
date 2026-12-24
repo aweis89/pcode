@@ -37,19 +37,20 @@ enum VirtualDisplayCapture {
     }
 
     /// The capture filter: only `onlyPIDs`' windows when given (agents), else the whole
-    /// display minus Pcode (the user's preview).
-    static func filter(for displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>? = nil) async throws -> (SCContentFilter, SCDisplay) {
+    /// display minus Pcode (the user's preview). Also which of `onlyPIDs` it covers: the
+    /// system may not list an app that has only just started.
+    static func filter(for displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>? = nil) async throws -> (SCContentFilter, Set<pid_t>) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw VirtualDisplayError(description: "The virtual display isn't available to screen capture yet.")
         }
         if let onlyPIDs {
             let apps = content.applications.filter { onlyPIDs.contains($0.processID) && $0.processID != getpid() }
-            return (SCContentFilter(display: display, including: apps, exceptingWindows: []), display)
+            return (SCContentFilter(display: display, including: apps, exceptingWindows: []), Set(apps.map(\.processID)))
         }
         // Never show Pcode's own windows, even if one strays onto the display.
         let own = content.applications.filter { $0.processID == getpid() }
-        return (SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []), display)
+        return (SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []), [])
     }
 }
 
