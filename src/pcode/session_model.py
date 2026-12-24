@@ -447,10 +447,11 @@ class SessionModel:
         """Which sessions the choice reaches, and what new ones start on when that is Auto."""
         if (
             not saved
-            and self._auto is None
             and not self.controller.conductor_mode
             and load_preferences().get("auto_model") == "on"
         ):
+            if self._auto is not None:
+                return "New sessions start on Auto too."
             return "This session only; new sessions still start on Auto."
         return scope(saved)
 

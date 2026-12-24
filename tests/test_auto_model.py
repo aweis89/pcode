@@ -294,6 +294,8 @@ async def test_a_model_overrides_auto_here_and_leaves_the_default(session):
     assert app.controller.auto is None
     assert "new sessions still start on Auto" in app.shown.getvalue()
     assert default_startup_model() == "auto"
+    await commands.select("auto")
+    assert "New sessions start on Auto too." in app.shown.getvalue()
 
     await commands.select("openai-codex:gpt-6.2-sol --save")
     assert default_startup_model() == "openai-codex:gpt-6.2-sol"
