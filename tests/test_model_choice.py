@@ -19,8 +19,10 @@ from pydantic_ai.models.function import FunctionModel
 from rich.console import Console
 
 from pcode import profiles
+from pcode.agent import build_failover_model
 from pcode.app import PreviewApp
 from pcode.aside import SideTarget
+from pcode.fallback_chains import FailoverModel, save_chain
 from pcode.live import AgentRuntime
 from pcode.preferences import load_preferences, model_efforts, save_model_effort, save_preferences
 from pcode.sessions import SavedSession, read_info
@@ -287,6 +289,54 @@ def test_a_failed_adoption_on_a_backup_gives_back_what_it_fell_back_from(session
         session.limited.add(CODEX)
         await session.turn()
         session.settled_on(CODEX, CLAUDE)
+
+    session.run(work)
+
+
+@pytest.mark.parametrize("signed_in_to", ["openai-codex", "claude"])
+def test_a_login_during_a_failover_leaves_the_agent_on_the_model_it_may_give_back(
+    session, monkeypatch, signed_in_to
+):
+    """What the login rebuilds is the agent's own model, not the backup the session shows."""
+    monkeypatch.setattr("pcode.agent.resolve_model", session._model)
+
+    async def work():
+        turn = await session.start_failover()
+        before = session.controller.runtime.agent.model
+        await session.controller.session_model.refresh_async(changed_provider=signed_in_to)
+        rebuilt = session.controller.runtime.agent.model is not before
+        assert rebuilt == (signed_in_to == "claude")
+        session.broken.add(CODEX)
+        await session.finish(turn)
+        session.settled_on(CLAUDE)
+
+    session.run(work)
+
+
+@pytest.mark.parametrize("adopted", [True, False])
+def test_a_chain_edited_during_a_failover_stays_the_agents_model(tmp_path, monkeypatch, adopted):
+    save_chain("work", [CLAUDE, CODEX])
+    session = Session(tmp_path, monkeypatch, model="chain:work")
+    session.controller.runtime.agent.model = build_failover_model("chain:work")
+
+    async def work():
+        session.limited.add(CLAUDE)
+        session.answering = asyncio.Event()
+        turn = asyncio.create_task(session.turn())
+        await session.answering.wait()
+        assert session.now[0] == CODEX
+        await session.command(f"/chain add work {CLAUDE} {CODEX} {GEMINI}")
+        chain = session.controller.runtime.agent.model
+        assert isinstance(chain, FailoverModel)
+        assert [candidate.spec for candidate in chain.candidates] == [CLAUDE, CODEX, GEMINI]
+        if not adopted:
+            session.broken.add(CODEX)
+        await session.finish(turn)
+        if adopted:
+            session.settled_on(CODEX, CLAUDE)
+        else:
+            assert session.now == ("chain:work", "")
+            assert session.controller.runtime.agent.model is chain
 
     session.run(work)
 

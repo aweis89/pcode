@@ -532,9 +532,14 @@ class SessionModel:
         changed_profile: str | None,
         failover_only: bool,
     ) -> tuple[object, str, bool] | None:
-        """Return `(agent, model_spec, is_failover)` when `agent.model` should be rebuilt."""
+        """Return `(agent, model_spec, is_failover)` when `agent.model` should be rebuilt.
+
+        While `adopting`, that is still the model a limit moved the session off: the
+        backup gets an agent of its own, and if it cannot, this one carries on.
+        """
         agent = getattr(self.runtime, "agent", None)
-        current = self.model or ""
+        choice = self._replaced.choice if self._replaced is not None else self._choice
+        current = choice.model or ""
         if agent is None or not current:
             return None
         from pcode.accounts import account_provider, parse_model_spec
