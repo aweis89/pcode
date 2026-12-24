@@ -736,7 +736,7 @@ class _Client:
         self.host.controller.side_questions.cancel()
 
     def dismiss_auth_retry(self) -> None:
-        self.host.controller.dismiss_auth_retry()
+        self.host.controller.auth_retry.stop_watching()
 
     def watch_job(self, job_id) -> None:
         self.host.controller.watch_job(job_id)
@@ -2366,7 +2366,7 @@ class SessionHost:
         jobs = getattr(controller.runtime, "jobs", None)
         work = (
             (self.busy, "a turn or command is running"),
-            (controller.holds.held(HoldKind.COMMAND), "a command is running"),
+            (controller.holds.held(HoldKind.COMMAND, HoldKind.BRANCH), "a command is running"),
             # A job outlives its host, but its finish would wake nobody. Not one
             # adopted from an exited pcode: it never wakes this session, and
             # stopping leaves it for the next pcode to adopt. Counting it let a

@@ -348,9 +348,9 @@ class MessageQueue:
 
     def _next_command(self) -> QueuedCommand | None:
         moving = self._holds.held(HoldKind.MOVE)  # It goes along, or runs once the session stays.
-        starting = self._holds.held(HoldKind.STARTUP)
+        display_only = self._holds.held(HoldKind.STARTUP, HoldKind.BRANCH)
         for command in self._commands:
-            may_run = not moving and (not starting or command.name in FRONTEND_COMMANDS)
+            may_run = not moving and (not display_only or command.name in FRONTEND_COMMANDS)
             if command.dropped or may_run:
                 return command
         return None
@@ -358,8 +358,8 @@ class MessageQueue:
     async def next_command(self) -> QueuedCommand:
         """The next command to run (or, dropped, to report), once one may go.
 
-        Until the agent is built only commands for the display go, ahead of the
-        rest, which keep their order.
+        Until the agent is built, and while the conversation changes branch, only
+        commands for the display go, ahead of the rest, which keep their order.
         """
         await self._holds.until(lambda: self._next_command() is not None)
         command = self._next_command()

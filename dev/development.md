@@ -86,7 +86,8 @@ pcode customizes Pydantic AI through capabilities and model/provider subclasses;
 - `src/pcode/prompt_keys.py`: the editor's key bindings and leader-key shortcuts.
 - `src/pcode/controller.py`: `SessionController`, the session's queues, turns and
   slash commands. Its collaborators each own one area and its state: `logins.py`
-  (sign-in and sign-out), `side_questions.py` (`/btw`), `mcp_servers.py` (`/mcp`),
+  (sign-in and sign-out), `auth_retry.py` (retrying a turn that failed for want of a
+  sign-in), `side_questions.py` (`/btw`), `mcp_servers.py` (`/mcp`),
   `session_names.py` (titles and `/rename`), `session_overview.py` (`/status`) and
   `command_jobs.py` (slow commands). Three share the model. `session_model.py`
   (`SessionModel`) says which one runs next and why, and is the only place that assigns

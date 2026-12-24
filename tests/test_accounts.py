@@ -412,8 +412,8 @@ def test_login_codex_named_profile_and_logout(tmp_path, monkeypatch):
     monkeypatch.setattr("pcode.agent.resolve_model", lambda m: f"rebuilt {m}")
 
     app.handle("/login openai-codex@work")
-    assert app.controller.login_requested == "openai-codex@work"
-    asyncio.run(app.controller.perform_login())
+    assert app.controller.logins.requested == "openai-codex@work"
+    asyncio.run(app.controller.logins.perform_login())
 
     assert seen_paths == [profile_credentials_path("openai-codex", "work")]
     assert runtime.agent.model == "rebuilt openai-codex@work:gpt-5.6-luna"
@@ -424,7 +424,7 @@ def test_login_codex_named_profile_and_logout(tmp_path, monkeypatch):
     buffer.truncate(0)
     buffer.seek(0)
     app.handle("/logout openai-codex@work")
-    assert app.controller.logout_requested == "openai-codex@work"
+    assert app.controller.logins.logout_requested == "openai-codex@work"
     asyncio.run(app.controller.logins.perform_logout())
     assert "Removed stored profile openai-codex@work" in buffer.getvalue()
     assert configured_profiles("openai-codex") == []
@@ -441,8 +441,8 @@ def test_login_api_key_profile_via_secret_prompt(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.controller.view, "read_secret", fake_read_secret)
     app.handle("/login anthropic@work")
-    assert app.controller.login_requested == "anthropic@work"
-    asyncio.run(app.controller.perform_login())
+    assert app.controller.logins.requested == "anthropic@work"
+    asyncio.run(app.controller.logins.perform_login())
 
     output = buffer.getvalue()
     assert "Saved API key for anthropic@work" in output

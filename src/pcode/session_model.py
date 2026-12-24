@@ -278,7 +278,7 @@ class SessionModel:
         self._generation += 1
         self._replaced = None
         self._choice = Choice(model)
-        controller.clear_auth_failure()
+        controller.auth_retry.clear()
         self.set_team(team)
         await self.runtime.refresh_context()
         controller._persist_session_context()

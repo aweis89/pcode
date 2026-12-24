@@ -38,6 +38,7 @@ from pcode.aside import (
     model_fragment,
     prompt_target,
 )
+from pcode.auth_retry import AuthRetry
 from pcode.command_jobs import CommandJobs
 from pcode.commands import Command, CommandRegistry
 from pcode.error_report import error_message, workspace_gone
@@ -252,12 +253,6 @@ QUERIES = {
     "keep_thread": attrgetter("side_questions.keep_thread"),
     "navigate_tree": attrgetter("navigate_tree"),
 }
-
-# Poll interval and lifetime for auto-continuing a turn parked on expired
-# Google Cloud ADC once fresh credentials land on disk.
-AUTH_WATCH_POLL_SECONDS = 2.0
-AUTH_WATCH_SETTLE_SECONDS = 0.5
-AUTH_WATCH_MAX_SECONDS = 1800.0
 
 
 def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> str | None:
@@ -532,7 +527,10 @@ class SessionController:
     - `model_commands` (`pcode.model_commands.ModelCommands`): the `/model`
       picker and its catalog, `/team` and `/chain`; `model_completions`
       completes their arguments, here and in an attached terminal.
-    - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out.
+    - `logins` (`pcode.logins.Logins`): provider sign-in and sign-out, and the
+      sign-in waiting in the browser.
+    - `auth_retry` (`pcode.auth_retry.AuthRetry`): the turn that failed for want
+      of a sign-in, retried once there is one.
     - `side_questions` (`pcode.side_questions.SideQuestions`): `/btw` and its threads.
     - `mcp_servers` (`pcode.mcp_servers.McpServers`): `/mcp`, enabling servers and
       signing out of them, and their status in Pcode.app.
@@ -542,7 +540,8 @@ class SessionController:
     - `turns` (`pcode.running_turn.Turns`): the message being worked on, from
       being taken off the queue until it has settled, and why it was stopped.
     - `holds` (`pcode.queue_holds.QueueHolds`): what keeps queued messages from
-      starting: startup, a slash command, MCP work, a history rewrite, a move.
+      starting: startup, a slash command, MCP work, a compaction, a change of
+      branch, a move.
     - `command_jobs` (`pcode.command_jobs.CommandJobs`): slow commands' work.
     - `names` (`pcode.session_names.SessionNames`): `/rename` and session titles.
     - `overview` (`pcode.session_overview.SessionOverview`): the rows of `/status`.
@@ -622,10 +621,8 @@ class SessionController:
         self.skill_mcp_requested: tuple[str, tuple[str, ...]] | None = None
         self.reload_requested = False
         self.reload_pending = False  # Asked for mid-turn; `consume` runs it between turns.
-        self.login_requested: str | None = None
-        self.logout_requested: str | None = None
-        # Runs the sign-ins and sign-outs those two ask for.
         self.logins = Logins(self)
+        self.auth_retry = AuthRetry(self)
         # Side questions (/btw), which run beside the conversation and never enter the queue.
         self.side_questions = SideQuestions(self)
         # Plan usage warnings from `claude:` models; the limits are the
@@ -653,14 +650,6 @@ class SessionController:
         self._stalled_since: float | None = None
         self._stall_reported = False
         self.compact_task: asyncio.Task | None = None
-        # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
-        self.login_task: asyncio.Task | None = None
-        # Target of the active `login_task` (e.g. "claude", "openai-codex@work").
-        self._login_source: str | None = None
-        # True while `perform_login` awaits `login_task` inside `consume_commands`.
-        self._login_blocking = False
-        # Background ADC watcher while parked on a Google Cloud RefreshError.
-        self._auth_watch_task: asyncio.Task | None = None
         # MCP work: the change in progress, and what is known of each server.
         self.mcp_servers = McpServers(self)
         # The watched job's output tail, as last pinned in the live panel.
@@ -1589,12 +1578,16 @@ class SessionController:
         return name in TERMINAL_COMMANDS or self.registry.find(name) is not None
 
     def tasks(self) -> list[asyncio.Task]:
-        work = (self.turns.task, self.mcp_servers.task, self.compact_task, self.login_task)
+        work = (self.turns.task, self.mcp_servers.task, self.compact_task, self.logins.task)
         return [task for task in work if task]
 
     def working(self) -> bool:
         """A turn, MCP work, or a history rewrite is running."""
         return any(not task.done() for task in self.tasks())
+
+    def foreground_tasks(self) -> list[asyncio.Task]:
+        """What is running, bar a sign-in, which may wait in the browser beside it."""
+        return [t for t in self.tasks() if t is not self.logins.task and not t.done()]
 
     def open_queue(self) -> None:
         """The agent is built, or failed to be: what was sent meanwhile goes ahead."""
@@ -1765,7 +1758,7 @@ class SessionController:
             if owner is not None:
                 owner.dropped()
             return
-        self._cancel_auth_watch()
+        self.auth_retry.stop_watching()
         if mode == "steering" and prompt_target(text)[0] is not None:
             # A turn cannot change models mid-request: a prompt naming one gets
             # its own turn on it, never spliced into one that starts first.
@@ -1797,66 +1790,9 @@ class SessionController:
         provider = (self.model or "").partition(":")[0]
         return PROVIDERS.get(provider, "Model")
 
-    @staticmethod
-    def _login_needs_secret_prompt(source: str | None) -> bool:
-        return source == "antigravity" or (
-            bool(source) and "@" in source and not source.startswith("openai-codex@")
-        )
-
-    def _login_runs_beside(self) -> bool:
-        """Whether other work or queued prompts mean a sign-in must run beside them."""
-        other_working = any(
-            task is not self.login_task and not task.done() for task in self.tasks()
-        )
-        return other_working or bool(self.activity.queued_prompts)
-
-    def _model_matches_login_source(self, spec: str) -> bool:
-        """Whether `spec` uses the same provider (and profile, if scoped) as `_login_source`."""
-        from pcode.accounts import account_provider, parse_model_spec
-
-        parsed = parse_model_spec(spec)
-        if not self._auth_provider_matches(parsed.provider, self._login_source):
-            return False
-        source = self._login_source or ""
-        if "@" in source:
-            source_provider, _, source_profile = source.partition("@")
-            if account_provider(parsed.provider) != account_provider(source_provider):
-                return False
-            return parsed.is_wildcard or parsed.profile == source_profile
-        return parsed.profile is None or parsed.is_wildcard
-
-    def _should_cancel_blocking_login(self, text: str) -> bool:
-        """Whether an incoming command switches away from a blocking sign-in."""
-        if not self._login_blocking or self.login_task is None or self.login_task.done():
-            return False
-        parts = text.strip().split(maxsplit=1)
-        if not parts:
-            return False
-        name = parts[0]
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if name == "/login":
-            target = self.logins.resolve_target(arg)
-            if target is None or target == self._login_source:
-                return False
-            # Don't cancel a waiting browser sign-in if the incoming interactive
-            # sign-in will be refused because prompts or other work are queued.
-            if self._login_needs_secret_prompt(target) and self._login_runs_beside():
-                return False
-            return True
-        if name == "/model" and arg:
-            from pcode.models import has_provider
-
-            words = [word for word in arg.split() if word != SAVE_FLAG]
-            if len(words) == 1 and has_provider(words[0]):
-                return not self._model_matches_login_source(words[0])
-        return False
-
     def command(self, text: str, tag: object = None) -> None:
         """Queue a slash command; `tag` travels with it back to the terminal."""
-        if self._should_cancel_blocking_login(text):
-            assert self.login_task is not None
-            if not self.login_task.cancelling():
-                self.login_task.cancel()
+        self.logins.give_way_to(text)
         idle = not self.activity.busy and not self.activity.queued_prompts
         self.queue.put_command(text, idle=idle, tag=tag)
         # Enter + Ctrl+C in one input batch must cancel a pending activation
@@ -1899,13 +1835,13 @@ class SessionController:
         clear_wake = getattr(self.runtime, "clear_provider_wake", None)
         if callable(clear_wake):
             clear_wake(quarantine=True)
-        active = [task for task in self.tasks() if not task.done()]
-        # A sign-in waiting beside a turn is not what Ctrl+C aims at: it
-        # carries on, and goes with the next Ctrl+C once nothing else runs.
+        active = self.foreground_tasks()
         # A turn yet to start has no task: `_run_message` looks before it does.
         starting = self.turns.starting
-        if starting or any(task is not self.login_task for task in active):
-            active = [task for task in active if task is not self.login_task]
+        # A sign-in waiting beside a turn is not what Ctrl+C aims at: it
+        # carries on, and goes with the next Ctrl+C once nothing else runs.
+        if not (active or starting):
+            active = [task for task in self.tasks() if not task.done()]
         # Ctrl+C means "stop working", so a command the turn is waiting on is
         # stopped with it. A typed follow-up takes the other branch and only
         # abandons the wait. Either way a job the model explicitly backgrounded
@@ -1938,128 +1874,11 @@ class SessionController:
 
     def cancel_all(self) -> None:
         """The session is ending: stop what Ctrl+C would, and a sign-in it spares."""
-        self._cancel_auth_watch()
+        self.auth_retry.stop_watching()
         if not self.running and self.runtime is not None:
             self.runtime.interrupt_cancel = True
         self.cancel()
-        if self.login_task is not None:
-            self.login_task.cancel()
-
-    def _cancel_auth_watch(self) -> None:
-        task, self._auth_watch_task = self._auth_watch_task, None
-        if task is not None and not task.done():
-            try:
-                current = asyncio.current_task()
-            except RuntimeError:
-                current = None
-            if task is not current:
-                task.cancel()
-
-    def clear_auth_failure(self) -> None:
-        """Forget that a turn failed for a sign-in: what is asked next is not that turn."""
-        self.activity.failed_auth_provider = ""
-        self._cancel_auth_watch()
-
-    def dismiss_auth_retry(self) -> None:
-        """Stop auto-continuing after the user dismisses an auth failure notice."""
-        self._cancel_auth_watch()
-
-    @staticmethod
-    def _auth_provider_matches(failed_provider: str, login_source: str | None) -> bool:
-        if not failed_provider or not login_source:
-            return False
-        if failed_provider == login_source:
-            return True
-        from pcode.accounts import account_provider
-
-        failed_base, failed_sep, _ = failed_provider.partition("@")
-        if failed_sep:
-            return False
-        login_base, _, _ = login_source.partition("@")
-        norm_failed = account_provider(failed_base)
-        norm_login = account_provider(login_base)
-        return bool(norm_failed) and norm_failed == norm_login
-
-    def _can_auto_continue_auth(self, login_source: str | None) -> bool:
-        return (
-            not self.closing()
-            and self.running
-            and self.activity.turn_outcome == "failed"
-            and self._auth_provider_matches(self.activity.failed_auth_provider, login_source)
-            and not self.working()
-            and not self.queue.busy
-            and self.login_task is None
-        )
-
-    def _start_auth_watch(self, provider: str) -> None:
-        """Watch Google Cloud ADC on disk while parked on a RefreshError."""
-        self._cancel_auth_watch()
-        if (
-            provider != "google-cloud"
-            or not self.running
-            or self.closing()
-            or not self.model
-            or not hasattr(self.runtime, "resend_prompt")
-        ):
-            return
-        from pcode.google_cloud_login import adc_file_stamp
-
-        initial_stamp = adc_file_stamp()
-        self._auth_watch_task = asyncio.create_task(self._watch_google_cloud_adc(initial_stamp))
-
-    async def _watch_google_cloud_adc(self, initial_stamp: tuple[int, int] | None) -> None:
-        from pcode.google_cloud_login import adc_file_stamp, reset_google_cloud_credentials
-
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + AUTH_WATCH_MAX_SECONDS
-        try:
-            while loop.time() < deadline:
-                await asyncio.sleep(AUTH_WATCH_POLL_SECONDS)
-                if not self._can_auto_continue_auth("google-cloud"):
-                    return
-                current = adc_file_stamp()
-                if current is None or current == initial_stamp:
-                    continue
-                if AUTH_WATCH_SETTLE_SECONDS > 0:
-                    await asyncio.sleep(AUTH_WATCH_SETTLE_SECONDS)
-                if not self._can_auto_continue_auth("google-cloud") or adc_file_stamp() is None:
-                    return
-                agent = getattr(self.runtime, "agent", None)
-                if agent is not None:
-                    reset_google_cloud_credentials(agent.model)
-                await self.session_model.refresh_async(changed_provider="google-cloud")
-                if not self._can_auto_continue_auth("google-cloud"):
-                    return
-                # Nothing in the transcript said a sign-in happened (it ran in
-                # another terminal), so say why the turn is starting again.
-                self._auto_continue_after_auth(
-                    "Google Cloud credentials refreshed; retrying the last request."
-                )
-                return
-        except asyncio.CancelledError:
-            raise
-        finally:
-            if self._auth_watch_task is asyncio.current_task():
-                self._auth_watch_task = None
-
-    def _auto_continue_after_auth(self, message: str = "") -> bool:
-        """Retry the failed turn once its provider is signed in again.
-
-        After `/login` the sign-in's own "Signed in" note already explains the
-        retry, and the retried turn marks itself (a continuation divider in the
-        app, the prompt echoed again in the terminal), so `message` is only for
-        a sign-in that happened out of sight.
-        """
-        if not self.model or not hasattr(self.runtime, "resend_prompt"):
-            return False
-        try:
-            self.continue_turn("", before_queue=True)
-        except ValueError:
-            return False
-        self.activity.failed_auth_provider = ""
-        if message:
-            self.view.note(message)
-        return True
+        self.logins.cancel()
 
     # --- Moving to another process: /detach mid-turn, a restart ---
 
@@ -2080,6 +1899,7 @@ class SessionController:
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
+        await self.holds.until_free(HoldKind.BRANCH)  # Else it lands in a session that left.
         if self.turns.is_compacting:
             self.view.note("Waiting for the turn's compaction to finish before moving.")
             await self.turns.compacted()
@@ -2105,7 +1925,7 @@ class SessionController:
             self.turns.to_continue = self._continues(turn)
         self.side_questions.cancel()  # Summaries too.
         work = [
-            task for task in (self.mcp_servers.task, self.login_task) if task and not task.done()
+            task for task in (self.mcp_servers.task, self.logins.task) if task and not task.done()
         ]
         for task in work:
             task.cancel()
@@ -2237,8 +2057,8 @@ class SessionController:
             and not before_queue
             and not background
         ):
-            others = [t for t in self.tasks() if t is not self.login_task and not t.done()]
-            if self.login_task is not None and not (others or self.activity.queued):
+            others = self.foreground_tasks()
+            if self.logins.task is not None and not (others or self.activity.queued):
                 # What holds the session is a sign-in left waiting after its turn.
                 self.view.warning(
                     f"{name} is unavailable while a sign-in waits in the browser. "
@@ -2292,109 +2112,10 @@ class SessionController:
         elif self.reload_pending and not (self.activity.busy or self.activity.queued_prompts):
             # Deferred by busy work that was not a turn, which `consume` would wait out.
             await self.apply_pending_reload()
-        if self.login_requested:
-            await self.perform_login(tag)
-        if self.logout_requested:
+        if self.logins.requested:
+            await self.logins.perform_login(tag)
+        if self.logins.logout_requested:
             await self.logins.perform_logout()
-
-    async def perform_login(self, tag=None) -> None:
-        """Run the requested sign-in as cancellable work, so Ctrl+C abandons it.
-
-        Waiting on a browser holds the session busy, which is what routes
-        Ctrl+C to `cancel` rather than to the draft. A cancelled sign-in ends
-        here; only the command loop's own cancellation propagates.
-
-        Sent while a turn or other work runs, the sign-in waits beside it
-        instead, so switching accounts never stops a long turn: the command
-        loop carries on, and the turn's next request uses the new login (see
-        `Logins`). Ctrl+C stops that work first and the sign-in once it is all
-        that is left (`cancel`).
-        """
-        # Taken here, not in the task: a Ctrl+C landing before the task's first
-        # step must still consume the request, or the next command would rerun it.
-        source, self.login_requested = self.login_requested, None
-        had_auth_watch = self._auth_watch_task is not None and not self._auth_watch_task.done()
-        self._cancel_auth_watch()
-        if self.login_task is not None and self.login_task.done():
-            self.login_task = None
-            self._login_source = None
-        # Queued prompts count: the next turn would otherwise wait on the browser.
-        beside = self._login_runs_beside()
-        needs_secret_prompt = self._login_needs_secret_prompt(source)
-        if self.login_task is not None:
-            if source == self._login_source:
-                # Both flows wait on a browser, and Codex's on a fixed local port.
-                how = "press Ctrl+C once nothing else runs" if beside else "press Ctrl+C to cancel"
-                self.view.warning(
-                    f"A sign-in is already waiting in the browser. Finish it, or {how}."
-                )
-                return
-            if needs_secret_prompt and beside:
-                self.view.warning(
-                    "Wait for active work and queued messages to finish before running "
-                    f"/login {source} (it opens an interactive entry prompt)."
-                )
-                return
-            # Switching providers/accounts: cancel the previous waiting sign-in so
-            # its browser flow/subprocess cleans up before starting the new one.
-            previous = self.login_task
-            if not previous.cancelling():
-                previous.cancel()
-            await asyncio.gather(previous, return_exceptions=True)
-            if self.login_task is previous:
-                self.login_task = None
-                self._login_source = None
-            beside = self._login_runs_beside()
-        should_auto_continue = (
-            not beside
-            and self.activity.turn_outcome == "failed"
-            and self._auth_provider_matches(self.activity.failed_auth_provider, source)
-        )
-        if needs_secret_prompt and beside:
-            self.view.warning(
-                "Wait for active work and queued messages to finish before running "
-                f"/login {source} (it opens an interactive entry prompt)."
-            )
-            return
-        task = asyncio.create_task(self.logins.perform_login(source, beside=beside))
-        self.login_task = task
-        self._login_source = source
-        self.refresh_busy()
-        if beside:
-            task.add_done_callback(self._login_finished)
-            return
-        self._login_blocking = True
-        if tag is not None:
-            self.view.command_started(tag)
-        try:
-            await asyncio.wait({task})
-        except asyncio.CancelledError:
-            task.cancel()
-            raise
-        finally:
-            self._login_blocking = False
-            if tag is not None:
-                self.view.command_finished()
-            if self.login_task is task:
-                self.login_task = None
-                self._login_source = None
-            self.refresh_busy()
-        continued = False
-        if not task.cancelled():
-            succeeded = bool(task.result())
-            if succeeded and should_auto_continue and self._can_auto_continue_auth(source):
-                continued = self._auto_continue_after_auth()
-        if not continued and had_auth_watch and self._can_auto_continue_auth("google-cloud"):
-            self._start_auth_watch("google-cloud")
-
-    def _login_finished(self, task: asyncio.Task) -> None:
-        """A sign-in that ran beside other work ended: nothing awaits it to settle it."""
-        if self.login_task is task:
-            self.login_task = None
-            self._login_source = None
-        self.refresh_busy()
-        if not task.cancelled() and (error := task.exception()) is not None:
-            self.command_failed("/login", error)
 
     async def run_command(self, text: str, *, before_queue: bool = False) -> None:
         """Run one of the session's own commands; a handler may be sync or async."""
@@ -2555,12 +2276,7 @@ class SessionController:
                 workspace_gone(self.workspace) or error_message(error), title="Agent failed"
             )
             self.activity.turn_outcome = "failed"
-            auth_provider = reauth_provider_for_error(error, self.model) or ""
-            self.activity.failed_auth_provider = auth_provider
-            if auth_provider == "google-cloud":
-                self._start_auth_watch(auth_provider)
-            else:
-                self._cancel_auth_watch()
+            self.auth_retry.turn_failed(reauth_provider_for_error(error, self.model) or "")
             success = False
         finally:
             self.turns.end()
@@ -2756,14 +2472,9 @@ class SessionController:
         self.activity.turn_outcome = outcome
         if failure is not None:
             turn_model = chosen.model if chosen is not None and chosen.model else self.model
-            auth_provider = reauth_provider_for_error(failure, turn_model) or ""
-            self.activity.failed_auth_provider = auth_provider
-            if auth_provider == "google-cloud":
-                self._start_auth_watch(auth_provider)
-            else:
-                self._cancel_auth_watch()
+            self.auth_retry.turn_failed(reauth_provider_for_error(failure, turn_model) or "")
         else:
-            self.clear_auth_failure()
+            self.auth_retry.clear()
         self._persist_session_context()
         self.report_finished_jobs()
         self.view.redraw()
@@ -3376,7 +3087,7 @@ class SessionController:
         if not before_queue and (self.activity.busy or self.activity.queued_prompts):
             raise ValueError("/continue is unavailable while working. Cancel or wait, then retry.")
         previous = self.runtime.resend_prompt()
-        self._cancel_auth_watch()
+        self.auth_retry.stop_watching()
         # Sent idle, before any prompts now queued behind it: keep that order.
         self.queue.put(previous, "continue", first=True)
         self.activity.start_prompt(previous)
@@ -4180,7 +3891,7 @@ class SessionController:
         self.effort.conversation_ended()
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
-        self.clear_auth_failure()
+        self.auth_retry.clear()
         self.session_model.conversation_ended()
         self.agents_commands.keep_workers(workers)
         self.view.conversation_reset("New conversation")
@@ -4221,7 +3932,7 @@ class SessionController:
             forget_stopped(identity)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
-        self.clear_auth_failure()
+        self.auth_retry.clear()
         self.session_model.conversation_ended()
         self.agents_commands.keep_workers(workers)
         self.view.conversation_reset("New conversation")
@@ -4559,7 +4270,7 @@ class SessionController:
         self.activity.prompt_kind = "user"
         self.activity.prompt_detail = ""
         self.activity.turn_outcome = ""
-        self.clear_auth_failure()
+        self.auth_retry.clear()
         self.view.replay_conversation()
         self._show_repair_notice(runtime)
         if retired is not None:
@@ -4705,10 +4416,15 @@ class SessionController:
     async def navigate_tree(self, identity: str | None, edit: bool = False) -> str:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
-        draft = await self.runtime.navigate(identity, edit=edit)
+        if self.holds.held(HoldKind.BRANCH):
+            raise ValueError("The conversation is already changing branch; try again in a moment.")
+        if self.holds.held(HoldKind.MOVE):
+            raise ValueError("The session is moving to another process; try again once it has.")
+        with self.holds.take(HoldKind.BRANCH):
+            draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()
         self.activity.turn_outcome = ""
-        self.clear_auth_failure()
+        self.auth_retry.clear()
         self.view.show_branch()
         self.view.note(
             "Context switched; previous branches are kept. File changes and tool effects "

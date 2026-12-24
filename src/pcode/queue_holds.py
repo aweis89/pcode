@@ -23,8 +23,11 @@ class HoldKind(Enum):
     COMMAND = "command"
     # MCP servers are being enabled, signed in to, or signed out of.
     MCP = "mcp"
-    # The conversation's history is being rewritten: a compaction, a side-thread merge.
+    # The conversation's history is being compacted.
     HISTORY = "history"
+    # The conversation is moving to another branch: `/tree`, a side-thread merge.
+    # Slash commands wait too, as a merge runs outside their queue.
+    BRANCH = "branch"
     # The session is moving to another process, which is to run what waits.
     MOVE = "move"
 

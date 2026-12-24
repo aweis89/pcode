@@ -103,7 +103,7 @@ async def side_thread_merge(controller, merging):
     """A `/btw` thread being merged into the conversation, stopped at `merging`."""
     side = controller.side_questions
     side.check_bridge = lambda *_args: None
-    side.merge_thread = lambda _thread: merging.wait()
+    side._merge = lambda _follows: merging.wait()
     merge = asyncio.create_task(side.keep_thread("thread", "merge"))
     yield
     await merge
@@ -1107,8 +1107,7 @@ async def test_continue_sent_idle_goes_ahead_of_messages_sent_after_it():
 
 
 @scenario
-async def test_a_message_waits_for_a_compaction_asked_for_during_a_side_thread_merge():
-    """Whether the compaction starts beside the merge, waits for it or is refused."""
+async def test_a_compaction_asked_for_during_a_side_thread_merge_runs_after_it():
     async with staged() as stage:
         merging, compacting = Hold(), stage.hold("compacting")
         async with side_thread_merge(stage.controller, merging):
@@ -1116,13 +1115,78 @@ async def test_a_message_waits_for_a_compaction_asked_for_during_a_side_thread_m
                 stage.command("/compact")
                 stage.send("next")
                 await stage.turn_over()
-                assert stage.said == []
-        await stage.until(lambda: compacting.reached.is_set() or stage.said, "went on")
-        await stage.turn_over()
-        # `Stage.close` sees a turn that started beside the compaction.
-        compacting.go()
+                assert not compacting.reached.is_set() and stage.said == []
+        async with compacting:
+            await stage.turn_over()
+            assert stage.said == []
         await stage.rest()
         assert stage.said == ["next"]
+
+
+@scenario
+async def test_ctrl_c_drops_a_compaction_waiting_for_a_side_thread_merge():
+    async with staged() as stage:
+        merging, compacting = Hold(), stage.hold("compacting")
+        async with side_thread_merge(stage.controller, merging):
+            async with merging:
+                stage.command("/compact")
+                stage.ctrl_c()
+        await stage.rest()
+        assert not compacting.reached.is_set()
+
+
+@scenario
+async def test_a_move_waits_for_a_side_thread_merge():
+    async with staged() as stage:
+        merging = Hold()
+        async with side_thread_merge(stage.controller, merging):
+            async with merging:
+                moving = asyncio.create_task(stage.controller.settle_for_handoff())
+                await stage.turn_over()
+                assert not moving.done()
+        await moving
+        stage.controller.resume_here()
+
+
+@scenario
+async def test_no_branch_change_starts_in_a_session_that_is_moving():
+    async with staged() as stage:
+        await stage.controller.settle_for_handoff()
+        with pytest.raises(ValueError, match="moving to another process"):
+            stage.controller.side_questions.check_bridge("thread")
+        with pytest.raises(ValueError, match="moving to another process"):
+            await stage.controller.navigate_tree("node")
+        stage.controller.resume_here()
+
+
+@scenario
+async def test_a_side_thread_merge_waits_for_a_running_command():
+    async with staged() as stage:
+        merging = Hold()
+        merging.go()
+        async with staged_command(stage):
+            async with side_thread_merge(stage.controller, merging):
+                await stage.turn_over()
+                assert not merging.reached.is_set()
+                stage.ctrl_c()  # Gives up on the command, so the merge goes ahead.
+        assert merging.reached.is_set()
+
+
+@scenario
+async def test_the_conversation_changes_branch_one_at_a_time():
+    async with staged() as stage:
+        switching = Hold()
+        stage.model.navigate = lambda *_args, **_options: switching.wait()
+        tree = asyncio.create_task(stage.controller.navigate_tree("node"))
+        async with switching:
+            with pytest.raises(ValueError, match="already changing branch"):
+                stage.controller.side_questions.check_bridge("thread")
+            with pytest.raises(ValueError, match="already changing branch"):
+                await stage.controller.navigate_tree("other")
+            stage.activity.turn_outcome = "failed"
+            stage.activity.failed_auth_provider = "claude"
+            assert not stage.controller.auth_retry.possible("claude")
+        await tree
 
 
 @scenario

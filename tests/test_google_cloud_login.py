@@ -12,10 +12,12 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.models.function import FunctionModel
 
+from pcode import auth_retry
 from pcode import controller as ctrl_mod
 from pcode import google_cloud_login as gcl
 from pcode.accounts import should_rotate_account
 from pcode.auth import LoginError
+from pcode.auth_retry import provider_matches
 from pcode.controller import SessionController, reauth_provider_for_error
 from pcode.fallback_chains import should_failover_chain
 from pcode.live import AgentRuntime, TextDelta, error_message
@@ -341,8 +343,8 @@ def test_login_google_cloud_auto_continues_failed_auth_turn(monkeypatch, tmp_pat
     monkeypatch.setattr(controller.session_model, "refresh_async", fake_refresh)
 
     async def run():
-        controller.login_requested = "google-cloud"
-        await controller.perform_login()
+        controller.logins.requested = "google-cloud"
+        await controller.logins.perform_login()
 
     asyncio.run(run())
     assert controller.activity.failed_auth_provider == ""
@@ -363,8 +365,8 @@ def test_login_failure_does_not_auto_continue(monkeypatch, tmp_path):
     monkeypatch.setattr(gcl, "google_cloud_login", fake_login)
 
     async def run():
-        controller.login_requested = "google-cloud"
-        await controller.perform_login()
+        controller.logins.requested = "google-cloud"
+        await controller.logins.perform_login()
 
     asyncio.run(run())
     assert controller.activity.failed_auth_provider == "google-cloud"
@@ -376,9 +378,9 @@ def test_auth_watcher_auto_continues_when_adc_file_updates(monkeypatch, tmp_path
     adc = gcl.adc_credentials_path()
     _write_adc(adc, '{"v": 1}', mtime_ns=1_000_000_000)
 
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_SETTLE_SECONDS", 0.0)
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_MAX_SECONDS", 5.0)
+    monkeypatch.setattr(auth_retry, "WATCH_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(auth_retry, "WATCH_SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(auth_retry, "WATCH_MAX_SECONDS", 5.0)
 
     controller, view = _make_controller(tmp_path)
     controller.activity.turn_outcome = "failed"
@@ -390,12 +392,12 @@ def test_auth_watcher_auto_continues_when_adc_file_updates(monkeypatch, tmp_path
     monkeypatch.setattr(controller.session_model, "refresh_async", fake_refresh)
 
     async def run():
-        controller._start_auth_watch("google-cloud")
-        assert controller._auth_watch_task is not None
+        controller.auth_retry.watch("google-cloud")
+        assert controller.auth_retry._watch_task is not None
         await asyncio.sleep(0.05)
         assert controller.activity.queued_modes == []
         _write_adc(adc, '{"v": 2}', mtime_ns=2_000_000_000)
-        await asyncio.wait_for(controller._auth_watch_task, timeout=2.0)
+        await asyncio.wait_for(controller.auth_retry._watch_task, timeout=2.0)
 
     asyncio.run(run())
     assert controller.activity.failed_auth_provider == ""
@@ -407,18 +409,18 @@ def test_dismiss_auth_retry_cancels_watcher(monkeypatch, tmp_path):
     adc = gcl.adc_credentials_path()
     _write_adc(adc, '{"v": 1}', mtime_ns=1_000_000_000)
 
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(auth_retry, "WATCH_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(auth_retry, "WATCH_SETTLE_SECONDS", 0.0)
 
     controller, _ = _make_controller(tmp_path)
     controller.activity.turn_outcome = "failed"
     controller.activity.failed_auth_provider = "google-cloud"
 
     async def run():
-        controller._start_auth_watch("google-cloud")
-        task = controller._auth_watch_task
+        controller.auth_retry.watch("google-cloud")
+        task = controller.auth_retry._watch_task
         assert task is not None
-        controller.dismiss_auth_retry()
+        controller.auth_retry.stop_watching()
         _write_adc(adc, '{"v": 2}', mtime_ns=2_000_000_000)
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -428,14 +430,12 @@ def test_dismiss_auth_retry_cancels_watcher(monkeypatch, tmp_path):
 
 
 def test_auth_provider_matching_rejects_unrelated_providers():
-    assert SessionController._auth_provider_matches("google-cloud", "google-cloud") is True
-    assert SessionController._auth_provider_matches("google-cloud", "claude") is False
-    assert SessionController._auth_provider_matches("google-cloud", "openai-codex") is False
-    assert SessionController._auth_provider_matches("openai-codex@work", "openai-codex") is False
-    assert (
-        SessionController._auth_provider_matches("openai-codex@work", "openai-codex@work") is True
-    )
-    assert SessionController._auth_provider_matches("openai-codex", "openai-codex@work") is True
+    assert provider_matches("google-cloud", "google-cloud") is True
+    assert provider_matches("google-cloud", "claude") is False
+    assert provider_matches("google-cloud", "openai-codex") is False
+    assert provider_matches("openai-codex@work", "openai-codex") is False
+    assert provider_matches("openai-codex@work", "openai-codex@work") is True
+    assert provider_matches("openai-codex", "openai-codex@work") is True
 
 
 def test_reauth_provider_preserves_codex_profile_on_401():
@@ -504,7 +504,7 @@ def test_runtime_clears_credentials_even_after_emitted_output(tmp_path):
 def test_failed_login_restarts_google_cloud_auth_watcher(monkeypatch, tmp_path):
     adc = gcl.adc_credentials_path()
     _write_adc(adc, '{"v": 1}', mtime_ns=1_000_000_000)
-    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_POLL_SECONDS", 10.0)
+    monkeypatch.setattr(auth_retry, "WATCH_POLL_SECONDS", 10.0)
 
     controller, _ = _make_controller(tmp_path)
     controller.activity.turn_outcome = "failed"
@@ -516,14 +516,14 @@ def test_failed_login_restarts_google_cloud_auth_watcher(monkeypatch, tmp_path):
     monkeypatch.setattr(gcl, "google_cloud_login", failing_login)
 
     async def run():
-        controller._start_auth_watch("google-cloud")
-        first_watcher = controller._auth_watch_task
+        controller.auth_retry.watch("google-cloud")
+        first_watcher = controller.auth_retry._watch_task
         assert first_watcher is not None
-        controller.login_requested = "google-cloud"
-        await controller.perform_login()
-        assert controller._auth_watch_task is not None
-        assert controller._auth_watch_task is not first_watcher
-        controller._cancel_auth_watch()
+        controller.logins.requested = "google-cloud"
+        await controller.logins.perform_login()
+        assert controller.auth_retry._watch_task is not None
+        assert controller.auth_retry._watch_task is not first_watcher
+        controller.auth_retry.stop_watching()
 
     asyncio.run(run())
 
