@@ -43,6 +43,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     /// allow) or nil (no answer: dismissed, replaced, or another prompt was showing).
     /// Nil approves without asking (tests).
     var requestActivation: ((@escaping (Bool?) -> Void) -> Void)?
+    /// Answers (as `requestActivation` does) the prompt it put up, if still showing, and removes it.
+    var settlePrompt: ((Bool?) -> Void)?
     /// Actions waiting on the approval prompt that's showing; all get its answer.
     var activationWaiters: [CheckedContinuation<Bool?, Never>] = []
 
