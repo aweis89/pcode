@@ -952,6 +952,9 @@ def _isolated() -> type:
                     raise
                 self._fail(error)
                 raise self.unavailable_error() from error
+            else:
+                # Another session may have signed in, or a refresh failed only briefly.
+                self.state.needs_sign_in.pop(self.server, None)
 
         async def ensure_connected(self, *, raise_on_error: bool = False) -> bool:
             async with self._enter_lock:
@@ -1266,9 +1269,9 @@ class MCPState:
         # sent). Cleared by the next successful connection, retried on next turn.
         self.unavailable: dict[str, str] = {}
         # Servers whose saved sign-in no longer works, with the challenge (if any)
-        # that showed it. Kept until the next successful enable, which answers that
-        # challenge, so the user is told once rather than on every call.
-        self.needs_sign_in: dict[str, str | None] = {}
+        # that showed it. Kept until an enable answers that challenge, or a call works
+        # after all, so the user is told once rather than on every call.
+        self.needs_sign_in: dict[str, Any] = {}
         # In-memory tool catalogs for enabled servers; shared by parent, workers,
         # and /btw within the session so each server is listed at most once.
         self._catalogs: dict[str, Any] = {}
@@ -1474,8 +1477,8 @@ class MCPState:
         # Publish it only after successful login AND connection cleanup, retaining
         # the same OAuth object (and its loaded tokens) for subsequent turns.
         if (auth := getattr(mcp_transport(toolset), "auth", None)) is not None:
-            if challenge := self.needs_sign_in.get(name):
-                auth.replay_challenge = challenge
+            if name in self.needs_sign_in:
+                auth.replay(self.needs_sign_in[name])
             try:
                 async with toolset:
                     await self._warm_catalog(name, toolset)

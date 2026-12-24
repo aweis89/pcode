@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 from io import StringIO
 
 import httpx2
@@ -16,6 +17,7 @@ from test_mcp_oauth import ISSUER, URL, FakeMCPOAuthProvider, expire_stored_acce
 from pcode.app import PreviewApp
 from pcode.live import AgentRuntime
 from pcode.mcp import build_toolset, config_path, mcp_transport
+from pcode.mcp_oauth import Challenge
 
 HEALTHY_URL = "https://healthy.example/mcp"
 ROUNDS = 6  # More than the tool retry limit.
@@ -73,23 +75,27 @@ async def _healthy(request):
     return _reply(json.loads(request.content), "lookup")
 
 
-async def _save_dead_sign_in():
+async def _save_dead_sign_in(*, expired=True):
     from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
     storage = mcp_transport(
         build_toolset("mail", {"url": URL, "auth": "oauth"})
     ).auth.token_storage_adapter
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
     await storage.set_client_info(
         OAuthClientInformationFull(
             client_id="fake-client",
             token_endpoint_auth_method="none",
-            redirect_uris=["http://127.0.0.1:41999/callback"],
+            redirect_uris=[f"http://127.0.0.1:{port}/callback"],
         )
     )
     await storage.set_tokens(
         OAuthToken(access_token="old", refresh_token="fake-refresh-token", expires_in=60)
     )
-    await expire_stored_access_token()
+    if expired:
+        await expire_stored_access_token()
 
 
 def _configure(monkeypatch, provider, *, direct=False):
@@ -252,6 +258,73 @@ def test_other_oauth_failures_cost_only_the_call_and_keep_their_cause(monkeypatc
         assert "private-response" not in output.getvalue() + str(returned)
         # Signing in is not what fixes this one.
         assert not _mcp(app, "mail")["needs_sign_in"]
+
+    asyncio.run(run())
+
+
+def test_enable_signs_in_again_when_a_revoked_token_still_looks_valid(monkeypatch):
+    """The server ignores the bad token until a call, so enabling must not trust it."""
+
+    async def run():
+        provider = DeadSignInProvider()
+        _configure(monkeypatch, provider)
+        await _save_dead_sign_in(expired=False)
+        app, runtime, _ = _app(False, [], rounds=1)
+        mcp = app.controller.mcp_servers
+        await mcp.enable_defaults(["mail", "docs"])
+        await _turn(runtime)
+        assert "old" not in repr(runtime.mcp.needs_sign_in["mail"])  # The token itself.
+        mcp.manage("enable mail")
+        await mcp.task
+        assert provider.browser_visits == 1
+        assert provider.authorization["scope"] == ["search.only"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_browser_sign_in_denied_during_a_call_costs_only_the_call(monkeypatch, direct):
+    async def run():
+        provider = DeadSignInProvider()
+        _configure(monkeypatch, provider, direct=direct)
+        returned = []
+        app, runtime, _ = _app(direct, returned)
+        for name in ("mail", "docs"):
+            await runtime.mcp.enable(name)  # Interactive: a call may open a browser.
+        provider.callback_mode = "denied"
+        await _turn(runtime)
+        assert [part.outcome for part in returned] == ["failed", "success"] * ROUNDS
+        assert _mcp(app, "mail")["needs_sign_in"]
+        assert provider.browser_visits == 1  # Not reopened for every repeat.
+
+        # Signing in after all (here at the next call) clears it.
+        provider.callback_mode = "success"
+        returned.clear()
+        await _turn(runtime)
+        assert [part.outcome for part in returned] == ["success", "success"] * ROUNDS
+        assert not _mcp(app, "mail")["needs_sign_in"]
+
+    asyncio.run(run())
+
+
+def test_replayed_challenge_outlives_a_retry_and_stays_with_its_server():
+    async def run():
+        auth = mcp_transport(build_toolset("mail", {"url": URL, "auth": "oauth"})).auth
+        challenge = Challenge(URL, 401, 'Bearer scope="search.only"', "Bearer old")
+        auth.replay(challenge)
+        anonymous = httpx2.Request("POST", URL)
+        for _ in range(2):  # FastMCP starts over when a registration has gone stale.
+            response = auth._challenged(anonymous, httpx2.Response(200))
+            assert response.status_code == 401
+            assert response.headers["WWW-Authenticate"] == challenge.header
+        signed_in = httpx2.Request("POST", URL, headers={"Authorization": "Bearer new"})
+        assert auth._challenged(signed_in, httpx2.Response(200)).status_code == 200
+        assert auth._challenged(anonymous, httpx2.Response(200)).status_code == 200
+
+        moved = mcp_transport(build_toolset("mail", {"url": HEALTHY_URL, "auth": "oauth"})).auth
+        moved.replay(challenge)
+        elsewhere = httpx2.Request("POST", HEALTHY_URL)
+        assert moved._challenged(elsewhere, httpx2.Response(200)).status_code == 200
 
     asyncio.run(run())
 

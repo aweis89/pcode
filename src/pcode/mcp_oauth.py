@@ -18,6 +18,7 @@ import secrets
 import socket
 import tempfile
 from contextlib import aclosing, nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
@@ -46,6 +47,8 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from uvicorn import Server
 
+from pcode.mcp_errors import auth_failure
+
 _HOST = "127.0.0.1"
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,20 @@ class RegistrationFailure(OAuthRegistrationError):
 
 class SignInRequired(RuntimeError):
     """The server wants a browser login, which a non-interactive enable must not start."""
+
+
+class SignInFailed(SignInRequired):
+    """A browser login that started, or tried to, and did not finish."""
+
+
+@dataclass(frozen=True)
+class Challenge:
+    """How a server refused a request, to answer again once a browser is allowed."""
+
+    server_url: str
+    status: int
+    header: str | None
+    authorization: str | None = field(repr=False)  # What it refused: a secret.
 
 
 def _validate_metadata_issuer(oauth_metadata: OAuthMetadata, expected_issuer: str) -> None:
@@ -238,12 +255,18 @@ class LoopbackOAuth(OAuth):
         # `NamedServer.call_tool`). Shared by concurrent calls, so never cleared on
         # entry or on read.
         self.failure: Exception | None = None
-        # The endpoint's last 401 challenge, which names the scopes to ask for.
-        self.challenge: str | None = None
-        # A challenge an earlier toolset could not answer without a browser. Some
-        # servers (Google's) let anyone initialize and list tools and only refuse
-        # tool calls, so connecting alone would never start the sign-in again.
-        self.replay_challenge: str | None = None
+        # The endpoint's last refusal, which names the scopes to ask for.
+        self.challenge: Challenge | None = None
+        self._replay: Challenge | None = None
+
+    def replay(self, challenge: Challenge | None) -> None:
+        """Meet a challenge an earlier toolset could not answer without a browser.
+
+        Some servers (Google's) let anyone initialize and list tools and only refuse
+        tool calls, so connecting alone would not start the sign-in again.
+        """
+        if challenge is not None and challenge.server_url == self.context.server_url:
+            self._replay = challenge
 
     async def _exchange_token_authorization_code(
         self, auth_code: str, code_verifier: str
@@ -323,14 +346,24 @@ class LoopbackOAuth(OAuth):
                     pass
 
     def _challenged(self, request: httpx2.Request, response: httpx2.Response) -> httpx2.Response:
-        """Note the endpoint's challenge, or replay one if it let us in without a token."""
-        if response.status_code == 401:
-            self.challenge = response.headers.get("WWW-Authenticate")
-        elif (
-            self.replay_challenge and response.is_success and "Authorization" not in request.headers
-        ):
-            challenge, self.replay_challenge = self.replay_challenge, None
-            return httpx2.Response(401, headers={"WWW-Authenticate": challenge}, request=request)
+        """Note the endpoint's refusal, or replay one it did not repeat.
+
+        Only a request with what was refused before (no token, or that one) is refused
+        again, until another token gets through.
+        """
+        authorization = request.headers.get("Authorization")
+        if response.status_code in (401, 403):
+            self.challenge = Challenge(
+                self.context.server_url,
+                response.status_code,
+                response.headers.get("WWW-Authenticate"),
+                authorization,
+            )
+        elif self._replay is not None and response.is_success:
+            if authorization in (None, self._replay.authorization):
+                headers = {"WWW-Authenticate": self._replay.header} if self._replay.header else {}
+                return httpx2.Response(self._replay.status, headers=headers, request=request)
+            self._replay = None
         return response
 
     async def _discover_before_refresh(self):
@@ -409,7 +442,7 @@ class LoopbackOAuth(OAuth):
                     # next attempt registers afresh on a free port.
                     await self.token_storage_adapter.clear()
                     self.context.client_info = None
-                    raise RuntimeError(
+                    raise SignInFailed(
                         "MCP OAuth callback port is unavailable. Retry sign-in."
                     ) from None
                 sock.bind((_HOST, 0))
@@ -452,6 +485,16 @@ class LoopbackOAuth(OAuth):
                 raise
             finally:
                 self._close_callback()
+
+    async def _perform_authorization(self) -> httpx2.Request:
+        try:
+            return await super()._perform_authorization()
+        except Exception as error:
+            if auth_failure(error) is not None:
+                raise
+            # A denial or a timeout arrives as a built-in error, which would read as
+            # a broken connection rather than a sign-in that is still needed.
+            raise SignInFailed(str(error) or type(error).__name__) from error
 
     async def redirect_handler(self, authorization_url: str) -> None:
         if not self.interactive:
