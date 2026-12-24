@@ -2,10 +2,10 @@
 
 The Sessions sidebar groups work from the projects in your current Space by what needs you next. Each session runs in its own background process, so turns keep going while you switch repos or quit the app.
 
-![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-light.png#only-light){ .shot-compact }
-![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-dark.png#only-dark){ .shot-compact }
+![To Do sidebar with a pinned session and six completed sessions in Done](../assets/screenshots/app/sidebar-overview-light.png#only-light){ .shot-compact }
+![To Do sidebar with a pinned session and six completed sessions in Done](../assets/screenshots/app/sidebar-overview-dark.png#only-dark){ .shot-compact }
 
-*The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
+*In To Do view, expand Done at the bottom of the sidebar to revisit finished sessions across projects.*
 
 Right-click a session and choose **Work Types…** to [start tracking an outcome](../work-types.md), edit a Markdown brief or turn the conversation into a reusable type. Choose **Tracked work** in that sheet for the session's progress and finished items, even if a type hides them from the Board and Inbox.
 

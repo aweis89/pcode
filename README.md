@@ -9,10 +9,10 @@ Use your existing Claude, Antigravity (Gemini), and ChatGPT (Codex) subscription
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-light.png" />
-  <img width="1440" alt="Pcode.app workspace on acme-api showing sidebar, native transcript, composer, and live Files diff" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
+  <img width="1440" alt="Pcode.app with To Do and Done sessions, Claude Opus 5.6, and a live diff for a discount fix" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
 </picture>
 
-*Pcode.app on macOS: projects and unread sessions on the left, natively rendered transcript and composer in the middle, and live diffs on the right.*
+*Pcode.app on macOS: the To Do sidebar keeps finished sessions in Done. Here, Claude Opus 5.6 explains a discount fix alongside the code and test changes.*
 
 ---
 

@@ -28,10 +28,10 @@ brew install --cask aweis89/tap/pcode
 <p class="pcode-install-hint">Apple Silicon · macOS 15+ · CLI also runs on macOS and Linux via <code>brew install aweis89/tap/pcode</code></p>
 
 <div class="pcode-hero-shot" markdown>
-![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-light.png#only-light)
-![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-dark.png#only-dark)
+![Pcode.app with To Do and Done sessions, Claude Opus 5.6, and a live Files diff](assets/screenshots/app/hero-light.png#only-light)
+![Pcode.app with To Do and Done sessions, Claude Opus 5.6, and a live Files diff](assets/screenshots/app/hero-dark.png#only-dark)
 </div>
-<p class="pcode-hero-shot__caption">One native window: projects and unread sessions on the left, natively rendered transcript and composer in the middle, and live diffs on the right.</p>
+<p class="pcode-hero-shot__caption">Revisit a finished session in Done and review the explanation alongside the code and test changes.</p>
 
 </section>
 

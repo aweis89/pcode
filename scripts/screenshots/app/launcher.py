@@ -62,7 +62,7 @@ def install_catalog() -> None:
     curated = [
         "antigravity:gemini-4-neon",
         "antigravity:gemini-4-carbon",
-        "claude:claude-opus-5-5",
+        "claude:claude-opus-5-6",
         "claude:claude-sonnet-5-5",
         "claude:claude-haiku-5-5",
         "openai-codex:gpt-6.2-sol",

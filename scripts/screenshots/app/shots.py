@@ -35,7 +35,7 @@ APP = Path(os.environ.get("DOCSHOTS_APP", "/tmp/pcode-docshots/PcodeDocshots.app
 SOCKET = ROOT / "app-debug.sock"
 COMMAND = HERE / "pcode-demo"
 GDBG = REPO / "scripts" / "gdbg.py"
-MODEL = "claude:claude-opus-5-5"
+MODEL = "claude:claude-opus-5-6"
 OUT = REPO / "docs" / "assets" / "screenshots" / "app"
 # Window frame in screen points (x y w h) and the screen it was saved on.
 FRAME = "36 40 1440 900 0 0 1512 949 "
