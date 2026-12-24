@@ -651,6 +651,10 @@ struct HostClientState: Equatable {
     var servedModel = ""
     var team: ModelTeamInfo? = nil
     var teams: [ModelTeamInfo] = []
+    /// What Auto chose for this session; nil when the user picked the model.
+    var auto: AutoPickInfo? = nil
+    /// What Auto would choose now; nil when it is not offered.
+    var autoChoice: AutoPickInfo? = nil
     var effort = ""
     var context = ""
     /// Whether the model takes images; nil when unknown (or from an older host).
@@ -703,6 +707,8 @@ struct HostClientState: Equatable {
         rateLimitFallbackFrom = (state["rate_limit_fallback_from"] as? String) ?? ""
         servedModel = (state["served_model"] as? String) ?? ""
         team = ModelTeamInfo.decode(state["team"])
+        auto = AutoPickInfo.decode(state["auto"])
+        autoChoice = AutoPickInfo.decode(state["auto_choice"])
         if state.keys.contains("teams") {
             teams = ModelTeamInfo.decodeList(state["teams"])
         }

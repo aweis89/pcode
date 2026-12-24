@@ -8,7 +8,7 @@ struct ModelComparisonTests {
             lead: "claude:opus",
             added: ["claude:opus", "antigravity:gemini", "grok:grok", "openai:a", "google:b", "openai:c"])
         #expect(models == ["claude:opus", "openai:a", "google:b"])
-        #expect(!ModelComparison.canCompare("team:pair") && !ModelComparison.canCompare(""))
+        #expect(!ModelComparison.canCompare("team:pair") && !ModelComparison.canCompare("auto"))
     }
 
     @Test func eachModelReadsOnlyTheOtherAnswers() {

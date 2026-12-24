@@ -91,7 +91,7 @@ struct ComposerToolbarLayoutTests {
             content.effort = nil
         }
         #expect(Layout.preset(.minimal).effortLabel("xhigh") == nil)
-        #expect(Layout.preset(.compact).effortLabel("default") == "Auto")
+        #expect(Layout.preset(.compact).effortLabel("default") == "Default")
         #expect(Layout.preset(.narrow).effortLabel("default") == nil)
     }
 

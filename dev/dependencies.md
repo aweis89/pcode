@@ -280,28 +280,28 @@ reorder, so a plan rebuilt from them can show steps in the wrong order.
 ### MCP integration
 
 `src/pcode/mcp.py` uses Pydantic AI 2.43.0's `MCPToolset` and FastMCP's
-`StdioTransport`; `src/pcode/live.py` supplies only enabled toolsets per run.
-Unless a server sets `"direct": true`, `build_toolset` marks its tools
-`defer_loading=True` (via `defer_loading()`, inside the prefix). On providers
+`StdioTransport`. Each enabled server is one `McpServer` (`src/pcode/mcp_server.py`)
+that owns its connection, tool list, sign-in and status for the whole conversation;
+`src/pcode/mcp_live.py` is what a single run sees of them.
+Unless a server sets `"direct": true`, `ServerTools` marks its tools
+`defer_loading=True`. On providers
 with wire-level deferral (`tool_deferral_mode` set: Anthropic, OpenAI Responses,
 Codex), Pydantic AI's `ToolSearch` reveals them in place. On providers without
 wire deferral (`claude:`, `google:`, `google-cloud:`, `antigravity:`,
 `openai-chat:`), `LiveServers` routes deferred servers through two permanent
 proxy tools in `src/pcode/mcp_proxy.py` (`mcp_search` and `mcp_call`) so `[tools]`
-never changes across discovery or `/mcp enable`/`disable`, and `IsolatedServer`
+never changes across discovery or `/mcp enable`/`disable`, and `McpServer`
 serves cached catalogs lazily (memory + `~/.local/state/pcode/mcp-catalog/`) so
-unused servers do not connect on every turn. `FunctionModel` claims **every**
+unused servers do not connect at all. See
+[why there are two routes](#why-mcp-tools-have-two-routes). `FunctionModel` claims **every**
 native tool by default (and leaves `tool_deferral_mode=None`), so a test
 exercising native `ToolSearch` must pass a `FunctionModel` subclass with
 `supported_tool_deferral_modes = frozenset({"standalone"})` and
 `profile=ModelProfile(supported_native_tools=frozenset(), tool_deferral_mode="standalone")`;
-otherwise deferred servers route through the `mcp_search` + `mcp_call` proxy. Use `mcp.mcp_transport()` rather
-than walking `.wrapped` by hand, since the wrapper chain now varies per server.
-`MCPState.enable()` is async: for OAuth it enters/exits the prefixed MCP toolset
-before publishing it as enabled. `MCPToolset.__aenter__` initializes the remote
-client and completes OAuth without an agent/model run. Reuse the same toolset
-object afterward so its OAuth tokens survive connection teardown. Other transports
-remain lazy. The app runs activation separately from model turns, with a queue
+otherwise deferred servers route through the `mcp_search` + `mcp_call` proxy.
+`MCPState.enable()` is async: for OAuth it awaits `McpServer.sign_in()` (connect
+and list tools, without an agent/model run) before publishing the server as
+enabled, and closes it on failure or cancellation. Other transports remain lazy. The app runs activation separately from model turns, with a queue
 gate and Ctrl+C/quit cleanup; keep the real-prompt tests in `tests/test_mcp_enable.py`.
 Consult [Pydantic AI MCP](https://ai.pydantic.dev/mcp/client/) and
 [FastMCP client transports](https://gofastmcp.com/clients/transports), then inspect
@@ -349,12 +349,12 @@ into a bare `MCPError("Server returned an error response")`, dropping the status
 Streamable HTTP servers therefore get a `StreamableHttpTransport` subclass that
 extends FastMCP's private `_capture_session_id` response hook (registered on
 every client it builds, including the test factories) to record the endpoint's
-last HTTP error, and every server gets an innermost wrapper that turns a failed
+last HTTP error, and `McpServer` turns a failed
 connection into `MCPConnectError`: the server name, the status, and a fixed hint.
 SSE URLs keep Pydantic AI's own transport and report no status. Recheck the hook
 name on FastMCP upgrades; `tests/test_mcp_diagnostics.py` fails if it stops firing.
 FastMCP defaults `StdioTransport.keep_alive` to `True`: pcode explicitly sets it
-to `False` so turn cleanup closes subprocesses. Keep the real-stdio tests in
+to `False` so closing a server ends its subprocess. Keep the real-stdio tests in
 `tests/test_mcp.py` for success, failure, cancellation, and reconnection. Filtering
 schemas alone is insufficient to prevent disabled servers from connecting;
 disabled servers must not enter the agent's toolset collection at all.
@@ -372,10 +372,39 @@ Codex dialect, so `agent.codex_model` overrides only cache breakpoints.
 `tests/test_tool_search_profiles.py` checks the pairing for every model pcode
 can build, so a provider that drifts apart again fails there first.
 `AgentRuntime.stream` also treats such a 400 as a request shape rather than a
-history: `MCPState.undefer()` rebuilds the wrappers around the *same*
-`MCPToolset` (keeping its connection and OAuth tokens) without the
-`DeferredLoadingToolset` layer and the turn is sent again. Both are pinned by
+history: `MCPState.undefer()` marks every enabled server `direct` (keeping its
+connection and OAuth tokens) and the turn is sent again. Both are pinned by
 `tests/test_codex_profile.py` and `tests/test_mcp.py`.
+
+#### Why MCP tools have two routes
+
+Sending every model through `mcp_search` + `mcp_call` would let us delete native
+deferral, `undefer()` and `direct`. We measured it in December 2026 and decided
+against it for now. Six tasks per conversation against fake services with nested
+schemas, three conversations per row (four for Luna):
+
+| Codex model | Route | Median time per task | Requests per task | Input cost per task |
+|---|---|---|---|---|
+| gpt-6.3-astra | native | 14.6s | 4.4 | 9,400 |
+| gpt-6.3-astra | proxy | 14.8s | 5.2 | 8,200 |
+| gpt-6.2-sol | native | 12.6s | 4.5 | 9,900 |
+| gpt-6.2-sol | proxy | 12.9s | 5.2 | 8,500 |
+| gpt-6-luna | native | 9.4s | 4.2 | 7,300 |
+| gpt-6-luna | proxy | 10.6s | 5.8 | 10,500 |
+
+Input cost is in tokens, counting cached ones at a tenth. Both routes always ended
+with the right call. Reasons to keep both:
+
+- Luna costs about 44% more on the proxy, mostly from extra searches.
+- The native route is little code: about 80 lines. The disk catalog is about 190
+  more, but the proxy uses it to search servers without connecting to them.
+- Users would lose `"direct": true`.
+- Native search on the `anthropic:` and `openai:` API routes was not measured.
+
+Look again if native deferral starts costing real maintenance, or if smaller models
+stop searching more on the proxy. Measure those two API routes first. Keep
+`mcp_search` replies under the tool output limit: when they went over it, Luna read
+them back in pieces and took 15.3s and 14,100 tokens per task.
 
 ### Codex sign-in
 

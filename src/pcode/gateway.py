@@ -463,12 +463,12 @@ async def start_session(
     `resume` continues a saved session (one whose host idled out) on the model
     it was using; otherwise `model`, else the saved default.
     """
-    from pcode.preferences import load_preferences
+    from pcode.preferences import default_session_model, load_preferences
     from pcode.sessions import read_info, resolve_session
 
     if resume:
         model = read_info(resolve_session(resume, session_dir, workspace)).model
-    model = model or load_preferences(workspace=workspace).get("model")
+    model = model or default_session_model(load_preferences(workspace=workspace))
     if not model:
         raise ValueError("A session host needs a model: set a default with /model.")
     identity, process, log = spawn_host(

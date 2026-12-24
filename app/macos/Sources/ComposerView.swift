@@ -207,6 +207,7 @@ struct NativeSessionPaneContent: View {
     /// → `GPT-6.3 Astra`, `gemini-3.8-flash` → `Gemini 3.8 Flash`, `grok-4.7` → `Grok 4.7`)
     /// and keep any other ID intact. The provider is drawn beside it, and the tooltip keeps the raw ID.
     static func modelLabel(_ name: String) -> String {
+        if name == AutoPickInfo.spec { return "Auto" }
         if name.hasPrefix("gpt-"), name.dropFirst(4).first?.isNumber == true {
             let parts = name.split(separator: "-", maxSplits: 2)
             guard parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return "GPT-" + name.dropFirst(4) }
@@ -233,35 +234,6 @@ struct NativeSessionPaneContent: View {
         return name
     }
 
-    /// `worker` (from `SessionAgents.pillWorker`) shows `Lead → Worker` in short names.
-    static func modelPillDisplay(
-        model: String,
-        team: ModelTeamInfo?,
-        worker: EffectiveWorker? = nil,
-        servedModel: String = ""
-    ) -> ComposerModelPillDisplay? {
-        // The model answering, when the provider swapped the chosen one for another.
-        let model = servedModel.isEmpty ? model : servedModel
-        let parts = SessionMetadataDisplay.splitModel(model)
-        guard !parts.name.isEmpty else { return nil }
-        if team == nil, let worker {
-            // The lead keeps its provider (`claude` and `anthropic` serve the same model);
-            // the toolbar's tiers drop it only when tight.
-            return ComposerModelPillDisplay(
-                provider: parts.provider,
-                model: SessionAgents.shortModelName(model),
-                isTeam: false,
-                worker: SessionAgents.shortModelName(worker.spec)
-            )
-        }
-        return ComposerModelPillDisplay(
-            provider: parts.provider,
-            model: modelLabel(parts.name),
-            isTeam: team != nil,
-            worker: team?.shortWorker
-        )
-    }
-
     static func contextLabel(_ text: String) -> String {
         guard text.hasSuffix("/?") else { return text }
         let used = text.dropLast(2).trimmingCharacters(in: .whitespaces)
@@ -282,42 +254,6 @@ struct NativeSessionPaneContent: View {
         guard parts.count == 2, !parts[0].isEmpty else { return "Context window usage" }
         if parts[1] == "?" { return "Context window: \(parts[0]) tokens used" }
         return "Context window: \(parts[0]) of \(parts[1]) tokens used"
-    }
-
-    static func modelPillTooltip(
-        model: String,
-        team: ModelTeamInfo?,
-        rateLimitFallbackFrom: String,
-        interactive: Bool,
-        worker: EffectiveWorker? = nil,
-        servedModel: String = ""
-    ) -> String {
-        if !servedModel.isEmpty {
-            let base = modelPillTooltip(
-                model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
-                interactive: interactive, worker: worker)
-            return "\(servedModel) is answering, not \(model). Your organization may restrict that model, "
-                + "or the provider redirected the request.\n\(base)"
-        }
-        if team == nil, let worker {
-            let base = modelPillTooltip(
-                model: model, team: nil, rateLimitFallbackFrom: rateLimitFallbackFrom, interactive: interactive)
-            return "\(base)\nWorkers: \(worker.spec) — \(SessionAgents.sourceDescription(worker))"
-        }
-        let isFallback = !rateLimitFallbackFrom.isEmpty
-        if let team {
-            if isFallback {
-                let base = "Team \(team.spec) (\(team.lead) → \(team.worker)), now \(model), switched from \(rateLimitFallbackFrom) due to rate limit"
-                return interactive ? "\(base) — click to change model (\(ShortcutAction.modelHint))" : base
-            }
-            let base = "Team \(team.spec): \(team.lead) → \(team.worker)"
-            return interactive ? "\(base) — click to change model (\(ShortcutAction.modelHint))" : base
-        }
-        if isFallback {
-            let base = "\(model) — switched from \(rateLimitFallbackFrom) due to rate limit"
-            return interactive ? "\(base) — click to change model (\(ShortcutAction.modelHint))" : base
-        }
-        return interactive ? "Switch model (\(ShortcutAction.modelHint)) — \(model)" : model
     }
 
     private var activeContext: String {

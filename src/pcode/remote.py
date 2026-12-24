@@ -235,6 +235,7 @@ COMPLETERS = frozenset(
         "model_command_completions",
         "chain_completions",
         "team_completions",
+        "auto_completions",
         "accounts_completions",
         "login_completions",
         "advisor_completions",
@@ -356,6 +357,7 @@ class RemoteController:
         self.rate_limit_fallback_from: str | None = None
         self.served_model: str | None = None
         self.team = None
+        self.auto = None
         self.workspace = Path.cwd()
         self.session_dir: Path | None = None
         self.save_sessions = True
@@ -570,12 +572,14 @@ class RemoteController:
 
     def apply_state(self, state: dict) -> None:
         self.state = state
+        from pcode.auto_model import AutoPick
         from pcode.teams import Team
 
         self.model = state.get("model")
         self.rate_limit_fallback_from = state.get("rate_limit_fallback_from") or None
         self.served_model = state.get("served_model") or None
         self.team = Team.from_dict(state.get("team"))
+        self.auto = AutoPick.from_dict(state.get("auto"))
         self.workspace = Path(state.get("workspace") or self.workspace)
         was_pending = self.startup_pending
         self.startup_pending = bool(state.get("startup_pending"))
@@ -722,6 +726,9 @@ class RemoteController:
 
     def capability_tips(self) -> list[str]:
         return self.state.get("tips") or []
+
+    def auto_choice(self) -> dict[str, str] | None:
+        return self.state.get("auto_choice") or None
 
     def model_suggestions(self) -> list[str]:
         return self.state.get("models") or []

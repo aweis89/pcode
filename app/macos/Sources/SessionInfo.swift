@@ -34,6 +34,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let effort: String?
     /// Model team active for this session (`{"name", "lead", "worker"}`), if any.
     let team: ModelTeamInfo?
+    /// What Auto chose for this session and why; nil when the user picked the model.
+    let auto: AutoPickInfo?
     /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
     let context: String?
     /// Last recorded session status ("new", "running", "complete", "failed", "cancelled", "interrupted").
@@ -53,7 +55,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let updatedDate: Date?
 
     private enum CodingKeys: String, CodingKey {
-        case id, workspace, created, updated, name, title, turns, model, effort, team, context, status, project, comparison
+        case id, workspace, created, updated, name, title, turns, model, effort, team, auto, context, status, project
+        case comparison
         case rateLimitFallbackFrom = "rate_limit_fallback_from"
         case servedModel = "served_model"
         case forkedFrom = "forked_from"
@@ -77,6 +80,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
             .flatMap { $0.isEmpty ? nil : $0 }
         effort = try? c.decodeIfPresent(String.self, forKey: .effort)
         team = try? c.decodeIfPresent(ModelTeamInfo.self, forKey: .team)
+        auto = try? c.decodeIfPresent(AutoPickInfo.self, forKey: .auto)
         context = (try c.decodeIfPresent(String.self, forKey: .context))
             .flatMap { $0.isEmpty ? nil : $0 }
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
@@ -112,6 +116,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
         servedModel = row.servedModel
         effort = row.effort
         team = row.team
+        auto = row.auto
         context = row.context
         status = row.status
         project = row.project
@@ -509,6 +514,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
             let servedModel: String?
             let effort: String?
             let team: ModelTeamInfo?
+            let auto: AutoPickInfo?
             let context: String?
             let status: String
             let project: String?
@@ -533,6 +539,7 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
                 servedModel = info.servedModel
                 effort = info.effort
                 team = info.team
+                auto = info.auto
                 context = info.context
                 status = info.status
                 project = info.project

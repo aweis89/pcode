@@ -64,6 +64,9 @@ class SessionInfo(BaseModel):
     # The model team in use (`Team.as_dict`: name, lead, worker), restored on
     # resume and by a host; None when the session runs on a plain model.
     team: dict[str, str] | None = None
+    # What Auto chose and why (`AutoPick.as_dict`: model, reason); None when the
+    # user picked the model.
+    auto: dict[str, str] | None = None
     turns: int = 0
     # Last settled request context label (e.g. "42k/200k") for instant UI preload.
     context: str | None = None

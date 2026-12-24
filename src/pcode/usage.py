@@ -1178,6 +1178,10 @@ def print_usage_json(argv: list[str]) -> int:
             )
         print(str(error), file=sys.stderr)
         return 1
+    from pcode.auto_model import record_usage
+
+    # The app reads usage all along; what it learns saves `/model auto` the wait.
+    record_usage(target, payload)
     print(json.dumps(payload, separators=(",", ":")))
     return 0
 

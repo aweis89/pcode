@@ -4416,6 +4416,7 @@ final class Workspace: ObservableObject {
             if model != savedInfo?.model {
                 seed.rateLimitFallbackFrom = ""
                 seed.servedModel = ""
+                seed.auto = model == AutoPickInfo.spec ? .undecided : nil
             }
             if model.hasPrefix("team:") {
                 let teamName = String(model.dropFirst("team:".count))

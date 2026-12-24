@@ -23,6 +23,7 @@ from pcode.preferences import (
     _effective_profile_id,
     blocked_project_keys,
     canonical,
+    load_preferences,
     preferences_path,
     profile_preferences_path,
     project_preferences_path,
@@ -236,7 +237,11 @@ def configure(arguments: Sequence[str]) -> str:
         key, value = args[1:]
         value = canonical(key, value)
         _setting(key).validate(key, value)
-        update_preferences({key: value})
+        updates = {key: value}
+        if key in ("model", "team") and load_preferences().get("auto_model") == "on":
+            # Auto would go on choosing for new sessions, so what is set would do nothing.
+            updates["auto_model"] = "off"
+        update_preferences(updates)
         if key in PROFILE_SCOPED_SETTINGS and profile_preferences_path() is not None:
             return (
                 f"Saved profile default ({_profile_label()}): {key} = {value}. "

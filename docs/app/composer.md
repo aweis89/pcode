@@ -25,6 +25,8 @@ Anywhere in a prompt (or in `/side`), type `$` to complete a `$provider:model` I
 
 To switch the session's model across every connected provider (Claude Code, OpenAI Codex, Antigravity, Anthropic, OpenAI, Google, Bedrock, OpenRouter, Ollama, plus [model teams](../model-teams.md#model-teams) and fallback chains), press `⌘L` or click the model pill. The catalog is cached locally, so `⌘L` works immediately on a brand-new session before it attaches, and you can type any custom `provider:model-id`, `team:NAME`, or `chain:...` directly.
 
+With two or more subscriptions, the list starts with **Auto**, which picks a model by how much of each plan is left. Its row says what it would choose now. While Auto is choosing, the pill reads `Auto · …`; hover it to see why. Pick any model to override it for this session. **Use for New Sessions** is the only thing that changes your default. See [Auto](../providers.md#auto-pick-by-remaining-budget).
+
 ![Model popover listing Antigravity, Claude Code, and OpenAI Codex models together](../assets/screenshots/app/model-picker-light.png#only-light){ .shot-compact }
 ![Model popover listing Antigravity, Claude Code, and OpenAI Codex models together](../assets/screenshots/app/model-picker-dark.png#only-dark){ .shot-compact }
 
@@ -42,7 +44,7 @@ To change effort without opening the picker, step it with `⌥⌘N` / `⌥⌘P` 
 
 The top of the `⌘L` picker shows the two models this session uses: **Lead**, the one you talk to, and **Workers**, the ones its [sub-agents](../subagents.md) run on. Press `Tab` or click to switch which one you're changing. Moving through the list never changes what you're editing.
 
-Workers start as **Same as lead**, which follows the session's model when you switch it, and the row says which model that is now. Pick any other model to fix this session's workers to it, whatever leads. The effort levels beside the list set how hard the workers think; **Auto** leaves it to the worker model's own effort. A chain has none to set.
+Workers start as **Same as lead**, which follows the session's model when you switch it, and the row says which model that is now. Pick any other model to fix this session's workers to it, whatever leads. The effort levels beside the list set how hard the workers think; **Default** leaves it to the worker model's own effort. A chain has none to set.
 
 `Return` or a click changes **this session only**. When that differs from what new sessions start with, the bottom of the picker shows both and offers **Use for New Sessions**. To pick a model and make it the default in one go, press `⌥Return`. Sessions that are already open never change.
 

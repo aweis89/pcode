@@ -3699,6 +3699,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
 
             # Changing model/effort/context notifies transcript observers with `session_metadata`.
             recorded = SimpleNamespace(
+                auto=None,
                 model="anthropic:claude-sonnet",
                 rate_limit_fallback_from="claude:claude-opus-4-6",
                 served_model=None,
@@ -3714,6 +3715,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
                 "model": "anthropic:claude-sonnet",
                 "rate_limit_fallback_from": "claude:claude-opus-4-6",
                 "team": None,
+                "auto": None,
                 "effort": "high",
                 "context": "12k/200k",
             }

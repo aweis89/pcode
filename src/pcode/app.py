@@ -406,6 +406,7 @@ class PreviewApp:
     model = _controller_attribute("model")
     rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
     team = _controller_attribute("team")
+    auto = _controller_attribute("auto")
     workspace = _controller_attribute("workspace")
     session_dir = _controller_attribute("session_dir")
     save_sessions = _controller_attribute("save_sessions")
@@ -622,7 +623,8 @@ class PreviewApp:
         self.popups.command_finished()
 
     async def choose_model(self, values, providers, current):
-        return await self.session_pickers.choose_model(values, providers, current)
+        auto = self.controller.auto_choice() if "auto" in values else None
+        return await self.session_pickers.choose_model(values, providers, current, auto)
 
     async def browse_jobs(self) -> None:
         await self.conversation_pickers.browse_jobs()
@@ -1617,6 +1619,8 @@ class PreviewApp:
             if ":" in worker and not worker.startswith("chain:"):
                 worker = worker.partition(":")[2]
             model = f"{self.model} → {worker}"
+        if self.model and self.auto is not None:
+            model = f"Auto · {model}"
         if self.model and (effort := self.current_effort()) != "n/a":
             model += f" ({effort})"
             if effort == "persistent" and (deadline := self.controller.reasoning_deadline()):

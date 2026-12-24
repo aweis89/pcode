@@ -8,6 +8,8 @@ struct SessionSeed: Equatable {
     var rateLimitFallbackFrom: String = ""
     var servedModel: String = ""
     var team: ModelTeamInfo? = nil
+    /// Set when Auto chose `model`, or will once the session starts.
+    var auto: AutoPickInfo? = nil
     var effort: String = ""
     var context: String = ""
     var sandbox: SandboxState = SandboxState()
@@ -23,6 +25,7 @@ struct SessionSeed: Equatable {
         "advisor_model",
         "subagent_models",
         "team",
+        "auto_model",
     ]
     private static let userOnlySettings: Set<String> = [
         "project_extensions",
@@ -38,6 +41,7 @@ struct SessionSeed: Equatable {
         "advisor_model",
         "subagent_models",
         "team",
+        "auto_model",
         "effort",
     ]
 
@@ -46,6 +50,7 @@ struct SessionSeed: Equatable {
         directory: String,
         projectPath: String? = nil,
         info: SessionInfo? = nil,
+        followsAuto: Bool = true,
         configDir: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         isFolderTrusted: ((String) -> Bool)? = nil
@@ -78,7 +83,12 @@ struct SessionSeed: Equatable {
             mergedPrefs: merged
         )
         var team: ModelTeamInfo? = nil
-        if model.hasPrefix("team:") {
+        var auto = info?.model == model ? info?.auto : nil
+        if followsAuto, info == nil, merged["auto_model"] as? String == "on" {
+            // Which model is only known once the host has read the subscriptions.
+            model = AutoPickInfo.spec
+            auto = .undecided
+        } else if model.hasPrefix("team:") {
             let teamName = String(model.dropFirst("team:".count))
             if let resolved = ModelTeamInfo.loadTeamsFromDisk(
                 configDir: cfgDir,
@@ -131,6 +141,7 @@ struct SessionSeed: Equatable {
             rateLimitFallbackFrom: rateLimitFallbackFrom,
             servedModel: servedModel,
             team: team,
+            auto: auto,
             effort: effort,
             context: context,
             sandbox: sandbox,
@@ -302,6 +313,8 @@ struct SessionSeed: Equatable {
         case "model", "team":
             guard let str = value as? String else { return false }
             return !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case "auto_model":
+            return ["on", "off"].contains(value as? String)
         case "effort":
             guard let str = value as? String else { return false }
             return validEfforts.contains(str.lowercased())
@@ -330,6 +343,9 @@ struct SessionSeed: Equatable {
            !profile.keys.contains("team") {
             merged.removeValue(forKey: "team")
         }
+        if profile["model"] is String || profile["team"] is String {
+            merged.removeValue(forKey: "auto_model")
+        }
         for key in profileScopedSettings where profile.keys.contains(key) {
             if profile[key] is NSNull {
                 merged.removeValue(forKey: key)
@@ -346,6 +362,9 @@ struct SessionSeed: Equatable {
         }
         if allowedProject["model"] != nil && allowedProject["team"] == nil {
             merged.removeValue(forKey: "team")
+        }
+        if allowedProject["model"] != nil || allowedProject["team"] != nil {
+            merged.removeValue(forKey: "auto_model")
         }
         for (key, value) in allowedProject {
             merged[key] = value

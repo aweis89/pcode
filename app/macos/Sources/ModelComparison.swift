@@ -8,9 +8,9 @@ enum ModelComparison {
     static let maxModels = SessionSplit.maxColumns
 
     /// Antigravity and Grok run their own file and shell tools, which nothing holds back
-    /// here, and a team is more than one model.
+    /// here, and a team is more than one model. A bare `auto` hasn't picked one yet.
     static func canCompare(_ model: String) -> Bool {
-        !model.isEmpty && !["antigravity:", "grok:", "team:"].contains { model.hasPrefix($0) }
+        model.contains(":") && !["antigravity:", "grok:", "team:"].contains { model.hasPrefix($0) }
     }
 
     /// The models a send goes to: the session's own, then the ones added to it.
