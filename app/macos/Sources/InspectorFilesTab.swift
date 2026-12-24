@@ -109,7 +109,13 @@ struct InspectorFilesTabView: View {
     }
 
     private var isLoading: Bool {
-        isGitScope && branchState.isLoading
+        (isGitScope && branchState.isLoading) || (commitHash != nil && commitHash != changesStore.commit?.hash)
+    }
+
+    /// The commit on show, if one is.
+    private var commitHash: String? {
+        guard case .commit(let hash) = state.diffScope else { return nil }
+        return hash
     }
 
     /// The changed row the viewer is on, whichever mode it is in.
@@ -146,8 +152,14 @@ struct InspectorFilesTabView: View {
             wrapsLines: state.wrapDiffLines)
     }
 
-    private var singleEditLabel: String? {
-        guard state.fileListFilter == .changed, case .singleEdit(let callID) = state.diffScope else { return nil }
+    /// Names the one edit or commit on show.
+    private var openedLabel: String? {
+        guard state.fileListFilter == .changed else { return nil }
+        if let commitHash {
+            let loaded = changesStore.commit.flatMap { $0.hash == commitHash ? $0.summary : nil }
+            return [String(commitHash.prefix(8)), loaded?.subject].compactMap { $0 }.joined(separator: " ")
+        }
+        guard case .singleEdit(let callID) = state.diffScope else { return nil }
         return changesStore.singleEdit(for: callID)?.basename ?? state.diffScope.displayTitle
     }
 
@@ -264,6 +276,9 @@ struct InspectorFilesTabView: View {
         .task(id: RecordedLoad(
             recorded: state.diffScope == .session ? changesStore.recorded : nil, isRunning: pane.isTurnInFlight)
         ) { await changesStore.loadRecordedPatches() }
+        .task(id: commitHash) {
+            if let commitHash { await changesStore.loadCommit(commitHash) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if isGitScope && changesStore.activeScope == .branch {
                 changesStore.scheduleGitRefresh(for: .branch)
@@ -311,8 +326,8 @@ struct InspectorFilesTabView: View {
     ) -> some View {
         let isSourceWithFile = viewerMode == .source && hasOpenFile
         return HStack(spacing: 6) {
-            if let singleEditLabel {
-                singleEditPill(singleEditLabel)
+            if let openedLabel {
+                openedPill(openedLabel)
             } else {
                 title
             }
@@ -504,6 +519,7 @@ struct InspectorFilesTabView: View {
 
     private var collapsedListTitle: String {
         if state.fileListFilter == .changed && state.diffScope.isSingleEdit { return "Edit" }
+        if state.fileListFilter == .changed && commitHash != nil { return state.diffScope.displayTitle }
         switch viewerMode {
         case .source:
             return filesStore.activeBuffer?.basename ?? "Files"
@@ -607,7 +623,7 @@ struct InspectorFilesTabView: View {
         .layoutPriority(1)
     }
 
-    private func singleEditPill(_ label: String) -> some View {
+    private func openedPill(_ label: String) -> some View {
         Button {
             setScope(.session)
         } label: {
@@ -617,7 +633,7 @@ struct InspectorFilesTabView: View {
                 Text(label)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(commitHash == nil ? .middle : .tail)
             }
             .foregroundStyle(Color.accentColor)
             .padding(.horizontal, 8)
@@ -626,8 +642,8 @@ struct InspectorFilesTabView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("Showing one edit. Back to This Session")
-        .accessibilityLabel("Single edit: \(label). Back to This Session")
+        .help(commitHash == nil ? "Showing one edit. Back to This Session" : "\(label)\nBack to This Session")
+        .accessibilityLabel("\(commitHash == nil ? "Single edit" : "Commit"): \(label). Back to This Session")
     }
 
     private func optionsMenu(viewerWidth: CGFloat) -> some View {
@@ -754,7 +770,8 @@ struct InspectorFilesTabView: View {
                 isLoading: isLoading,
                 notAGitRepo: isGitScope && branchState.isNotAGitRepo,
                 lacksBaseBranch: isGitScope && branchState.lacksBaseBranch,
-                emptyMessage: isGitScope ? branchState.gitError : nil,
+                emptyMessage: isGitScope ? branchState.gitError
+                    : commitHash != nil ? changesStore.commit?.result.error : nil,
                 codeFont: codeFont,
                 surfaceBackground: surfaceBackground,
                 foregroundColor: foregroundColor
@@ -868,5 +885,11 @@ extension DiffScope {
     var isSingleEdit: Bool {
         if case .singleEdit = self { return true }
         return false
+    }
+
+    /// One edit or commit clicked in the transcript, rather than a list of its own.
+    var isOpenedFromTranscript: Bool {
+        if case .commit = self { return true }
+        return isSingleEdit
     }
 }

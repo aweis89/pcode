@@ -588,6 +588,30 @@ final class TableGridView: NSView {
             return pills
         }
 
+        /// Where each confirmed reference is underlined (relative to the text's origin): its
+        /// extent on a line, that line's baseline, and the text's colour.
+        func underlines(of confirmed: Set<URL>) -> [(minX: CGFloat, maxX: CGFloat, baseline: CGFloat, color: NSColor?)] {
+            guard storage.length > 0, !confirmed.isEmpty else { return [] }
+            layoutManager.ensureLayout(for: container)
+            var lines: [(minX: CGFloat, maxX: CGFloat, baseline: CGFloat, color: NSColor?)] = []
+            storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, run, _ in
+                guard let url = value as? URL, confirmed.contains(url) else { return }
+                let color = storage.attribute(.foregroundColor, at: run.location, effectiveRange: nil) as? NSColor
+                let kern = (storage.attribute(.kern, at: NSMaxRange(run) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+                let glyphs = layoutManager.glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+                layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { lineRect, _, _, lineGlyphs, _ in
+                    let piece = NSIntersectionRange(lineGlyphs, glyphs)
+                    guard piece.length > 0 else { return }
+                    let box = self.layoutManager.boundingRect(forGlyphRange: piece, in: self.container)
+                    let trailing = NSMaxRange(piece) == NSMaxRange(glyphs) ? max(0, kern) : 0
+                    lines.append((
+                        box.minX, box.maxX - trailing,
+                        lineRect.minY + self.layoutManager.location(forGlyphAt: piece.location).y, color))
+                }
+            }
+            return lines
+        }
+
         /// The allowed link strictly under `point` relative to the text's origin.
         func linkURL(at point: CGPoint) -> URL? {
             guard storage.length > 0 else { return nil }
@@ -600,8 +624,7 @@ final class TableGridView: NSView {
             let raw = storage.attribute(.link, at: index, effectiveRange: nil)
             let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
             guard let url,
-                  TranscriptMarkdown.isAllowedLinkURL(url) || PathLink.isMarker(url)
-                      || TaskLink.isMarker(url)
+                  TranscriptMarkdown.isAllowedLinkURL(url) || ReferenceLink.isMarker(url)
             else { return nil }
             return url
         }
@@ -620,6 +643,10 @@ final class TableGridView: NSView {
     var selectedRange: NSRange?
     var markedTerms: SearchTerms? {
         didSet { if markedTerms != oldValue { needsDisplay = true } }
+    }
+    /// Which reference markers in the cells name something real, and so get an underline.
+    var confirmedReferences: Set<URL> = [] {
+        didSet { if confirmedReferences != oldValue { needsDisplay = true } }
     }
 
     /// Where the first column's text starts: the same inset prose text has in its row, so
@@ -659,21 +686,10 @@ final class TableGridView: NSView {
         defer { ctx.restoreGState() }
 
         var cellRowY: CGFloat = 0
-        for (rowIdx, row) in cells.enumerated() where rowIdx < rowHeights.count {
+        for rowIdx in cells.indices where rowIdx < rowHeights.count {
             let rowH = rowHeights[rowIdx]
-            let y = cellRowY + Self.rowPadding(row: rowIdx, count: rowHeights.count).top
             if cellRowY + rowH > dirtyRect.minY && cellRowY < dirtyRect.maxY {
-                var x = Self.leadingInset
-                for colIdx in columnWidths.indices {
-                    let colW = max(1, columnWidths[colIdx])
-                    if colIdx < row.count {
-                        let drawRect = CGRect(x: x, y: y, width: colW, height: rowH)
-                        if drawRect.intersects(dirtyRect) {
-                            draw(row[colIdx], at: drawRect.origin, in: ctx)
-                        }
-                    }
-                    x += columnWidths[colIdx] + TableMetrics.columnGap
-                }
+                drawRow(rowIdx, dirtyRect: dirtyRect, in: ctx)
             }
             cellRowY += rowH
         }
@@ -694,6 +710,25 @@ final class TableGridView: NSView {
         }
     }
 
+    /// The text of row `row`, where the grid draws it.
+    private func drawRow(_ row: Int, dirtyRect: CGRect, in ctx: CGContext) {
+        let y = rowTextY(row)
+        for (col, cell) in cells[row].enumerated() where col < columnWidths.count {
+            let rect = CGRect(x: columnX(col), y: y, width: max(1, columnWidths[col]), height: rowHeights[row])
+            if rect.intersects(dirtyRect) { draw(cell, at: rect.origin, in: ctx) }
+        }
+    }
+
+    /// The header row and its rule, for the copy pinned over a scrolled table.
+    func drawHeader(dirtyRect: CGRect, in ctx: CGContext) {
+        guard let height = rowHeights.first, !cells.isEmpty else { return }
+        drawRow(0, dirtyRect: dirtyRect, in: ctx)
+        ctx.setFillColor(headerRuleColor.cgColor)
+        ctx.fill(CGRect(
+            x: Self.leadingInset, y: height - 1,
+            width: Self.totalWidth(columnWidths: columnWidths) - Self.leadingInset, height: 1))
+    }
+
     private func draw(_ cell: CellText, at origin: CGPoint, in ctx: CGContext) {
         let layoutManager = cell.layoutManager
         let radius = TextLayoutFragment.inlineCodePillCornerRadius
@@ -703,6 +738,11 @@ final class TableGridView: NSView {
                 roundedRect: pill.rect.offsetBy(dx: origin.x, dy: origin.y),
                 cornerWidth: radius, cornerHeight: radius, transform: nil))
             ctx.fillPath()
+        }
+        for line in cell.underlines(of: confirmedReferences) {
+            TextLayoutFragment.drawReferenceUnderline(
+                from: origin.x + line.minX, to: origin.x + line.maxX, baseline: origin.y + line.baseline,
+                color: line.color, in: ctx)
         }
         func fill(_ range: NSRange, color: NSColor) {
             ctx.setFillColor(color.cgColor)
@@ -751,8 +791,38 @@ final class TableGridView: NSView {
         guard bounds.contains(point), let (cell, origin) = cell(near: point),
               let url = cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
         else { return nil }
-        return PathLink.resolvedLinkURL(url, in: self)
-            .flatMap { TaskLink.resolvedLinkURL($0, in: self) }
+        return ReferenceLink.resolvedLinkURL(url, in: self)
+    }
+}
+
+/// A table's header row, drawn again over the table while its own is scrolled out of sight.
+/// Clicks, drags and scrolling go to the table underneath.
+private final class PinnedTableHeader: NSView {
+    weak var grid: TableGridView?
+    var scrollX: CGFloat = 0 {
+        didSet { if scrollX != oldValue { needsDisplay = true } }
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let grid, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: -scrollX, y: 0)
+        grid.drawHeader(dirtyRect: dirtyRect.offsetBy(dx: scrollX, dy: 0), in: ctx)
+    }
+}
+
+extension TranscriptDocumentView {
+    /// Keep a long table's header in sight while its rows scroll under it.
+    func pinTableHeaders() {
+        guard let scrollView = enclosingScrollView else { return }
+        let visibleTop = unobscuredVisibleRect(in: scrollView).minY
+        for case let table as TableBlockView in mountedViews.values {
+            table.pinHeader(toVisibleTop: visibleTop - table.frame.minY)
+        }
     }
 }
 
@@ -760,6 +830,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .table
     let scrollView = HorizontalBlockScrollView()
     private let gridView = TableGridView()
+    private let pinnedHeader = PinnedTableHeader()
     private var plainLength: Int = 0
     private var lastTheme: TranscriptTheme?
 
@@ -772,6 +843,41 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         wantsLayer = true
         scrollView.documentView = gridView
         addSubview(scrollView)
+        pinnedHeader.wantsLayer = true
+        pinnedHeader.layer?.masksToBounds = true
+        pinnedHeader.grid = gridView
+        pinnedHeader.isHidden = true
+        // It repeats a row VoiceOver already reads.
+        pinnedHeader.setAccessibilityElement(false)
+        addSubview(pinnedHeader)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(gridScrolled), name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView)
+    }
+
+    @objc private func gridScrolled() {
+        pinnedHeader.scrollX = scrollView.contentView.bounds.minX
+    }
+
+    /// The header stays at `visibleTop` (this view's coordinates) once its own row is above
+    /// it, until only the last row is left to scroll past.
+    func pinHeader(toVisibleTop visibleTop: CGFloat) {
+        let heights = gridView.rowHeights
+        guard gridView.hasHeader, visibleTop > 0, heights.count > 2 else {
+            pinnedHeader.isHidden = true
+            return
+        }
+        let lowest = heights.dropLast().reduce(0, +) - heights[0]
+        pinnedHeader.frame = CGRect(x: 0, y: min(visibleTop, lowest), width: bounds.width, height: heights[0])
+        pinnedHeader.isHidden = visibleTop >= gridView.frame.height
+    }
+
+    /// `point` (this view's coordinates) in the grid: over the pinned header, in the row it shows.
+    private func gridPoint(_ point: CGPoint) -> CGPoint {
+        var point = point
+        if !pinnedHeader.isHidden, pinnedHeader.frame.contains(point) { point.y -= pinnedHeader.frame.minY }
+        return gridView.convert(point, from: self)
     }
 
     @available(*, unavailable)
@@ -784,19 +890,30 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         if gridView.selectedRange != range {
             gridView.selectedRange = range
             gridView.needsDisplay = true
+            pinnedHeader.needsDisplay = true
         }
     }
 
     func setMarkedTerms(_ terms: SearchTerms?) {
         gridView.markedTerms = terms
+        pinnedHeader.needsDisplay = true
     }
 
     func selectionOffset(at point: CGPoint) -> Int? {
-        gridView.plainOffset(at: gridView.convert(point, from: self), plainLength: plainLength)
+        gridView.plainOffset(at: gridPoint(point), plainLength: plainLength)
     }
 
     func linkURL(at point: CGPoint) -> URL? {
-        gridView.linkURL(at: gridView.convert(point, from: self))
+        gridView.linkURL(at: gridPoint(point))
+    }
+
+    var referenceMarkers: Set<URL> {
+        gridView.cells.joined().reduce(into: []) { $0.formUnion(ReferenceLink.markers(in: $1.storage)) }
+    }
+
+    func showReferences(_ confirmed: Set<URL>) {
+        gridView.confirmedReferences = confirmed
+        pinnedHeader.needsDisplay = true
     }
 
     func resetForTranscriptReuse() {
@@ -805,6 +922,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         setCurtainRevealProgress(nil)
         layer?.removeAllAnimations()
         scrollView.resetScrollOrigin()
+        pinnedHeader.isHidden = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -865,6 +983,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
 
         applyLayerColors()
         gridView.needsDisplay = true
+        pinnedHeader.needsDisplay = true
         scrollView.frame = CGRect(x: 0, y: 0, width: width, height: totalH)
         return totalH
     }
@@ -971,6 +1090,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
             gridView.headerRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.30 : 0.32)
             gridView.rowRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.13 : 0.14)
             layer?.backgroundColor = theme.background.cgColor
+            pinnedHeader.layer?.backgroundColor = theme.background.cgColor
         }
     }
 

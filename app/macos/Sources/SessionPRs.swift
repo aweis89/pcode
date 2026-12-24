@@ -84,6 +84,9 @@ struct CreatedPullRequest: Hashable, Identifiable, Sendable {
         self.trusted = trusted
     }
 
+    /// Whether GitHub may be asked with this project's account.
+    func canAsk(from project: String) -> Bool { trusted(project) }
+
     /// `created` with what is known of each. One that GitHub says is older than the command
     /// was only found by it, and is left out. An unconfirmed one waits for that answer, unless
     /// there won't be one.

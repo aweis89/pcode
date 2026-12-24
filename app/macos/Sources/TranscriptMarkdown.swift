@@ -1542,6 +1542,10 @@ private struct ProseAttributedRenderer: MarkupWalker {
         currentScale = savedScale
     }
 
+    /// Space below a list item: enough that items of two lines or more read as separate, and
+    /// the same for short ones, so a list never re-spaces as an item streams in.
+    static let listItemSpacing: CGFloat = 6
+
     mutating func visitParagraph(_ paragraph: Paragraph) {
         ensureNewlineBeforeBlock()
         let start = result.length
@@ -1552,7 +1556,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
         let range = NSRange(location: start, length: result.length - start)
         let spacingAfter: CGFloat = listStack.isEmpty
             ? TranscriptMarkdown.paragraphSpacing(fontSize: CGFloat(typography.size) * baseScale)
-            : 3
+            : Self.listItemSpacing
         applyBlockAttributes(
             to: range,
             style: paragraphStyle(scale: currentScale, spacingBefore: 0, spacingAfter: spacingAfter, isListItem: hasPrefix))
@@ -1757,10 +1761,11 @@ private struct ProseAttributedRenderer: MarkupWalker {
     }
 
     /// Appends plain prose with path-shaped words (`src/app.py:42`) and task-ID-shaped words
-    /// (`3552b884`) marked as path and task links. Overlapping ranges are skipped, so the one
-    /// that starts first wins.
+    /// (`3552b884`) marked as path and task links, and other hash-shaped ones as commit links.
+    /// Overlapping ranges are skipped, so the one that starts first wins, then the task.
     private mutating func appendTextLinkingPaths(_ string: String) {
-        let ranges = (PathLink.pathRanges(in: string) + TaskLink.idRanges(in: string))
+        let ranges = (PathLink.pathRanges(in: string) + TaskLink.idRanges(in: string)
+            + CommitLink.hashRanges(in: string))
             .sorted { $0.range.location < $1.range.location }
         guard !ranges.isEmpty else {
             appendInlineText(string)
@@ -1921,6 +1926,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
         } else if linkDepth == 0,
                   let marker = PathLink.markerURL(forPathText: inlineCode.code)
                       ?? TaskLink.markerURL(forText: inlineCode.code)
+                      ?? CommitLink.markerURL(forText: inlineCode.code)
         {
             attrs[.link] = marker
         }

@@ -214,12 +214,15 @@ enum DiffScope: Equatable, Hashable, Sendable {
     case branch
     /// One specific edit clicked from the transcript.
     case singleEdit(callID: String)
+    /// One commit, clicked by its hash in the transcript.
+    case commit(hash: String)
 
     var displayTitle: String {
         switch self {
         case .session: return "This Session"
         case .branch: return "Branch"
         case .singleEdit: return "Single Edit"
+        case .commit(let hash): return "Commit \(hash.prefix(8))"
         }
     }
 }
@@ -1237,6 +1240,12 @@ final class InspectorState: ObservableObject {
         viewerMode = .diff
         activeTab = .files
         reveal()
+    }
+
+    /// Open the Files tab on one commit's diff.
+    func openCommit(_ hash: String) {
+        focusedFilePath = nil
+        openChanges(scope: .commit(hash: hash))
     }
 
     /// Open the Files tab's source editor on whichever file the files store has active.

@@ -317,6 +317,22 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
             guard let pane = paneFor() else { return [] }
             return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }
         }
+        scrollView.transcriptDocumentView.onOpenCommit = { hash in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                pane.changesStore.setDefersHunkParsing(false)
+                if let workspace = pane.commandWorkspace, workspace.selectedPane === pane {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
+                pane.inspectorState.openCommit(hash)
+            }
+        }
+        scrollView.transcriptDocumentView.linkPeekSources = LinkPeekSources(
+            sessionDiff: { path in
+                guard let store = paneFor()?.changesStore else { return nil }
+                return store.files(for: .session).first { $0.absolutePath == path }
+            },
+            project: { paneFor().flatMap { $0.commandWorkspace?.projectPath(for: $0) } })
         // Backlog task IDs in prose (`Backlog task filed (3552b884)`) open the task's detail sheet.
         func boardTask(_ id: String) -> (projectPath: String, task: BoardTask)? {
             guard let pane = paneFor() else { return nil }
