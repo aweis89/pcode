@@ -32,7 +32,7 @@ async def _open(controller) -> None:
     if action is None:
         raise ValueError("The live browser requires an attached Pcode.app window.")
     if not STATE.enabled:
-        STATE.live = STATE.live or LiveBrowser()
+        STATE.live = STATE.live or LiveBrowser(controller.workspace)
         STATE.enabled = True
         _reload(controller)
     live = STATE.live

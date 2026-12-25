@@ -55,6 +55,7 @@ private struct LiveBrowserView: View {
                 if browser.status == .closed { closed }
             }
             .overlay { LiveStageBorder(held: browser.held, agentActive: browser.agentActive && !browser.userDriving) }
+            .overlay(alignment: .bottom) { if browser.changingLogins || browser.notice != nil { loginsNotice } }
             .overlay(alignment: .bottomTrailing) { statsBadge }
         }
     }
@@ -83,6 +84,30 @@ private struct LiveBrowserView: View {
         }
         .padding(8)
         .background(.orange.opacity(0.12))
+    }
+
+    private var loginsNotice: some View {
+        HStack(spacing: 8) {
+            if let notice = browser.notice {
+                Image(systemName: notice.failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .foregroundStyle(notice.failed ? .orange : .secondary)
+                Text(notice.text).lineLimit(3).textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button(action: browser.dismissNotice) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("Dismiss")
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Updating saved logins…").foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 8))
+        .shadow(radius: 6)
+        .frame(maxWidth: 420)
+        .padding(12)
     }
 
     @ViewBuilder private var statsBadge: some View {
@@ -245,6 +270,15 @@ private struct LiveBrowserToolbar: View {
                     ForEach(browser.strayPages) { page in Button(page.name) { browser.show(page.id) } }
                 }
             }
+            if let logins = browser.logins {
+                Section("Logins for \(logins.project)") {
+                    Button(logins.saved ? "Update Saved Logins" : "Save Logins…") {
+                        browser.askToSaveLogins()
+                    }
+                    if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
+                }
+                .disabled(browser.changingLogins || !usable)
+            }
             Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
             Divider()
             Button(ShortcutAction.toggleLiveBrowser.help("Hide Browser")) { pane.inspectorState.hideLive() }
@@ -254,6 +288,13 @@ private struct LiveBrowserToolbar: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Browser options")
+        .confirmationDialog(
+            "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $browser.confirmingSave
+        ) {
+            Button("Save Logins") { browser.saveLogins() }
+        } message: {
+            Text("New browsers in this project start signed in to every site you're signed in to here, and the agent can act as you on them. Later sign-ins aren't saved until you save again.")
+        }
     }
 }
 
