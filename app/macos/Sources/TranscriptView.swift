@@ -1022,7 +1022,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 isBackgroundJob: call.isBackgroundJob)
         }
         let target = payload.entries.last(where: { entry in
-            if case .tool(let call) = entry.content { return isActivity(call) && (call.failed || call.exitedNonZero) }
+            if case .tool(let call) = entry.content { return isActivity(call) && call.failedAsCommand }
             return false
         }) ?? payload.entries.last(where: { entry in
             if case .tool(let call) = entry.content { return isActivity(call) }

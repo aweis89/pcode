@@ -402,6 +402,11 @@ struct ToolGroupEntry: Equatable {
         return false
     }
 
+    var failedAsCommand: Bool {
+        if case .tool(let call) = content { return call.failedAsCommand }
+        return failed
+    }
+
     var elapsedSeconds: Double? {
         switch content {
         case .tool(let call): return call.elapsedSeconds
@@ -558,9 +563,7 @@ struct ToolGroupPayload: Equatable {
     /// A background command that exits non-zero failed at its job; a tool in a pill that
     /// did (grep finding nothing) only has news, and a stopped job was somebody's choice.
     var failedCount: Int {
-        entries.reduce(0) {
-            $0 + ($1.failed || (isCommandSection && $1.exitedNonZero && !$1.wasStopped) ? 1 : 0)
-        }
+        entries.reduce(0) { $0 + ($1.failed || (isCommandSection && $1.failedAsCommand) ? 1 : 0) }
     }
 
     var succeededCount: Int {
@@ -2263,7 +2266,7 @@ extension ToolGrouper {
                     }
                 } else if !commands.isEmpty {
                     let failed = commands.filter { block in
-                        toolCall(of: block).map { $0.failed || $0.exitedNonZero } ?? false
+                        toolCall(of: block)?.failedAsCommand ?? false
                     }.count
                     result.append(TranscriptItem(
                         id: commandHeadingIDPrefix + anchorID,

@@ -16,9 +16,9 @@ extension TranscriptTests {
     }
 
     private static func foldJob(
-        _ id: String, exit: Int = 0, running: Bool = false, isExpanded: Bool = false
+        _ id: String, exit: Int = 0, running: Bool = false, stopped: Bool = false, isExpanded: Bool = false
     ) -> TranscriptItem {
-        let outcome = running ? "still running" : "exit \(exit)"
+        let outcome = running ? "still running" : stopped ? "stopped" : "exit \(exit)"
         return TranscriptItem(
             id: "call-\(id)",
             payload: .tool(PeekToolCall(
@@ -92,6 +92,26 @@ extension TranscriptTests {
     ) -> CGFloat? {
         guard let idx = doc.indexOfItem(id: id), doc.layoutEngine.entries.indices.contains(idx) else { return nil }
         return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
+    }
+
+    @Test func aStoppedJobIsNotCountedAsFailedListedOrFolded() throws {
+        let stopped = Self.foldJob("j1", exit: -15, stopped: true)
+        let listed = Self.foldProject(Self.foldStretch([stopped, Self.foldJob("j2")])).items
+        guard case .note(let heading, _) = listed[0].payload else {
+            Issue.record("a listed section starts with its heading")
+            return
+        }
+        #expect(heading == "Commands · 2 completed")
+
+        let limit = ToolGrouper.sectionListLimit
+        let jobs = [stopped] + (2...(limit + 1)).map { Self.foldJob("j\($0)") }
+        guard case .toolGroup(let section) = Self.foldProject(Self.foldStretch(jobs)).items[0].payload else {
+            Issue.record("a folded section is a group row")
+            return
+        }
+        #expect(section.plainSummaryText == "Commands · \(limit + 1) completed")
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        #expect(ToolGroupCardView.windowGlyph(for: section.entries[0], theme: theme).0 == "■")
     }
 
     @Test func aCommandsSectionListsUpToItsLimitThenFoldsIntoItsHeading() throws {
