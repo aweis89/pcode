@@ -416,6 +416,8 @@ enum SidebarStatus {
         /// The `notify_user` flag a `.waiting` row is waiting on, so its status mark can
         /// say which kind it is. Nil while running or failed, which outrank it.
         var attention: SessionAttention? = nil
+        /// Nothing is paused for the user: only `attention` keeps the row waiting.
+        var waitsOnFlagOnly = false
         /// Commands still running after the turn ended. Zero unless `activity` is `.idle`:
         /// the turn is over, but the session isn't finished until they are.
         var runningCommands = 0
@@ -479,7 +481,10 @@ enum SidebarStatus {
             acknowledgedToken: acknowledgedToken,
             paneErrorDismissed: paneErrorDismissed,
             hasAttention: attention != nil)
-        if resolution.activity == .waiting { resolution.attention = attention }
+        if resolution.activity == .waiting {
+            resolution.attention = attention
+            resolution.waitsOnFlagOnly = attention != nil && paneActivity != .waiting && host?.waitingForUser != true
+        }
         if resolution.activity == .idle { resolution.runningCommands = host?.runningCommands ?? 0 }
         return resolution
     }

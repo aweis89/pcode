@@ -14,6 +14,7 @@ struct SidebarRowFacts {
     var activityTracker = SidebarActivityTracker()
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
+    var dismissedWarnings: [String: String] = [:]
 
     func info(for pane: SessionPane) -> SessionInfo? {
         pane.sessionID.flatMap { historyByID[$0] }
@@ -217,6 +218,22 @@ struct SidebarRowFacts {
         }
     }
 
+    // MARK: Work
+
+    /// The session's work needs the user, and they haven't dismissed that or marked it done.
+    func workNeedsAction(_ id: String) -> Bool {
+        guard let work = reviewItems[id]?.snapshot, work.status.needsAction else { return false }
+        return dismissedWarnings[id] != work.warningToken
+            && !SessionDone.isSettledByUser(
+                doneMarks[id], turns: historyByID[id]?.turns ?? 0, needsAction: true)
+    }
+
+    /// The status of the session's work for sorting, or nil once the user dealt with it.
+    func workStatus(for row: SidebarRow) -> WorkSnapshot.Status? {
+        guard let id = row.sessionID, let status = reviewItems[id]?.snapshot.status else { return nil }
+        return status.needsAction && !workNeedsAction(id) ? nil : status
+    }
+
     // MARK: Done
 
     /// Whether the To Do view counts `row` as done.
@@ -228,7 +245,7 @@ struct SidebarRowFacts {
             mark: doneMarks[id], turns: historyByID[id]?.turns ?? row.sessionTurns ?? 0,
             activity: activity, runningCommands: runningCommands(for: row),
             isUnread: isUnread(row), isPinned: isPinned,
-            needsAction: reviewItems[id]?.snapshot.status.needsAction == true,
+            needsAction: workNeedsAction(id),
             lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
     }
 
@@ -260,7 +277,7 @@ struct SidebarRowFacts {
             isStarred: row.sessionID.map(group.starredSessionIDs.contains) == true,
             activity: group.rowActivities[row.key] ?? activity(for: row),
             runningCommands: runningCommands(for: row),
-            workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
+            workStatus: workStatus(for: row),
             isUnread: isUnread(row),
             waitingSince: activityTracker.waitingSince[row.key],
             finishedAt: responseDate(for: row),

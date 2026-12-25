@@ -8,6 +8,7 @@ protocol SidebarRowPropsSource: AnyObject {
     var selected: UUID? { get }
     var reviewItems: [String: ReviewItem] { get }
     func reviewOverride(sessionID: String) -> ReviewMode?
+    func workNeedsAction(sessionID: String) -> Bool
     var trafficCues: [String: SessionTraffic.Cue] { get }
     func statusResolution(for row: SidebarRow) -> SidebarStatus.Resolution
     func observedSince(_ activity: SessionPane.Activity, for pane: SessionPane) -> Date?
@@ -21,12 +22,14 @@ protocol SidebarRowPropsSource: AnyObject {
 extension SidebarRowPropsSource {
     var reviewItems: [String: ReviewItem] { [:] }
     func reviewOverride(sessionID: String) -> ReviewMode? { nil }
+    func workNeedsAction(sessionID: String) -> Bool { true }
 }
 
 extension Workspace: SidebarRowPropsSource {
     func scheduleTitle(forSession sessionID: String?) -> String? {
         resources.taskBoard.scheduleTitle(forSession: sessionID)
     }
+    func workNeedsAction(sessionID: String) -> Bool { rowFacts.workNeedsAction(sessionID) }
     var trafficCues: [String: SessionTraffic.Cue] { resources.attention.trafficCues }
 
     // `nonisolated`: the workspace itself is not on the main actor, and calls these too.
@@ -78,6 +81,9 @@ struct SidebarRowProps: Equatable {
         let number: Int?
         let help: String
 
+        /// Something is wrong, rather than ready to look at: a click dismisses it.
+        var isWarning: Bool { status == .blocked }
+
         init?(_ work: WorkSnapshot, activity: SessionPane.Activity) {
             guard work.status.needsAction || (work.source == .pullRequest && work.status == .waiting) else {
                 return nil
@@ -104,6 +110,8 @@ struct SidebarRowProps: Equatable {
         var sessionID: String?
         var traffic: SessionTraffic.Cue? = nil
         var review: ReviewBadge? = nil
+        /// The menu still opens a review whose badge was dismissed.
+        var canOpenReview = false
         var reviewOverride: ReviewMode? = nil
         var content: Content
         var folderName: String?
@@ -255,12 +263,17 @@ struct SidebarRowProps: Equatable {
             content = session(info.label, updated: info.updatedDate)
         }
         if let pendingRowKey { isSelected = row.key == pendingRowKey }
+        let review = sessionID.flatMap { source.reviewItems[$0] }.flatMap {
+            ReviewBadge($0.snapshot, activity: resolution.activity)
+        }
+        let showsReview = review.map { badge in
+            !badge.status.needsAction || sessionID.map(source.workNeedsAction(sessionID:)) == true
+        } ?? false
         let state = State(
             sessionID: sessionID,
             traffic: sessionID.flatMap { source.trafficCues[$0] },
-            review: sessionID.flatMap { source.reviewItems[$0] }.flatMap {
-                ReviewBadge($0.snapshot, activity: resolution.activity)
-            },
+            review: showsReview ? review : nil,
+            canOpenReview: review != nil,
             reviewOverride: sessionID.flatMap { source.reviewOverride(sessionID: $0) },
             content: content,
             folderName: folderName,

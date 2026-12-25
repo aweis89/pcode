@@ -186,11 +186,19 @@ private struct RunningArc: NSViewRepresentable {
 struct SidebarReviewButton: View {
     let badge: SidebarRowProps.ReviewBadge
     var compact = false
+    /// Dismisses a warning, else opens the review.
     let action: () -> Void
+    @State private var hovered = false
+
+    init(badge: SidebarRowProps.ReviewBadge, compact: Bool = false, action: @escaping () -> Void) {
+        self.badge = badge
+        self.compact = compact
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: Self.symbol(for: badge.status))
+            Image(systemName: hovered && badge.isWarning ? "xmark.circle.fill" : Self.symbol(for: badge.status))
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
                 .foregroundStyle(badge.status.tint)
                 .frame(width: compact ? 13 : 15, height: compact ? 14 : 16)
@@ -201,7 +209,8 @@ struct SidebarReviewButton: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("\(badge.help)\nClick to inspect change")
+        .onHover { hovered = $0 }
+        .help("\(badge.help)\n\(badge.isWarning ? "Click to dismiss" : "Click to inspect change")")
         .accessibilityLabel(badge.help)
     }
 
@@ -217,6 +226,37 @@ struct SidebarReviewButton: View {
     }
 }
 
+/// A row's `notify_user` mark, which a click dismisses.
+private struct SidebarAttentionButton: View {
+    let attention: SessionAttention
+    let compact: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if hovered {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+                        .foregroundStyle(attention.tintColor)
+                } else {
+                    ActivityIndicator(activity: .waiting, attention: attention, compact: compact)
+                }
+            }
+            // A wider hit area than the glyph, without widening the row layout.
+            .padding(4)
+            .contentShape(Rectangle())
+            .padding(-4)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovered = $0 }
+        .help("\(attention.statusHelp)\nClick to dismiss")
+        .accessibilityLabel("Dismiss \(attention.statusHelp)")
+    }
+}
+
 struct PaneRow<Actions: View>: View {
     @ObservedObject var pane: SessionPane
     var info: SessionInfo?
@@ -224,6 +264,7 @@ struct PaneRow<Actions: View>: View {
     var runningCommands = 0
     var failureHelp: String? = nil
     var attention: SessionAttention? = nil
+    var onDismissAttention: (() -> Void)? = nil
     var traffic: SessionTraffic.Cue? = nil
     var reviewButton: SidebarReviewButton? = nil
     var now: Date = Date()
@@ -281,6 +322,7 @@ struct PaneRow<Actions: View>: View {
                 runningCommands: runningCommands,
                 failureHelp: failureHelp,
                 attention: attention,
+                onDismissAttention: onDismissAttention,
                 traffic: traffic,
                 reviewButton: reviewButton,
                 unread: pane.unseen,
@@ -376,6 +418,7 @@ struct SessionRow<Actions: View>: View {
     var failureHelp: String? = nil
     /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
     var attention: SessionAttention? = nil
+    var onDismissAttention: (() -> Void)? = nil
     var traffic: SessionTraffic.Cue? = nil
     var reviewButton: SidebarReviewButton? = nil
     /// A finished response not yet read here.
@@ -475,7 +518,10 @@ struct SessionRow<Actions: View>: View {
     /// under the pointer.
     @ViewBuilder private var accessibilityRowActions: some View {
         if let reviewButton {
-            Button("Open Review", action: reviewButton.action)
+            Button(reviewButton.badge.isWarning ? "Dismiss Warning" : "Open Review", action: reviewButton.action)
+        }
+        if let attention, activity == .waiting, let onDismissAttention {
+            Button("Dismiss \(attention.label)", action: onDismissAttention)
         }
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
@@ -884,6 +930,8 @@ struct SessionRow<Actions: View>: View {
             } else if showsUnreadDot {
                 UnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
+            } else if let attention, activity == .waiting, let onDismissAttention {
+                SidebarAttentionButton(attention: attention, compact: compact, action: onDismissAttention)
             } else {
                 ActivityIndicator(
                     activity: activity, failureHelp: failureHelp, attention: attention,

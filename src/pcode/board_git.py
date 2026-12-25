@@ -128,7 +128,7 @@ class _Checks:
         )
         dirty = set()
         if status:
-            if not (shared and unscoped and paths):
+            if not (shared and unscoped):
                 raise _Blocked("Uncommitted changes remain in the workspace")
             # Match both sides of renames as separate repo-relative paths (XY path\0).
             dirty = {entry[3:] for entry in status.split("\0") if entry}
@@ -140,6 +140,9 @@ class _Checks:
         verified = self.verify_commits(commits, relative, dirty)
         # Only the merged-delivery check may proceed with unrelated edits. Never
         # offer a review or merge from an unscoped dirty checkout.
+        if dirty and not paths:
+            # It edited no file here, so these are most likely another session's.
+            raise _Unverified("Uncommitted changes here could not be tied to this session")
         if dirty and not merged:
             raise _Blocked("Uncommitted changes remain in the workspace")
         return verified, head

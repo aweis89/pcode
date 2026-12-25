@@ -86,6 +86,20 @@ def test_incomplete_receipts_do_not_claim_unrelated_edits(repo, sessions, requir
         git(repo, "restore", path)
 
 
+def test_dirt_in_a_checkout_the_session_never_edited_is_not_a_warning(repo, sessions):
+    # All its edits were in another worktree, so it has a commit but no paths here.
+    git(repo, "merge", "--ff-only", "topic")
+    sessions["session"] = replace(sessions["session"], workspace=repo, paths=[], unscoped=True)
+    (repo / "unrelated").touch()
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and "tied to this session" in row["reason"]
+    assert not row["canMerge"] and not row["canAccept"]
+    assert review.perform(repo, LOCAL, "probe", "session")["status"] == "blocked"
+    # A file its commit touched is still its own unfinished work.
+    (repo / "change").write_text("pending")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "blocked"
+
+
 def test_unattributed_tip_is_unverified_unless_review_is_required(repo, sessions):
     sessions["session"] = replace(sessions["session"], commits=[])
     card = review.perform(repo, AUTO, "probe", "session")

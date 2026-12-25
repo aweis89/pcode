@@ -847,6 +847,7 @@ final class Workspace: ObservableObject {
         let now = Date()
         for (id, host) in statuses where host.isWorking {
             if readState.acknowledgedFailures[id] != nil { readState.clearAcknowledgedFailure(id) }
+            readState.restoreWarning(id)
             if previous[id]?.isWorking == false { resources.attention.turnStarted(id, now: now) }
         }
         readState.pruneDismissedHosts(liveStatuses: statuses)
@@ -1595,7 +1596,24 @@ final class Workspace: ObservableObject {
         resources.sessionHistory.setStarred(starred, sessionID: sessionID)
     }
 
-    /// Mark a session done, which also answers its unread reply or failure, or put it back in To Do.
+    /// Dismiss what a session asked for with `notify_user`, from its sidebar icon.
+    func dismissAttention(row: SidebarRow) {
+        guard let id = row.sessionID, !id.isEmpty else { return }
+        peek.clearHover(sessionID: id)
+        sidebarList.releasePosition(of: row.key)
+        MainActor.assumeIsolated { resources.attention.dismiss(id) }
+    }
+
+    /// Dismiss a sidebar row's work warning until a new turn or a different problem.
+    func dismissWarning(row: SidebarRow) {
+        guard let id = row.sessionID, let work = reviewItems[id]?.snapshot else { return }
+        peek.clearHover(sessionID: id)
+        sidebarList.releasePosition(of: row.key)
+        resources.readState.dismissWarning(id, token: work.warningToken)
+        sidebarList.objectWillChange.send()
+    }
+
+    /// Mark a session done, which also answers its unread reply, failure or question, or put it back in To Do.
     func setDone(_ done: Bool, row: SidebarRow) {
         guard let id = row.sessionID, !id.isEmpty else { return }
         // The row moves between sections, so SwiftUI may never send it hover(false).
@@ -1606,6 +1624,7 @@ final class Workspace: ObservableObject {
             if resolution.hasUnderlyingFailure, !resolution.isFailureAcknowledged {
                 setErrorAcknowledged(true, row: row)
             }
+            dismissAttention(row: row)
         }
         if sidebarList.selectedRowKey == row.key { sidebarList.releasePosition() }
         for workspace in presentations {
@@ -3796,7 +3815,8 @@ final class Workspace: ObservableObject {
             reviewItems: reviewItems,
             activityTracker: history.activityTracker,
             doneMarks: history.doneMarks,
-            doneAfterDays: history.doneAfterDays)
+            doneAfterDays: history.doneAfterDays,
+            dismissedWarnings: resources.readState.dismissedWarnings)
     }
 
     /// Clear or restore a session's error state (context menu or inline Dismiss button).
