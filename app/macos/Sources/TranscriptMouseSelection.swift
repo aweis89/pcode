@@ -177,6 +177,23 @@ final class SelectionAskButton: NSButton {
 
     @objc private func pressed() { onPress() }
 
+    // Handled here rather than by NSButton, which can pass a press on to the transcript
+    // underneath; that would clear the selection this is about.
+    override func mouseDown(with event: NSEvent) { highlight(true) }
+
+    override func mouseDragged(with event: NSEvent) { highlight(isUnder(event)) }
+
+    override func mouseUp(with event: NSEvent) {
+        highlight(false)
+        if isUnder(event) { onPress() }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func isUnder(_ event: NSEvent) -> Bool {
+        bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+
     override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
 
     /// Under the end of `line`, or over it where there is no room below; inside `visible`.

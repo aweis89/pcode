@@ -228,12 +228,36 @@ struct TranscriptSelectionTests {
         #expect(button.superview === fixture.doc)
         #expect(fixture.doc.subviews.last === button)
 
-        button.performClick(nil)
+        let middle = fixture.doc.convert(CGPoint(x: button.frame.midX, y: button.frame.midY), to: nil)
+        #expect(fixture.doc.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY)) === button)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: middle, modifierFlags: [], timestamp: 0,
+                windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1))
+            if type == .leftMouseDown { button.mouseDown(with: event) } else { button.mouseUp(with: event) }
+        }
         #expect(asked.map(\.text) == ["one"])
         #expect(asked.first?.origin == .reply)
         #expect(asked.first?.turnPrompt == "A question")
         #expect(fixture.doc.askButton == nil && button.superview == nil)
         #expect(fixture.doc.selectedPlainText() == "")
+    }
+
+    @Test @MainActor func theRightClickMenuAsksAboutASelection() throws {
+        let fixture = Fixture()
+        var asked: [ComposerQuote] = []
+        fixture.doc.onAskAbout = { asked.append($0) }
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: fixture.doc.convert(fixture.point("one", 5), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: fixture.window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1))
+        #expect(fixture.doc.menu(for: event)?.item(withTitle: "Ask About This") == nil)
+        try fixture.find("one", 4, 3)
+        let item = try #require(fixture.doc.menu(for: event)?.item(withTitle: "Ask About This"))
+        #expect(fixture.doc.menus.validateUserInterfaceItem(item))
+        #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
+        #expect(asked.map(\.text) == ["one"])
     }
 
     @Test @MainActor func aSelectionOffersNothingWhereNoComposerTakesIt() throws {
