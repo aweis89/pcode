@@ -113,9 +113,9 @@ extension TranscriptTests {
         // Summed background time measures nothing, and the chevron is the row's only mark.
         #expect(section.rowElapsedText == nil)
         #expect(ToolGroupCardView.glyphStatus(for: section) == .none)
-        // The hover peek marks the failed command as its own row does.
+        // The hover peek marks the non-zero exit as quietly as its own row does.
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
-        #expect(ToolGroupCardView.windowGlyph(for: section.entries[limit], theme: theme).0 == "✗")
+        #expect(ToolGroupCardView.windowGlyph(for: section.entries[limit], theme: theme).0 == "•")
         #expect(ToolGroupCardView.windowGlyph(for: section.entries[0], theme: theme).0 == "✓")
         // Find and reveal reach every folded command through the row.
         #expect(projection.groupIDByRawItemID["call-j1"] == Self.foldSectionID)

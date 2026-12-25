@@ -231,7 +231,7 @@ extension TranscriptTests {
         let failed = call(Self.sectionJob("j2", purpose: "Run the suite", exit: 2))
         let running = call(Self.sectionJob("j3", purpose: "Watch CI", running: true))
         #expect(ToolCardView.glyphStatus(for: passed) == .succeeded)
-        #expect(ToolCardView.glyphStatus(for: failed) == .failed)
+        #expect(ToolCardView.glyphStatus(for: failed) == .attention)
         #expect(ToolCardView.glyphStatus(for: running) == .running)
 
         // The exit code leaves the text for the trailing slot, where failed rows line up.

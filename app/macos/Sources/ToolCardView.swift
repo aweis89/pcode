@@ -368,9 +368,11 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     }
 
     /// A settled call's non-zero exit (`"exit 2"`) for its collapsed row's trailing slot,
-    /// unless the row's text already says so.
+    /// unless the row's text already says so or the job was stopped on purpose.
     static func collapsedExitTag(for call: PeekToolCall) -> String? {
-        guard !call.isRunning, !call.isDelegate, let code = call.exitCode, code != 0 else { return nil }
+        guard !call.isRunning, !call.isDelegate, let code = call.exitCode, code != 0,
+              !call.wasStopped
+        else { return nil }
         let tag = "exit \(code)"
         return collapsedHeadline(for: call).contains(tag) ? nil : tag
     }
@@ -412,8 +414,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     }
 
     /// The trailing slot's text. On a row whose glyph reports a failure (`tintsExit`), the
-    /// exit code wears the same muted failure tint; an ordinary tool's non-zero exit stays
-    /// plain metadata, as its glyph does.
+    /// exit code wears the same muted failure tint; a command that ran and exited non-zero
+    /// stays plain metadata, as its glyph does.
     static func metaAttributedText(
         _ text: String, tintsExit: Bool, theme: TranscriptTheme
     ) -> NSAttributedString {
@@ -521,20 +523,21 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     }
 
     /// Sub-agents and background jobs are the rows a reader follows, so each reports how it
-    /// ended: a checkmark, or a failure for a job that exited non-zero. Ordinary tools stay
-    /// quiet, and their non-zero exits (grep found nothing) are only worth a look.
+    /// ended with a checkmark or a stop mark. Ordinary tools stay quiet. A non-zero exit
+    /// (grep found nothing, a CI watcher saw red) is only worth a look, in the background or
+    /// not: the failure tint is for calls that failed to run.
     static func glyphStatus(for call: PeekToolCall) -> RowDisclosureGlyph.Status {
         if isEffectivelyRunning(call) { return .running }
-        if isStoppedDelegate(call) { return .stopped }
+        if isStoppedDelegate(call) || call.wasStopped { return .stopped }
         if call.failed { return .failed }
-        if call.exitedNonZero { return call.isBackgroundJob ? .failed : .attention }
+        if call.exitedNonZero { return .attention }
         return call.isDelegate || call.isBackgroundJob ? .succeeded : .none
     }
 
     /// Spoken status for accessibility.
     static func statusLabel(for call: PeekToolCall) -> String {
         if isEffectivelyRunning(call) { return "Running" }
-        if isStoppedDelegate(call) { return "Stopped" }
+        if isStoppedDelegate(call) || call.wasStopped { return "Stopped" }
         if call.failed { return "Failed" }
         if call.exitedNonZero { return "Exited \(call.exitCode ?? 0)" }
         return call.isDelegate ? "Sub-agent completed" : "Succeeded"
@@ -633,7 +636,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // Collapsed, a non-zero exit rides in the trailing slot (`collapsedExitTag`).
         let exitTagCode: Int? = {
-            guard isExpanded, !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
+            guard isExpanded, !call.isRunning, let code = call.exitCode, code != 0,
+                  !call.wasStopped
+            else { return nil }
             return summary.contains("exit \(code)") ? nil : code
         }()
         if let code = exitTagCode {
@@ -1380,11 +1385,6 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     static func windowGlyph(for entry: ToolGroupEntry, theme: TranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", .pcodeRunning) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
-        // A background command that exits non-zero failed at its job (`glyphStatus(for:)`
-        // on its own row); a tool in a pill that did only has news.
-        if entry.exitedNonZero, case .tool(let call) = entry.content, call.isBackgroundJob {
-            return ("✗", theme.toolFailureForeground)
-        }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
         return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
     }
