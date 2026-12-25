@@ -537,20 +537,61 @@ struct GUISandboxLifecycleTests {
         return sandbox
     }
 
-    @Test @MainActor func anActionGoesOnOnceItsPermissionIsGranted() async {
-        let sandbox = sandboxMissing(.accessibility)
+    /// A session with an app running: a plain executable, so only full access covers it.
+    @MainActor private func running(_ sandbox: GUISandbox) throws -> GUISandboxSession {
         let session = sandbox.session("s", directory: "/tmp")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        session.processes[process.processIdentifier] = process
+        session.admit(process.processIdentifier, name: "sleep")
+        return session
+    }
+
+    @Test @MainActor func aLaunchAsksForItsOwnAppOnly() async {
+        guard #available(macOS 27.3, *) else { return }  // All or nothing before.
+        let sandbox = sandboxMissing(.accessibility)
+        sandbox.isGranted = { _ in false }
+        let session = sandbox.session("s", directory: "/tmp")
+        var asked: [GUISandboxPermission] = []
+        session.requestPermission = { permission, decide in asked.append(permission); decide(false) }
+        for _ in 0..<2 {
+            let reply = await sandbox.perform("launch", params: ["target": "com.apple.TextEdit"], session: session)
+            #expect(reply["code"] as? String == "permission")
+        }
+        // "Not Now" for one app says nothing about another.
+        _ = await sandbox.perform("launch", params: ["target": "com.apple.calculator"], session: session)
+        #expect(asked.map { if case .app(let id, _) = $0 { id } else { "" } } == ["com.apple.TextEdit", "com.apple.calculator"])
+    }
+
+    @Test @MainActor func withoutFullAccessOnlyPostedInputIsRefused() {
+        let session = GUISandboxSession(id: "s", directory: "/tmp")
+        session.admit(4_000_000, name: "Gone")
+        let target = GUIActionTarget(
+            session: session, displayID: 0, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080), posts: false)
+        let reply = target.press(["key": "tab"])
+        #expect(reply["needs_input"] as? Bool == true)
+        #expect(reply["code"] as? String == "permission")
+        #expect(reply["permission"] as? String == "accessibility")
+    }
+
+    @Test @MainActor func anActionGoesOnOnceItsPermissionIsGranted() async throws {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var opened: [GUISandboxPermission] = []
         sandbox.openSettings = { opened.append($0); sandbox.isGranted = { _ in true } }
         session.requestPermission = { _, decide in decide(true) }
         let reply = await sandbox.perform("tree", params: [:], session: session)
         #expect(opened == [.accessibility])
-        #expect(reply["code"] as? String == "no_app")  // Past the permission.
+        #expect(reply["code"] as? String == "no_display")  // Past the permission.
     }
 
-    @Test @MainActor func notNowIsNotAskedAgainButADismissalIs() async {
+    @Test @MainActor func notNowIsNotAskedAgainButADismissalIs() async throws {
         let sandbox = sandboxMissing(.accessibility)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var asked = 0
         var answer: Bool?
         session.requestPermission = { _, decide in asked += 1; decide(answer) }
@@ -563,17 +604,19 @@ struct GUISandboxLifecycleTests {
         #expect(asked == 2)
     }
 
-    @Test @MainActor func waitingForAGrantTimesOut() async {
+    @Test @MainActor func waitingForAGrantTimesOut() async throws {
         let sandbox = sandboxMissing(.accessibility)
         sandbox.grantTimeout = .milliseconds(5)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         session.requestPermission = { _, decide in decide(true) }
         #expect(await sandbox.perform("tree", params: [:], session: session)["code"] as? String == "permission")
     }
 
-    @Test @MainActor func pickingChooseAppsEndsTheWait() async {
+    @Test @MainActor func pickingChooseAppsEndsTheWait() async throws {
         let sandbox = sandboxMissing(.accessibility)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var checks = 0
         sandbox.isLimitedToChosenApps = { _ in checks += 1; return checks > 2 }
         session.requestPermission = { _, decide in decide(true) }
@@ -584,13 +627,15 @@ struct GUISandboxLifecycleTests {
 
     @Test func stepsExplainChosenAppsAndOlderBuilds() {
         #expect(GUISandboxPermission.accessibility.steps(limited: true).contains("only chosen apps"))
+        #expect(GUISandboxPermission.app(bundleID: "x", name: "Demo").steps(limited: true).contains("add Demo"))
         #expect(GUISandboxPermission.screenRecording.steps(limited: false).contains(Bundle.main.bundlePath))
     }
 
     /// Its grant shows only after a relaunch, so waiting would always time out.
-    @Test @MainActor func screenRecordingOpensSettingsWithoutWaiting() async {
+    @Test @MainActor func screenRecordingOpensSettingsWithoutWaiting() async throws {
         let sandbox = sandboxMissing(.screenRecording)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var opened = 0
         sandbox.openSettings = { _ in opened += 1 }
         session.requestPermission = { _, decide in decide(true) }
@@ -601,9 +646,10 @@ struct GUISandboxLifecycleTests {
         #expect(opened == 1)
     }
 
-    @Test @MainActor func stoppingTheTurnAbandonsTheWait() async {
+    @Test @MainActor func stoppingTheTurnAbandonsTheWait() async throws {
         let sandbox = sandboxMissing(.accessibility)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var running = true
         session.isTurnRunning = { running }
         session.requestPermission = { _, decide in
@@ -616,9 +662,10 @@ struct GUISandboxLifecycleTests {
         #expect(!session.askingPermission)
     }
 
-    @Test @MainActor func turningTheSandboxOffTakesThePermissionPromptDown() async {
+    @Test @MainActor func turningTheSandboxOffTakesThePermissionPromptDown() async throws {
         let sandbox = sandboxMissing(.accessibility)
-        let session = sandbox.session("s", directory: "/tmp")
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
         var settled = 0
         session.requestPermission = { [weak session] _, _ in session?.settlePrompt = { _ in settled += 1 } }
         async let reply = sandbox.perform("tree", params: [:], session: session)

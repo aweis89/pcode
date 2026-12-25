@@ -164,6 +164,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
             session.streamProblem = "Pcode needs Screen Recording permission to show the app here."
             return
         }
+        let limited = GUISandboxPermission.accessibility.isLimitedToChosenApps
+        if session.inputLimited != limited { session.inputLimited = limited }
         let pids = Set(session.runningPIDs())
         let windows = GUIGuards.onScreenWindows().filter { pids.contains($0.pid) }.map(\.frame)
         guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
@@ -228,6 +230,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard let point = global(event), let pid = owner(at: point) else { return }
         session?.userActed()
         pointer.hide()
+        if session?.inputLimited == true {
+            target = pid
+            if button == .left { _ = AXElement.press(at: point, pid: pid) }
+            return
+        }
         (pressed[button], target, lastPoint) = (pid, pid, point)
         hold()
         GUIInput.pointer(button.events.down, at: point, pid: pid, button: button, clicks: event.clickCount, flags: event.cgFlags)
@@ -266,7 +273,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let stage, let point = global(event), let pid = owner(at: point) else { return }
+        guard session?.inputLimited != true, let stage, let point = global(event), let pid = owner(at: point) else { return }
         let unit = (event.hasPreciseScrollingDeltas ? 1 : 40) / stage.scale
         let dx = Int((-event.scrollingDeltaX * unit).rounded()), dy = Int((-event.scrollingDeltaY * unit).rounded())
         guard dx != 0 || dy != 0 else { return }
@@ -275,7 +282,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
     }
 
     private func pass(_ event: NSEvent) {
-        guard let pid = [target, session?.lastPID].compactMap({ $0 }).first(where: mayDrive) else { return }
+        // macOS would drop it: don't hold the agent off for nothing.
+        guard session?.inputLimited != true, let pid = [target, session?.lastPID].compactMap({ $0 }).first(where: mayDrive) else { return }
         session?.userActed()
         GUIInput.forward(event, to: pid)
     }
