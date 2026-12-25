@@ -23,6 +23,9 @@ struct HostStatus: Equatable {
     let waitingForUser: Bool
     /// The session's own commands still running, which can outlast its turn.
     let runningCommands: Int
+    /// When the running turn last showed anything new, once the host calls it quiet
+    /// (`pcode.quiet_watch`). Nil while updates arrive.
+    let quietSince: Date?
     /// The session this one was forked from (`/fork`), if any.
     let forkedFrom: String?
     let updated: Double
@@ -39,6 +42,7 @@ struct HostStatus: Equatable {
         updated: Double,
         waitingForUser: Bool = false,
         runningCommands: Int = 0,
+        quietSince: Date? = nil,
         forkedFrom: String? = nil
     ) {
         self.hostID = hostID
@@ -51,6 +55,7 @@ struct HostStatus: Equatable {
         self.unseen = unseen
         self.waitingForUser = waitingForUser
         self.runningCommands = runningCommands
+        self.quietSince = quietSince
         self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
         self.updated = updated
     }
@@ -80,6 +85,8 @@ struct HostStatus: Equatable {
             updated: (obj["updated"] as? NSNumber)?.doubleValue ?? 0,
             waitingForUser: (obj["waiting_for_user"] as? Bool) ?? false,
             runningCommands: max(0, (obj["running_commands"] as? NSNumber)?.intValue ?? 0),
+            quietSince: (obj["quiet_since"] as? NSNumber).map(\.doubleValue)
+                .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil },
             forkedFrom: obj["forked_from"] as? String)
     }
 
@@ -416,9 +423,19 @@ enum SidebarStatus {
         /// The `notify_user` flag a `.waiting` row is waiting on, so its status mark can
         /// say which kind it is. Nil while running or failed, which outrank it.
         var attention: SessionAttention? = nil
+        /// Nothing is paused for the user: only `attention` keeps the row waiting.
+        var waitsOnFlagOnly = false
         /// Commands still running after the turn ended. Zero unless `activity` is `.idle`:
         /// the turn is over, but the session isn't finished until they are.
         var runningCommands = 0
+        /// A running turn that has shown nothing new for a while. Not a fault: a long think
+        /// or a silent build looks the same.
+        var isQuiet = false
+    }
+
+    /// What a running mark says, in its tooltip and to VoiceOver.
+    static func runningLabel(quiet: Bool) -> String {
+        quiet ? "Running, no recent updates" : "Running"
     }
 
     /// "Waiting on 1 command", or nil when none runs.
@@ -479,8 +496,14 @@ enum SidebarStatus {
             acknowledgedToken: acknowledgedToken,
             paneErrorDismissed: paneErrorDismissed,
             hasAttention: attention != nil)
-        if resolution.activity == .waiting { resolution.attention = attention }
+        if resolution.activity == .waiting {
+            resolution.attention = attention
+            resolution.waitsOnFlagOnly = attention != nil && paneActivity != .waiting && host?.waitingForUser != true
+        }
         if resolution.activity == .idle { resolution.runningCommands = host?.runningCommands ?? 0 }
+        if resolution.activity == .running, let host, host.isWorking {
+            resolution.isQuiet = host.quietSince != nil
+        }
         return resolution
     }
 

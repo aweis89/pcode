@@ -11,6 +11,7 @@ final class ReadStateStore: ObservableObject {
     private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
     private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
+    private static let dismissedWarningsKey = "PCodeWorkspaceDismissedWarnings"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
     private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
 
@@ -43,6 +44,12 @@ final class ReadStateStore: ObservableObject {
                 defaults.set(acknowledgedFailures, forKey: Self.acknowledgedFailuresKey)
                 acknowledgedFailuresChanged()
             }
+        }
+    }
+    /// Work warnings the user dismissed, keyed by session ID -> `WorkSnapshot.warningToken`.
+    @Published private(set) var dismissedWarnings: [String: String] {
+        didSet {
+            if dismissedWarnings != oldValue { defaults.set(dismissedWarnings, forKey: Self.dismissedWarningsKey) }
         }
     }
     private var failuresSeeded: Bool {
@@ -110,6 +117,7 @@ final class ReadStateStore: ObservableObject {
         func saved<Value>(_ key: String) -> [String: Value] { defaults.dictionary(forKey: key) as? [String: Value] ?? [:] }
         unseenIDs = Set(defaults.stringArray(forKey: Self.unseenKey) ?? [])
         acknowledgedFailures = saved(Self.acknowledgedFailuresKey)
+        dismissedWarnings = saved(Self.dismissedWarningsKey)
         failuresSeeded = defaults.bool(forKey: Self.failuresSeededKey)
         archivedFailuresSeeded = defaults.bool(forKey: Self.archivedFailuresSeededKey)
         lastSeenTurns = saved(Self.lastSeenTurnsKey)
@@ -195,12 +203,24 @@ final class ReadStateStore: ObservableObject {
         acknowledgedFailures.removeValue(forKey: id)
     }
 
+    // MARK: Dismissed work warnings
+
+    func dismissWarning(_ id: String, token: String) {
+        dismissedWarnings[id] = token
+    }
+
+    /// A new turn may leave the same problem behind, which is worth saying again.
+    func restoreWarning(_ id: String) {
+        if dismissedWarnings[id] != nil { dismissedWarnings[id] = nil }
+    }
+
     // MARK: History reload
 
     /// Every session with saved read state, so a reload can check that it still exists.
     var trackedSessionIDs: Set<String> {
         unseenIDs
             .union(acknowledgedFailures.keys)
+            .union(dismissedWarnings.keys)
             .union(lastSeenTurns.keys)
             .union(stoppedUnseenAbsorbed.keys)
             .union(hostUnseenDismissed.keys)
@@ -215,6 +235,7 @@ final class ReadStateStore: ObservableObject {
         if let kept = Unread.pruning(stoppedUnseenAbsorbed, gone: gone) { stoppedUnseenAbsorbed = kept }
         if let kept = Unread.pruning(hostUnseenDismissed, gone: gone) { hostUnseenDismissed = kept }
         if let kept = Unread.pruning(acknowledgedFailures, gone: gone) { acknowledgedFailures = kept }
+        if let kept = Unread.pruning(dismissedWarnings, gone: gone) { dismissedWarnings = kept }
     }
 
     /// First launch with disk-derived failure indicators (and one-time upgrade for

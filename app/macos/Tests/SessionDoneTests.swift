@@ -178,6 +178,64 @@ struct SessionDoneTests {
         #expect(workspace.sidebarList.doneAction(for: row) == .reopen)
         workspace.setDone(false, row: row)
         #expect(section() == .todo)
+
+        // A question left after the turn ended can be marked done, which answers it.
+        let attention = workspace.resources.attention
+        let flag = SessionAttention(id: "flag-\(id)", sessionID: id, kind: "incomplete", message: "Unfinished")
+        attention.receive(flag)
+        #expect(workspace.statusResolution(for: row).activity == .waiting)
+        #expect(workspace.sidebarList.doneAction(for: row) == .markDone)
+        workspace.setDone(true, row: row)
+        #expect(attention.event(for: id) == nil)
+        #expect(section() == .done)
+
+        // So does its work's warning, until it is reopened.
+        workspace.setDone(false, row: row)
+        workspace.reviewItems[id] = ReviewItem(
+            project: info.normalizedProjectPath, title: "One",
+            snapshot: WorkSnapshot(sessionID: id, status: .blocked, reason: "Uncommitted changes"), checkedAt: Date())
+        #expect(workspace.rowFacts.workNeedsAction(id))
+        workspace.setDone(true, row: row)
+        #expect(!workspace.rowFacts.workNeedsAction(id))
+        workspace.setDone(false, row: row)
+        #expect(workspace.rowFacts.workNeedsAction(id))
+        workspace.reviewItems[id] = nil
+
+        // Or dismissed on its own, which leaves the session where it was.
+        workspace.setDone(false, row: row)
+        attention.receive(flag)
+        workspace.dismissAttention(row: row)
+        #expect(attention.event(for: id) == nil)
+        #expect(workspace.statusResolution(for: row).activity == .idle)
+        #expect(section() == .todo)
+    }
+
+    @Test func aWorkWarningGoesUntilTheProblemChanges() throws {
+        let info = try JSONDecoder().decode(SessionInfo.self, from: Data(
+            #"{"id":"warned","workspace":"/tmp/warned","updated":"2026-12-24T00:00:00Z","turns":3}"#.utf8))
+        let work = WorkSnapshot(sessionID: "warned", status: .blocked, reason: "Uncommitted changes")
+        var facts = SidebarRowFacts(
+            historyByID: ["warned": info],
+            reviewItems: ["warned": ReviewItem(project: "/tmp/warned", title: "", snapshot: work, checkedAt: now)])
+        let row = SidebarRow.recent(info)
+        #expect(facts.workNeedsAction("warned") && facts.workStatus(for: row) == .blocked)
+
+        facts.dismissedWarnings = ["warned": work.warningToken]
+        #expect(!facts.workNeedsAction("warned") && facts.workStatus(for: row) == nil)
+        // A different problem warns again.
+        facts.dismissedWarnings = ["warned": "blocked:Checks failed"]
+        #expect(facts.workNeedsAction("warned"))
+
+        // To Do starts with marks the user never made, which dismiss nothing.
+        facts.dismissedWarnings = [:]
+        facts.doneMarks = ["warned": DoneMark(done: true, at: now, turns: 3, needsAction: true)]
+        #expect(facts.workNeedsAction("warned"))
+    }
+
+    @Test func onlyAFlagLeavesARowMarkable() {
+        let flag = SessionAttention(id: "f", sessionID: "s", kind: "question", message: "?")
+        #expect(SidebarStatus.resolve(attention: flag).waitsOnFlagOnly)
+        #expect(!SidebarStatus.resolve(paneActivity: .waiting, attention: flag).waitsOnFlagOnly)
     }
 
     @Test @MainActor func theFirstCheckSettlesWhatAStartingMarkNeeds() throws {

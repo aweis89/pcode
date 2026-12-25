@@ -8,7 +8,11 @@ import UniformTypeIdentifiers
 /// A turn running: a soft accent center dot with a thin orbiting arc, distinct
 /// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
+///
+/// The arc says the turn is open; a solid center says updates are arriving. `quiet` hollows
+/// the center, without a warning colour: silence isn't a fault.
 struct RunningDot: View {
+    var quiet = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     var body: some View {
@@ -18,14 +22,20 @@ struct RunningDot: View {
                 // A Core Animation spin over a cached CGImage: the render server turns it
                 // with zero offscreen masking, 30fps active, 10fps inactive, paused when hidden.
                 RunningArc(onScreen: onScreen)
-                Circle()
-                    .fill(Color.pcodeRunning.opacity(0.85))
-                    .frame(width: side * 0.4, height: side * 0.4)
+                if quiet {
+                    Circle()
+                        .strokeBorder(Color.pcodeRunning.opacity(0.85), lineWidth: 1.2)
+                        .frame(width: side * 0.42, height: side * 0.42)
+                } else {
+                    Circle()
+                        .fill(Color.pcodeRunning.opacity(0.85))
+                        .frame(width: side * 0.4, height: side * 0.4)
+                }
             }
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .help("Running")
+        .help(SidebarStatus.runningLabel(quiet: quiet))
     }
 }
 
@@ -186,11 +196,19 @@ private struct RunningArc: NSViewRepresentable {
 struct SidebarReviewButton: View {
     let badge: SidebarRowProps.ReviewBadge
     var compact = false
+    /// Dismisses a warning, else opens the review.
     let action: () -> Void
+    @State private var hovered = false
+
+    init(badge: SidebarRowProps.ReviewBadge, compact: Bool = false, action: @escaping () -> Void) {
+        self.badge = badge
+        self.compact = compact
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: Self.symbol(for: badge.status))
+            Image(systemName: hovered && badge.isWarning ? "xmark.circle.fill" : Self.symbol(for: badge.status))
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
                 .foregroundStyle(badge.status.tint)
                 .frame(width: compact ? 13 : 15, height: compact ? 14 : 16)
@@ -201,7 +219,8 @@ struct SidebarReviewButton: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("\(badge.help)\nClick to inspect change")
+        .onHover { hovered = $0 }
+        .help("\(badge.help)\n\(badge.isWarning ? "Click to dismiss" : "Click to inspect change")")
         .accessibilityLabel(badge.help)
     }
 
@@ -217,13 +236,46 @@ struct SidebarReviewButton: View {
     }
 }
 
+/// A row's `notify_user` mark, which a click dismisses.
+private struct SidebarAttentionButton: View {
+    let attention: SessionAttention
+    let compact: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if hovered {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+                        .foregroundStyle(attention.tintColor)
+                } else {
+                    ActivityIndicator(activity: .waiting, attention: attention, compact: compact)
+                }
+            }
+            // A wider hit area than the glyph, without widening the row layout.
+            .padding(4)
+            .contentShape(Rectangle())
+            .padding(-4)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovered = $0 }
+        .help("\(attention.statusHelp)\nClick to dismiss")
+        .accessibilityLabel("Dismiss \(attention.statusHelp)")
+    }
+}
+
 struct PaneRow<Actions: View>: View {
     @ObservedObject var pane: SessionPane
     var info: SessionInfo?
     var activity: SessionPane.Activity
     var runningCommands = 0
+    var quiet = false
     var failureHelp: String? = nil
     var attention: SessionAttention? = nil
+    var onDismissAttention: (() -> Void)? = nil
     var traffic: SessionTraffic.Cue? = nil
     var reviewButton: SidebarReviewButton? = nil
     var now: Date = Date()
@@ -279,8 +331,10 @@ struct PaneRow<Actions: View>: View {
                 ageText: age,
                 activity: activity,
                 runningCommands: runningCommands,
+                quiet: quiet,
                 failureHelp: failureHelp,
                 attention: attention,
+                onDismissAttention: onDismissAttention,
                 traffic: traffic,
                 reviewButton: reviewButton,
                 unread: pane.unseen,
@@ -372,10 +426,13 @@ struct SessionRow<Actions: View>: View {
     var activity: SessionPane.Activity?
     /// Commands an idle session is still waiting on.
     var runningCommands = 0
+    /// A running turn that has shown nothing new for a while.
+    var quiet = false
     /// Optional tooltip override when `activity == .failed`.
     var failureHelp: String? = nil
     /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
     var attention: SessionAttention? = nil
+    var onDismissAttention: (() -> Void)? = nil
     var traffic: SessionTraffic.Cue? = nil
     var reviewButton: SidebarReviewButton? = nil
     /// A finished response not yet read here.
@@ -475,7 +532,10 @@ struct SessionRow<Actions: View>: View {
     /// under the pointer.
     @ViewBuilder private var accessibilityRowActions: some View {
         if let reviewButton {
-            Button("Open Review", action: reviewButton.action)
+            Button(reviewButton.badge.isWarning ? "Dismiss Warning" : "Open Review", action: reviewButton.action)
+        }
+        if let attention, activity == .waiting, let onDismissAttention {
+            Button("Dismiss \(attention.label)", action: onDismissAttention)
         }
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
@@ -570,12 +630,13 @@ struct SessionRow<Actions: View>: View {
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: SessionPane.Activity?, attention: SessionAttention? = nil,
-        trafficHelp: String? = nil, reviewHelp: String? = nil, runningCommands: Int = 0
+        trafficHelp: String? = nil, reviewHelp: String? = nil, runningCommands: Int = 0,
+        quiet: Bool = false
     ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
         switch activity {
-        case .running?: parts.append("Running")
+        case .running?: parts.append(SidebarStatus.runningLabel(quiet: quiet))
         case .waiting?: parts.append(attention?.label ?? "Waiting for input")
         case .failed?: parts.append("Failed")
         case .idle?, nil:
@@ -790,7 +851,7 @@ struct SessionRow<Actions: View>: View {
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
                 trafficHelp: traffic?.help, reviewHelp: reviewButton?.badge.help,
-                runningCommands: runningCommands))
+                runningCommands: runningCommands, quiet: quiet))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions { accessibilityRowActions }
         .onHover { inside in
@@ -884,10 +945,12 @@ struct SessionRow<Actions: View>: View {
             } else if showsUnreadDot {
                 UnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
+            } else if let attention, activity == .waiting, let onDismissAttention {
+                SidebarAttentionButton(attention: attention, compact: compact, action: onDismissAttention)
             } else {
                 ActivityIndicator(
                     activity: activity, failureHelp: failureHelp, attention: attention,
-                    runningCommands: runningCommands, compact: compact)
+                    runningCommands: runningCommands, quiet: quiet, compact: compact)
             }
         }
         .frame(width: slot, height: slot)
@@ -1175,14 +1238,15 @@ struct ActivityIndicator: View {
     var failureHelp: String? = nil
     var attention: SessionAttention? = nil
     var runningCommands = 0
+    var quiet = false
     var compact: Bool = false
 
     var body: some View {
         let dotSize: CGFloat = compact ? 5.5 : 6
         switch (activity, attention) {
         case (.running?, _):
-            RunningDot()
-                .accessibilityLabel("Running")
+            RunningDot(quiet: quiet)
+                .accessibilityLabel(SidebarStatus.runningLabel(quiet: quiet))
         case (.waiting?, let attention?):
             Image(systemName: attention.symbolName)
                 .font(.system(size: compact ? 9 : 10.5, weight: .semibold))

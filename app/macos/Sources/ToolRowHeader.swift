@@ -20,6 +20,11 @@ enum ToolRowHeader {
     static let textX: CGFloat = hang + ProseRowView.textInsetX
     /// A collapsed row's (and an expanded card's header line's) height.
     static let height: CGFloat = 24
+    /// `column` widened into the gutter, as far as a narrow pane has one.
+    static func hung(_ column: CGRect) -> CGRect {
+        let hang = min(hang, max(0, column.minX))
+        return CGRect(x: column.minX - hang, y: column.minY, width: column.width + hang, height: column.height)
+    }
     /// The gutter glyph's box, centred on the gutter.
     static let glyphSize: CGFloat = 16
     static let glyphX: CGFloat = 5

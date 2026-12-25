@@ -126,7 +126,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 **Status** (the default) shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
-2. **Running** shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner.
+2. **Running** shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same.
 3. **Pinned** shows pinned sessions, newest first. Pinning an unread session moves it here immediately without marking it read. Pinned sessions that need attention or are running appear in their respective sections.
 4. **Unread** lists unpinned replies newest first, so a reply that just arrived is at the top. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
@@ -137,7 +137,7 @@ Use the filter button (three shrinking lines) to show only the projects you tick
 
 - **To Do** starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.
-- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
+- Click the checkmark at the end of a row to **Mark Done**. The session leaves the list. Click **Done** at the bottom of the sidebar to see finished sessions, with a link to your archived ones below them. It opens up to half the sidebar by default, and you can drag its top divider to resize it or double-click to reset. Marking a session done also marks it read, dismisses its question and hides its work warning. Nothing is closed or deleted, and search still finds it. Archive is in the row's menu.
 - Sending another message, or any new turn, brings a session back. To return one yourself, open **Done** and click its checkmark (**Move to To Do**).
 - Sessions also move to Done after 3 days without activity, or once Pcode verifies that their change was delivered (for example, its pull request merged). Unread, pinned, running and waiting sessions stay, and so does the one you're reading. Change the number of days in **Settings > General > Move to Done after**.
 
@@ -184,7 +184,7 @@ Pcode records what sessions actually do as they work: file edits (including thos
 
 In a worktree Pcode created for a session, every commit made during the session's turns counts as its work, even if a script made it or it names a bot as the author. Commits made between turns, or in a checkout you share with other sessions, only count when Pcode saw the session run `git commit`. Squash and rebase merges count as landed.
 
-Click a work item or a sidebar work badge to inspect the reason and available actions. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
+Click a work item or a sidebar review badge to inspect the reason and available actions. Click a warning icon in the sidebar (a question, a blocked or unfinished session, or work that needs you) to dismiss it. It comes back after a new turn or a different problem, and you can still choose **Open Review…** from the row's menu. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
 
 Press `⌃⌘R` (**Review session work**) to inspect the current session's running edits or [review changes](board.md#review-and-merge-session-work) if it needs action. Otherwise it opens the next ready review or blocker, or the bell if there's none.
 

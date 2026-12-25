@@ -80,6 +80,9 @@ struct WorkSnapshot: Codable, Equatable, Sendable {
     var changedAt: Double?
     var changes: [WorkSnapshot]?
 
+    /// What a dismissed warning was about: a different problem warns again.
+    var warningToken: String { "\(status.rawValue):\(reason)" }
+
     var showsChange: Bool { source != .session || status.needsAction || status == .unverified }
 
     // A GitHub approval and a request for the user's decision in Pcode are independent.

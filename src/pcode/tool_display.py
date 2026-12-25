@@ -97,6 +97,8 @@ STATUS = {
 # Any other tool (MCP, extensions) gets this rather than its name.
 STATUS_FALLBACK = "Running tool"
 _STATUS_PHASES = frozenset(STATUS.values())
+# Phases that wait on other work, which may well be silent (`pcode.quiet_watch`).
+WAIT_PHASES = frozenset({STATUS["wait_for_job"], STATUS["delegate_task"]})
 
 
 def status_phrase(name: str) -> str:
