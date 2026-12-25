@@ -163,6 +163,7 @@ struct TypographyTests {
         #expect(try ink("link", in: "**[link](https://example.com)**", theme: theme) == theme.linkColor)
         #expect(try ink("plain", in: "> plain **bold**", theme: theme) == theme.secondaryForeground)
         #expect(try ink("bold", in: "> plain **bold**", theme: theme) == theme.prose)
+        #expect(try ink("Title", in: "> ## Title", theme: theme) == theme.prose)
 
         // Thinking and notes are dimmed on purpose; bold there must not light up.
         let muted = ThinkingCardView.mutedTheme(theme)

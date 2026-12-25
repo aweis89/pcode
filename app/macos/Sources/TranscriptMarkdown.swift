@@ -1409,7 +1409,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
             return theme.secondaryForeground
         }
         if blockquoteDepth > 0 {
-            return boldDepth > 0 ? theme.prose : theme.secondaryForeground
+            return inHeading || boldDepth > 0 ? theme.prose : theme.secondaryForeground
         }
         return inHeading || boldDepth > 0 ? theme.strong : theme.prose
     }

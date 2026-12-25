@@ -1462,7 +1462,7 @@ private struct MarkdownReaderTableBlock: View {
             typography: typography,
             theme: theme,
             scale: scale,
-            weight: isHeader ? .semibold : nil
+            weight: isHeader ? typography.weight.nsEmphasisWeight : nil
         ))
         let nsAttr: NSAttributedString = {
             guard columnAlignment == .right else { return rawAttr }
