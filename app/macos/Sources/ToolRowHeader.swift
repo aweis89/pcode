@@ -5,29 +5,38 @@ import SwiftUI
 /// Shared geometry and styling for the transcript's collapsible rows: single tool calls,
 /// tool groups, sub-agents, edits, background jobs and collapsed notes.
 ///
-/// A row's view hangs `hang` points left of the reading column, so its disclosure chevron
-/// (or status glyph) sits in the gutter and its text starts at `textX`, the same left edge
-/// as the prose around it. Timed rows reserve the trailing edge for the clock and
+/// A row's disclosure chevron (or status glyph) starts on the prose's left edge (`glyphX`),
+/// so prose, chevrons, spinners and the live phase line share one edge down the page, and
+/// its text follows a step in (`textX`). The view itself starts `hang` points left of the
+/// reading column, only to give the hover highlight room around the glyph. Timed rows reserve the trailing edge for the clock and
 /// controls. Untimed rows hug their content.
 ///
 /// Words that describe (tool names, counts, a command's stated purpose, a sub-agent's task)
 /// are set in the reader's prose font (`labelFont`); text quoted from the machine (commands,
 /// paths, patterns) is set in the code font (`literalFont`).
 enum ToolRowHeader {
-    /// How far a collapsible row's view starts left of the column (its gutter).
-    static let hang: CGFloat = 22
-    /// The text's left edge inside a hung row: the prose rows' own text inset.
-    static let textX: CGFloat = hang + ProseRowView.textInsetX
+    /// How far a collapsible row's view starts left of the column.
+    static let hang: CGFloat = 4
+    /// The glyph's left edge inside a hung row: the prose's.
+    static let glyphX: CGFloat = hang + ProseRowView.textInsetX
+    /// The text's left edge inside a hung row, as far in from the glyph as a list item's
+    /// text is from its bullet.
+    static let textX: CGFloat = glyphX + MarkdownIndent.listMarkerWidth
     /// A collapsed row's (and an expanded card's header line's) height.
     static let height: CGFloat = 24
-    /// `column` widened into the gutter, as far as a narrow pane has one.
+    /// `column` widened by `hang`, as far as a narrow pane has the room.
     static func hung(_ column: CGRect) -> CGRect {
         let hang = min(hang, max(0, column.minX))
         return CGRect(x: column.minX - hang, y: column.minY, width: column.width + hang, height: column.height)
     }
-    /// The gutter glyph's box, centred on the gutter.
+    /// The glyph's box. Whatever it shows is drawn from its left edge.
     static let glyphSize: CGFloat = 16
-    static let glyphX: CGFloat = 5
+    /// The chevron's box, and how far left of the glyph's it starts: the arrow is narrower
+    /// than the box it turns in, and it is the arrow that sits on the edge.
+    static let chevronSize: CGFloat = 12
+    static let chevronOutset: CGFloat = 3
+    /// The chevron's vertical axis inside a hung row.
+    static let chevronMidX: CGFloat = glyphX - chevronOutset + chevronSize * 0.5
     /// The hover highlight's inset from the row's left edge, and its padding after the content.
     static let hugMinX: CGFloat = 1
     static let hugTrailingPad: CGFloat = 7
@@ -210,14 +219,14 @@ enum ToolRowHeader {
         return baseline - opticalRise(font)
     }
 
-    /// The gutter glyph's frame in a row whose header line is `headerHeight` tall, centred
+    /// The glyph's frame in a row whose header line is `headerHeight` tall, centred
     /// on the header text (`textMidY`) and never outside the header.
     static func glyphFrame(headerHeight: CGFloat, typography: TypographySnapshot) -> CGRect {
         glyphFrame(midY: textMidY(headerHeight: headerHeight, typography: typography), within: headerHeight)
     }
 
-    /// The gutter glyph's frame centred on `midY`, on a whole point and inside `height`.
-    /// Every row that hangs a glyph goes through here, so they all round the same way.
+    /// The glyph's frame centred on `midY`, on a whole point and inside `height`.
+    /// Every row that shows a glyph goes through here, so they all round the same way.
     static func glyphFrame(midY: CGFloat, within height: CGFloat) -> CGRect {
         let y = min(max(0, (midY - glyphSize * 0.5).rounded()), max(0, height - glyphSize))
         return CGRect(x: glyphX, y: y, width: glyphSize, height: glyphSize)
@@ -382,7 +391,7 @@ enum ToolRowHeader {
     }
 }
 
-/// The gutter glyph of a collapsible row: a disclosure chevron or, when the row has news
+/// The leading glyph of a collapsible row: a disclosure chevron or, when the row has news
 /// to report, its status (a spinner while running, a tinted cross when it failed, a muted
 /// mark for a non-zero exit or a group with some failures). A plain success shows no
 /// status at all. Status wins at rest; hovering or expanding the row brings the chevron
@@ -422,6 +431,7 @@ final class RowDisclosureGlyph: NSView {
         addSubview(chevronContainer)
         statusView.wantsLayer = true
         statusView.imageScaling = .scaleNone
+        statusView.imageAlignment = .alignLeft
         addSubview(statusView)
         spinnerView.isHidden = true
         addSubview(spinnerView)
@@ -432,7 +442,7 @@ final class RowDisclosureGlyph: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Whether the gutter shows the chevron: always for a plain row that expands, and for a
+    /// Whether the glyph is the chevron: always for a plain row that expands, and for a
     /// row with a status only while it is hovered or expanded.
     static func showsChevron(status: Status, canExpand: Bool, isExpanded: Bool, hovered: Bool) -> Bool {
         guard canExpand else { return false }
@@ -464,15 +474,15 @@ final class RowDisclosureGlyph: NSView {
         showsChevron = chevron
 
         let box = bounds
-        let chevSize: CGFloat = 12
+        let chevSize = ToolRowHeader.chevronSize
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         chevronContainer.frame = CGRect(
-            x: floor((box.width - chevSize) * 0.5), y: floor((box.height - chevSize) * 0.5),
+            x: -ToolRowHeader.chevronOutset, y: floor((box.height - chevSize) * 0.5),
             width: chevSize, height: chevSize)
         chevronView.frame = chevronContainer.bounds
         statusView.frame = box
-        spinnerView.frame = CGRect(x: floor((box.width - 12) * 0.5), y: floor((box.height - 12) * 0.5), width: 12, height: 12)
+        spinnerView.frame = CGRect(x: 0, y: floor((box.height - 12) * 0.5), width: 12, height: 12)
         CATransaction.commit()
 
         chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(hovered ? 0.85 : 0.6)

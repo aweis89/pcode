@@ -429,7 +429,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             return headerHeight
         }
 
-        // The patch starts on the same left edge as the header text (and the prose).
+        // The patch starts on the same left edge as the header text.
         let bodyX = header.textX
         let contentWidth = max(1, width - bodyX - padX)
         // `naturalWidth` is `CodeBlockView.naturalWidth` of the patch, cached per revision.

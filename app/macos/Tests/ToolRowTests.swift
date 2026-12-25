@@ -125,7 +125,7 @@ extension TranscriptTests {
         #expect(drawn.string == payload.plainSummaryText)
     }
 
-    @Test @MainActor func collapsibleRowsHangIntoTheGutterSoTheirTextSharesTheProseEdge() {
+    @Test @MainActor func collapsibleRowsPutTheirChevronOnTheProseEdge() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let doc = TranscriptDocumentView(typography: Typography.shared.snapshot, theme: theme)
         let call = PeekToolCall(id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 0.2, command: "ls")
@@ -137,7 +137,7 @@ extension TranscriptTests {
             id: "g", payload: .toolGroup(ToolGroupPayload(entries: [Self.entry(1, "shell")], isExpanded: false)),
             spacingAfter: 4)
 
-        // Wide and narrowest panes alike: the gutter always has room for the chevron.
+        // Wide and narrowest panes alike: there is always room for the highlight's hang.
         for available: CGFloat in [1000, 320, 120] {
             let column = doc.columnMetrics(forAvailableWidth: available)
             let proseSpan = doc.rowHorizontalSpan(for: prose, column: column, availableWidth: available)
@@ -145,8 +145,8 @@ extension TranscriptTests {
             let groupSpan = doc.rowHorizontalSpan(for: group, column: column, availableWidth: available)
             let nestedSpan = doc.rowHorizontalSpan(for: nested, column: column, availableWidth: available)
             let proseTextX = proseSpan.x + ProseRowView.textInsetX
-            #expect(toolSpan.x + ToolRowHeader.textX == proseTextX)
-            #expect(groupSpan.x + ToolRowHeader.textX == proseTextX)
+            #expect(toolSpan.x + ToolRowHeader.glyphX == proseTextX)
+            #expect(groupSpan.x + ToolRowHeader.glyphX == proseTextX)
             #expect(toolSpan.x >= 0)
             #expect(toolSpan.x + toolSpan.width == proseSpan.x + proseSpan.width)
             // Nested rows keep their relative indent.
@@ -182,7 +182,7 @@ extension TranscriptTests {
         }
     }
 
-    @Test @MainActor func collapsedNoteHangsItsChevronInTheGutterBesideItsFirstLine() {
+    @Test @MainActor func collapsedNotePutsItsChevronBesideItsFirstLine() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let snap = Typography.shared.snapshot
         let long = String(repeating: "A note that runs on for quite a while before it ends. ", count: 8)
@@ -1133,8 +1133,8 @@ extension TranscriptTests {
             for: doc.items[lastChildIndex],
             column: doc.columnMetrics(forAvailableWidth: 720), availableWidth: 720).x
         let glyph = ToolRowHeader.glyphFrame(headerHeight: ToolRowHeader.height, typography: doc.typography)
-        // Under the parent's gutter glyph, from its bottom edge to the last child's glyph line.
-        #expect(guide.x == parent.frame.minX + parent.glyphView.frame.midX)
+        // Under the parent's chevron, from its bottom edge to the last child's glyph line.
+        #expect(guide.x == parent.frame.minX + ToolRowHeader.chevronMidX)
         #expect(guide.top == parent.frame.maxY)
         #expect(guide.hookY == lastChild.yOffset + glyph.midY)
         // The hook stops short of the child's glyph, left of its text.

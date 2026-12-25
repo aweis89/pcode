@@ -174,15 +174,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
         let span = columnSpan(for: item, column: column)
-        // Collapsible rows hang into the gutter so their chevron sits left of the column and
-        // their text keeps the prose's left edge (`ToolRowHeader`).
-        guard Self.hangsIntoGutter(item) else { return span }
+        // Collapsible rows start a little left of the column, so their highlight has room
+        // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
+        guard Self.hangsLeft(item) else { return span }
         let hang = min(ToolRowHeader.hang, max(0, span.x))
         return (span.x - hang, span.width + hang)
     }
 
     /// Rows whose view starts `ToolRowHeader.hang` points left of the column.
-    static func hangsIntoGutter(_ item: TranscriptItem) -> Bool {
+    static func hangsLeft(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .tool, .toolGroup, .diff, .narration: return true
         default: return false

@@ -173,7 +173,7 @@ extension TranscriptTests {
             isExpanded: false, isCommandSection: true)
         #expect(ToolGroupCardView.attributedText(for: section, typography: snap, theme: theme) == heading)
 
-        // And at the same place: as tall as a row, its text where a hung row's text starts.
+        // And on the same line: as tall as a row, its text where a row's chevron starts.
         let note = NoteRowView(frame: .zero)
         let noteHeight = note.configure(
             attributedText: heading, width: 600, selectedRange: nil, tone: .commandHeading, typography: snap)
@@ -184,7 +184,7 @@ extension TranscriptTests {
             typography: snap, onToggle: {})
         #expect(noteHeight == groupHeight)
         let groupText = try #require(group.primaryTextView).frame
-        #expect(note.textView.frame.minX == groupText.minX - ToolRowHeader.hang)
+        #expect(note.textView.frame.minX == group.glyphView.frame.minX - ToolRowHeader.hang)
         #expect(note.textView.frame.minY == groupText.minY)
     }
 

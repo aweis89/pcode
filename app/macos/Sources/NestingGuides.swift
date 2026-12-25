@@ -5,7 +5,7 @@ import QuartzCore
 ///
 /// Nested rows are only shifted right, which leaves the eye to work out where a sub-agent's
 /// calls end and the lead agent's resume. One hairline per nesting level drops from under
-/// the parent's gutter glyph, runs past its children, and turns into the last one with a
+/// the parent's chevron, runs past its children, and turns into the last one with a
 /// single rounded hook: a spine, not a file tree's elbow on every row.
 ///
 /// The document draws them (`TranscriptDocumentView.updateNestingGuides`) because a
@@ -24,13 +24,13 @@ enum NestingGuides {
         /// The spine's x.
         let x: CGFloat
         let top: CGFloat
-        /// Where the hook turns into the last child (its gutter glyph's centre line).
+        /// Where the hook turns into the last child (its glyph's centre line).
         let hookY: CGFloat
         /// Where the hook ends, right of `x`.
         let hookMaxX: CGFloat
     }
 
-    /// Horizontal run of the hook past the spine, short of a collapsed row's gutter glyph.
+    /// Horizontal run of the hook past the spine, short of a collapsed row's glyph.
     static let hookLength: CGFloat = 7
     static let hookRadius: CGFloat = 4
     static let lineWidth: CGFloat = 1
@@ -39,7 +39,7 @@ enum NestingGuides {
     ///
     /// Each run of rows at `depth >= d` gets one guide at level `d`, from the bottom of the
     /// row before it (its parent) to its last row at exactly `depth == d`. `spineX(d)` is
-    /// the x of the gutter glyph a level-`d` row's parent shows; `glyphMidY` is how far
+    /// the x of the chevron a level-`d` row's parent shows; `glyphMidY` is how far
     /// below a row's top its own glyph centres; `cardInset` is how far right of its spine
     /// a nested card's left edge sits.
     static func guides(
@@ -123,7 +123,7 @@ extension TranscriptDocumentView {
 
     /// The guides for the rows in and around `range` (see `NestingGuides.guides`).
     func nestingGuides(around range: Range<Int>, column: Column) -> [NestingGuides.Guide] {
-        // With no room to hang a gutter there is no glyph column for a spine to follow.
+        // With no room for the hang the glyphs are off the column the spines follow.
         guard column.originX >= ToolRowHeader.hang,
               let stretch = nestingGuideStretch(around: range)
         else { return [] }
@@ -142,7 +142,7 @@ extension TranscriptDocumentView {
         }
         // A nested row's view starts one `depthIndent` right of its parent's, and the spine
         // sits under the parent's glyph, so every nested card's edge is this far from it.
-        let glyphMidX = header.glyphX + header.glyphSize * 0.5
+        let glyphMidX = header.chevronMidX
         return NestingGuides.guides(
             rows: rows,
             glyphMidY: header.glyphFrame(headerHeight: header.height, typography: typography).midY,
