@@ -3,6 +3,8 @@ import Combine
 import SwiftUI
 
 private let slot = CGSize(width: 28, height: 22)
+/// The provider logo in the model pill above the editor.
+private let pillSlot = CGSize(width: 13, height: 13)
 
 /// The phases a row steps through when clicked; the strings are real status
 /// strip phases, so they run through the production classifier.
@@ -30,9 +32,10 @@ private struct SpinnerCell: View {
     let palette: SpinPalette
     let isLight: Bool
     let zoom: CGFloat
+    var size = slot
 
     var body: some View {
-        let (c1, c2) = palette.colors(isLight: isLight)
+        let (c1, c2) = option.colors(palette, isLight: isLight)
         Group {
             switch option.kind {
             case .shipped:
@@ -47,7 +50,7 @@ private struct SpinnerCell: View {
                 )
             }
         }
-        .frame(width: slot.width * zoom, height: slot.height * zoom)
+        .frame(width: size.width * zoom, height: size.height * zoom)
     }
 }
 
@@ -75,23 +78,12 @@ private struct OptionRow: View {
                 }
                 Spacer(minLength: 0)
 
-                // The spinner at its real 28x22pt size, in a mock-up of the status strip.
-                HStack(spacing: 5) {
-                    SpinnerCell(option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 1)
-                    Text(phase)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(attention ? Color.orange : theme.text.opacity(0.84))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text("0:04")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(theme.text.opacity(0.45))
+                VStack(alignment: .leading, spacing: 4) {
+                    strip
+                    if let pill = option.pill { modelPill(pill) }
                 }
-                .padding(.horizontal, 8)
-                .frame(width: 196, height: 26)
-                .background(RoundedRectangle(cornerRadius: 6).fill(theme.shelf))
             }
-            .frame(height: 46, alignment: .top)
+            .frame(height: 50, alignment: .top)
 
             HStack(alignment: .top, spacing: 8) {
                 VStack(spacing: 4) {
@@ -124,6 +116,37 @@ private struct OptionRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture { step = (step + 1) % demoPhases.count }
         .help("Click to morph \(option.name) to its next state")
+    }
+
+    /// The spinner at its real 28x22pt size, in a mock-up of the status strip.
+    private var strip: some View {
+        HStack(spacing: 5) {
+            SpinnerCell(option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 1)
+            Text(phase)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(attention ? Color.orange : theme.text.opacity(0.84))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            Text("0:04")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(theme.text.opacity(0.45))
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 196, height: 26)
+        .background(RoundedRectangle(cornerRadius: 6).fill(theme.shelf))
+    }
+
+    /// The logo at its real 13pt size, in a mock-up of the model pill above the editor.
+    private func modelPill(_ name: String) -> some View {
+        HStack(spacing: 5) {
+            SpinnerCell(
+                option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 1, size: pillSlot)
+            Text(name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.text.opacity(0.7))
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 20)
     }
 }
 
@@ -207,12 +230,11 @@ func fail(_ message: String, status: Int32 = 1) -> Never {
 // MARK: - Contact sheets
 
 /// Writes one PNG per custom option: every state in three poses, the four
-/// transitions between neighbouring states frozen half-way, and the real 28x22
-/// slot blown up pixel for pixel. Exits non-zero if a file cannot be written.
+/// transitions between neighbouring states frozen half-way, the retry colours, and
+/// the real 28x22 slot (13pt too for a logo) blown up pixel for pixel. Exits non-zero if a file cannot be written.
 @MainActor
-func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) {
+func renderSheets(to directory: String, isLight: Bool, t0: Double) {
     let theme = Theme(isLight: isLight)
-    let (c1, c2) = SpinPalette.cyanViolet.colors(isLight: isLight)
     do {
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
     } catch {
@@ -238,17 +260,21 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) 
 
     for option in spinnerOptions {
         guard case let .custom(draw) = option.kind else { continue }
+        let (c1, c2) = option.colors(.cyanViolet, isLight: isLight)
 
-        func cell(_ w: [Double], _ t: Double, zoom: CGFloat) -> some View {
-            StaticSpinnerView(draw: draw, weights: w, t: t, c1: c1, c2: c2, isLight: isLight, still: still)
+        func cell(_ w: [Double], _ t: Double, zoom: CGFloat, retrying: Bool = false) -> some View {
+            let amber = ActivityState.attentionColors(isLight: isLight)
+            return StaticSpinnerView(
+                draw: draw, weights: w, t: t, c1: retrying ? amber.primary : c1,
+                c2: retrying ? amber.secondary : c2, isLight: isLight)
                 .frame(width: slot.width * zoom, height: slot.height * zoom)
                 .background(RoundedRectangle(cornerRadius: 6).fill(theme.shelf))
         }
 
-        func pixels(_ w: [Double]) -> some View {
+        func pixels(_ w: [Double], size: CGSize = slot) -> some View {
             let small = ImageRenderer(
-                content: StaticSpinnerView(draw: draw, weights: w, t: t0, c1: c1, c2: c2, isLight: isLight, still: still)
-                    .frame(width: slot.width, height: slot.height)
+                content: StaticSpinnerView(draw: draw, weights: w, t: t0, c1: c1, c2: c2, isLight: isLight)
+                    .frame(width: size.width, height: size.height)
                     .background(theme.shelf)
             )
             small.scale = 2.0
@@ -257,7 +283,7 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) 
                     Image(decorative: cg, scale: 1.0)
                         .interpolation(.none)
                         .resizable()
-                        .frame(width: slot.width * 5, height: slot.height * 5)
+                        .frame(width: size.width * 5, height: size.height * 5)
                 }
             }
         }
@@ -271,7 +297,7 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) 
                     VStack(spacing: 3) {
                         HStack(spacing: 3) {
                             ForEach(0..<3, id: \.self) { k in
-                                cell(weights(state), still ? t0 : t0 + Double(k) * 0.37, zoom: 4)
+                                cell(weights(state), t0 + Double(k) * 0.37, zoom: 4)
                             }
                         }
                         label("\(stateNames[state]) · \(option.forms[state])")
@@ -285,11 +311,23 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) 
                         label("\(stateNames[state]) → \(stateNames[(state + 1) % 4])")
                     }
                 }
+                VStack(spacing: 3) {
+                    cell(weights(ActivityState.classify("Retrying").rawValue), t0, zoom: 4, retrying: true)
+                    label("Retrying")
+                }
                 Spacer().frame(width: 12)
                 ForEach(0..<4, id: \.self) { state in
                     VStack(spacing: 3) {
                         pixels(weights(state))
                         label("\(stateNames[state]) 1x @2x pixels")
+                    }
+                }
+                if option.pill != nil {
+                    ForEach(0..<4, id: \.self) { state in
+                        VStack(spacing: 3) {
+                            pixels(weights(state), size: pillSlot)
+                            label("13pt")
+                        }
                     }
                 }
             }
@@ -370,15 +408,13 @@ enum GalleryMain {
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag) else { return nil }
             guard i + 1 < args.count, !args[i + 1].hasPrefix("--") else {
-                fail("\(flag) needs a value (usage: [--sheet DIR [--light] [--t SECONDS | --still]] [--snapshot PNG])", status: 2)
+                fail("\(flag) needs a value (usage: [--sheet DIR [--light] [--t SECONDS]] [--snapshot PNG])", status: 2)
             }
             return args[i + 1]
         }
         if let directory = value("--sheet") {
-            // --still: the Reduce Motion pose, at the time the app freezes on.
-            let still = args.contains("--still")
-            let t0 = still ? 0.65 : value("--t").flatMap(Double.init) ?? 3.7
-            renderSheets(to: directory, isLight: args.contains("--light"), t0: t0, still: still)
+            let t0 = value("--t").flatMap(Double.init) ?? 3.7
+            renderSheets(to: directory, isLight: args.contains("--light"), t0: t0)
             return
         }
         let delegate = GalleryDelegate()
