@@ -462,8 +462,9 @@ def setup(pcode) -> None:
         elif argument == "live":
             if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
+            live = LiveBrowser(Path(pcode.workspace))  # Refuses a setting it can't follow.
             turn_on()
-            STATE.live = LiveBrowser(Path(pcode.workspace))
+            STATE.live = live
             STATE.open()
             _spawn(_launch())
         elif argument == "attach":

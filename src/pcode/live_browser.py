@@ -222,7 +222,9 @@ class LiveBrowser:
 
     def __init__(self, workspace: Path | None = None) -> None:
         self.control = Control()
-        self.logins = ProjectLogins(workspace) if workspace is not None else None
+        # Once: a profile must never be opened by another browser than the one that made it.
+        self._app = live_chrome.browser_app()
+        self.logins = ProjectLogins(workspace, self._app) if workspace is not None else None
         self._logins_change: asyncio.Task | None = None
         self.process: subprocess.Popen | None = None
         self.profile = live_root() / f"{os.getpid()}-{secrets.token_hex(4)}"
@@ -279,7 +281,7 @@ class LiveBrowser:
         if self.running:
             return False
         await asyncio.to_thread(sweep_stale, live_root())
-        self._executable = executable = live_chrome.executable()
+        self._executable = executable = live_chrome.executable(self._app)
         if self.logins is not None and not self.profile.exists():
             self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             await self.logins.copy_to(self.profile)
