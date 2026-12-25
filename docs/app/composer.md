@@ -59,7 +59,7 @@ This works in the main composer, Peek and Conductor. `/btw` has them too, except
 ![Mid-turn composer status strip showing animated spinner, elapsed time, background jobs pill, and Plan 3/5 progress bar](../assets/screenshots/app/composer-status-strip-light.png#only-light){ .shot-medium }
 ![Mid-turn composer status strip showing animated spinner, elapsed time, background jobs pill, and Plan 3/5 progress bar](../assets/screenshots/app/composer-status-strip-dark.png#only-dark){ .shot-medium }
 
-*Mid-turn status strip above the composer: phase spinner, running jobs pill, Plan progress bar, and Side/Thinking toggles.*
+*Mid-turn status strip above the composer: running jobs pill, Plan progress bar, and Side/Thinking toggles.*
 
 | Mode | What happens when you send mid-turn |
 | --- | --- |
@@ -162,6 +162,6 @@ Unsent drafts autosave under `~/.local/state/pcode/drafts/`, shared with the ter
 
 Paste screenshots with `⌘V` (use `/paste-image` if the clipboard holds both text and an image) or drop files and macOS floating screenshot thumbnails directly onto the composer. Pcode copies transient screenshot thumbnails into `~/.local/state/pcode/pastes/` before they disappear, scales oversized images down automatically, and attaches up to 10 images per prompt (see [images in a prompt](../commands.md#images-in-a-prompt)).
 
-Above the composer, the status strip surfaces live state without shifting the transcript: the running phase (or a clickable badge when a sub-agent needs your answer), a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), the **`Plan n/m`** progress checklist (`⇧⌘K`), an **MCP** popover for toggling or signing into servers per session (see [MCP](../mcp.md)), and the **`Thinking`** visibility toggle while viewing Activity. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
+Above the composer, the status strip surfaces live state without shifting the transcript: the turn's time in the **Stop** button, a clickable badge when a sub-agent needs your answer, a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), the **`Plan n/m`** progress checklist (`⇧⌘K`), an **MCP** popover for toggling or signing into servers per session (see [MCP](../mcp.md)), and the **`Thinking`** visibility toggle while viewing Activity. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
 
 For all composer keys (`Shift+Return` newlines, completion navigation, `Ctrl` shortcuts), see [keyboard shortcuts](shortcuts.md). To enable Vi editing and leader bindings in the native composer, see [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).

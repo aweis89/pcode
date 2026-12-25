@@ -398,7 +398,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     var isContentVisible = true {
         didSet {
             guard oldValue != isContentVisible else { return }
-            transcriptDocumentView.turnPhaseView?.isHidden = !isContentVisible
+            transcriptDocumentView.liveHeadingView?.isHidden = !isContentVisible
             notifyLatestChanged()
         }
     }
@@ -484,28 +484,30 @@ final class TranscriptScrollView: VirtualizedScrollView {
     /// A parked transcript can be remounted in another presentation of the same pane.
     /// Bind only the native transcript; unrelated viewers use their floating jump arrow.
     func followTurn(in pane: SessionPane?) {
+        // Another pane's turn is another session's: its heading must not stay.
+        if turnPane !== pane { transcriptDocumentView.setTurnLive(false) { _ in NSView() } }
         turnPane = pane
         jumpControlInRow = (pane?.jumpControlRows ?? 0) > 0
         turnSubscription = pane?.composer.objectWillChange
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.syncTurnPhase() }
-        syncTurnPhase()
+            .sink { [weak self] _ in self?.syncLiveTurn() }
+        syncLiveTurn()
         notifyLatestChanged()
     }
 
-    private func syncTurnPhase() {
+    private func syncLiveTurn() {
         let document = transcriptDocumentView
         // Managing MCP servers must not displace a finished result or its scroll range.
         if let session = turnPane?.composer, session.isTurnRunning, !session.state.isOnlyMCPWork {
-            guard document.turnPhaseView == nil else { return }
-            let host = NSHostingView(rootView: TurnPhaseView(session: session).pcodePalette())
-            host.appearance = NSAppearance(named: document.theme.isDark ? .darkAqua : .aqua)
-            host.sizingOptions = []
-            host.isHidden = !isContentVisible
-            document.setTurnPhaseView(host)
+            document.setTurnLive(true) { model in
+                let host = LiveHeadingHost(rootView: AnyView(
+                    LiveHeadingView(session: session, model: model).pcodePalette()))
+                host.sizingOptions = []
+                host.isHidden = !isContentVisible
+                return host
+            }
         } else {
-            guard document.turnPhaseView != nil else { return }
-            document.setTurnPhaseView(nil)
+            document.setTurnLive(false) { _ in NSView() }
         }
     }
 
@@ -638,7 +640,6 @@ final class TranscriptScrollView: VirtualizedScrollView {
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomPressed)
-        transcriptDocumentView.turnPhaseView?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         jumpToBottomButton.applyTheme(theme)
         addSubview(jumpToBottomButton)
 
@@ -898,7 +899,6 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
-        transcriptDocumentView.turnPhaseView?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)

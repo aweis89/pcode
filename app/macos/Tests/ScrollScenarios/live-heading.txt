@@ -1,0 +1,20 @@
+history: y=692 h=1112 c=1112 slack=0 pinned turn=t3/t3 | m2-b2@-10+46 p3@44+41 h3@97+48 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 | c1112 h1112 y692 turn:t3
+footer: y=1002 h=1422 c=1422 slack=0 pinned turn=t3/t3 footer=104 | m3-b1@-14+46 m3-b2@40+46 | c1422 h1422 y1002
+live: y=1002 h=1422 c=1195 slack=227 pinned link turn=t4/t3 live=live-heading footer=177 | m3-b1@-14+46 m3-b2@40+46 stream-turn-1-prompt@94+41 live-heading@147+24 | c1475 glide+ h1475 c1505 h1505 c1195 glide- h1422
+frames 4: y=1002 h=1422 c=1195 slack=227 pinned link turn=t4/t3 live=live-heading footer=177 | m3-b1@-14+46 m3-b2@40+46 stream-turn-1-prompt@94+41 live-heading@147+24 | 
+open command: y=1002 h=1448 c=1448 slack=0 pinned gliding link turn=t3/t3 live=live-heading footer=430 | m3-b1@-14+46 m3-b2@40+46 stream-turn-1-prompt@94+41 live-heading@147+24 a@171+251 | c1448 glide+ h1448
+frames 10: y=1006 h=1448 c=1448 slack=0 pinned gliding link turn=t3/t3 live=live-heading footer=426 | m3-b1@-18+46 m3-b2@36+46 stream-turn-1-prompt@90+41 live-heading@143+24 a@167+251 | y1002.5...y1006(7 #0facf8)
+shrinks: y=1006 h=1426 c=1286 slack=140 pinned link turn=t4/t4 live=live-heading footer=264 | m3-b1@-18+46 m3-b2@36+46 stream-turn-1-prompt@90+41 live-heading@143+24 a@167+89 | c1286 glide- h1426 turn:t4
+frames 100: y=1006 h=1426 c=1286 slack=140 pinned turn=t4/t4 live=live-heading footer=264 | m3-b1@-18+46 m3-b2@36+46 stream-turn-1-prompt@90+41 live-heading@143+24 a@167+89 | 
+shrinks at rest: y=1006 h=1509 c=1509 slack=0 pinned gliding link turn=t3/t4 live=live-heading footer=487 | m3-b1@-18+46 m3-b2@36+46 stream-turn-1-prompt@90+41 live-heading@143+24 a@167+89 b@264+215 | c1509 glide+ h1509
+frames 200: y=1089 h=1509 c=1509 slack=0 pinned turn=t4/t4 live=live-heading footer=404 | stream-turn-1-prompt@7+41 live-heading@60+24 a@84+89 b@181+215 | y1006.5...y1089(37 #29bb74) glide-
+settles: y=1089 h=1509 c=1401 slack=108 pinned turn=t4/t4 live=live-heading footer=296 | stream-turn-1-prompt@7+41 live-heading@60+24 a@84+89 b@181+107 | c1401
+wheel up: y=1029 h=1449 c=1401 slack=48 up turn=t4/t4 live=live-heading footer=356 | m3-b1@-41+46 m3-b2@13+46 stream-turn-1-prompt@67+41 live-heading@120+24 a@144+89 b@241+107 | h1449 y1029
+further: y=829 h=1401 c=1401 slack=0 up turn=t3/t3 live=live-heading footer=556 | h3@-40+48 n3-b0@16+25 a3@49+24 b3@73+24 m3-b0@105+46 m3-b1@159+46 m3-b2@213+46 stream-turn-1-prompt@267+41 live-heading@320+24 a@344+89 | h1401 pill+ turn:t3 y829
+say: y=829 h=1525 c=1525 slack=0 up unread link turn=t3/t3 footer=680 | h3@-40+48 n3-b0@16+25 a3@49+24 b3@73+24 m3-b0@105+46 m3-b1@159+46 m3-b2@213+46 stream-turn-1-prompt@267+41 a@320+89 b@417+107 | c1377 h1377 c1414 h1414 c1451 h1451 c1488 h1488 c1525 h1525
+jump: y=1105 h=1525 c=1525 slack=0 pinned link turn=t4/t4 footer=404 | stream-turn-1-prompt@-9+41 a@44+89 b@141+107 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 | pill- y1105 turn:t4
+leaves: y=1105 h=1525 c=1525 slack=0 paused turn=t4/t4 footer=404 | stream-turn-1-prompt@-9+41 a@44+89 b@141+107 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 | 
+say: y=1105 h=1673 c=1673 slack=0 paused unread turn=t4/t4 footer=552 | stream-turn-1-prompt@-9+41 a@44+89 b@141+107 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 answer-b4@404+25 | c1562 h1562 c1599 h1599 pill+ c1636 h1636 c1673 h1673
+returns: y=1105 h=1673 c=1673 slack=0 pinned resuming link turn=t4/t4 footer=552 | stream-turn-1-prompt@-9+41 a@44+89 b@141+107 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 answer-b4@404+25 | pill- glide+
+frames 100: y=1253 h=1673 c=1673 slack=0 pinned turn=t4/t4 footer=404 | b@-7+107 answer-b0@108+25 answer-b1@145+25 answer-b2@182+25 answer-b3@219+25 answer-b4@256+25 answer-b5@293+25 answer-b6@330+25 answer-b7@367+25 | y1105.5...y1253(71 #3bdb8c) glide-
+end: y=1579 h=1999 c=1999 slack=0 pinned link turn=t4/t4 footer=104 | answer-b6@4+25 answer-b7@41+25 | c1689 glide+ h1689 c1999 glide- h1999 y1579

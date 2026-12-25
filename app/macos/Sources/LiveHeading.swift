@@ -1,0 +1,286 @@
+import AppKit
+import SwiftUI
+
+/// The live heading: the one line of a running turn that says what is happening now.
+///
+/// It heads the work in progress, right after the last text and above the running calls, so
+/// what changes is below it: calls fold in under it and it stays where it is. It is the first
+/// group of that work when there is one, whose counts it shows, and a row of its own until
+/// then. While text streams there is none, since the text is what is live.
+enum LiveHeading {
+    /// The heading's own row, while the work in progress has no group to head it.
+    static let rowID = "live-heading"
+
+    static func isOwnRow(_ item: TranscriptItem) -> Bool { item.id == rowID }
+
+    /// Make a row of `rows` the heading, returning its ID; nil while a thought streams.
+    static func place(in rows: inout [TranscriptItem]) -> String? {
+        var start = rows.count
+        while start > 0, isWork(rows[start - 1]) { start -= 1 }
+        guard start < rows.count else {
+            if rows.last?.isStreamingThought == true { return nil }
+            rows.append(ownRow(spacingAfter: spacingAfter(isLast: true)))
+            return rowID
+        }
+        if case .toolGroup(var group) = rows[start].payload, group.sectionTitle == nil {
+            group.isLiveHeading = true
+            rows[start] = rows[start].withPayload(.toolGroup(group))
+            return rows[start].id
+        }
+        rows.insert(ownRow(spacingAfter: spacingAfter(isLast: false)), at: start)
+        return rowID
+    }
+
+    /// Flush with the work under it, like the rows of a list: the first group takes the
+    /// heading's place without moving what follows.
+    static func spacingAfter(isLast: Bool) -> CGFloat { isLast ? 6 : 0 }
+
+    private static func ownRow(spacingAfter: CGFloat) -> TranscriptItem {
+        var group = ToolGroupPayload(entries: [], isExpanded: false)
+        group.isLiveHeading = true
+        return TranscriptItem(id: rowID, payload: .toolGroup(group), spacingAfter: spacingAfter)
+    }
+
+    /// Whether `item` belongs to the work in progress if nothing but work follows it. Text and
+    /// what stands for it (a folded step, a dimmed note) end the work above.
+    private static func isWork(_ item: TranscriptItem) -> Bool {
+        guard item.depth == 0 else { return true }
+        switch item.payload {
+        case .tool, .diff: return true
+        case .toolGroup(let group): return group.turnWork == nil && group.section == nil
+        case .note(_, let tone): return tone.isHeading
+        default: return false
+        }
+    }
+}
+
+/// What the document tells the heading about the row it stands on.
+@MainActor
+final class LiveHeadingModel: ObservableObject {
+    struct Row: Equatable {
+        /// The group's counts, empty for the heading's own row.
+        var summary = ""
+        var canExpand = false
+        var isExpanded = false
+        /// A call below shows its own clock, so the phase needs none.
+        var hasRunningCall = false
+    }
+
+    struct Style: Equatable {
+        var font: NSFont
+        var phase: NSColor
+        var summary: NSColor
+        var separator: NSColor
+        var isDark: Bool
+
+        init(typography: TypographySnapshot, theme: TranscriptTheme) {
+            font = ToolRowHeader.labelFont(typography)
+            phase = ToolRowHeader.primaryColor(theme, running: true)
+            summary = ToolRowHeader.secondaryColor(theme)
+            separator = ToolRowHeader.separatorColor(theme)
+            isDark = theme.isDark
+        }
+    }
+
+    /// Nil while there is no heading.
+    @Published private(set) var row: Row?
+    @Published private(set) var style: Style
+    @Published private(set) var isHovered = false
+
+    /// Where the counts start and the line ends, from the row's text edge and left edge.
+    /// Not published: the row below reads them when it takes over or lights up.
+    var summaryOffset: CGFloat = 0
+    var contentWidth: CGFloat = 0 {
+        didSet { if abs(contentWidth - oldValue) > 0.5 { onContentWidthChange?() } }
+    }
+    var onContentWidthChange: (() -> Void)?
+
+    init(style: Style) { self.style = style }
+
+    func show(_ row: Row?) { if self.row != row { self.row = row } }
+    func restyle(_ style: Style) { if self.style != style { self.style = style } }
+    func hover(_ hovered: Bool) { if isHovered != hovered { isHovered = hovered } }
+}
+
+/// The heading's line, laid out like a tool row (`ToolRowHeader`): spinner on the prose's
+/// edge, then the phase, then the counts of the work so far. It is one view for the whole
+/// turn, drawn over whichever row it heads, so the spinner never restarts.
+struct LiveHeadingView: View {
+    @ObservedObject var session: ComposerSession
+    @ObservedObject var model: LiveHeadingModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let space = "live-heading"
+
+    private var phase: String {
+        let phase = session.composerStatus.phase
+        return phase.isEmpty ? "Working" : phase
+    }
+
+    var body: some View {
+        let style = model.style
+        HStack(spacing: 0) {
+            if let row = model.row {
+                glyph(row)
+                    .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
+                    .padding(.leading, ToolRowHeader.glyphX)
+                    .transition(.opacity)
+                status(row)
+                    .layoutPriority(1)
+                    .transition(.opacity)
+                if !row.summary.isEmpty {
+                    counts(row.summary)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .offset(x: -6)),
+                            // The row beneath takes the counts over from where they are.
+                            removal: .identity))
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { model.contentWidth = $0 }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .coordinateSpace(.named(Self.space))
+        .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: model.row)
+        .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: phase)
+        .environment(\.colorScheme, style.isDark ? .dark : .light)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The spinner, or the chevron while the pointer is on a heading that opens.
+    private func glyph(_ row: LiveHeadingModel.Row) -> some View {
+        let showsChevron = row.canExpand && (model.isHovered || row.isExpanded)
+        return ZStack(alignment: .leading) {
+            StripActivityIndicator(
+                phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
+                isLight: !model.style.isDark, phaseStabilized: true)
+                .opacity(showsChevron ? 0 : 1)
+                .scaleEffect(showsChevron && !reduceMotion ? 0.7 : 1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color(nsColor: model.style.phase).opacity(0.8))
+                .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                .frame(width: ToolRowHeader.chevronSize, height: ToolRowHeader.chevronSize)
+                .offset(x: -ToolRowHeader.chevronOutset)
+                .opacity(showsChevron ? 1 : 0)
+        }
+        .animation(Motion.micro(reduceMotion: reduceMotion), value: showsChevron)
+    }
+
+    private func status(_ row: LiveHeadingModel.Row) -> some View {
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                PhaseText(
+                    text: phase, font: model.style.font, color: Color(nsColor: model.style.phase),
+                    isLight: !model.style.isDark)
+                    .id(phase)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 5)),
+                        removal: .opacity.combined(with: .offset(y: -5))))
+            }
+            if let quietSince = session.quietSince {
+                // Silence says more than how long the phase has lasted, so it takes its place.
+                LiveClockLabel(startedAt: quietSince) { "  No updates for \(ComposerStatus.liveClock($0))" }
+            } else if !row.hasRunningCall, session.state.promptKind == "user", let startedAt = session.phaseStartedAt {
+                // Work pcode started itself has one phase, its name, for the whole turn.
+                LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { "  \($0)" } }
+            }
+        }
+    }
+
+    private func counts(_ summary: String) -> some View {
+        HStack(spacing: 0) {
+            Text(verbatim: "  ·  ").foregroundStyle(Color(nsColor: model.style.separator))
+            Text(verbatim: summary)
+                .foregroundStyle(Color(nsColor: model.style.summary))
+                .monospacedDigit()
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .named(Self.space)).minX
+                } action: {
+                    model.summaryOffset = max(0, $0 - ToolRowHeader.textX)
+                }
+        }
+        .font(Font(model.style.font))
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+}
+
+extension CALayer {
+    /// Slide a transcript row, or the heading over one, to its new place from `shift` points
+    /// away. Shifts of `limit` or more jump.
+    func glideRow(from shift: CGFloat, limit: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        guard abs(shift) > 1, abs(shift) < limit else {
+            // A row that now stays put must not keep sliding toward a stale target.
+            return removeAnimation(forKey: "pcode.row.shift")
+        }
+        let glide = CABasicAnimation(keyPath: "transform.translation.y")
+        glide.fromValue = shift
+        glide.toValue = 0
+        glide.duration = duration
+        glide.timingFunction = timing
+        add(glide, forKey: "pcode.row.shift")
+    }
+}
+
+/// The heading's host. Clicks and hovers go to the row it is drawn over.
+final class LiveHeadingHost: NSHostingView<AnyView> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Whether the model's text is arriving. Once it has been quiet for `pause` it no longer is,
+/// though its message may not be over: a model can write its next call for a long time.
+@MainActor
+final class TextFlow {
+    static let pause: TimeInterval = 0.9
+
+    private(set) var isFlowing = false
+    private var check: DispatchWorkItem?
+    /// Called once the text has been quiet for a while; false asks again a little later.
+    private let wentQuiet: () -> Bool
+
+    init(wentQuiet: @escaping () -> Bool) { self.wentQuiet = wentQuiet }
+
+    func arrived() {
+        isFlowing = true
+        checkLater(after: Self.pause)
+    }
+
+    func stop() {
+        isFlowing = false
+        check?.cancel()
+        check = nil
+    }
+
+    private func checkLater(after delay: TimeInterval) {
+        check?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isFlowing else { return }
+            if !self.wentQuiet() { self.checkLater(after: 0.25) }
+        }
+        check = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+}
+
+/// A clock in the live heading or the Stop button, ticking without redrawing what is around it.
+struct LiveClockLabel: View {
+    let startedAt: Date
+    var fontSize: CGFloat = 11
+    var weight: NSFont.Weight = .regular
+    var color: NSColor = .secondaryLabelColor
+    let text: (TimeInterval) -> String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        AppKitElapsedLabel(
+            startedAt: startedAt, minWidth: 0, alignment: .left, isLightOverride: scheme == .light
+        ) { elapsed in
+            text(elapsed).map {
+                ElapsedLabelStyle(text: $0, fontSize: fontSize, weight: weight, color: color)
+            }
+        }
+        .fixedSize()
+    }
+}

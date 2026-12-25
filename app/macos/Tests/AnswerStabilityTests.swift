@@ -664,36 +664,132 @@ extension TranscriptTests {
         #expect(abs(try #require(Self.screenY("after-19", doc, scrollView)) - lastY) < 0.5)
     }
 
-    @Test @MainActor func turnPhaseScrollsWithTheAnswerAndLatestResumesFollowing() throws {
-        let (scroll, doc) = Self.stabilityDoc()
-        let items = (0..<30).map { Self.prose("row-\($0)", "Paragraph \($0) in the running transcript.") }
-        doc.setItems(items, pinToBottom: true)
+    /// A live document that groups calls, as the app does.
+    @MainActor private static func liveDoc() -> (TranscriptScrollView, TranscriptDocumentView) {
+        let (scroll, doc) = stabilityDoc()
+        doc.groupTools = true
+        return (scroll, doc)
+    }
+
+    @MainActor private static func goLive(_ doc: TranscriptDocumentView) {
+        doc.setTurnLive(true) { _ in NSView() }
         doc.layoutSubtreeIfNeeded()
-        let bareHeight = doc.layoutEngine.totalHeight
+    }
+
+    private static func shellRow(_ id: String, running: Bool) -> TranscriptItem {
+        TranscriptItem(id: id, payload: .tool(liveShell(running: running), isExpanded: false), spacingAfter: 5)
+    }
+
+    @Test @MainActor func theLiveHeadingStaysPutWhileCallsRunAndFoldUnderIt() throws {
+        let (scroll, doc) = Self.liveDoc()
+        doc.setItems((0..<30).map { Self.prose("row-\($0)", "Paragraph \($0) in the transcript.") }, pinToBottom: true)
+        Self.goLive(doc)
+        #expect(doc.liveHeadingID == LiveHeading.rowID)
+        doc.upsertItem(Self.shellRow("call-a", running: true))
+        doc.layoutSubtreeIfNeeded()
+        let view = try #require(doc.liveHeadingView)
+        func documentY() -> CGFloat { view.frame.minY }
+        let start = documentY()
+        // Its line spans what a tool row does, so its spinner and text line up with theirs.
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(view.frame.minX == column.originX - min(ToolRowHeader.hang, column.originX))
+
+        doc.upsertItem(Self.shellRow("call-a", running: false))
+        doc.upsertItem(Self.shellRow("call-b", running: true))
+        doc.layoutSubtreeIfNeeded()
+        // One settled call keeps its row under the heading's own.
+        #expect(doc.liveHeadingID == LiveHeading.rowID)
+        #expect(documentY() == start)
+        doc.upsertItem(Self.shellRow("call-b", running: false))
+        doc.upsertItem(Self.shellRow("call-c", running: true))
+        doc.layoutSubtreeIfNeeded()
+        // Two fold into a group, which becomes the heading in the same place.
+        #expect(doc.liveHeadingID == "tool-group-call-a")
+        #expect(doc.indexOfItem(id: LiveHeading.rowID) == nil)
+        #expect(documentY() == start)
+        #expect(doc.liveHeading.row?.hasRunningCall == true)
+        #expect(doc.liveHeading.row?.summary == "2 shells")
+
+        let answerY = try #require(Self.screenY("row-29", doc, scroll))
+        doc.setTurnLive(false) { _ in NSView() }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == nil)
+        #expect(doc.liveHeading.row == nil)
+        #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
+    }
+
+    @Test @MainActor func streamingTextStandsInForTheLiveHeading() throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Fix it")
+        Self.goLive(doc)
+        #expect(doc.items.last?.id == LiveHeading.rowID)
+        let headingY = try #require(Self.screenY(LiveHeading.rowID, doc, scroll))
+
+        // The first words land where the heading was.
+        doc.beginStreamingMessage(id: "note")
+        doc.appendStreamingDelta("Looking at the code first.\n\nThen the tests.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == nil)
+        let note = try #require(Narration.latestAnswerStart(in: doc.items))
+        let noteID = doc.items[note.index].id
+        #expect(abs(try #require(Self.screenY(noteID, doc, scroll)) - headingY) < 0.5)
+
+        // The work after it brings the heading back, below the text, which stays where it is.
+        doc.appendStreamingToolCall(Self.liveShell(running: true))
+        doc.layoutSubtreeIfNeeded()
+        let heading = try #require(doc.indexOfItem(id: LiveHeading.rowID))
+        #expect(heading == doc.items.count - 2)
+        #expect(abs(try #require(Self.screenY(noteID, doc, scroll)) - headingY) < 0.5)
+
+        // More text after the work: the heading goes, and nothing that stays moves down.
+        doc.beginStreamingMessage(id: "answer")
+        doc.appendStreamingDelta("All done.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: LiveHeading.rowID) == nil)
+        #expect(abs(try #require(Self.screenY(noteID, doc, scroll)) - headingY) < 0.5)
+    }
+
+    @Test @MainActor func aModelGoneQuietAfterTextGetsItsHeadingBack() async throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Fix it")
+        Self.goLive(doc)
+        doc.beginStreamingMessage(id: "note")
+        doc.appendStreamingDelta("Writing a long file next.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == nil)
+        let text = try #require(doc.items.last?.id)
+        let before = try #require(Self.screenY(text, doc, scroll))
+        for _ in 0..<60 where doc.liveHeadingID == nil {
+            doc.stepDisplayLinkForTesting(dt: 0.1)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(doc.items.last?.id == LiveHeading.rowID)
+        // Resumed text goes on where it was, with no heading between its parts.
+        doc.appendStreamingDelta("One more thought.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: LiveHeading.rowID) == nil)
+        #expect(abs(try #require(Self.screenY(text, doc, scroll)) - before) < 0.5)
+    }
+
+    @Test @MainActor func aRunningTurnHidesTheResultAndOffersLatest() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.setItems((0..<30).map { Self.prose("row-\($0)", "Paragraph \($0) in the transcript.") }, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
         let result = NSView()
         doc.installResultFooter(result)
-        let phase = NSView()
-        doc.setTurnPhaseView(phase)
-        doc.layoutSubtreeIfNeeded()
-        let liveHeight = doc.layoutEngine.totalHeight
-        #expect(liveHeight > bareHeight)
-        #expect(phase.frame.height == TranscriptDocumentView.turnPhaseHeight)
-        // It spans what a tool row does, so its spinner and text line up with theirs.
-        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
-        #expect(phase.frame.minX == column.originX - min(ToolRowHeader.hang, column.originX))
-        #expect(phase.frame.maxX == column.originX + column.proseWidth)
-        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
-        #expect(!scroll.showsLatest)
+        Self.goLive(doc)
         #expect(result.isHidden)
-
-        // A late result measurement cannot push the phase down or move the answer.
+        let liveHeight = doc.layoutEngine.totalHeight
         let answerY = try #require(Self.screenY("row-29", doc, scroll))
+        // A late result measurement moves nothing.
         doc.setResultFooterHeight(140)
         #expect(doc.layoutEngine.totalHeight == liveHeight)
         #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
         doc.setResultFooterHeight(0)
 
-        // Even a short scroll that hides the phase offers Latest, never two controls.
+        // Even a short scroll that hides the end offers Latest, never two controls.
         scroll.jumpControlInRow = true
         doc.unpinFromBottom()
         scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 70))
@@ -708,139 +804,12 @@ extension TranscriptTests {
         scroll.jumpToBottomPressed()
         #expect(!scroll.showsLatest)
         #expect(doc.following.followsBottom)
-        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
 
         let beforeFinish = try #require(Self.screenY("row-29", doc, scroll))
-        doc.setTurnPhaseView(nil)
+        doc.setTurnLive(false) { _ in NSView() }
         doc.layoutSubtreeIfNeeded()
         #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - beforeFinish) < 0.5)
-        #expect(phase.superview == nil)
         #expect(!result.isHidden)
-        #expect(doc.layoutEngine.totalHeight == bareHeight)
-    }
-
-    @Test @MainActor func turnPhaseNeverMovesUpWhenARowAboveShrinks() throws {
-        let (scroll, doc) = Self.stabilityDoc()
-        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(TranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
-        doc.setItems(items, pinToBottom: true)
-        let phase = NSView()
-        doc.setTurnPhaseView(phase)
-        doc.layoutSubtreeIfNeeded()
-        func phaseScreenY() -> CGFloat { phase.frame.minY - scroll.contentView.bounds.origin.y }
-        func lastRowBottom() -> CGFloat {
-            let entry = doc.layoutEngine.entries[doc.items.count - 1]
-            return entry.yOffset + entry.height
-        }
-        let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
-        let liveHeight = doc.layoutEngine.entries[toolIdx].height
-        let start = phaseScreenY()
-        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
-
-        // The command settles to a shorter result with no answer below it, so it shrinks at once:
-        // the phase stays put instead of jumping up into the space it left.
-        doc.upsertItem(TranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
-        doc.layoutSubtreeIfNeeded()
-        #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
-        #expect(phaseScreenY() >= start - 0.5)
-        #expect(phase.frame.minY >= lastRowBottom())
-
-        // A short row arriving fills the gap above it first: still no upward move, no overlap.
-        doc.upsertItem(Self.prose("after", "Next."), reveal: false)
-        doc.layoutSubtreeIfNeeded()
-        #expect(phaseScreenY() >= start - 0.5)
-        #expect(phase.frame.minY >= lastRowBottom())
-        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
-
-        // With a command running, a short line lands and then the command settles above it:
-        // the phase never rises on screen.
-        doc.upsertItem(TranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
-        doc.layoutSubtreeIfNeeded()
-        var lowest = phaseScreenY()
-        doc.upsertItem(Self.prose("line", "One more line."), reveal: false)
-        doc.layoutSubtreeIfNeeded()
-        #expect(phaseScreenY() >= lowest - 0.5)
-        lowest = max(lowest, phaseScreenY())
-        doc.upsertItem(TranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
-        doc.layoutSubtreeIfNeeded()
-        #expect(phaseScreenY() >= lowest - 0.5)
-        #expect(phase.frame.minY >= lastRowBottom())
-    }
-
-    @Test @MainActor func turnPhaseNeverMovesUpWhenACommandSettlesMidGlide() throws {
-        let (scroll, doc) = Self.stabilityDoc()
-        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = scroll
-        defer { window.contentView = nil }
-        scroll.layoutSubtreeIfNeeded()
-        doc.setPaneActive(true)
-        func tool(_ id: String, running: Bool) -> TranscriptItem {
-            TranscriptItem(id: id, payload: .tool(Self.liveShell(running: running), isExpanded: true), spacingAfter: 5)
-        }
-        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(tool("call-t", running: true))
-        doc.setItems(items, pinToBottom: true)
-        let phase = NSView()
-        doc.setTurnPhaseView(phase)
-        doc.layoutSubtreeIfNeeded()
-        func phaseScreenY() -> CGFloat { phase.frame.minY - scroll.contentView.bounds.origin.y }
-        // A phase carried below the viewport by a big chunk comes back into view with the
-        // glide; from wherever it is visible, it may only go down.
-        let lowestVisible = scroll.contentView.bounds.height - scroll.contentInsets.bottom
-            - TranscriptDocumentView.turnPhaseHeight
-        func checkClearOfRows() {
-            let last = doc.layoutEngine.entries[doc.items.count - 1]
-            #expect(phase.frame.minY >= last.yOffset + last.height)
-        }
-
-        // Quick calls land one after another, so the glide is still catching up when the
-        // first one settles above them: that shrink is one the slack can't hold.
-        doc.upsertItem(tool("call-b", running: true))
-        doc.upsertItem(tool("call-c", running: true))
-        doc.layoutSubtreeIfNeeded()
-        doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
-        var lowest = min(phaseScreenY(), lowestVisible)
-        checkClearOfRows()
-        doc.upsertItem(tool("call-t", running: false))
-        doc.layoutSubtreeIfNeeded()
-        #expect(phaseScreenY() >= lowest - 0.5)
-        checkClearOfRows()
-        lowest = min(max(lowest, phaseScreenY()), lowestVisible)
-        for _ in 0..<240 {
-            doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
-            #expect(phaseScreenY() >= lowest - 0.5)
-            lowest = min(max(lowest, phaseScreenY()), lowestVisible)
-        }
-        checkClearOfRows()
-        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
-        // At most the bottom padding below where it rests, never stuck further down.
-        #expect(phaseScreenY() <= lowestVisible + 0.5)
-        #expect(phaseScreenY() >= lowestVisible - 16.5)
-    }
-
-    @Test @MainActor func turnPhaseNeverMovesUpInABackgroundPane() throws {
-        let (scroll, doc) = Self.stabilityDoc()
-        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
-        items.append(TranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: true), spacingAfter: 5))
-        doc.setItems(items, pinToBottom: true)
-        let phase = NSView()
-        doc.setTurnPhaseView(phase)
-        doc.layoutSubtreeIfNeeded()
-        // In the background the viewport stays where it was, so no slack holds a shrink.
-        doc.setPaneActive(false)
-        doc.layoutSubtreeIfNeeded()
-        #expect(doc.following.mode == .pausedAway)
-        let start = phase.frame.minY - scroll.contentView.bounds.origin.y
-        let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
-        let liveHeight = doc.layoutEngine.entries[toolIdx].height
-
-        doc.upsertItem(TranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: true), spacingAfter: 5))
-        doc.layoutSubtreeIfNeeded()
-        #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
-        #expect(phase.frame.minY - scroll.contentView.bounds.origin.y >= start - 0.5)
-        let last = doc.layoutEngine.entries[doc.items.count - 1]
-        #expect(phase.frame.minY >= last.yOffset + last.height)
-        #expect(phase.frame.maxY <= doc.frame.height + 0.5)
     }
 
     @Test @MainActor func aFinishedAnswerIsNotMovedOrMarked() throws {

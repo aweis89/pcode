@@ -205,7 +205,7 @@ final class ActiveAgentsUIState: ObservableObject {
 
 /// What the composer strip says about the running turn that the transcript above it does
 /// not. The running tool's command or file is deliberately absent: the live transcript row
-/// and the tail's phase line already show it, right above the strip.
+/// and the live heading over it already show it.
 enum ActivityStripDetail {
     /// That the workers the parent is waiting for are themselves waiting for an answer;
     /// "Waiting for 2 sub-agents" would otherwise sit there while the wait is on the reader.

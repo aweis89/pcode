@@ -94,7 +94,8 @@ enum Narration {
             // invocation by the model; arriving after a final answer must not demote it.
             if call.isJobFinished { return false }
             return true
-        case .diff, .toolGroup: return true
+        case .diff: return true
+        case .toolGroup(let group): return !group.isBareHeading
         default: return false
         }
     }

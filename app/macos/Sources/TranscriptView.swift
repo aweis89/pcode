@@ -726,8 +726,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
-                // The SwiftUI footers handle their own controls, including spinner selection.
-                if current === resultFooterView || current === turnPhaseView { return hit }
+                // The SwiftUI footer handles its own controls.
+                if current === resultFooterView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -1168,6 +1168,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if precomputedProjection == nil {
             Self.normalizeStackedToolSpacings(&projectedItems)
         }
+        placeLiveHeading(in: &projectedItems)
         items = projectedItems
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
@@ -1786,6 +1787,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return max(0, items.count - 1)
         }
 
+        // Work after the text: the live heading goes back to the work.
+        if existingRawIdx == nil, item.depth == 0, Narration.isToolLike(item) || liveTurn.message == nil,
+           item.kind != .thinking { textFlow.stop() }
+
         // Batched: project once when the batch (or the next non-upsert change) needs it. The
         // fast path below reads display maps that are stale while a projection is pending.
         if projectionBatchDepth > 0 && !reveal {
@@ -1819,7 +1824,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && Narration.isToolLike(item))
         }
-        if !item.hasWorkerPrompt && item.promptSource != "job" &&
+        // A new row, or a thought ending, can move the live heading.
+        let movesLiveHeading = isTurnLive
+            && (existingRaw.map { $0.isStreamingThought != item.isStreamingThought } ?? true)
+        if !movesLiveHeading && !item.hasWorkerPrompt && item.promptSource != "job" &&
             ((!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
@@ -2163,12 +2171,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
         let firstHeld = holdTickers(in: &newItems)
+        let headingStart = captureLiveHeadingStart()
+        placeLiveHeading(in: &newItems)
         Self.normalizeStackedToolSpacings(&newItems)
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
 
         let change = displayChange(to: newItems, firstHeld: firstHeld)
-        if change.isEmpty { return }
+        if change.isEmpty { return updateLiveHeading() }
 
         // Bulk presentation toggles (`showThinking`, `groupTools`) are not live streaming folds:
         // drop the slack so hiding rows never leaves the viewport stranded in blank space,
@@ -2212,6 +2222,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             animateChange(
                 change, from: motionStart, foldSnapshot: foldSnapshot, expandedGroupID: animateExpandedGroupID)
         }
+        if let headingStart { glideLiveHeading(from: headingStart) }
     }
 
     // MARK: Working out a projection's change
@@ -2724,17 +2735,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 continue
             }
             let dy = oldY + originShift - view.frame.minY
-            guard abs(dy) > 1.0 && abs(dy) < maxShift, let viewLayer = view.layer else {
-                // A row that now stays put must not keep sliding toward a stale target.
-                view.layer?.removeAnimation(forKey: "pcode.row.shift")
-                continue
-            }
-            let anim = CABasicAnimation(keyPath: "transform.translation.y")
-            anim.fromValue = dy
-            anim.toValue = 0
-            anim.duration = Self.collapseAnimationDuration
-            anim.timingFunction = timing
-            viewLayer.add(anim, forKey: "pcode.row.shift")
+            view.layer?.glideRow(from: dy, limit: maxShift, duration: Self.collapseAnimationDuration, timing: timing)
         }
     }
 
@@ -2957,6 +2958,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func growDraft(to row: TranscriptItem) {
+        textArrived()
+        refreshLiveHeading()
         find.contentWillChange()
         resumeDraftRevealIfNeeded(for: row)
         updateStreamedItem(row)
@@ -3114,9 +3117,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Bring every row above to its final height before text of `messageID` lands below.
     private func settleRowsAbove(messageID: String) {
+        textArrived()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         closeWorkSection(beforeMessage: messageID)
+        refreshLiveHeading()
     }
 
     private func commitSettledBlocks(_ blocks: [MarkdownBlock], of message: LiveMessage, reveal: Bool) {
@@ -3739,29 +3744,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var resultFooterView: NSView?
     private(set) var resultFooterHeight: CGFloat = 0
 
-    /// The phase and elapsed time change in place, never changing the scroll range.
-    static let turnPhaseHeight: CGFloat = 28
-    private(set) var turnPhaseView: NSView?
-    private var footerHeight: CGFloat { turnPhaseView == nil ? resultFooterHeight : Self.turnPhaseHeight }
-
-    func setTurnPhaseView(_ view: NSView?) {
-        guard turnPhaseView !== view else { return }
-        turnPhaseView?.removeFromSuperview()
-        turnPhaseView = view
-        turnPhaseScreenFloor = nil
-        if let view { addSubview(view) }
-        // A result can finish measuring before the turn change reaches us, or vice versa.
-        // Keep measuring it, but only ever show and reserve space for one footer.
-        resultFooterView?.isHidden = view != nil
-        if view == nil && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
-        updateFooterLayout()
-    }
+    private var footerHeight: CGFloat { isTurnLive ? 0 : resultFooterHeight }
 
     func installResultFooter(_ view: NSView) {
         guard resultFooterView !== view else { return }
         resultFooterView?.removeFromSuperview()
         resultFooterView = view
-        view.isHidden = turnPhaseView != nil
+        view.isHidden = isTurnLive
         addSubview(view)
         positionResultFooter()
     }
@@ -3781,7 +3770,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if resultFooterHeight == 0 && height > 0 { following.resultArrived() }
         if height == 0 { following.resultLeft() }
         resultFooterHeight = height
-        if turnPhaseView == nil { updateFooterLayout() }
+        if !isTurnLive { updateFooterLayout() }
     }
 
     private func updateFooterLayout() {
@@ -3816,7 +3805,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func positionResultFooter() {
         positionAnswerRule()
-        guard turnPhaseView != nil || resultFooterView != nil else { return }
+        guard let footer = resultFooterView else { return }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
         // One point tall while empty, so SwiftUI still lays it out and reports a height.
@@ -3825,77 +3814,110 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             y: layoutEngine.totalHeight - Self.baseBottomPadding - footerHeight,
             width: column.proseWidth,
             height: max(footerHeight, 1))
-        if let footer = turnPhaseView {
-            let row = ToolRowHeader.hung(frame)
-            let phaseFrame = CGRect(
-                x: row.minX, y: nextTurnPhaseY(), width: row.width, height: Self.turnPhaseHeight)
-            if footer.frame != phaseFrame { footer.frame = phaseFrame }
-        }
-        if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }
+        if footer.frame != frame { footer.frame = frame }
     }
 
-    /// Where the live turn's phase line sits: it follows the answer like prose, so it only
-    /// ever moves down on screen.
-    ///
-    /// - A shrink above it while following the bottom (a command settling, a section folding)
-    ///   holds the scroll origin with bottom slack; the phase stays at the bottom of that
-    ///   slack rather than jumping up into it, and later growth fills the gap above it first.
-    /// - Growth while a glide is catching up would push it below the viewport until the glide
-    ///   brought it back; it waits at its resting spot instead, as long as that keeps clear
-    ///   of the last row; a bigger chunk carries it down with the rows.
-    /// - Whatever else moves the rows (a row shrinking mid-glide, which the slack can't hold;
-    ///   a pane in the background, whose viewport stays frozen), it never goes higher on
-    ///   screen than it last was (`turnPhaseScreenFloor`), as long as it stays in view. Rows
-    ///   carrying it into the bottom padding can so leave it up to that padding low for the
-    ///   rest of the turn, which beats bobbing. The reader scrolling or resizing lets it go.
-    private func nextTurnPhaseY() -> CGFloat {
-        let height = Self.turnPhaseHeight
-        let atEnd = layoutEngine.totalHeight + following.bottomSlack - Self.baseBottomPadding - height
-        guard let scrollView = enclosingScrollView else {
-            turnPhaseScreenFloor = nil
-            return atEnd
+    // MARK: The live heading
+
+    private(set) var isTurnLive = false
+    /// Whether text is arriving, which stands in for the live heading.
+    private lazy var textFlow: TextFlow = .init { [weak self] in
+        guard let self else { return false }
+        // Still typing out what came: it has not gone quiet on screen yet.
+        guard !self.reveals.isActive else { return false }
+        self.textFlow.stop()
+        self.refreshLiveHeading()
+        return true
+    }
+    /// The row the heading stands on.
+    private(set) var liveHeadingID: String?
+    private(set) lazy var liveHeading: LiveHeadingModel = {
+        let model = LiveHeadingModel(style: .init(typography: typography, theme: theme))
+        // The row's highlight follows the line's width.
+        model.onContentWidthChange = { [weak self] in
+            guard let self, let id = self.liveHeadingID else { return }
+            (self.mountedViews[id] as? ToolGroupCardView)?.liveHeadingResized()
         }
-        let clip = scrollView.contentView.bounds
-        let bottomInset = scrollView.contentInsets.bottom
-        let viewportBottom = clip.maxY - bottomInset
-        let restY = viewportBottom - Self.baseBottomPadding - height
-        var y = atEnd
-        if following.followsBottom {
-            let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
-            let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
-            // Wait where it rests once the glide lands, so landing (or a shrink resetting the
-            // slack mid-glide) never lifts it.
-            y = min(atEnd, max(restY, clearOfRows))
+        return model
+    }()
+    private(set) var liveHeadingView: NSView?
+
+    /// A turn started or ended. `makeView` builds the heading's view, one for the whole turn.
+    func setTurnLive(_ live: Bool, makeView: (LiveHeadingModel) -> NSView) {
+        guard isTurnLive != live else { return }
+        isTurnLive = live
+        textFlow.stop()
+        if live {
+            liveHeadingView?.removeFromSuperview()
+            let view = makeView(liveHeading)
+            view.wantsLayer = true
+            view.layer?.zPosition = 1
+            addSubview(view)
+            liveHeadingView = view
         }
-        // The reader scrolling or resizing (the composer too) moves everything: start afresh.
-        let readerMoved = following.mode == .userScrolledUp || following.isLiveScrolling
-            || inLiveResize || isWidthSettling
-        if readerMoved {
-            turnPhaseScreenFloor = nil
-            return y
-        }
-        if let floor = turnPhaseScreenFloor, abs(floor.clipSize.height - clip.height) < 0.5,
-           abs(floor.clipSize.width - clip.width) < 0.5, abs(floor.bottomInset - bottomInset) < 0.5
-        {
-            // Moving down (clear of the rows) always wins; held, it stays in view and in the
-            // document.
-            let held = min(clip.minY + floor.y, viewportBottom - height, frame.height - height)
-            y = max(y, held)
-        }
-        // Out of view it has no spot on screen to keep: coming back, it rests where it would.
-        let recorded = y + height > viewportBottom + 0.5 ? min(y, restY) : y
-        turnPhaseScreenFloor = (recorded - clip.minY, clip.size, bottomInset)
-        return y
+        // A result can finish measuring before the turn change reaches us, or vice versa.
+        // Keep measuring it, but only show and reserve space for it once the turn is over.
+        resultFooterView?.isHidden = live
+        if !live && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
+        refreshLiveHeading()
+        updateFooterLayout()
     }
 
-    /// The phase line's last offset from the top of the viewport, while it may not rise.
-    private var turnPhaseScreenFloor: (y: CGFloat, clipSize: CGSize, bottomInset: CGFloat)?
+    private func textArrived() {
+        if isTurnLive, !isReloadingHistory { textFlow.arrived() }
+    }
 
-    /// Least gap kept between the last row and the phase while it waits for a glide.
-    private static let turnPhaseMinimumGap: CGFloat = 2
+    /// Project again if the heading is where it no longer belongs.
+    private func refreshLiveHeading() {
+        flushPendingProjection()
+        guard (liveHeadingID != nil) != (isTurnLive && !textFlow.isFlowing) else { return }
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+    }
+
+    private func placeLiveHeading(in rows: inout [TranscriptItem]) {
+        liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows) : nil
+    }
+
+    /// Bring the heading's view in line with the row it stands on.
+    private func updateLiveHeading() {
+        guard let view = liveHeadingView else { return }
+        guard let id = liveHeadingID, let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index),
+              case .toolGroup(let group) = items[index].payload
+        else { return liveHeading.show(nil) }
+        liveHeading.restyle(.init(typography: typography, theme: theme))
+        liveHeading.show(.init(
+            summary: group.plainSummaryText, canExpand: !group.entries.isEmpty, isExpanded: group.isExpanded,
+            hasRunningCall: items[(index + 1)...].contains {
+                if case .tool(let call, _) = $0.payload { return call.isRunning && call.startedAt != nil }
+                return false
+            }))
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        let column = columnMetrics(forAvailableWidth: availableWidth)
+        let span = rowHorizontalSpan(for: items[index], column: column, availableWidth: availableWidth)
+        let frame = CGRect(
+            x: span.x, y: layoutEngine.entries[index].yOffset, width: span.width, height: ToolRowHeader.height)
+        if view.frame != frame { view.frame = frame }
+    }
+
+    /// Where the heading is drawn on screen, if there is one.
+    private func captureLiveHeadingStart() -> CGFloat? {
+        guard liveHeadingID != nil, window != nil, !Motion.appKitReduceMotion, let view = liveHeadingView
+        else { return nil }
+        return view.frame.minY + Self.inFlightShift(of: view) - (enclosingScrollView?.contentView.bounds.minY ?? 0)
+    }
+
+    /// Move the heading from where it was to the row it stands on now, with the rows around it.
+    private func glideLiveHeading(from start: CGFloat) {
+        guard liveHeadingID != nil, let view = liveHeadingView else { return }
+        let shift = start - (view.frame.minY - (enclosingScrollView?.contentView.bounds.minY ?? 0))
+        view.layer?.glideRow(
+            from: shift, limit: max(400, enclosingScrollView?.contentView.bounds.height ?? 400),
+            duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
+    }
 
     private func positionNewDivider() {
         positionResultFooter()
+        updateLiveHeading()
         guard let y = newDividerY() else {
             newDividerView?.isHidden = true
             return
@@ -4380,14 +4402,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
-        // The phase sits at the end of any slack (`nextTurnPhaseY`), not of the content.
-        let phaseIsBelow = turnPhaseView == nil ? nil : (scrollView.map { distanceFromBottom(in: $0) } ?? 0)
-            >= Self.baseBottomPadding + Self.turnPhaseHeight
+        let liveEndIsBelow = !isTurnLive ? nil : (scrollView.map { distanceFromBottom(in: $0) } ?? 0)
+            >= Self.baseBottomPadding + ToolRowHeader.height
         let change = following.jumpChange(
             viewport: scrollView.map(TranscriptViewport.init),
             contentHeight: layoutEngine.totalHeight,
             distance: scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0,
-            phaseIsBelow: phaseIsBelow)
+            liveEndIsBelow: liveEndIsBelow)
         if let visible = change { onJumpToBottomVisibilityChanged?(visible) }
     }
 
@@ -4580,8 +4601,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             lastClipOriginY = originY
             trimBottomSlackAfterUserScroll(in: scrollView)
-            // A wheel scroll while pinned moves the viewport edge the phase may be waiting at.
-            if turnPhaseView != nil { positionResultFooter() }
             // Ordinary (non-streaming) scrolling also shows/hides the control by distance.
             refreshJumpToBottomVisibility()
         }
@@ -5193,6 +5212,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func baseSpacingAfter(for item: TranscriptItem, at index: Int) -> CGFloat {
+        if LiveHeading.isOwnRow(item) { return LiveHeading.spacingAfter(isLast: index == items.count - 1) }
         if groupTools, (index + 1) < items.count, items[index + 1].depth > item.depth {
             switch item.payload {
             case .tool(_, let isExpanded):
@@ -5392,7 +5412,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 },
                 onInspect: groupInspect?.action,
                 inspectTooltip: groupInspect?.tooltip,
-                fadeSummaryOnAbsorb: TranscriptPreferences.shared.foldSummaryFade)
+                fadeSummaryOnAbsorb: TranscriptPreferences.shared.foldSummaryFade,
+                liveHeading: payload.isLiveHeading ? liveHeading : nil)
 
         case (let view as DiffCardView, .diff(let payload, let isExpanded)):
             let attr = isExpanded
@@ -5951,8 +5972,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     lastClipOriginY = clipView.bounds.origin.y
                     isGlideScrolling = false
                     isApplyingDocumentHeight = false
-                    // The phase line waits at the viewport's bottom edge while the glide runs.
-                    if turnPhaseView != nil { positionResultFooter() }
                     // Only remount when the visible item range actually changed.
                     let newVisible = layoutEngine.visibleRange(in: mountingRect(including: pcodeClipViewportRect))
                     if newVisible != lastMountedRange {

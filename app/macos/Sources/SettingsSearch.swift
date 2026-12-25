@@ -175,6 +175,8 @@ enum SettingsSearch {
         case .transcript:
             var rows: [Entry] = [
                 Entry(.transcript, "transcript.promptStyle", "Prompt style", in: "Layout", ["user message", "bubble"]),
+                Entry(.transcript, "transcript.activitySpinner", "Activity spinner", in: "Layout",
+                      ["animation", "working", "live"]),
                 Entry(.transcript, "transcript.groupTools", "Group tool calls", in: "Layout",
                       ["fold", "collapse", "tool calls"]),
                 Entry(.transcript, "transcript.foldSummaryFade", "Cross-fade the summary as a call folds in",
