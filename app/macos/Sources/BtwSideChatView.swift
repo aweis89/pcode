@@ -3,9 +3,9 @@ import SwiftUI
 
 // MARK: - Adaptive layout geometry
 
-/// Sizing rules for the native `/btw` side chat, shared by the docked Conductor: sits side-by-side on the right
-/// when the pane is wide enough (never blocking the main conversation), and
-/// falls back to a Peek-style floating card on narrower panes.
+/// Sizing rules for the native `/btw` side chat, shared by the docked Conductor. Where the pane
+/// is wide enough it is a panel beside the conversation, with the same edges, gap and outline
+/// as the Inspector; on narrower panes it floats over the conversation as an inset card.
 enum BtwSideChatLayout {
     static let splitThreshold: CGFloat = 820
     static let minMainWidth: CGFloat = 440
@@ -14,10 +14,24 @@ enum BtwSideChatLayout {
     /// The card can always be dragged this wide, even where that leaves less than `minMainWidth`.
     static let guaranteedFraction: CGFloat = 0.50
     static let maxFraction: CGFloat = 0.80
-    static let trailingInset: CGFloat = 12
-    static let verticalTopInset: CGFloat = 10
-    static let verticalBottomInset: CGFloat = 12
-    static let splitGap: CGFloat = 6
+    /// Space around the card while it floats.
+    static let floatingInset: CGFloat = 12
+    /// The gap a docked panel keeps from the conversation, as the Inspector's.
+    static let splitGap = ChromeStyle.panelChannelWidth
+    static let resizeStripWidth: CGFloat = 10
+
+    /// Space between the card and the pane's top, bottom and trailing edges: none when docked,
+    /// so it lines up with the conversation's panel.
+    static func insets(floats: Bool) -> EdgeInsets {
+        let inset = floats ? floatingInset : 0
+        return EdgeInsets(top: inset, leading: 0, bottom: inset, trailing: inset)
+    }
+
+    /// Where the resize strip goes from the card's leading edge: centered on the edge of a
+    /// floating card, and in the gap beside a docked one.
+    static func resizeStripOffset(floats: Bool) -> CGFloat {
+        -resizeStripWidth / 2 - (floats ? 0 : splitGap / 2)
+    }
 
     static func shouldUseOverlay(totalWidth: CGFloat) -> Bool {
         totalWidth < splitThreshold
@@ -29,16 +43,13 @@ enum BtwSideChatLayout {
         isOverlay: Bool,
         inspectorWidth: CGFloat? = nil
     ) -> CGFloat {
-        let usable = max(200, totalWidth - trailingInset - 12)
-        if let inspectorWidth {
-            // Fit inside the open right-hand inspector column without crossing onto the main chat.
-            let target = inspectorWidth - trailingInset - splitGap
-            return min(usable, max(200, target))
-        }
+        // Stand in for the open right-hand inspector, edge for edge.
+        if let inspectorWidth { return inspectorWidth }
+        let usable = max(200, totalWidth - 2 * floatingInset)
         let floor = min(usable, minCardWidth)
         var ceiling = totalWidth * maxFraction
         if !isOverlay {
-            let besideMain = totalWidth - minMainWidth - trailingInset - splitGap
+            let besideMain = totalWidth - minMainWidth - splitGap
             ceiling = min(ceiling, max(besideMain, totalWidth * guaranteedFraction))
         }
         return min(max(floor, ceiling), max(floor, totalWidth * fraction))
@@ -46,7 +57,7 @@ enum BtwSideChatLayout {
 
     /// Width reserved beside the main conversation in side-by-side mode.
     static func reservedSplitWidth(cardWidth: CGFloat) -> CGFloat {
-        cardWidth + trailingInset + splitGap
+        cardWidth + splitGap
     }
 
     /// Clamp a dragged width fraction to the card's actual rendered `[min, max]` bounds so
@@ -74,7 +85,7 @@ enum BtwSideChatLayout {
 // MARK: - Side chat card
 
 /// Integrated native `/btw` side chat card for workspace session panes:
-/// Peek-inspired floating surface on the right with native thread switching,
+/// a panel on the right (`SideCard`) with native thread switching,
 /// live transcript streaming, one-click summarize/merge, and a composer of its own
 /// (`BtwInput`, the main composer's editor).
 struct BtwSideChatCard: View {
@@ -89,7 +100,8 @@ struct BtwSideChatCard: View {
     @ObservedObject private var dictation = Dictation.shared
     @ObservedObject private var speechPrefs = SpeechPreferences.shared
     @AppStorage(ComposerStyle.key) private var composerStyle = ComposerStyle.classic
-    let elevatedShadow: Bool
+    /// Drawn as a card over other content, rather than as a panel beside the conversation.
+    let floats: Bool
     let usesOverlayClamp: Bool
     let totalWidth: CGFloat
     let cardWidth: CGFloat
@@ -120,11 +132,9 @@ struct BtwSideChatCard: View {
     private var foreground: Color { surfaceColors.foreground }
     private var muted: Color { foreground.opacity(PickTheme.mutedOpacity) }
 
-    /// Surface slightly lifted from the main window background (like Peek / composer),
-    /// shared by both the card chrome and the transcript scroll view so there is no seam.
+    /// Shared by the card chrome and the transcript scroll view so there is no seam.
     private var cardSurfaceNSColor: NSColor {
-        let base = NSColor(surfaceColors.background)
-        return base.blended(withFraction: isDark ? 0.04 : 0.02, of: isDark ? .white : .black) ?? base
+        SideCard.surface(over: NSColor(surfaceColors.background), floats: floats)
     }
 
     private var cardSurface: Color {
@@ -139,12 +149,11 @@ struct BtwSideChatCard: View {
         .withAccent(Self.accent)
     }
 
-    private var cardBorder: Color {
-        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)
-    }
-
-    private var dividerColor: Color {
-        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+    /// As wide as the main composer would be here, so it keeps to the transcript's column
+    /// in a wide panel.
+    private var composerWidth: CGFloat {
+        min(max(0, cardWidth - 2 * NativeSessionPaneContent.horizontalPadding),
+            NativeSessionPaneContent.cardWidth(for: typography.snapshot))
     }
 
     private var asides: [AsideState] { model.asides }
@@ -195,14 +204,11 @@ struct BtwSideChatCard: View {
 
     var body: some View {
         let liveFonts = PickFonts(typography: typography.snapshot)
-        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
         VStack(spacing: 0) {
             header(fonts: liveFonts)
 
-            Rectangle()
-                .fill(dividerColor)
-                .frame(height: 1)
+            SideCardDivider(isDark: isDark)
 
             ZStack {
                 BtwTranscriptRepresentable(
@@ -218,7 +224,13 @@ struct BtwSideChatCard: View {
                     onInspectFile: onInspectFile,
                     onMake: { drawer.contentView = $0 }
                 )
-                .padding(.top, 4)
+                .overlay(alignment: .bottom) {
+                    // Scrolled lines melt into the controls under them, as in the main pane.
+                    LinearGradient(
+                        colors: [cardSurface.opacity(0), cardSurface], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 14)
+                        .allowsHitTesting(false)
+                }
                 .overlay(alignment: .bottom) {
                     let pending = asides.last(where: \.isRunning)?.pendingPrompts ?? []
                     PendingPromptsOverlay(prompts: pending, theme: theme, typography: typography)
@@ -268,28 +280,13 @@ struct BtwSideChatCard: View {
 
             if !isNewThread {
                 threadActions
+                    .frame(width: composerWidth)
                     .zIndex(0)
             }
             composer
                 .zIndex(1)
         }
-        .background(cardSurface)
-        .clipShape(cardShape)
-        .overlay(
-            cardShape
-                .strokeBorder(cardBorder, lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .background(
-            cardShape
-                .fill(cardSurface)
-                .shadow(
-                    color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
-                    radius: elevatedShadow ? 22 : 12,
-                    x: -2,
-                    y: elevatedShadow ? 8 : 3
-                )
-        )
+        .modifier(SideCardChrome(surface: cardSurface, isDark: isDark, floats: floats))
         .overlay(alignment: .leading) {
             resizeStrip
         }
@@ -339,13 +336,11 @@ struct BtwSideChatCard: View {
 
             actionsMenu
 
-            BtwCloseButton(color: foreground, isDark: isDark) {
+            BtwCloseButton(color: foreground) {
                 input.dismiss()
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
-        .frame(height: 40)
+        .modifier(SideCardHeaderFrame())
     }
 
     private var threadSwitcherButton: some View {
@@ -413,7 +408,7 @@ struct BtwSideChatCard: View {
     /// One click to a fresh side thread; the existing ones stay in the switcher.
     private var newThreadButton: some View {
         // `startNewBtwThread` closes completions and focuses the input itself.
-        BtwNewThreadButton(color: foreground, isDark: isDark) {
+        SideCardIconButton(systemImage: "plus.bubble", color: foreground, help: "New side thread") {
             session.startNewBtwThread()
         }
         .disabled(isNewThread)
@@ -454,14 +449,9 @@ struct BtwSideChatCard: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(foreground.opacity(0.5))
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
+            SideCardIcon(systemImage: "ellipsis", color: foreground)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .pcodeTitleBarLabelMenuStyle()
         .fixedSize()
         .help("Thread actions")
     }
@@ -526,7 +516,7 @@ struct BtwSideChatCard: View {
             .overlay(alignment: .topLeading) {
                 ComposerCompletionLayer(
                     completion: session.btwCompletion,
-                    maxWidth: max(0, cardWidth - 20),
+                    maxWidth: composerWidth,
                     maxHeight: transcriptHeight > 0
                         ? BtwSideChatLayout.completionMaxHeight(transcriptHeight: transcriptHeight)
                         : nil,
@@ -541,9 +531,9 @@ struct BtwSideChatCard: View {
             }
         }
         .animation(Motion.micro(reduceMotion: reduceMotion), value: inputFocused)
-        .padding(.horizontal, 10)
+        .frame(width: composerWidth)
         .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.bottom, composerStyle.trayBottomPadding)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Side thread composer")
         .onAppear {
@@ -752,8 +742,8 @@ struct BtwSideChatCard: View {
                     .foregroundStyle(muted)
             }
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 16)
+        // The icons start where the transcript's text above them does.
+        .padding(.horizontal, 4)
         .padding(.top, 4)
     }
 
@@ -769,7 +759,7 @@ struct BtwSideChatCard: View {
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, SideCard.contentInset)
         .padding(.vertical, 5)
         .background(isError ? Color.red.opacity(isDark ? 0.12 : 0.08) : Color.clear)
     }
@@ -786,26 +776,24 @@ struct BtwSideChatCard: View {
     }
 
     private var resizeStrip: some View {
-        // A thread sharing the inspector column is inset inside that column.
-        let inset = onResizeInspector == nil ? 0 : BtwSideChatLayout.trailingInset + BtwSideChatLayout.splitGap
-        return ResizeStrip(dragging: dragStart != nil)
-            .frame(width: 10)
+        ResizeStrip(dragging: dragStart != nil)
+            .frame(width: BtwSideChatLayout.resizeStripWidth)
             .modifier(DividerControls(
                 label: "Side thread divider", size: cardWidth, growth: .left,
                 action: { resize(to: BtwSideChatLayout.defaultFraction) },
-                resize: { resize(to: ($0 + inset) / max(1, totalWidth)) }
+                resize: { resize(to: $0 / max(1, totalWidth)) }
             ))
             .gesture(
                 DragGesture(coordinateSpace: .global)
                     .onChanged { gesture in
                         guard totalWidth > 0 else { return }
-                        let start = dragStart ?? ((cardWidth + inset) / totalWidth)
+                        let start = dragStart ?? (cardWidth / totalWidth)
                         dragStart = start
                         resize(to: start - gesture.translation.width / totalWidth)
                     }
                     .onEnded { _ in dragStart = nil }
             )
-            .offset(x: -5)
+            .offset(x: BtwSideChatLayout.resizeStripOffset(floats: floats))
     }
 }
 
@@ -1017,36 +1005,6 @@ struct BtwStripPill: View {
 
 // MARK: - Subtle button styles
 
-/// Header "new side thread" button, sized and hovered like `BtwCloseButton`.
-private struct BtwNewThreadButton: View {
-    let color: Color
-    let isDark: Bool
-    let action: () -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovered = false
-
-    var body: some View {
-        // Clicking disables it under the pointer, so hover alone would leave it lit.
-        let lit = hovered && isEnabled
-        Button(action: action) {
-            Image(systemName: "plus.bubble")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(color.opacity(lit ? 0.85 : 0.5))
-                .frame(width: 22, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(color.opacity(lit ? (isDark ? 0.10 : 0.07) : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help("New side thread")
-        .accessibilityLabel("New side thread")
-    }
-}
-
 private struct BtwHeaderPill<Label: View>: View {
     let foreground: Color
     let isDark: Bool
@@ -1085,12 +1043,12 @@ private struct BtwQuickActionButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                 Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
             }
             .foregroundStyle(foreground.opacity(isEnabled ? 0.65 : 0.28))
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .contentShape(Capsule())
         }

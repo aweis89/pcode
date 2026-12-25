@@ -180,8 +180,8 @@ struct CompletionTests {
     @Test func btwSideChatAdaptsToDrawerWidthFontSizeAndVerticalRoom() {
         let btwRows = Self.completionRows(
             CommandCatalog.btw(hasThread: true).commands.map { ($0.name, $0.description) })
-        // Minimum side-chat card (340pt) leaves 320pt for the mini-composer input box.
-        let minDrawerInputWidth = BtwSideChatLayout.minCardWidth - 20
+        // Minimum side-chat card (340pt) leaves 308pt for its composer.
+        let minDrawerInputWidth = BtwSideChatLayout.minCardWidth - 2 * NativeSessionPaneContent.horizontalPadding
 
         let defaultLayout = ComposerCompletionLayer.layout(
             btwRows,

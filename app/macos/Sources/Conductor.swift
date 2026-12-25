@@ -488,10 +488,6 @@ enum ConductorLayout {
     static let splitThreshold = BtwSideChatLayout.splitThreshold
     static let defaultFraction = BtwSideChatLayout.defaultFraction
     static let maxFraction = BtwSideChatLayout.maxFraction
-    static let trailingInset = BtwSideChatLayout.trailingInset
-    /// Matches the Peek card so both cards share top and bottom edges side by side.
-    static let verticalTopInset: CGFloat = PeekOverlay.cardVerticalInset
-    static let verticalBottomInset: CGFloat = PeekOverlay.cardVerticalInset
     static let fractionDefaultsKey = "PCodeConductorWidthFraction"
 
     static func shouldUseOverlay(totalWidth: CGFloat) -> Bool {
@@ -1543,9 +1539,9 @@ struct ConductorHeader: View {
             }
             .foregroundStyle(Color.accentColor)
             .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
+            .frame(height: 20)
             .background(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.accentColor.opacity(isDark ? 0.18 : 0.13))
             )
             .fixedSize()
@@ -1590,16 +1586,16 @@ struct ConductorHeader: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: isPoppedOut ? 180 : 115, alignment: .leading)
                 }
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(foreground.opacity(isDark ? 0.075 : 0.055))
+                )
+                .contentShape(Capsule())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .pcodeTitleBarLabelMenuStyle()
             .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(foreground.opacity(isDark ? 0.075 : 0.055))
-            )
             .help("Scope for Conductor queries (\(activeProfileName) profile)")
 
             if isPoppedOut && profileStore.profiles.count > 1 {
@@ -1688,13 +1684,12 @@ struct ConductorHeader: View {
                 }
             } else {
                 // Compact side-card controls (matching /btw header density)
-                ConductorCompactIconButton(
+                SideCardIconButton(
                     systemImage: Conductor.summarizeInboxSystemImage,
+                    color: foreground,
                     tint: fleet.needsAttention > 0
                         ? .orange
-                        : (fleet.unread > 0 ? .accentColor : foreground.opacity(0.55)),
-                    foreground: foreground,
-                    isDark: isDark,
+                        : (fleet.unread > 0 ? .accentColor : nil),
                     help: "Summarize Inbox — check what's done vs needs your attention"
                 ) {
                     workspace.summarizeInbox(projectName: scopedProjectForInbox)
@@ -1704,14 +1699,15 @@ struct ConductorHeader: View {
 
                 sideCardActionsMenu(scopedProjectForInbox: scopedProjectForInbox)
 
-                ConductorCollapseButton(color: foreground, isDark: isDark) {
+                SideCardIconButton(
+                    systemImage: "chevron.right.2", color: foreground,
+                    help: "Close Conductor (Esc)", label: "Close Conductor"
+                ) {
                     workspace.dismissConductor()
                 }
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, isPoppedOut ? 12 : 8)
-        .frame(height: 40)
+        .modifier(SideCardHeaderFrame(endsInIcon: !isPoppedOut))
         .background(cardBackground)
     }
 
@@ -1765,14 +1761,9 @@ struct ConductorHeader: View {
                 Label("Pop out into window", systemImage: "macwindow")
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(foreground.opacity(0.52))
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
+            SideCardIcon(systemImage: "ellipsis", color: foreground)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .pcodeTitleBarLabelMenuStyle()
         .fixedSize()
         .help("Conductor actions")
     }
@@ -1794,60 +1785,6 @@ struct ConductorHeader: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
-    }
-}
-
-private struct ConductorCompactIconButton: View {
-    let systemImage: String
-    let tint: Color
-    let foreground: Color
-    let isDark: Bool
-    let help: String
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 22, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(foreground.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
-/// Subtle double-chevron dismiss button matching `BtwCloseButton`.
-private struct ConductorCollapseButton: View {
-    let color: Color
-    let isDark: Bool
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "chevron.right.2")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.42))
-                .frame(width: 22, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help("Close Conductor (Esc)")
-        .accessibilityLabel("Close Conductor")
     }
 }
 
@@ -1946,7 +1883,7 @@ private struct ConductorFleetStrip: View {
 private struct ConductorFleetSubBar: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var profileStore = ProfileStore.shared
-    let dividerColor: Color
+    let isDark: Bool
 
     var body: some View {
         let scope = workspace.conductorScopeSnapshot(profileStore: profileStore)
@@ -1961,13 +1898,10 @@ private struct ConductorFleetSubBar: View {
                     )
                     Spacer(minLength: 4)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, SideCard.contentInset)
                 .frame(height: 26)
 
-                Rectangle()
-                    .fill(dividerColor)
-                    .frame(height: 1)
-                    .allowsHitTesting(false)
+                SideCardDivider(isDark: isDark)
             }
         }
     }
@@ -2263,7 +2197,7 @@ struct ConductorSidePanel: View {
 
     /// Far enough past the trailing edge that the card and its shadow are fully clipped.
     private var parkedOffset: CGFloat {
-        cardWidth + ConductorLayout.trailingInset + 40
+        cardWidth + BtwSideChatLayout.floatingInset + 40
     }
 
     /// Slide toward the current visibility on the next main-queue turn. Deferring lets a
@@ -2279,11 +2213,9 @@ struct ConductorSidePanel: View {
         }
     }
 
-    /// Surface slightly lifted from the main window background (matching `BtwSideChatCard`),
-    /// shared by both the card chrome and the transcript/composer so there is no seam.
+    /// Shared by the card chrome and the transcript/composer so there is no seam.
     private var cardSurfaceNSColor: NSColor {
-        let base = NSColor(surfaceColors.background)
-        return base.blended(withFraction: isDark ? 0.04 : 0.02, of: isDark ? .white : .black) ?? base
+        SideCard.surface(over: NSColor(surfaceColors.background), floats: isOverlay)
     }
 
     private var cardSurface: Color {
@@ -2298,7 +2230,6 @@ struct ConductorSidePanel: View {
 
     var body: some View {
         let visible = isVisible
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let panelAnimation = Motion.panel(reduceMotion: reduceMotion)
 
         ZStack(alignment: .trailing) {
@@ -2328,34 +2259,18 @@ struct ConductorSidePanel: View {
                 )
                 .frame(width: cardWidth)
                 .frame(maxHeight: .infinity)
-                .background(cardSurface)
                 .background(
                     ConductorCardBoundsTracker { view in
                         conductor.cardBoundsView = view
                     }
                     .allowsHitTesting(false)
                 )
-                .clipShape(shape)
-                .overlay(
-                    ConductorCardBorder(pane: pane, isDark: isDark)
-                        .allowsHitTesting(false)
-                )
-                .background(
-                    shape
-                        .fill(cardSurface)
-                        .shadow(
-                            color: Color.black.opacity(isOverlay ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
-                            radius: isOverlay ? 22 : 12,
-                            x: -2,
-                            y: isOverlay ? 8 : 3
-                        )
-                )
+                .modifier(SideCardChrome(surface: cardSurface, isDark: isDark, floats: isOverlay))
+                .overlay(ConductorLiveOutline(pane: pane).allowsHitTesting(false))
                 .overlay(alignment: .leading) {
                     resizeStrip
                 }
-                .padding(.top, ConductorLayout.verticalTopInset)
-                .padding(.bottom, ConductorLayout.verticalBottomInset)
-                .padding(.trailing, ConductorLayout.trailingInset)
+                .padding(BtwSideChatLayout.insets(floats: isOverlay))
                 .animation(panelAnimation) { content in
                     content
                         .offset(x: cardShown ? 0 : parkedOffset)
@@ -2397,7 +2312,7 @@ struct ConductorSidePanel: View {
                 label: "Conductor divider", size: cardWidth, growth: .left,
                 action: { saveWidth(ConductorLayout.defaultFraction * totalWidth) }, resize: saveWidth
             ))
-            .frame(width: 10)
+            .frame(width: BtwSideChatLayout.resizeStripWidth)
             .onHover { inside in
                 if #available(macOS 15, *) { return }
                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
@@ -2420,7 +2335,7 @@ struct ConductorSidePanel: View {
                         ConductorLayout.saveFraction(conductor.widthFraction)
                     }
             )
-            .offset(x: -5)
+            .offset(x: BtwSideChatLayout.resizeStripOffset(floats: isOverlay))
     }
 }
 
@@ -2513,22 +2428,14 @@ private struct ConductorEscapeMonitor: NSViewRepresentable {
     }
 }
 
-private struct ConductorCardBorder: View {
+/// The accent outline the card wears while Conductor works.
+private struct ConductorLiveOutline: View {
     @ObservedObject var pane: SessionPane
-    let isDark: Bool
-
-    private var isLive: Bool {
-        pane.activity == .running || pane.composer.isBusy == true
-    }
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(
-                isLive
-                    ? Color.accentColor.opacity(0.75)
-                    : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)),
-                lineWidth: 1
-            )
+        if pane.activity == .running || pane.composer.isBusy == true {
+            SideCard.shape.strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
+        }
     }
 }
 
@@ -2542,10 +2449,6 @@ private struct ConductorCardBody: View {
     let cardBackground: Color
     var surfaceBackground: NSColor? = nil
 
-    private var dividerColor: Color {
-        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             ConductorHeader(
@@ -2555,15 +2458,16 @@ private struct ConductorCardBody: View {
                 isDark: isDark,
                 cardBackground: cardBackground
             )
-            Rectangle()
-                .fill(isPoppedOut ? surfaceColors.divider.opacity(0.7) : dividerColor)
-                .frame(height: 1)
-                .allowsHitTesting(false)
-
-            if !isPoppedOut {
+            if isPoppedOut {
+                Rectangle()
+                    .fill(surfaceColors.divider.opacity(0.7))
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+            } else {
+                SideCardDivider(isDark: isDark)
                 ConductorFleetSubBar(
                     workspace: workspace,
-                    dividerColor: dividerColor
+                    isDark: isDark
                 )
             }
 

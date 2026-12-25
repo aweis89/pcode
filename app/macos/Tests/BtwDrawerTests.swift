@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -138,9 +139,22 @@ struct BtwDrawerTests {
         }
         #expect(BtwSideChatLayout.cardWidth(in: 3000, fraction: 0.80, isOverlay: false) == 2400)
 
-        // When covering an open split inspector, fit inside inspectorWidth without overflowing main chat.
+        // Over an open split inspector it takes that panel's place exactly.
         let overInspector = BtwSideChatLayout.cardWidth(in: 1200, fraction: 0.55, isOverlay: false, inspectorWidth: 380)
-        #expect(overInspector + BtwSideChatLayout.trailingInset <= 380)
+        #expect(overInspector == 380)
+    }
+
+    @Test func dockedSideCardSharesThePanelEdgesAndAFloatingOneIsInset() {
+        #expect(BtwSideChatLayout.insets(floats: false) == SwiftUI.EdgeInsets())
+        #expect(BtwSideChatLayout.reservedSplitWidth(cardWidth: 400) == 400 + ChromeStyle.panelChannelWidth)
+        let inset = BtwSideChatLayout.floatingInset
+        #expect(BtwSideChatLayout.insets(floats: true)
+            == SwiftUI.EdgeInsets(top: inset, leading: 0, bottom: inset, trailing: inset))
+
+        // The strip straddles a floating card's edge, and the middle of the gap beside a docked one.
+        let half = BtwSideChatLayout.resizeStripWidth / 2
+        #expect(BtwSideChatLayout.resizeStripOffset(floats: true) + half == 0)
+        #expect(BtwSideChatLayout.resizeStripOffset(floats: false) + half == -ChromeStyle.panelChannelWidth / 2)
     }
 
     @Test func drawerConsumesPendingInputFocusOnce() {

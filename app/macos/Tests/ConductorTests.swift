@@ -319,14 +319,14 @@ struct ConductorTests {
 
     @Test
     func conductorDragResizeClampsToRenderedCeilingWithoutOvershoot() {
-        // On a 1200pt detail pane the card stops at 742pt, leaving the sessions minMainWidth.
-        // Dragging further left must clamp to 742 / 1200 rather than storing 0.70.
+        // On a 1200pt detail pane the card stops at 752pt, leaving the sessions minMainWidth.
+        // Dragging further left must clamp to 752 / 1200 rather than storing 0.70.
         let wideClamped = ConductorLayout.clampedDragFraction(
             proposed: 0.70,
             in: 1200,
             isOverlay: false
         )
-        #expect(abs(wideClamped - (742.0 / 1200)) < 0.0001)
+        #expect(abs(wideClamped - (752.0 / 1200)) < 0.0001)
 
         // Dragging too narrow clamps to minCardWidth / totalWidth.
         let minClamped = ConductorLayout.clampedDragFraction(

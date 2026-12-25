@@ -587,6 +587,8 @@ struct InspectorSplit<MainContent: View>: View {
             let btwIsSplit = btwOpen && !isSplit && !btwUseOverlay
             let btwCoversInspector = btwOpen && isSplit
             let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
+            // Over an expanded or slid-over inspector it has no conversation to sit beside.
+            let btwFloats = btwIsFloatingOverlay || isExpanded || isOverlay
             let btwCardWidth = BtwSideChatLayout.cardWidth(
                 in: totalWidth,
                 fraction: btwDrawer.sideChatFraction,
@@ -709,7 +711,7 @@ struct InspectorSplit<MainContent: View>: View {
                             drawer: btwDrawer,
                             model: thread,
                             input: btwSession.btwInput,
-                            elevatedShadow: btwIsFloatingOverlay,
+                            floats: btwFloats,
                             usesOverlayClamp: btwIsFloatingOverlay,
                             totalWidth: totalWidth,
                             cardWidth: btwCardWidth,
@@ -736,9 +738,7 @@ struct InspectorSplit<MainContent: View>: View {
                         .id(ObjectIdentifier(thread))
                         .frame(width: btwCardWidth)
                         .frame(maxHeight: .infinity)
-                        .padding(.top, BtwSideChatLayout.verticalTopInset)
-                        .padding(.bottom, BtwSideChatLayout.verticalBottomInset)
-                        .padding(.trailing, BtwSideChatLayout.trailingInset)
+                        .padding(BtwSideChatLayout.insets(floats: btwFloats))
                         .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }

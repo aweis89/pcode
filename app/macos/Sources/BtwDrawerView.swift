@@ -548,7 +548,7 @@ struct BtwDrawerContent: View {
                 }
             }
             Spacer(minLength: 0)
-            BtwCloseButton(color: surfaceColors.foreground, isDark: colorScheme == .dark) {
+            BtwCloseButton(color: surfaceColors.foreground) {
                 onClose()
             }
         }
@@ -579,27 +579,12 @@ struct BtwDrawerContent: View {
 /// Subtle double-chevron dismiss button in the `/btw` header.
 struct BtwCloseButton: View {
     let color: Color
-    let isDark: Bool
     let action: () -> Void
 
-    @State private var hovered = false
-
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "chevron.right.2")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.42))
-                .frame(width: 22, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help("Close drawer (Esc)")
-        .accessibilityLabel("Close side thread drawer")
+        SideCardIconButton(
+            systemImage: "chevron.right.2", color: color, help: "Close drawer (Esc)",
+            label: "Close side thread drawer", action: action)
     }
 }
 

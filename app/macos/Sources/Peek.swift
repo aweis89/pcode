@@ -2038,8 +2038,7 @@ struct PeekOverlay: View {
         return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
-    /// Gap above and below the card or drawer. The docked Conductor card shares it so the two
-    /// line up when shown side by side.
+    /// Gap above and below the card or drawer.
     static let cardVerticalInset: CGFloat = 14
 
     @EnvironmentObject var ghostty: Ghostty.App
