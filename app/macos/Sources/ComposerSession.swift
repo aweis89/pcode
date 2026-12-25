@@ -741,6 +741,7 @@ final class ComposerSession: ObservableObject {
         recreateProject: Bool = false
     ) {
         hostClosingOnRequest = nil
+        projectMissing = false
         connection = .starting
         spawnGeneration += 1
         let generation = spawnGeneration
@@ -895,6 +896,10 @@ final class ComposerSession: ObservableObject {
         }
     }
 
+    /// The host failed only because the project folder is gone: reopening can't help,
+    /// sending can. Set before `connection`, whose change redraws the notice.
+    private(set) var projectMissing = false
+
     /// Whether the user sent something the host hasn't taken yet.
     private var hasUnsentInput: Bool { outbox.contains(where: \.marksSent) }
 
@@ -906,6 +911,7 @@ final class ComposerSession: ObservableObject {
         case .missingProject(let project, let message):
             // Only for something sent: looking at an old session must not create folders.
             guard hasUnsentInput, !recreatedProject else {
+                projectMissing = true
                 connection = .failed(message)
                 return
             }
