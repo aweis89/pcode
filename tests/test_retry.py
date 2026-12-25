@@ -651,7 +651,7 @@ def continuing_controller(output):
         runtime=StubRuntime(["earlier turn"]),
         console=Console(file=output, width=200),
     )
-    app.output.flush = lambda: asyncio.sleep(0)  # No editor runs to print it.
+    app.controller.view.after_command = lambda tag=None: asyncio.sleep(0)  # No editor to flush.
     app.controller.running = True
     app.controller.open_queue()
     return app.controller
