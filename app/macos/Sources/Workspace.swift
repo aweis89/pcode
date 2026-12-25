@@ -1625,6 +1625,11 @@ final class Workspace: ObservableObject {
                 setErrorAcknowledged(true, row: row)
             }
             dismissAttention(row: row)
+            if let work = reviewItems[id]?.snapshot, work.status.needsAction {
+                resources.readState.dismissWarning(id, token: work.warningToken)
+            }
+        } else {
+            resources.readState.restoreWarning(id)
         }
         if sidebarList.selectedRowKey == row.key { sidebarList.releasePosition() }
         for workspace in presentations {

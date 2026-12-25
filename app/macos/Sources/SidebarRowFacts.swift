@@ -220,12 +220,11 @@ struct SidebarRowFacts {
 
     // MARK: Work
 
-    /// The session's work needs the user, and they haven't dismissed that or marked it done.
+    /// The session's work needs the user, and they haven't dismissed that, on its own or by
+    /// marking the session done. Done marks alone don't say so: To Do starts with some.
     func workNeedsAction(_ id: String) -> Bool {
         guard let work = reviewItems[id]?.snapshot, work.status.needsAction else { return false }
         return dismissedWarnings[id] != work.warningToken
-            && !SessionDone.isSettledByUser(
-                doneMarks[id], turns: historyByID[id]?.turns ?? 0, needsAction: true)
     }
 
     /// The status of the session's work for sorting, or nil once the user dealt with it.

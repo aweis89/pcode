@@ -55,17 +55,10 @@ enum SessionDone {
         lastActivity: Date?, now: Date, quietDays: Int
     ) -> Bool {
         guard activity == .idle, !isUnread else { return false }
-        if isSettledByUser(mark, turns: turns, needsAction: needsAction) { return true }
         let marked = mark.map { $0.done && turns <= $0.turns } ?? false
+        if marked, let mark, !mark.automatic, !needsAction || mark.needsAction != false { return true }
         guard !isPinned, !needsAction, runningCommands == 0 else { return false }
         return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
-    }
-
-    /// The user marked it done, no turn has run since, and any problem with its work was
-    /// already there when they did.
-    static func isSettledByUser(_ mark: DoneMark?, turns: Int, needsAction: Bool) -> Bool {
-        guard let mark, mark.done, !mark.automatic, turns <= mark.turns else { return false }
-        return !needsAction || mark.needsAction != false
     }
 
     /// Used, marked or reopened within the quiet period.

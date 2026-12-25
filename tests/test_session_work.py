@@ -86,10 +86,11 @@ def test_incomplete_receipts_do_not_claim_unrelated_edits(repo, sessions, requir
         git(repo, "restore", path)
 
 
-def test_dirt_in_a_checkout_the_session_never_edited_is_not_a_warning(repo, sessions):
+@pytest.mark.parametrize("unscoped", [True, False])
+def test_dirt_in_a_checkout_the_session_never_edited_is_not_a_warning(repo, sessions, unscoped):
     # All its edits were in another worktree, so it has a commit but no paths here.
     git(repo, "merge", "--ff-only", "topic")
-    sessions["session"] = replace(sessions["session"], workspace=repo, paths=[], unscoped=True)
+    sessions["session"] = replace(sessions["session"], workspace=repo, paths=[], unscoped=unscoped)
     (repo / "unrelated").touch()
     row = review.perform(repo, AUTO, "probe", "session")
     assert row["status"] == "unverified" and "tied to this session" in row["reason"]

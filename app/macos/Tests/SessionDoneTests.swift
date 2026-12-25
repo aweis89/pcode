@@ -189,6 +189,18 @@ struct SessionDoneTests {
         #expect(attention.event(for: id) == nil)
         #expect(section() == .done)
 
+        // So does its work's warning, until it is reopened.
+        workspace.setDone(false, row: row)
+        workspace.reviewItems[id] = ReviewItem(
+            project: info.normalizedProjectPath, title: "One",
+            snapshot: WorkSnapshot(sessionID: id, status: .blocked, reason: "Uncommitted changes"), checkedAt: Date())
+        #expect(workspace.rowFacts.workNeedsAction(id))
+        workspace.setDone(true, row: row)
+        #expect(!workspace.rowFacts.workNeedsAction(id))
+        workspace.setDone(false, row: row)
+        #expect(workspace.rowFacts.workNeedsAction(id))
+        workspace.reviewItems[id] = nil
+
         // Or dismissed on its own, which leaves the session where it was.
         workspace.setDone(false, row: row)
         attention.receive(flag)
@@ -198,7 +210,7 @@ struct SessionDoneTests {
         #expect(section() == .todo)
     }
 
-    @Test func aWorkWarningGoesOnceDismissedOrMarkedDone() throws {
+    @Test func aWorkWarningGoesUntilTheProblemChanges() throws {
         let info = try JSONDecoder().decode(SessionInfo.self, from: Data(
             #"{"id":"warned","workspace":"/tmp/warned","updated":"2026-12-24T00:00:00Z","turns":3}"#.utf8))
         let work = WorkSnapshot(sessionID: "warned", status: .blocked, reason: "Uncommitted changes")
@@ -214,13 +226,9 @@ struct SessionDoneTests {
         facts.dismissedWarnings = ["warned": "blocked:Checks failed"]
         #expect(facts.workNeedsAction("warned"))
 
+        // To Do starts with marks the user never made, which dismiss nothing.
         facts.dismissedWarnings = [:]
         facts.doneMarks = ["warned": DoneMark(done: true, at: now, turns: 3, needsAction: true)]
-        #expect(!facts.workNeedsAction("warned"))
-        // One that came up after the mark, or a later turn, does too.
-        facts.doneMarks = ["warned": DoneMark(done: true, at: now, turns: 3, needsAction: false)]
-        #expect(facts.workNeedsAction("warned"))
-        facts.doneMarks = ["warned": DoneMark(done: true, at: now, turns: 2, needsAction: true)]
         #expect(facts.workNeedsAction("warned"))
     }
 
