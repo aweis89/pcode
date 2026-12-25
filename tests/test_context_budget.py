@@ -24,7 +24,8 @@ from pcode.ext import load_extensions
 # with all default bundled extensions and no repo AGENTS.md or user MCP servers.
 # Measured after deferring infrequent extensions: ~1,950 instructions, ~4,933
 # tool schemas (~6,880 total) across 24 eager tools (down from ~12,513 / 46).
-MAX_EAGER_TOOLS = 26
+# 27 on Linux; macOS adds `run_unsandboxed`.
+MAX_EAGER_TOOLS = 28
 MAX_INSTRUCTION_TOKENS = 2_400
 MAX_TOOL_SCHEMA_TOKENS = 5_600
 MAX_BASELINE_TOKENS = 7_800
@@ -122,6 +123,12 @@ def test_standard_session_starting_context_stays_within_budget(tmp_path, monkeyp
     assert instruction_total <= MAX_INSTRUCTION_TOKENS, detail
     assert tool_total <= MAX_TOOL_SCHEMA_TOKENS, detail
     assert baseline_total <= MAX_BASELINE_TOKENS, detail
+
+
+def test_ask_user_is_available_without_loading_anything(tmp_path, monkeypatch):
+    _params, wire_tools = _capture_standard_session(_isolate_env(monkeypatch, tmp_path))
+    assert "ask_user" in wire_tools
+    assert "notify_user" not in wire_tools
 
 
 def test_infrequent_bundled_extensions_are_deferred_and_load_on_demand(tmp_path, monkeypatch):

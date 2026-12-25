@@ -29,7 +29,7 @@ costs little more than your prompt.
 ### Hand off work to a new session
 
 Side threads cannot delegate sub-agents (`delegate_task` is refused because
-workers, the plan, `advisor`, and `notify_user` belong to the main turn).
+workers, the plan, `advisor`, `ask_user`, and `notify_user` belong to the main turn).
 Instead, a user-initiated side thread keeps all of pcode's cross-session tools
 (`start_session`, `ask_host`, `send_to_host`, `wait_for_hosts`, `stop_host`).
 

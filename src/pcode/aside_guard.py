@@ -74,7 +74,7 @@ CONDUCTOR_TOOLS = (
 # from headless side questions (`ask_host`, `/rename`) or `/summarize`.
 TASK_MUTATING_TOOLS = frozenset({"task_create", "task_update", "task_delete"})
 HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS
-NOTIFY_TOOLS = frozenset({"notify_user"})
+NOTIFY_TOOLS = frozenset({"ask_user", "notify_user"})
 # A side answer is itself the message; the main transcript is not its to write in.
 REFUSED_TOOLS = (
     (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS | {MESSAGE_USER}

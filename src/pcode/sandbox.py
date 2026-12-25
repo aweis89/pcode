@@ -73,7 +73,7 @@ READ_ONLY_TOOLS = frozenset(
             "advisor",
             "exit_plan_mode",
         ),
-        *("message_user", "notify_user", "compact_context"),
+        *("message_user", "ask_user", "notify_user", "compact_context"),
     }
 )
 _BASE_ROOTS_CACHE: dict[tuple[str, bool], list[Path]] = {}

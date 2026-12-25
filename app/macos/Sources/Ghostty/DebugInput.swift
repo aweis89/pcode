@@ -303,7 +303,9 @@ enum DebugInput {
         while let current = cursor {
             let name = String(describing: type(of: current))
             if name.contains("PlatformViewHost") { return false }
-            if name.hasPrefix("NSHostingView") { return true }
+            // By ancestry: a hosting view is often subclassed, to accept a first click say.
+            if sequence(first: type(of: current) as AnyClass, next: { $0.superclass() })
+                .contains(where: { String(describing: $0).hasPrefix("NSHostingView") }) { return true }
             cursor = current.superview
         }
         return false

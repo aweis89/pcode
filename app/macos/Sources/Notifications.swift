@@ -8,7 +8,7 @@ import SwiftUI
 
 /// Attention flag persisted at `<session_dir>/<session_id>/attention.json` and
 /// drop-box notification event written to `<notification_dir>/<ms>-<id>.json`
-/// by `src/pcode/notifications.py` (`notify_user` tool).
+/// by `src/pcode/notifications.py` (`ask_user` and `notify_user` tools).
 struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     private(set) var id: String
     let sessionID: String
@@ -20,6 +20,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     let workspace: String
     let title: String
     let createdAt: String
+    /// What `ask_user` asked; empty for other kinds.
+    let questions: [AskedQuestion]
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -31,6 +33,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         case workspace
         case title
         case createdAt = "created_at"
+        case questions
     }
 
     init(
@@ -42,7 +45,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         options: [String] = [],
         workspace: String = "",
         title: String = "",
-        createdAt: String = ""
+        createdAt: String = "",
+        questions: [AskedQuestion] = []
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -53,6 +57,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         self.workspace = workspace
         self.title = title
         self.createdAt = createdAt
+        self.questions = questions
     }
 
     init(from decoder: Decoder) throws {
@@ -66,6 +71,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         workspace = try c.decodeIfPresent(String.self, forKey: .workspace) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        // The one-line fields still say what is wanted if these can't be read.
+        questions = (try? c.decodeIfPresent([AskedQuestion].self, forKey: .questions)) ?? []
     }
 
     func identified(by fallback: String) -> Self {
@@ -79,6 +86,20 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
 
     var isPersistentAttention: Bool {
         kind == "question" || kind == "blocked" || kind == "incomplete"
+    }
+
+    /// The questions to put to the user, one or more for a `question`.
+    var asks: [AskedQuestion] {
+        guard kind == "question" else { return [] }
+        if !questions.isEmpty { return questions }
+        return [AskedQuestion(question.isEmpty ? message : question, options: options.map { .init($0) })]
+    }
+
+    /// Why the agent is asking, unless that only repeats the questions.
+    var questionContext: String? {
+        let asks = asks
+        let topics = asks.map { $0.header.isEmpty ? $0.question : $0.header }.joined(separator: ", ")
+        return message.isEmpty || message == topics || message == asks.first?.question ? nil : message
     }
 
     var label: String { Self.label(forKind: kind) }
@@ -260,6 +281,7 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
             "question": question,
             "options": options,
             "created_at": createdAt,
+            "questions": questions.map(\.payload),
         ]
     }
 }
@@ -327,6 +349,11 @@ final class NotificationWatcher: ObservableObject {
     private var settings: NotificationSettings { NotificationSettings(defaults: defaults) }
     private var reminders: [String: DispatchWorkItem] = [:]
     @Published private(set) var activeToasts: [SessionAttention] = []
+    /// Questions waiting in the floating panel (`QuestionPanel`), oldest first.
+    @Published private(set) var panelQuestions: [SessionAttention] = []
+    @Published private var panelQuestionID: String?
+    var playQuestionSound: @MainActor () -> Void = { NSSound(named: "Glass")?.play() }
+    @MainActor private var drafts: [String: QuestionDraft] = [:]
 
     let directory: URL
     /// Called on the main actor whenever a new event arrives (even when no toast is shown).
@@ -434,6 +461,40 @@ final class NotificationWatcher: ObservableObject {
         dismissTimers.removeValue(forKey: id)?.cancel()
         hoveredToastIDs.remove(id)
         activeToasts.removeAll { $0.id == id }
+        dropPanelQuestions { $0.id == id }
+    }
+
+    var panelQuestion: SessionAttention? {
+        panelQuestions.first { $0.id == panelQuestionID } ?? panelQuestions.first
+    }
+
+    @MainActor
+    func stepPanelQuestion(by offset: Int) {
+        guard let index = panelQuestions.firstIndex(where: { $0.id == panelQuestion?.id }),
+              panelQuestions.indices.contains(index + offset) else { return }
+        panelQuestionID = panelQuestions[index + offset].id
+    }
+
+    @MainActor
+    private func dropPanelQuestions(where gone: (SessionAttention) -> Bool) {
+        guard panelQuestions.contains(where: gone) else { return }
+        // Whatever slides into the current one's place is next.
+        let index = panelQuestions.firstIndex { $0.id == panelQuestion?.id } ?? 0
+        let before = panelQuestions[..<index].filter { !gone($0) }.count
+        let left = panelQuestions.filter { !gone($0) }
+        panelQuestionID = left.isEmpty ? nil : left[min(before, left.count - 1)].id
+        panelQuestions = left
+    }
+
+    /// The answer in progress for `event`, shared by every surface that shows it.
+    @MainActor
+    func draft(for event: SessionAttention) -> QuestionDraft {
+        if let draft = drafts[event.id] { return draft }
+        let draft = QuestionDraft(event.asks) { [weak self] answer in
+            await self?.reply(event, answer: answer) ?? false
+        }
+        drafts[event.id] = draft
+        return draft
     }
 
     @MainActor
@@ -483,6 +544,8 @@ final class NotificationWatcher: ObservableObject {
             readIDs.insert(event.id)
             escalationCandidates.remove(event.id)
         }
+        // Its own card is in front of them now, with the same draft.
+        dropPanelQuestions { $0.sessionID == sessionID }
     }
 
     @MainActor
@@ -509,6 +572,7 @@ final class NotificationWatcher: ObservableObject {
             let old = history.remove(at: index)
             readIDs.remove(old.id)
             resolvedIDs.remove(old.id)
+            drafts.removeValue(forKey: old.id)
             dismissToast(id: old.id)
         }
         present(event, active: isAppActive ?? isForeground())
@@ -523,6 +587,13 @@ final class NotificationWatcher: ObservableObject {
         let viewed = active && !event.sessionID.isEmpty && isViewingSession?(event.sessionID) == true
         if viewed { readIDs.insert(event.id) }
         let preferences = settings
+        if event.kind == "question" && preferences.questionPanel {
+            // One surface for a question whichever app is in front, so no toast or alert too.
+            guard !viewed, !panelQuestions.contains(where: { $0.id == event.id }) else { return }
+            panelQuestions.append(event)
+            if preferences.sounds { playQuestionSound() }
+            return
+        }
         if preferences.native && (!active || !preferences.backgroundOnly) { postNative(event) }
         guard active, preferences.inApp, !viewed || event.kind == "info" else { return }
         if preferences.native && preferences.backgroundOnly && event.isActionable {
@@ -557,6 +628,7 @@ final class NotificationWatcher: ObservableObject {
     func peek(_ event: SessionAttention) {
         historyOwner = nil
         readIDs.insert(event.id)
+        dropPanelQuestions { $0.id == event.id }
         onPeek?(event)
     }
 
@@ -570,7 +642,7 @@ final class NotificationWatcher: ObservableObject {
         defer { replyingIDs.remove(event.id) }
         guard await onSendReply(event, text, inline) else { return false }
         resolve(sessionID: event.sessionID, id: event.id)
-        if activeToasts.contains(where: { $0.id == event.id }) {
+        if (activeToasts + panelQuestions).contains(where: { $0.id == event.id }) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.dismissToast(id: event.id) }
         }
         return true
@@ -760,7 +832,8 @@ struct SessionAttentionHost: View {
     var body: some View {
         if let sid = pane.sessionID,
            !sid.isEmpty,
-           let attention = attentionStore.event(for: sid)
+           let attention = attentionStore.event(for: sid),
+           attention.kind != "question"  // Above the composer: `SessionQuestionHost`.
         {
             SessionAttentionBanner(
                 attention: attention,

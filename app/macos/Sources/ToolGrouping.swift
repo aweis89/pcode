@@ -910,6 +910,8 @@ enum ToolGrouper {
             return ("subagent", "sub-agent", "sub-agents")
         case "review_worker", "manage_worker", "task_worktree":
             return ("worker", "worker step", "worker steps")
+        case "ask_user":
+            return ("question", "question", "questions")
         case "search_sessions", "read_session":
             return ("session", "session", "sessions")
         case "web_search":

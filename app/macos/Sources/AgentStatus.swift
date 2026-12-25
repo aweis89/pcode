@@ -182,6 +182,7 @@ final class AgentStatusStore: ObservableObject {
 
     @Published private(set) var items: [AgentStatusItem] = []
     private weak var workspace: Workspace?
+    var watcher: NotificationWatcher? { workspace?.resources.attention.notificationWatcher }
     private var subscription: AnyCancellable?
 
     /// Follow the app's root workspace. Its window can be closed; sessions keep running.

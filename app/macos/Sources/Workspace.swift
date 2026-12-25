@@ -630,6 +630,7 @@ final class Workspace: ObservableObject {
             notificationWatcher.start()
             AgentStatusStore.shared.start(self)
             StatusMenu.shared.apply()
+            QuestionPanel.shared.start(notificationWatcher)
         }
         reconcileTimer = Timer.scheduledTimer(
             withTimeInterval: Self.reconcileInterval, repeats: true
