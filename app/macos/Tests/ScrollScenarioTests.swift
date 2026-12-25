@@ -156,7 +156,7 @@ struct ScrollScenarioTests {
             if doc.following.hasUnread { state += " unread" }
             if doc.isDisplayLinkRunningForTesting { state += " link" }
             state += " turn=\(doc.currentVisibleTurnID() ?? "nil")/\(doc.places.shownTurnID ?? "nil")"
-            if let phase = doc.turnPhaseView { state += " phase=\(Self.text(phase.frame.minY - origin))" }
+            if let heading = doc.liveHeadingID { state += " live=\(heading)" }
             if doc.resultFooterHeight > 0, let footer = doc.resultFooterView {
                 state += " footer=\(Self.text(footer.frame.minY - origin))"
             }
@@ -301,7 +301,7 @@ struct ScrollScenarioTests {
 
     static let scenarios = [
         "stream-pinned", "stream-scrolled-up", "folds-around", "folds-pinned", "shrink-pinned", "shrink-mid-glide",
-        "answer-hold", "answer-hold-released", "result-footer", "phase", "pane-resume", "pane-resume-finished",
+        "answer-hold", "answer-hold-released", "result-footer", "live-heading", "pane-resume", "pane-resume-finished",
         "resize", "insets", "toggles", "reload", "jumps", "divider", "search", "peek", "measuring", "detached",
         "reader-toggles", "wheel",
     ]
@@ -661,10 +661,10 @@ struct ScrollScenarioTests {
             r.step("installed") { doc.installResultFooter(NSView()); doc.setResultFooterHeight(120) }
             r.step("end") { doc.finishStreamingTurn(status: .complete) }
 
-        case "phase":
+        case "live-heading":
             r.step("history") { doc.setItems(history(3), pinToBottom: true); r.layout() }
             r.step("footer") { doc.installResultFooter(NSView()); doc.setResultFooterHeight(300) }
-            r.step("phase") { r.ask(4); doc.setTurnPhaseView(NSView()) }
+            r.step("live") { r.ask(4); doc.setTurnLive(true) { _ in NSView() } }
             r.frames(4)
             r.step("open command") { r.run("a", running: true, lines: 10, open: true) }
             r.frames(10)
@@ -681,7 +681,7 @@ struct ScrollScenarioTests {
             r.step("say") { r.say(4..<8) }
             r.step("returns") { doc.setPaneActive(true); doc.completeResumingDwellIfNeeded() }
             r.frames(100)
-            r.step("end") { doc.finishStreamingTurn(status: .complete); doc.setTurnPhaseView(nil) }
+            r.step("end") { doc.finishStreamingTurn(status: .complete); doc.setTurnLive(false) { _ in NSView() } }
 
         case "pane-resume":
             r.step("history") { doc.setItems(history(3), pinToBottom: true); r.layout() }
@@ -1106,7 +1106,7 @@ struct ScrollScenarioTests {
                 case 30:
                     doc.installResultFooter(footer)
                     doc.setResultFooterHeight(CGFloat(size * 90))
-                case 31: doc.setTurnPhaseView(doc.turnPhaseView == nil ? NSView() : nil)
+                case 31: doc.setTurnLive(!doc.isTurnLive) { _ in NSView() }
                 case 32:
                     doc.showNewDivider(
                         after: .init(prompts: 1 + next(turn), complete: size > 1), scroll: size > 0,

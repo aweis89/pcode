@@ -2,55 +2,44 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
-// MARK: - Native Swift Running Spinner (CoreAnimation GPU Arc)
+// MARK: - Running dot
 
-/// Crisp CoreAnimation spinning arc indicator for running tool calls and live edit
-/// previews, in a 12pt box: a ring about as wide as the disclosure chevron it stands in
-/// for and stroked about as heavily, so a running row's glyph weighs what a settled one's
-/// does. Animates smoothly on the GPU without timers or Kitty spinners.
-final class RunningSpinnerView: NSView {
-    private static let animationKey = "pcode.spinner.rotation"
-    static let lineWidth: CGFloat = 1.4
-    /// Room kept between the ring's centre line and its box, so the stroke never clips.
-    static let ringInset: CGFloat = 1.5
-    private let spinnerContainer = CALayer()
-    private let trackLayer = CAShapeLayer()
-    private let arcLayer = CAShapeLayer()
-    private var lastAccentColor: NSColor = .pcodeAccent
+/// A running row's mark: a dot that slowly breathes. The live heading above has the spinner
+/// (`LiveHeadingView`), and a second one per call beside it would compete.
+final class RunningDotView: NSView {
+    private static let animationKey = "pcode.dot.breath"
+    static let diameter: CGFloat = 5
+    /// The dot's centre, on the chevron's axis, from the glyph box's left edge.
+    static let midX: CGFloat = ToolRowHeader.chevronMidX - ToolRowHeader.glyphX
+    private let dot = CALayer()
+    private var color: NSColor = .pcodeAccent
     private var animationController: RepeatingAnimationController?
-    private var isAnimating = false
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        trackLayer.fillColor = nil
-        trackLayer.lineWidth = Self.lineWidth
-        arcLayer.fillColor = nil
-        arcLayer.lineWidth = Self.lineWidth
-        arcLayer.lineCap = .round
-        arcLayer.strokeStart = 0
-        arcLayer.strokeEnd = 0.68
-        spinnerContainer.addSublayer(trackLayer)
-        spinnerContainer.addSublayer(arcLayer)
-        layer?.addSublayer(spinnerContainer)
-
+        dot.cornerRadius = Self.diameter / 2
+        layer?.addSublayer(dot)
         animationController = RepeatingAnimationController(
-            layer: spinnerContainer,
+            layer: dot,
             key: Self.animationKey,
-            activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
-            inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
+            activeFrameRate: CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15),
+            inactiveFrameRate: nil,
             makeAnimation: { _ in
-                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-                spin.fromValue = 0
-                spin.toValue = Double.pi * 2
-                spin.duration = 0.85
-                spin.repeatCount = .infinity
-                spin.isRemovedOnCompletion = false
-                spin.beginTime = 0
-                spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: 0.85)
-                return spin
+                let breath = CABasicAnimation(keyPath: "opacity")
+                breath.fromValue = 1.0
+                breath.toValue = 0.4
+                breath.duration = 1.2
+                breath.autoreverses = true
+                breath.repeatCount = .infinity
+                breath.isRemovedOnCompletion = false
+                breath.timingFunction = Motion.easeInOut
+                // Every dot on the page breathes together.
+                breath.beginTime = 0
+                breath.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: 2.4)
+                return breath
             }
         )
     }
@@ -71,71 +60,43 @@ final class RunningSpinnerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateBackingScale()
         animationController?.attach(to: window)
     }
 
     override func layout() {
         super.layout()
-        updatePaths()
+        placeDot()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        updateBackingScale()
-    }
-
-    private func updateBackingScale() {
-        let scale = DisplayScale.of(self)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        spinnerContainer.contentsScale = scale
-        trackLayer.contentsScale = scale
-        arcLayer.contentsScale = scale
-        CATransaction.commit()
+        applyColor()
     }
 
     func startAnimating(color: NSColor) {
-        lastAccentColor = color
-        applyColors()
-        updatePaths()
-        isAnimating = true
+        self.color = color
+        applyColor()
+        placeDot()
         animationController?.setRequested(true)
     }
 
     func stopAnimating() {
-        isAnimating = false
         animationController?.setRequested(false)
     }
 
-    private func updatePaths() {
-        updateBackingScale()
+    private func placeDot() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        spinnerContainer.frame = bounds
-        let side = min(bounds.width, bounds.height)
-        let radius = max(1, side * 0.5 - Self.ringInset)
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let path = CGMutablePath()
-        path.addArc(center: center, radius: radius, startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: false)
-        trackLayer.frame = bounds
-        trackLayer.path = path
-        arcLayer.frame = bounds
-        arcLayer.path = path
+        let side = Self.diameter
+        dot.frame = CGRect(x: Self.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
         CATransaction.commit()
     }
 
-    private func applyColors() {
+    private func applyColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            trackLayer.strokeColor = lastAccentColor.withAlphaComponent(0.18).cgColor
-            arcLayer.strokeColor = lastAccentColor.cgColor
+            dot.backgroundColor = color.cgColor
             CATransaction.commit()
         }
     }
@@ -1189,6 +1150,9 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     private var controlsRect: CGRect = .zero
     /// Re-runs the last `configure` (hovering changes the text's room).
     private var relayout: (() -> Void)?
+    /// Set while the live heading draws this row's line, over it (`LiveHeadingView`): the row
+    /// keeps only its height, its click and its hover highlight.
+    private(set) weak var liveHeading: LiveHeadingModel?
 
     var primaryTextView: TextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -1237,6 +1201,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        liveHeading?.hover(hovered)
         relayout?()
         inspectButton.isHidden = (onInspect == nil) || !hovered
         if let theme = lastTheme, let payload = lastPayload {
@@ -1263,6 +1228,10 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     }
 
     func resetForTranscriptReuse() {
+        if lastHovered { liveHeading?.hover(false) }
+        liveHeading = nil
+        textView.isHidden = false
+        glyphView.isHidden = false
         lastHovered = false
         relayout = nil
         lastConfiguredGroupID = nil
@@ -1475,7 +1444,8 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         inspectTooltip: String? = nil,
-        fadeSummaryOnAbsorb: Bool = false
+        fadeSummaryOnAbsorb: Bool = false,
+        liveHeading: LiveHeadingModel? = nil
     ) -> CGFloat {
         let header = ToolRowHeader.self
         let typography = typography ?? Typography.shared.snapshot
@@ -1503,7 +1473,9 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
 
-        let elapsedText = payload.rowElapsedText
+        let wasHeading = self.liveHeading
+        self.liveHeading = liveHeading
+        let elapsedText = liveHeading == nil ? payload.rowElapsedText : nil
         let durationWidth = elapsedText.map(header.durationWidth)
         let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
         let textWidth = header.maxTextWidth(
@@ -1540,10 +1512,19 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             hovered: lastHovered,
             theme: theme,
             animated: expansionChanged)
+        textView.isHidden = liveHeading != nil
+        glyphView.isHidden = liveHeading != nil
+        if let liveHeading {
+            liveHeading.hover(lastHovered)
+        } else if let wasHeading {
+            wasHeading.hover(false)
+            takeOverLine(from: wasHeading)
+        }
 
         // A live group's preview rows below the summary are part of the click target too.
         let layout = header.layout(
-            usedTextWidth: durationWidth == nil ? header.usedWidth(of: textView) : textWidth,
+            usedTextWidth: liveHeading.map { min(textWidth, max(0, $0.contentWidth - header.textX)) }
+                ?? (durationWidth == nil ? header.usedWidth(of: textView) : textWidth),
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
             headerHeight: headerHeight,
@@ -1585,12 +1566,16 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
                     payload: payload, groupID: groupID, attributedText: attributedText, width: width,
                     lineHeight: lineHeight, theme: theme, selectedRange: self?.textView.selectedRange,
                     typography: typography,
-                    onToggle: onToggle, onInspect: onInspect, inspectTooltip: inspectTooltip)
+                    onToggle: onToggle, onInspect: onInspect, inspectTooltip: inspectTooltip,
+                    liveHeading: liveHeading)
             }
             : nil
 
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
+        // The live heading's own row has nothing to open.
+        tapButton.isHidden = payload.entries.isEmpty
+        if payload.entries.isEmpty { hugRect = .zero }
         let expandLabel: String
         if let title = payload.sectionTitle {
             expandLabel = payload.isExpanded
@@ -1609,6 +1594,34 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
 
         applyLayerColors(animated: false)
         return totalHeight
+    }
+
+    /// The heading's line got longer or shorter: its highlight and click target follow.
+    func liveHeadingResized() {
+        guard let liveHeading, lastPayload?.entries.isEmpty == false else { return }
+        if let relayout { return relayout() }
+        let end = min(bounds.width, liveHeading.contentWidth + ToolRowHeader.hugTrailingPad)
+        hugRect.size.width = max(0, end - hugRect.minX)
+        tapButton.frame = hugRect
+    }
+
+    /// The heading has moved on: the counts slide from where it drew them to the row's text
+    /// edge, and the chevron comes up where the spinner was.
+    private func takeOverLine(from heading: LiveHeadingModel) {
+        guard window != nil, !Motion.appKitReduceMotion else { return }
+        if heading.summaryOffset > 1 {
+            let slide = CABasicAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = heading.summaryOffset
+            slide.toValue = 0
+            slide.duration = Motion.scaled(0.28)
+            slide.timingFunction = Motion.easeOutCubic
+            textView.layer?.add(slide, forKey: "pcode.heading.handover")
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.scaled(0.28)
+        glyphView.layer?.add(fade, forKey: "pcode.heading.handover")
     }
 
     /// A layer keeps any `CATransition` under this key whatever key it was added with.

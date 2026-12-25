@@ -56,10 +56,10 @@ struct ScrollFollowingTests {
                 canPin: canPin)
         }
 
-        func jump(viewport shown: TranscriptViewport? = nil, phaseIsBelow: Bool? = nil) -> Bool? {
+        func jump(viewport shown: TranscriptViewport? = nil, liveEndIsBelow: Bool? = nil) -> Bool? {
             following.jumpChange(
                 viewport: shown ?? viewport, contentHeight: contentHeight,
-                distance: viewport.distanceFromBottom(documentHeight: contentHeight), phaseIsBelow: phaseIsBelow)
+                distance: viewport.distanceFromBottom(documentHeight: contentHeight), liveEndIsBelow: liveEndIsBelow)
         }
     }
 
@@ -424,10 +424,10 @@ struct ScrollFollowingTests {
 
     @Test func thePhaseLineOutOfViewShowsThePillUnlessFollowing() {
         let page = Page(content: 2000)
-        #expect(page.jump(phaseIsBelow: true) == nil)
+        #expect(page.jump(liveEndIsBelow: true) == nil)
         page.following.readerTookOver()
-        #expect(page.jump(phaseIsBelow: false) == nil)
-        #expect(page.jump(phaseIsBelow: true) == true)
+        #expect(page.jump(liveEndIsBelow: false) == nil)
+        #expect(page.jump(liveEndIsBelow: true) == true)
     }
 
     // MARK: The viewport

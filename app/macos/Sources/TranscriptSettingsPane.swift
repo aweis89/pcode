@@ -4,6 +4,8 @@ import SwiftUI
 /// and how replies stream in.
 struct TranscriptSettingsPane: View {
     @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
+    @AppStorage(ActivitySpinnerStyle.defaultsKey)
+    private var spinnerStyle = ActivitySpinnerStyle.defaultStyle.rawValue
     @State private var streamingPace: StreamingPaceMode = StreamingPaceMode.loadDefaultFromPreferences()
 
     var body: some View {
@@ -21,6 +23,12 @@ struct TranscriptSettingsPane: View {
                     }
                 }
                 .settingsAnchor("transcript.promptStyle")
+                Picker("Activity spinner", selection: $spinnerStyle) {
+                    ForEach(ActivitySpinnerStyle.allCases, id: \.rawValue) { style in
+                        Text(style.label).tag(style.rawValue)
+                    }
+                }
+                .settingsAnchor("transcript.activitySpinner")
                 Toggle(isOn: $transcriptPrefs.groupTools) {
                     SettingLabel("Group tool calls", detail: "Folds consecutive tool calls into one row.")
                 }

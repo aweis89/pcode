@@ -201,10 +201,10 @@ final class ScrollFollowing {
     func noteUnread() { hasUnread = true }
 
     /// Whether "Jump to bottom" should show now, when that is news. `distance` is to the end of
-    /// the content; `phaseIsBelow` is whether a live turn's phase line is out of view below, if
-    /// there is one.
+    /// the content; `liveEndIsBelow` is whether the end of a live turn is out of view below, if
+    /// one is running.
     func jumpChange(
-        viewport: TranscriptViewport?, contentHeight: CGFloat, distance: CGFloat, phaseIsBelow: Bool?
+        viewport: TranscriptViewport?, contentHeight: CGFloat, distance: CGFloat, liveEndIsBelow: Bool?
     ) -> Bool? {
         let viewportHeight = viewport?.unobstructedHeight ?? 0
         let overflows = viewport != nil && contentHeight > viewportHeight + sticky.unpinThreshold
@@ -212,10 +212,10 @@ final class ScrollFollowing {
             hasUnread = false
         }
         let shows: Bool
-        if let phaseIsBelow {
-            // While running, Latest takes over as soon as the phase scrolls out of view.
-            // A glide can also put it below the viewport, but the reader is still following.
-            shows = mode != .pinnedToBottom && phaseIsBelow
+        if let liveEndIsBelow {
+            // While running, Latest takes over as soon as the end scrolls out of view.
+            // A glide can also leave it below the viewport, but the reader is still following.
+            shows = mode != .pinnedToBottom && liveEndIsBelow
         } else {
             shows = sticky.showsJumpToBottom(
                 hasUnread: hasUnread,

@@ -367,17 +367,6 @@ struct ActivitySpinnerTests {
         host.teardown()
     }
 
-    @Test func spinnerStyleCyclesThroughAdaptiveAndStandaloneStyles() {
-        var seen: [ActivitySpinnerStyle] = []
-        var current = ActivitySpinnerStyle.adaptive
-        for _ in 0..<ActivitySpinnerStyle.allCases.count {
-            seen.append(current)
-            current = current.next()
-        }
-        #expect(seen == ActivitySpinnerStyle.allCases)
-        #expect(current == .adaptive)
-    }
-
     @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
         #expect(
             ActivitySpinnerStyle.allCases == [
