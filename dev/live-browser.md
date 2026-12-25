@@ -39,6 +39,7 @@ key. Only the question of who may drive goes through the host.
 - Refusing is needed because Playwright can't recall a click it is waiting to make.
   A refused script is answered as if it threw: Playwright gives up at once on that,
   and retries a plain protocol error until the tool times out.
+- `browser_request_human` also ends when the user sends a message: it may be the answer.
 - An action the user cut into stays refused until it has unwound, even if they hand
   back first.
 - Scrolling and hovering while the agent is acting do nothing, so watching is safe.
@@ -85,6 +86,8 @@ to open one profile twice, so every live browser starts on a copy.
 
 ## Tabs
 
+- The agent's first use of a browser shows it, even if it was open and hidden. After that only
+  `browser_request_human` does (`LiveBrowser.introduced`).
 - Hiding the tab leaves Chrome running. Closing the last tab, or **Quit Browser**, ends it.
 - When a turn starts, the app offers the tab on screen (`offer`), and the agent's next
   browser action moves there. That is what makes "fix this page" work. It is offered only

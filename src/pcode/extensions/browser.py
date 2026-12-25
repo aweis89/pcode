@@ -28,6 +28,7 @@ from pcode import sandbox
 from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
 from pcode.browser_pane import pane_browser_capability
 from pcode.live_browser import LiveBrowser
+from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DELEGATE_INSTRUCTIONS = (
     "A `browser` sub-agent shares the same browser window and login. Delegate to it "
@@ -104,13 +105,22 @@ def _spawn(coroutine) -> None:
         asyncio.run(coroutine)
 
 
-async def _start(pcode) -> None:
-    """Have Chrome up and the session armed, reporting a launch to the user."""
+async def _start(pcode, *, acting: bool = False) -> None:
+    """Have Chrome up and the session armed, reporting a launch to the user.
+
+    `acting` when the agent is about to use it. A live browser that was open but out of
+    sight is then shown, once: if they put it away after that, it stays away.
+    """
     await STATE.arm()
     if note := await STATE.ensure_chrome():
         pcode.ui.notify(note)
-    if STATE.live is not None and not STATE.live.viewers:
-        await _show_live(pcode, reveal=bool(note))
+    if (live := STATE.live) is None:
+        return
+    introduce = acting and not live.introduced
+    if introduce or not live.viewers:
+        live.introduced = live.introduced or introduce  # Before the wait: calls can overlap.
+        if await _show_live(pcode, reveal=bool(note) or introduce) and introduce:
+            live.introduced = False  # No app to show it in; try at the next action.
 
 
 async def _show_live(pcode, *, reveal: bool) -> str | None:
@@ -157,6 +167,7 @@ async def _replace_lost_page(session, page) -> bool:
 def _capability(pcode, toolset):
     """The browser tools, the open and login tools, and their guidance, sharing one session."""
     from playwright.async_api import Error as PlaywrightError
+    from pydantic_ai import RunContext
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.exceptions import SkipToolExecution
     from pydantic_ai_harness.playwright import BrowserUnavailableError, PlaywrightBrowser
@@ -312,16 +323,28 @@ def _capability(pcode, toolset):
             "/browser status; if needed, use /browser off then /browser launch or attach."
         )
 
-    async def browser_request_human(reason: str) -> str:
+    async def browser_request_human(ctx: RunContext, reason: str) -> str:
         """Hand the live browser to the user and wait until they hand it back.
+
+        Sending you a message also ends the wait.
 
         Args:
             reason: What they need to do, in a short sentence shown above the page.
         """
+        since = steering_mark(ctx)
         await _start(pcode)
-        live = STATE.live
         if STATE.session.page is None:
             await toolset.navigate("about:blank")
+        try:
+            return await wait_unless_steered(ctx, _handed_back(STATE.live, reason), since=since)
+        except WaitEnded:
+            return (
+                "The user sent a message instead of handing the browser back, so it is yours "
+                "again. What you asked for may not be done: do what the message says, and call "
+                "this again if you still need them there."
+            )
+
+    async def _handed_back(live, reason: str) -> str:
         await live.request_user(reason)
         shown_once = False
         # The app answers this once the user hands back, and the host counts the session as
@@ -368,7 +391,7 @@ def _capability(pcode, toolset):
             if tool_def.name in browser_tools:
                 if STATE.live is not None and not STATE.enabled:
                     raise SkipToolExecution(_USER_QUIT)  # Closes for good when the turn ends.
-                await _start(pcode)
+                await _start(pcode, acting=True)
             return args
 
     guidance = PlaywrightBrowser(

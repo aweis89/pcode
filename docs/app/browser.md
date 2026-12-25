@@ -250,6 +250,8 @@ keeps running while hidden. Close its last tab or choose **… > Quit Browser** 
   project's first.
 - **Say "this page":** when you send a message, the agent starts on the tab you're
   looking at.
+- **See the agent at work:** the browser opens beside the conversation the first time the
+  agent uses it. Put it away and it stays away.
 - **Watch or cut in:** a pointer shows where the agent clicks. Click or type to hold it
   off for a moment, or press **Take Over** to keep it off until **Hand Back**.
 

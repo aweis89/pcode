@@ -14,10 +14,15 @@ from difflib import SequenceMatcher
 # Actions whose reply carries the page's text.
 ACTIONS = frozenset({"click", "type_text", "press_key", "select_option", "hover", "scroll"})
 
+# Those that open a page, and send all of its text.
+LOADS = frozenset({"navigate", "go_back", "go_forward"})
+
 # A page is settled once nothing it asked for since the action has been pending this long.
 QUIET_SECONDS = 0.2
 # Some requests are held open for good, waiting for news.
 SETTLE_SECONDS = 2.0
+# An app that draws itself starts out with no text at all.
+EMPTY_SECONDS = 5.0
 # Fewer unchanged lines than this in a row are kept, so what changed keeps its context.
 _RUN = 8
 _CONTEXT = 2
@@ -26,14 +31,16 @@ _REMOVED_LINES = 6
 _REMOVED_CHARS = 300
 
 STILL_LOADING = "[The page is still waiting for something it asked for, so more may change.]"
+EMPTY = "[The page shows no text yet. It may still be loading, or be an image: try `screenshot`.]"
 NEW_TAB = "[A new tab opened. `tabs` lists it and switches to it.]"
 
 
 class Watch:
     """What a page has asked for since an action began."""
 
-    def __init__(self, page) -> None:
+    def __init__(self, page, opening: bool = False) -> None:
         self.page = page
+        self.opening = opening  # The action opens a page, rather than acts on one.
         self._pending: set = set()
         self._last = 0.0
 
@@ -66,6 +73,21 @@ class Watch:
                 return True
             await asyncio.sleep(0.05)
         return not self._pending
+
+
+async def drawn(page, read, watch: Watch) -> str:
+    """The text of a page just opened, by `read`, once it has any."""
+    end = time.monotonic() + EMPTY_SECONDS
+    if (text := await read()).strip():
+        return text
+    while not text.strip():
+        # Without a script nothing is going to draw it.
+        if time.monotonic() > end or not await page.evaluate("document.scripts.length > 0"):
+            return EMPTY
+        await asyncio.sleep(0.2)
+        text = await read()
+    await watch.settled()  # That was only the first of it.
+    return await read()
 
 
 def changes(read: str, now: str) -> str:

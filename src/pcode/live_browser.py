@@ -236,6 +236,7 @@ class LiveBrowser:
         self._path = secrets.token_urlsafe(16)
         self.chrome_url = ""
         self._executable = ""
+        self.introduced = False  # The user has been shown the agent using it.
         self.viewers: set[Any] = set()
         self._agent_chrome: Any = None
         self._agent_down: dict[tuple, dict] = {}

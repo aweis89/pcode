@@ -663,10 +663,10 @@ def _toolset_class():
                     return _PENDING_CREDENTIAL
                 state = self.__dict__
                 state.pop("_pcode_reading", None)
-                if action in browser_reply.ACTIONS:
-                    if not state.pop("_pcode_compare", True):
+                if action in browser_reply.ACTIONS | browser_reply.LOADS:
+                    if not state.pop("_pcode_compare", True) or action in browser_reply.LOADS:
                         state.pop("_pcode_read", None)
-                    with browser_reply.Watch(page) as watch:
+                    with browser_reply.Watch(page, action in browser_reply.LOADS) as watch:
                         state["_pcode_watch"] = watch
                         try:
                             result = await body(page, deadlines)
@@ -725,9 +725,16 @@ def _toolset_class():
             watch = self.__dict__.get("_pcode_watch")
             acting = watch is not None and watch.page is page
             loaded = not acting or await watch.settled()
-            text = await page.inner_text("body", timeout=timeout_ms)
-            frames = await self._frame_text(page, self._frame_budget(timeout_ms))
-            text = "\n\n".join([text, *frames])
+
+            async def read_page() -> str:
+                text = await page.inner_text("body", timeout=timeout_ms)
+                frames = await self._frame_text(page, self._frame_budget(timeout_ms))
+                return "\n\n".join([text, *frames])
+
+            if acting and watch.opening:
+                text = await browser_reply.drawn(page, read_page, watch)
+            else:
+                text = await read_page()
             self.__dict__["_pcode_reading"] = (page, text)
             read = self.__dict__.get("_pcode_read")
             if acting and read is not None and read[0] is page:
@@ -1101,6 +1108,8 @@ class BrowserState:
                     f"--user-data-dir={profile}",
                     "--no-first-run",
                     "--no-default-browser-check",
+                    # Playwright never sees a page come back from it, and waits a minute for one.
+                    "--disable-back-forward-cache",
                     "about:blank",
                 ],
                 stdin=subprocess.DEVNULL,

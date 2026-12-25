@@ -131,3 +131,23 @@ def test_a_click_that_worked_is_not_reported_as_failed():
     said = 'Page.inner_text: Timeout 700ms exceeded.\nCall log:\n  - waiting for locator("body")'
     assert browser_reply.done_but_unread(said)
     assert not browser_reply.done_but_unread(FOUND)
+
+
+def test_a_page_that_draws_itself_late_is_waited_for(monkeypatch):
+    async def opened(texts, scripts=True):
+        async def read():
+            return texts.pop(0) if len(texts) > 1 else texts[0]
+
+        async def evaluate(_):
+            return scripts
+
+        page = SimpleNamespace(evaluate=evaluate)
+        start = time.monotonic()
+        said = await browser_reply.drawn(page, read, Watch(page, True))
+        return said, time.monotonic() - start
+
+    assert asyncio.run(opened(["", " \n", "Home", "Home\nRecords"]))[0] == "Home\nRecords"
+    said, took = asyncio.run(opened([""], scripts=False))  # An image, or a blank tab.
+    assert said == browser_reply.EMPTY and took < 0.5
+    monkeypatch.setattr(browser_reply, "EMPTY_SECONDS", 0.5)
+    assert asyncio.run(opened([""]))[0] == browser_reply.EMPTY
