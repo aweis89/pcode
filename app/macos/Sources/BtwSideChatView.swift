@@ -604,7 +604,8 @@ struct BtwSideChatCard: View {
                             provider: cardWidth >= 420 ? modelParts.provider : nil,
                             model: NativeSessionPaneContent.modelLabel(modelParts.name),
                             isTeam: false, worker: nil),
-                        isFallback: false, showsChevron: true, isDark: isDark, aboveEditor: true)
+                        isFallback: false, showsChevron: true, isDark: isDark, aboveEditor: true,
+                        activity: isThreadRunning ? .responding : nil)
                 }
                 .modifier(ComposerControl())
                 .help("Model for this side thread — \(effectiveModel)")
