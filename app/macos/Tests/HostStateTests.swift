@@ -1085,6 +1085,19 @@ struct HostStateTests {
         #expect(ComposerStatus.formatElapsed(125) == "2m 5s")
     }
 
+    @Test func formatsTheLiveClock() {
+        #expect(ComposerStatus.liveClock(-1) == "0s")
+        #expect(ComposerStatus.liveClock(59) == "59s")
+        #expect(ComposerStatus.liveClock(60) == "1m 00s")
+        #expect(ComposerStatus.liveClock(3599) == "59m 59s")
+        #expect(ComposerStatus.liveClock(3840) == "1h 04m")
+    }
+
+    @Test func aPhaseGetsItsOwnClockOnlyOnceItIsLong() {
+        #expect(ComposerStatus.phaseClock(9.9) == nil)
+        #expect(ComposerStatus.phaseClock(45) == "45s")
+    }
+
     @Test func titleBarLabelsShowOnlyWithRoomToSpare() {
         func fits(_ width: CGFloat, title: CGFloat = 200, labels: CGFloat = 220) -> Bool {
             TitleBarGeometry.fitsLabels(

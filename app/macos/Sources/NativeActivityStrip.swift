@@ -2,43 +2,31 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Live phase at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
-/// the prose's edge, text a step in. Keep clock ticks local to the elapsed label.
+/// Live line at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
+/// the prose's edge, text a step in. It reads: time since the prompt, the phase (with its own
+/// time once that is long), then the plan step. The first clock leads, so a change of phase
+/// never moves it. Keep clock ticks local to the elapsed labels.
 struct TurnPhaseView: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let status = session.composerStatus
-        let startedAt = session.phaseStartedAt
-        HStack(spacing: 6) {
-            StripActivityIndicator(
-                phase: status.phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
-                isLight: scheme == .light, phaseStabilized: true)
-            if let quietSince = session.quietSince {
-                // Silence outlasts the phase's own clock in interest, so it takes its place.
-                AppKitElapsedLabel(
-                    startedAt: quietSince, minWidth: 0, alignment: .left,
-                    isLightOverride: scheme == .light
-                ) { silent in
-                    ElapsedLabelStyle(
-                        text: "· No updates for \(ComposerStatus.formatElapsed(silent))", fontSize: 11,
-                        weight: .regular, color: .secondaryLabelColor)
+        HStack(spacing: 3) {
+            HStack(spacing: 0) {
+                StripActivityIndicator(
+                    phase: session.composerStatus.phase, primary: .pcodeRunning,
+                    secondary: .pcodeRunningTrail, isLight: scheme == .light, phaseStabilized: true,
+                    turnStartedAt: session.turnStartedAt)
+                if let quietSince = session.quietSince {
+                    // Silence says more than how long the phase has lasted, so it takes its place.
+                    LiveClockLabel(startedAt: quietSince) { " · No updates for \(ComposerStatus.liveClock($0))" }
+                        .help("Nothing new has arrived. A long think or a silent command looks the same.")
+                } else if session.state.promptKind == "user", let startedAt = session.phaseStartedAt {
+                    // Work pcode started itself has one phase, its name, for the whole turn.
+                    LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { " \($0)" } }
                 }
-                .fixedSize()
-                .help("Nothing new has arrived. A long think or a silent command looks the same.")
-            } else if let startedAt {
-                AppKitElapsedLabel(
-                    startedAt: startedAt, minWidth: 0, alignment: .left,
-                    isLightOverride: scheme == .light
-                ) { elapsed in
-                    guard elapsed >= 1 else { return nil }
-                    return ElapsedLabelStyle(
-                        text: ComposerStatus.formatElapsed(elapsed), fontSize: 11,
-                        weight: .regular, color: .secondaryLabelColor, alpha: 0.75)
-                }
-                .fixedSize()
             }
+            .layoutPriority(1)
             if let step = PlanProgress.liveLabel(session.state.plan) {
                 Text(step)
                     .font(.system(size: 11).monospacedDigit())
@@ -49,6 +37,24 @@ struct TurnPhaseView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A clock in the live line, ticking without redrawing the line.
+struct LiveClockLabel: View {
+    let startedAt: Date
+    let text: (TimeInterval) -> String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        AppKitElapsedLabel(
+            startedAt: startedAt, minWidth: 0, alignment: .left, isLightOverride: scheme == .light
+        ) { elapsed in
+            text(elapsed).map {
+                ElapsedLabelStyle(text: $0, fontSize: 11, weight: .regular, color: .secondaryLabelColor)
+            }
+        }
+        .fixedSize()
     }
 }
 

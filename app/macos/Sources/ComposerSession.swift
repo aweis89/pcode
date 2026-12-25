@@ -304,6 +304,9 @@ final class ComposerSession: ObservableObject {
     let draftCommand = ComposerDraftCommand()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
+    /// When the running turn's prompt started (`TurnClock`).
+    @Published private(set) var turnStartedAt: Date?
+    private var turnClock = TurnClock()
     /// When the running turn last showed anything new, while its host calls it quiet.
     @Published private(set) var quietSince: Date?
     /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
@@ -2215,6 +2218,8 @@ final class ComposerSession: ObservableObject {
         let active = raw.busy || raw.starting
         let delay = phaseStabilizer.update(active: active, phase: raw.phase, at: now)
         applyStabilizedPhase(nextDelay: delay)
+        turnClock.update(active: active, state: currentState, at: now)
+        if turnStartedAt != turnClock.startedAt { turnStartedAt = turnClock.startedAt }
     }
 
     private func applyStabilizedPhase(nextDelay: TimeInterval?) {

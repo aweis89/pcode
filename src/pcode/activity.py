@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from time import monotonic
+from time import monotonic, time
 from typing import TYPE_CHECKING
 
 from pcode.runtime import CommandOutput
@@ -107,6 +107,9 @@ class ActivityState:
     queued_modes: list[str] = field(default_factory=list)
     prompt: str = ""
     prompt_state: str = ""
+    # When the running (or last) prompt started, in epoch seconds, so an app that
+    # attaches mid-turn still counts from the prompt.
+    prompt_started: float = 0.0
     # How the conversation's last model turn ended (`done`, `cancelled`,
     # `failed`), for the editor box's title. Unlike `prompt_state`, a `!command`,
     # `/compact` or slow slash command never touches it, and a switch of
@@ -235,8 +238,13 @@ class ActivityState:
         if self.autohide_tasks:
             self.tasks_autohidden = True
 
-    def start_prompt(self, text: str, *, kind: str = "user", detail: str = "") -> None:
-        """Show a running row, tagged so system work never looks like typed input."""
+    def start_prompt(
+        self, text: str, *, kind: str = "user", detail: str = "", steering: bool = False
+    ) -> None:
+        """Show a running row, tagged so system work never looks like typed input.
+
+        `steering` joins the turn already running, so its clock keeps going.
+        """
         self.tasks_autohidden = False
         self.thought, self.thought_done = "", True
         self._held = None  # A new turn never opens on the last one's line.
@@ -244,5 +252,7 @@ class ActivityState:
         self.prompt = text
         self.prompt_kind = kind
         self.prompt_detail = detail
+        if not steering:
+            self.prompt_started = time()  # Before the state, which shows the clock.
         self.prompt_state = "running"
         self.failed_auth_provider = ""
