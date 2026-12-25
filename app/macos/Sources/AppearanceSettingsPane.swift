@@ -27,6 +27,38 @@ struct AppearanceSettingsPane: View {
             }
 
             Section {
+                Picker("Appearance", selection: $typography.canvasMode) {
+                    ForEach(Typography.CanvasMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .settingsAnchor("appearance.windowAppearance")
+
+                PalettePicker(typography: typography)
+                    .settingsAnchor("appearance.palette")
+
+                LabeledContent {
+                    Picker("", selection: $typography.proseColor) {
+                        ForEach(ProseColor.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                } label: {
+                    SettingLabel("Agent prose", detail: "Your messages, headings and code keep the full text color.")
+                }
+                .settingsAnchor("appearance.proseColor")
+            } header: {
+                Text("Theme")
+            } footer: {
+                Text(typography.palette.detail)
+                    .settingsFooter()
+            }
+
+            Section {
                 Picker("Style", selection: $typography.style) {
                     ForEach(Typography.Style.allCases) { option in
                         Text(option.label).tag(option)
@@ -113,33 +145,24 @@ struct AppearanceSettingsPane: View {
             }
 
             Section {
-                PalettePicker(selection: $typography.palette)
-                    .settingsAnchor("appearance.palette")
-            } header: {
-                Text("Colors")
-            } footer: {
-                Text(typography.palette.detail)
-                    .settingsFooter()
-            }
-
-            Section {
-                Picker("Appearance", selection: $typography.windowAppearance) {
-                    Text("Default (Dark unless configured)").tag(AppTheme.WindowAppearance?.none)
-                    Text("System").tag(AppTheme.WindowAppearance?.some(.system))
-                    Text("Light").tag(AppTheme.WindowAppearance?.some(.light))
-                    Text("Dark").tag(AppTheme.WindowAppearance?.some(.dark))
+                Toggle(isOn: $typography.usesGhosttyThemes) {
+                    SettingLabel(
+                        "Use Ghostty themes",
+                        detail: "Paint the background and text from a Ghostty theme. Colors above still set buttons and status.")
                 }
-                .settingsAnchor("appearance.windowAppearance")
+                .settingsAnchor("appearance.usesGhosttyThemes")
                 LabeledContent("Light theme") {
                     ThemePicker(selection: $typography.lightTheme, appearance: .light)
                 }
                 .settingsAnchor("appearance.lightTheme")
+                .disabled(!typography.usesGhosttyThemes)
                 LabeledContent("Dark theme") {
                     ThemePicker(selection: $typography.darkTheme, appearance: .dark)
                 }
                 .settingsAnchor("appearance.darkTheme")
+                .disabled(!typography.usesGhosttyThemes)
             } header: {
-                Text("Theme")
+                Text("Ghostty Themes")
             } footer: {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Themes Pcode only; your Ghostty terminal keeps its own.")
@@ -196,6 +219,9 @@ struct AppearanceSettingsPane: View {
             && typography.lightTheme == nil
             && typography.darkTheme == nil
             && typography.palette == .violet
+            && typography.proseColor == .defaultValue
+            && !typography.hardDark
+            && !typography.usesGhosttyThemes
     }
 }
 

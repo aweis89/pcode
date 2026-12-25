@@ -34,12 +34,15 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let detail: String
+    /// The hue (OKLab degrees) of the light canvas, when the accent's own looks off as paper.
+    let paperHue: Double?
     private let colors: [Role: Pair]
 
-    private init(_ id: String, _ name: String, _ detail: String, _ colors: [Role: Pair]) {
+    private init(_ id: String, _ name: String, _ detail: String, paperHue: Double? = nil, _ colors: [Role: Pair]) {
         self.id = id
         self.name = name
         self.detail = detail
+        self.paperHue = paperHue
         self.colors = colors
     }
 
@@ -56,9 +59,16 @@ struct AppPalette: Equatable, Identifiable, Sendable {
 
     private static let lock = NSLock()
     private static var stored = violet
+    private static var storedProse = ProseColor.defaultValue
 
     /// The palette in use. `Typography.palette` persists it; read this from any thread.
     static var current: AppPalette { lock.withLock { stored } }
+
+    /// The agent's prose colour in use, persisted by `Typography.proseColor`.
+    static var currentProse: ProseColor {
+        get { lock.withLock { storedProse } }
+        set { lock.withLock { storedProse = newValue } }
+    }
 
     /// AppKit views holding resolved layer colours redraw on the system-colours notification.
     static func use(_ palette: AppPalette) {
@@ -105,13 +115,13 @@ struct AppPalette: Equatable, Identifiable, Sendable {
         .success: Pair(0x7BDA93, 0x186B37), .error: Pair(0xFF8388, 0xB42339),
         .link: Pair(0xC5BBFF, 0x5238B6), .sideThread: Pair(0xF2A7DF, 0x92317B),
     ])
-    static let ember = AppPalette("ember", "Ember", "Warm copper for you, gold for running work.", [
+    static let ember = AppPalette("ember", "Ember", "Warm copper for you, gold for running work.", paperHue: 75, [
         .accent: Pair(0xF0916B, 0xB4491F), .running: Pair(0xF2C55C, 0x8A6200),
         .runningTrail: Pair(0xF0916B, 0xB4491F), .attention: Pair(0xF587B5, 0xB02A6B),
         .success: Pair(0x93CF8A, 0x3A7536), .error: Pair(0xFF6B6B, 0xBE2830),
         .link: Pair(0xF7B094, 0xA03C15), .sideThread: Pair(0xBDA2F7, 0x7046C2),
     ])
-    static let forest = AppPalette("forest", "Forest", "Soft green for you, teal for running work.", [
+    static let forest = AppPalette("forest", "Forest", "Soft green for you, teal for running work.", paperHue: 130, [
         .accent: Pair(0x86C893, 0x2C7A45), .running: Pair(0x5CCBC0, 0x0A716A),
         .runningTrail: Pair(0x86C893, 0x2C7A45), .attention: Pair(0xF0B45C, 0x935A00),
         .success: Pair(0xB9D66B, 0x5A6E0C), .error: Pair(0xF28482, 0xB93A3A),
@@ -137,11 +147,22 @@ struct AppPalette: Equatable, Identifiable, Sendable {
     ])
 }
 
+extension ThemeRGB {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255)
+    }
+
+    var hexString: String {
+        String(format: "#%02x%02x%02x", Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
+    }
+}
+
 private extension NSColor {
     convenience init(hex: UInt32) {
-        self.init(
-            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        let rgb = ThemeRGB(hex: hex)
+        self.init(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
     }
 }
 

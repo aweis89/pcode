@@ -1,23 +1,39 @@
 import SwiftUI
 
-/// Settings › Appearance › Colors: every palette as a tiny session in its own colours.
+/// Settings › Appearance: every palette as a tiny session in its own colours, on the canvas it
+/// would paint right now.
 struct PalettePicker: View {
-    @Binding var selection: AppPalette
+    @ObservedObject var typography: Typography
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 10)], spacing: 12) {
             ForEach(AppPalette.all) { palette in
-                PaletteCard(palette: palette, isSelected: palette == selection) { selection = palette }
+                PaletteCard(palette: palette, canvas: canvas(palette), isSelected: palette == typography.palette) {
+                    typography.palette = palette
+                }
             }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Color palette")
     }
+
+    private func canvas(_ palette: AppPalette) -> AppCanvas? {
+        guard !typography.usesGhosttyThemes else { return nil }
+        let isLight = switch typography.canvasMode {
+        case .system: colorScheme == .light
+        case .light: true
+        case .dark, .hardDark: false
+        }
+        return AppCanvas(palette: palette, tone: isLight ? .light : typography.hardDark ? .hardDark : .dark)
+    }
 }
 
 private struct PaletteCard: View {
     let palette: AppPalette
+    /// Nil under a Ghostty theme, which every palette then shares.
+    let canvas: AppCanvas?
     let isSelected: Bool
     let select: () -> Void
 
@@ -26,8 +42,14 @@ private struct PaletteCard: View {
     var body: some View {
         Button(action: select) {
             VStack(spacing: 6) {
-                SettingsPreviewCard(accessibilityLabel: palette.detail) { theme in
-                    sample(theme)
+                Group {
+                    if let canvas {
+                        SettingsPreviewChrome(
+                            theme: .make(background: canvas.background.nsColor, foreground: canvas.foreground.nsColor),
+                            content: sample)
+                    } else {
+                        SettingsPreviewCard(accessibilityLabel: palette.detail, content: sample)
+                    }
                 }
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)

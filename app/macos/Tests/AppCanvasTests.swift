@@ -1,0 +1,105 @@
+import AppKit
+import Testing
+@testable import Pcode
+
+@MainActor
+struct AppCanvasTests {
+    nonisolated static let canvases = AppPalette.all.flatMap { palette in
+        AppCanvas.Tone.allCases.map { AppCanvas(palette: palette, tone: $0) }
+    }
+
+    @Test(arguments: canvases) func everythingReadsOnItsCanvas(canvas: AppCanvas) {
+        let background = canvas.background
+        #expect(canvas.foreground.contrast(with: background) >= 12)
+        for role in AppPalette.Role.allCases where role != .runningTrail {
+            let pair = canvas.palette.pair(role)
+            let color = ThemeRGB(hex: canvas.tone.isLight ? pair.light : pair.dark)
+            #expect(color.contrast(with: background) >= 4.5, "\(canvas.fileName) \(role)")
+        }
+        // Black and white (0, 7, 8, 15) are canvas greys by nature; the hues have to read.
+        for index in Array(1...6) + Array(9...14) {
+            #expect(canvas.ansi[index].contrast(with: background) >= 4.4, "\(canvas.fileName) ansi \(index)")
+        }
+    }
+
+    @Test(arguments: canvases) func agentProseStaysComfortable(canvas: AppCanvas) throws {
+        for style in ProseColor.allCases {
+            let prose = try #require(ThemeRGB(nsColor: style.color(
+                foreground: canvas.foreground.nsColor, background: canvas.background.nsColor,
+                accent: canvas.palette.color(.accent))))
+            #expect(prose.contrast(with: canvas.background) >= 6.95, "\(canvas.fileName) \(style)")
+        }
+    }
+
+    @Test func proseKeepsALowContrastThemeReadable() throws {
+        let (background, foreground) = (NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        let prose = try #require(ThemeRGB(nsColor: ProseColor.tinted.color(
+            foreground: foreground, background: background, accent: AppPalette.forest.color(.accent))))
+        let given = try #require(ThemeRGB(nsColor: foreground)).contrast(with: ThemeRGB(red: 1, green: 1, blue: 1))
+        #expect(prose.contrast(with: ThemeRGB(red: 1, green: 1, blue: 1)) >= given - 0.05)
+    }
+
+    @Test func tonesClassifyAndNamesAreUnique() {
+        #expect(Set(Self.canvases.map(\.fileName)).count == Self.canvases.count)
+        for canvas in Self.canvases {
+            #expect(AppTheme.appearance(ofThemeText: canvas.ghosttyTheme) == (canvas.tone.isLight ? .light : .dark))
+            #expect(canvas.ghosttyTheme.split(separator: "\n").count == 22)
+        }
+        for palette in AppPalette.all {
+            let dark = AppCanvas(palette: palette, tone: .dark).background.luminance
+            #expect(AppCanvas(palette: palette, tone: .hardDark).background.luminance < dark / 2)
+        }
+    }
+
+    @Test func derivedThemesKeepTheirOwnProse() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        #expect(theme.prose != theme.foreground)
+        let muted = ThinkingCardView.mutedTheme(theme)
+        #expect(muted.prose == muted.foreground)
+    }
+
+    @Test func overrideFilePointsAtTheCanvasesUntilGhosttyThemesAreOn() throws {
+        let scratch = ScratchDefaults("canvas")
+        defer { scratch.remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("override.conf").path
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        typography.palette = .forest
+        typography.lightTheme = "Nord Light"
+        typography.canvasMode = .hardDark
+        #expect(typography.canvasMode == .hardDark)
+
+        func override() throws -> String {
+            try String(contentsOfFile: #require(typography.syncGhosttyOverrideFile(to: path)), encoding: .utf8)
+        }
+        var text = try override()
+        #expect(text.contains("window-theme = dark\n"))
+        #expect(text.contains("light:\"\(dir.path)/pcode-theme-forest-light\",dark:\"\(dir.path)/pcode-theme-forest-hard-dark\""))
+        #expect(try String(contentsOf: dir.appendingPathComponent("pcode-theme-forest-light"), encoding: .utf8)
+            == AppCanvas(palette: .forest, tone: .light).ghosttyTheme)
+
+        // A picked Ghostty theme waits, unused, until it is asked for.
+        typography.usesGhosttyThemes = true
+        text = try override()
+        #expect(text.contains("light:\"Nord Light\""))
+        #expect(!text.contains("pcode-theme-"))
+        #expect(typography.canvasMode == .dark)
+
+        typography.reset()
+        #expect(!typography.usesGhosttyThemes && !typography.hardDark && typography.proseColor == .soft)
+    }
+
+    @Test func modeAndProsePersist() {
+        let scratch = ScratchDefaults("canvas-persist")
+        defer { scratch.remove() }
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        typography.canvasMode = .hardDark
+        typography.canvasMode = .system
+        typography.proseColor = .tinted
+        let restored = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        #expect(restored.canvasMode == .system)
+        #expect(restored.hardDark, "System keeps the dark canvas picked last")
+        #expect(restored.proseColor == .tinted)
+    }
+}
