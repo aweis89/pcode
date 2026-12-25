@@ -378,6 +378,9 @@ class SessionView(Protocol):
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
     async def read_asides(self, thread: str | None = None): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
+    # A secret for the agent to use by name; the dicts are described in `pcode.secret_sharing`.
+    async def share_secret(self, request: dict) -> dict | None: ...
+    def dismiss_secret(self, token: str) -> None: ...
     async def mcp_confirm(self, server: str, message: str, token: str = "") -> str: ...
     def mcp_dismiss(self, token: str) -> None: ...
 
@@ -941,6 +944,14 @@ class SessionController:
                 free_arguments=True,
                 argument_provider=self.profile_env_arguments,
                 group="Model",
+            ),
+            Command(
+                "/secret",
+                "Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME",
+                self.secret,
+                free_arguments=True,
+                argument_provider=self.secret_arguments,
+                group="Session",
             ),
             Command(
                 "/jobs",
@@ -2974,6 +2985,16 @@ class SessionController:
         profile_secrets.apply(profile_id)
         self.view.note(f"{done}. Shell commands see the change from the next session.")
 
+    def secret_arguments(self) -> tuple[str, ...]:
+        from pcode.secret_sharing import command_arguments
+
+        return command_arguments()
+
+    async def secret(self, argument: str) -> None:
+        from pcode.secret_sharing import run_command
+
+        await run_command(self.view, argument)
+
     # --- Preferences the session saves (model, effort, autocompact) ---
 
     def set_conductor_context(self, context: dict | None = None) -> None:
@@ -3523,6 +3544,7 @@ class SessionController:
             browser_action=getattr(self.view, "browser_action", None),
             gui_action=getattr(self.view, "gui_action", None),
             confirm=getattr(self.view, "confirm", None),
+            share_secret=getattr(self.view, "share_secret", None),
             workspace_action=(
                 getattr(self.view, "workspace_action", None) if self.conductor_mode else None
             ),

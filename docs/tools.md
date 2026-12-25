@@ -11,6 +11,7 @@
 | `tasks` | On | `task_create`, `task_list`, `task_update`, `task_delete` for project [Task Board](app/board.md) items | `/extensions off tasks` |
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `ask_user` for questions with answers to pick from, and `notify_user` for blockers and notices, in Pcode.app | `/extensions off notify` |
+| `share_secret` | On | `request_secret` and `secret_request`, to use a password or key [without showing it to the model](#sharing-a-secret-with-the-agent) | `/extensions off share_secret` |
 | `browser` | On (idle until enabled) | Share tabs in the [built-in browser](app/browser.md) or use Chrome from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
 | `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
@@ -164,6 +165,24 @@ Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that ke
 - For the model's next three tool steps after your message, a wait that is holding back another tool's result moves to the background after five seconds, so a build doesn't delay what you just asked for. Foreground sub-agents do the same. A wait with a file edit queued behind it runs its course, so the edit can't change files under the command. `antigravity:` and `grok:` models manage their own steps, so this doesn't apply to them.
 - Use `/jobs` (Ctrl+W watches a job's tail in the preview, Ctrl+K stops), `/jobs watch ID`, `/jobs unwatch`, `/jobs stop ID`, or `/jobs stop all`. Stopping sends `SIGTERM` to the whole process group, then `SIGKILL` after 2 seconds.
 - Logs (last 128 KiB, capped at 50 finished logs) live in `~/.local/state/pcode/jobs/` even with `--no-save`. Jobs still running when pcode exits are **adopted** by the next pcode launch so `/jobs` can still read and stop them.
+
+### Sharing a secret with the agent
+
+When a task needs a password, token or key, the agent asks for it with a masked prompt instead of in chat. It gets back only the name. You can also start it yourself:
+
+```text
+/secret STRIPE_KEY                   For commands the agent runs
+/secret STRIPE_KEY api.stripe.com    Only for HTTP requests to that host
+/secret                              List shared names and what they may be used for
+/secret forget STRIPE_KEY
+```
+
+- **For commands:** a command gets the value as an environment variable only when it names the secret. Other commands don't have it.
+- **For named hosts:** pcode sends the HTTP request itself, only to the hosts shown in the prompt and only over HTTPS (or to localhost). No command can read the value, so prefer this for keys that matter.
+- **Hidden in output:** pcode replaces the value, and common encodings of it such as base64, with `[secret:STRIPE_KEY]` in tool results, live output and everything it sends to the model. Values under 8 characters can't be shared, because they can't be hidden reliably.
+- **Kept in memory:** a shared secret lasts until the session's pcode process ends. Tick **Save to this profile** to keep it with your [profile variables](configuration.md#profile-variables-and-secrets); the next session that needs it still asks, and you pick **Use Saved Value**.
+
+This protects against accidents, not against a command that sets out to leak the value. A command you share a secret with can write it to a file, transform it or send it somewhere. Its log holds the raw output while it runs, and is cleaned when it finishes. `antigravity:` and `grok:` models run commands with their own tools, which can't be given a shared secret.
 
 ## Web search
 

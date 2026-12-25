@@ -433,6 +433,8 @@ final class ComposerSession: ObservableObject {
     let existingHostID: String?
     /// The secret prompt open for this pane's host, if any (`HostRequests.readSecret`).
     var secretAlert: NSAlert?
+    /// Names the open prompt when it is a `share_secret` one, so the host can dismiss it.
+    var secretToken: String?
     /// The pane's `/btw` drawer (`ComposerSession+Btw.swift`, `NativeBtwDrawer`).
     lazy var btwDrawer = Drawer(onFocusInput: { [weak self] in self?.focus() })
     /// The side chat's own composer: its draft, history and model pick.

@@ -917,6 +917,10 @@ enum ToolGrouper {
             return ("worker", "worker step", "worker steps")
         case "ask_user":
             return ("question", "question", "questions")
+        case "request_secret":
+            return ("secret", "secret request", "secret requests")
+        case "secret_request":
+            return ("http", "HTTP request", "HTTP requests")
         case "search_sessions", "read_session":
             return ("session", "session", "sessions")
         case "web_search":

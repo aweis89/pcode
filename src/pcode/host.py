@@ -1081,6 +1081,17 @@ class HostView:
         with self._host.awaiting_user():
             return await self._ask("read_secret", title, prompt, detail)
 
+    async def share_secret(self, request: dict) -> dict | None:
+        from pcode.secret_sharing import ask_client
+
+        client = self._host.running_command
+        if client is None or client.headless:
+            client = self._host.latest_client()
+        if remote_profile.active() is not None or client is None:
+            return {"status": "unavailable"}
+        with self._host.awaiting_user():
+            return await ask_client(client.peer, request)
+
     async def mcp_confirm(self, server: str, message: str) -> str:
         from pcode.rpc import RemoteError
 

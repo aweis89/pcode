@@ -357,6 +357,7 @@ class PreviewApp:
             ),
         )
         self._mcp_prompts: dict[str, asyncio.Task] = {}
+        self._secret_prompts: dict[str, asyncio.Task] = {}
         self._mirrored: set[str] = set()
         for command in (
             *self._app_commands(),
@@ -649,6 +650,45 @@ class PreviewApp:
                 return await dialog.run()
         except PopupSuperseded:
             return None
+
+    async def share_secret(self, request: dict) -> dict | None:
+        from pcode.secret_ui import SecretPrompt
+
+        output, session = self.output, self.prompt_session
+        if output is None or session is None:
+            return {"status": "unavailable"}
+        detail = [request.get("reason", ""), f"For {request['uses']}. The model never sees it."]
+        if saved := bool(request.get("has_saved")):
+            detail.append("Leave it empty to use the value saved in this profile.")
+        token = request.get("token", "")
+        if token:
+            self._secret_prompts[token] = asyncio.current_task()
+        try:
+            async with self.popups.open(overlay=False) as surface:
+                dialog = SecretPrompt(
+                    f"Share {request['name']} with the agent",
+                    "Value: ",
+                    detail="\n".join(filter(None, detail)),
+                    allow_empty=saved,
+                    can_save=bool(request.get("can_save")),
+                    input=surface.input,
+                    output=surface.output,
+                    style=session.app.style,
+                )
+                value = await dialog.run()
+        except PopupSuperseded:
+            value = None
+        finally:
+            self._secret_prompts.pop(token, None)
+        if value is None:
+            return {"status": "declined"}
+        if not value.strip():
+            return {"status": "saved"}
+        return {"status": "shared", "value": value, "save": dialog.save}
+
+    def dismiss_secret(self, token: str) -> None:
+        if task := self._secret_prompts.get(token):
+            task.cancel()
 
     async def mcp_confirm(self, server: str, message: str, token: str = "") -> str:
         from pcode.mcp_ui import confirm

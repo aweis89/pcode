@@ -425,6 +425,50 @@ def test_mcp_confirmation_over_socket_cancels_on_disconnect(tmp_path, host_dir):
     asyncio.run(run())
 
 
+def test_share_secret_over_socket_answers_dismisses_and_falls_back(tmp_path, host_dir):
+    request = {"name": "KEY", "reason": "Try it", "uses": "shell commands"}
+
+    async def run():
+        host = await start_host("aaaabbbc", tmp_path, Script())
+        try:
+            assert await host.view.share_secret(request) == {"status": "unavailable"}
+            terminal, view, _ = await attach(host)
+            view.answers["share_secret"] = {"status": "shared", "value": "abcdefgh"}
+            assert (await host.view.share_secret(request))["value"] == "abcdefgh"
+
+            started = asyncio.Event()
+            tokens = []
+
+            async def wait_for_user(asked):
+                tokens.append(asked["token"])
+                started.set()
+                await asyncio.Future()
+
+            view.share_secret = wait_for_user
+            abandoned = asyncio.create_task(host.view.share_secret(request))
+            await asyncio.wait_for(started.wait(), 5)
+            assert host.entry.waiting_for_user
+            abandoned.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await abandoned
+            assert ("dismiss_secret", (tokens[0],), {}) in view.calls
+            assert not host.entry.waiting_for_user
+
+            async def unsupported(asked):
+                raise PermissionError("not supported")
+
+            # An app from before this prompt still has the plain masked one.
+            view.share_secret = unsupported
+            view.answers["read_secret"] = "typed-value"
+            answer = await host.view.share_secret(request)
+            assert answer == {"status": "shared", "value": "typed-value"}
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_terminal_sees_a_turn_the_host_runs(tmp_path, host_dir):
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())

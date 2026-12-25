@@ -42,6 +42,7 @@ from pydantic_ai_harness.shell._policy import recoverable
 from pcode import change_events, session_prs
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
 from pcode.review_bot import BotShell
+from pcode.session_secrets import STORE, StreamRedactor
 from pcode.steering import holding_back_results, steering_pending
 
 # Long enough for a real build or test suite, short enough that the tool call
@@ -119,6 +120,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         timeout: float | None = None,
         purpose: str = "",
         resource: str = "",
+        secrets: list[str] | None = None,
     ) -> str:
         """Run a shell command and wait for its output and exit status.
 
@@ -159,10 +161,12 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 returns a queued job handle. A simple Pcode make app
                 uses app-build automatically (app tests queue by themselves); specify a resource
                 explicitly for compound commands.
+            secrets: Names from `request_secret` to set as environment variables.
         """
         self._check_command(command)
         wait = self._wait_seconds(timeout)
         try:
+            values = STORE.command_values(secrets or ())
             env = await anyio.to_thread.run_sync(
                 self._bot.environment, self._workdir, self._resolve_env()
             )
@@ -179,6 +183,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 purpose=purpose,
                 resource=resource,
                 pulls=session_prs.owner(command),
+                secrets=values,
             )
             job.receipt = receipt
         except ValueError as exc:
@@ -470,6 +475,7 @@ class _OutputStream:
         self.matchable = ""
         self.truncated = False
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.redactor = StreamRedactor(STORE.redactor) if STORE.active else None
 
     @staticmethod
     def _tail_offset(job: Job) -> int:
@@ -510,16 +516,20 @@ class _OutputStream:
         text = self.decoder.decode(chunk)
         if not text:
             return True
-        if showable:
-            await self.ctx.emit(CommandOutputEvent(text=text))
-        else:
+        # Matched as printed: the pattern came from the model, the text never reaches it.
+        shown = text if self.redactor is None else self.redactor.feed(text)
+        if not showable:
             self.truncated = True
+        elif shown:
+            await self.ctx.emit(CommandOutputEvent(text=shown))
         self.matchable = (self.matchable + text)[-_MATCH_BUDGET_CHARS:]
         return True
 
     async def drain(self) -> None:
         while await self.emit():
             pass
+        if self.redactor is not None and (held := self.redactor.finish()):
+            await self.ctx.emit(CommandOutputEvent(text=held))
 
 
 @dataclass
