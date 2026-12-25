@@ -773,6 +773,54 @@ extension TranscriptTests {
         #expect(abs(try #require(Self.screenY(text, doc, scroll)) - before) < 0.5)
     }
 
+    /// The app hears that a turn ended before it hears the session is no longer busy.
+    @Test @MainActor func aTurnEndingUnderTheLiveHeadingClosesOnItsAnswer() async throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        Self.goLive(doc)
+        #expect(!doc.reportedHasItems)
+        doc.beginStreamingTurn(prompt: "Fix it")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == LiveHeading.rowID)
+        #expect(doc.accessibilityMetadata(for: try #require(doc.items.last)).label == "Working")
+        for (id, ending) in [("one", "All fixed.\n\n"), ("two", "Fixed:\n\n```\nmake test\n```\n\n")] {
+            doc.beginStreamingMessage(id: id)
+            doc.appendStreamingDelta(ending)
+            doc.finishStreamingMessage()
+            for _ in 0..<60 where doc.liveHeadingID == nil {
+                doc.stepDisplayLinkForTesting(dt: 0.1)
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(doc.items.last?.id == LiveHeading.rowID)
+            doc.finishStreamingTurn(status: .complete)
+            doc.layoutSubtreeIfNeeded()
+            switch try #require(doc.items.last).payload {
+            case .answerActions, .prose(_, _, _, true, _, _): break
+            default: Issue.record("\(id) has no copy button")
+            }
+            doc.beginStreamingTurn(prompt: "Again")
+        }
+    }
+
+    @Test @MainActor func notesAfterAFailureJoinItUnderTheLiveHeading() throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Fix it")
+        Self.goLive(doc)
+        func note(_ id: String) -> TranscriptItem {
+            TranscriptItem(id: id, payload: .note(text: id, tone: .error), spacingAfter: 4)
+        }
+        doc.upsertNote(note("expired"), reveal: false)
+        #expect(doc.items.last?.id == LiveHeading.rowID)
+        doc.finishStreamingTurn(status: .failed, suppressStatusBadge: true)
+        doc.upsertNote(note("signing-in"), reveal: false)
+        doc.upsertNote(note("signed-in"), reveal: false)
+        doc.setTurnLive(false) { _ in NSView() }
+        let rows = doc.items.suffix(3)
+        #expect(rows.map(\.id) == ["expired", "signing-in", "signed-in"])
+        #expect(rows.map(\.spacingAfter) == [4, 4, LiveTurn.endSpacing])
+    }
+
     @Test @MainActor func aRunningTurnHidesTheResultAndOffersLatest() throws {
         let (scroll, doc) = Self.stabilityDoc()
         doc.setItems((0..<30).map { Self.prose("row-\($0)", "Paragraph \($0) in the transcript.") }, pinToBottom: true)

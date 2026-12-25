@@ -26,15 +26,16 @@ struct LiveHeadingTests {
             id: "thought", payload: .thinking(ThinkingPayload(text: "Hm", isStreaming: streaming)), spacingAfter: 8)
     }
 
-    private func placed(_ rows: [TranscriptItem]) -> (id: String?, ids: [String]) {
+    private func placed(_ rows: [TranscriptItem], folds: Bool = true) -> (id: String?, ids: [String]) {
         var rows = ToolGrouper.project(
-            rawItems: rows, groupTools: true, expandedGroupIDs: [], absorbPulses: [:]).items
-        let id = LiveHeading.place(in: &rows)
+            rawItems: rows, groupTools: folds, expandedGroupIDs: [], absorbPulses: [:]).items
+        let id = LiveHeading.place(in: &rows, folds: folds)
         return (id, rows.map(\.id))
     }
 
     @Test func itFollowsTheTextUntilThereIsWork() {
-        #expect(placed([]).ids == [LiveHeading.rowID])
+        // A pane with nothing in it stays blank.
+        #expect(placed([]).ids.isEmpty)
         #expect(placed([prose("a")]).ids == ["a", LiveHeading.rowID])
         #expect(placed([prose("a"), thought(streaming: false)]).ids == ["a", "thought", LiveHeading.rowID])
     }
@@ -58,6 +59,13 @@ struct LiveHeadingTests {
         #expect(result.ids == ["a", "tool-group-b", "d"])
     }
 
+    @Test func callsThatDoNotFoldStayAboveIt() {
+        let rows = [prose("a"), call("b"), call("c"), call("d", running: true)]
+        #expect(placed(rows, folds: false).ids == ["a", "b", "c", "d", LiveHeading.rowID])
+        #expect(LiveHeading.hasRunningCall(in: rows))
+        #expect(!LiveHeading.hasRunningCall(in: rows + [prose("e")]))
+    }
+
     @Test func earlierWorkIsNotHeadedAgain() {
         let result = placed([call("b"), call("c"), prose("a"), call("d", running: true)])
         #expect(result.id == LiveHeading.rowID)
@@ -66,7 +74,7 @@ struct LiveHeadingTests {
 
     @Test func itsOwnRowIsNotWork() {
         var rows = [prose("a")]
-        _ = LiveHeading.place(in: &rows)
+        _ = LiveHeading.place(in: &rows, folds: true)
         #expect(!Narration.isToolLike(rows[1]))
         guard case .toolGroup(let group) = rows[1].payload else { Issue.record("not a group"); return }
         #expect(group.isLiveHeading)

@@ -3256,7 +3256,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func upsertNote(_ item: TranscriptItem, reveal: Bool) {
         flushPendingProjection()
         let isNew = (isReloadingHistory ? rawItemIndexByID : itemIndexByID)[item.id] == nil
-        let lastRow = (isReloadingHistory ? rawItems : items).last
+        let lastRow = (isReloadingHistory ? rawItems : items).last { !LiveHeading.isOwnRow($0) }
         guard isNew, let lastRow, let joined = liveTurn.joinFailedTurn(item, below: lastRow.id) else {
             upsertItem(item, reveal: reveal)
             return
@@ -3299,6 +3299,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
+        // The closing rows go on the answer or the error, so the heading steps out from under it.
+        textArrived()
+        refreshLiveHeading()
         // The turn's closing rows still arrive as part of it.
         defer {
             let closed = liveTurn.close()
@@ -3875,7 +3878,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func placeLiveHeading(in rows: inout [TranscriptItem]) {
-        liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows) : nil
+        liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
     }
 
     /// Bring the heading's view in line with the row it stands on.
@@ -3887,10 +3890,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         liveHeading.restyle(.init(typography: typography, theme: theme))
         liveHeading.show(.init(
             summary: group.plainSummaryText, canExpand: !group.entries.isEmpty, isExpanded: group.isExpanded,
-            hasRunningCall: items[(index + 1)...].contains {
-                if case .tool(let call, _) = $0.payload { return call.isRunning && call.startedAt != nil }
-                return false
-            }))
+            hasRunningCall: LiveHeading.hasRunningCall(in: items)))
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
         let span = rowHorizontalSpan(for: items[index], column: column, availableWidth: availableWidth)
@@ -5547,7 +5547,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func toggleToolGroupExpansion(id: String) {
         guard let index = itemIndexByID[id],
               items.indices.contains(index),
-              case .toolGroup(let payload) = items[index].payload
+              case .toolGroup(let payload) = items[index].payload, !payload.isBareHeading
         else { return }
         shrinkHolds.readerResized(id)
         let willExpand = !payload.isExpanded

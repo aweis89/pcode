@@ -500,6 +500,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         // Managing MCP servers must not displace a finished result or its scroll range.
         if let session = turnPane?.composer, session.isTurnRunning, !session.state.isOnlyMCPWork {
             document.setTurnLive(true) { model in
+                model.spokenPhase = { [weak session] in session.map(LiveHeadingView.phase) ?? "Working" }
                 let host = LiveHeadingHost(rootView: AnyView(
                     LiveHeadingView(session: session, model: model).pcodePalette()))
                 host.sizingOptions = []

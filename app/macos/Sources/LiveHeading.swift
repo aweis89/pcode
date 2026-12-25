@@ -6,17 +6,20 @@ import SwiftUI
 /// It heads the work in progress, right after the last text and above the running calls, so
 /// what changes is below it: calls fold in under it and it stays where it is. It is the first
 /// group of that work when there is one, whose counts it shows, and a row of its own until
-/// then. While text streams there is none, since the text is what is live.
+/// then. While text streams there is none, since the text is what is live. Calls that don't
+/// fold (grouping is off) would push it off screen, so there it comes last instead.
 enum LiveHeading {
     /// The heading's own row, while the work in progress has no group to head it.
     static let rowID = "live-heading"
 
     static func isOwnRow(_ item: TranscriptItem) -> Bool { item.id == rowID }
 
-    /// Make a row of `rows` the heading, returning its ID; nil while a thought streams.
-    static func place(in rows: inout [TranscriptItem]) -> String? {
+    /// Make a row of `rows` the heading, returning its ID; nil while a thought streams, or
+    /// with nothing said yet. `folds` is whether finished calls fold into groups.
+    static func place(in rows: inout [TranscriptItem], folds: Bool) -> String? {
+        guard !rows.isEmpty else { return nil }
         var start = rows.count
-        while start > 0, isWork(rows[start - 1]) { start -= 1 }
+        while folds, start > 0, isWork(rows[start - 1]) { start -= 1 }
         guard start < rows.count else {
             if rows.last?.isStreamingThought == true { return nil }
             rows.append(ownRow(spacingAfter: spacingAfter(isLast: true)))
@@ -29,6 +32,14 @@ enum LiveHeading {
         }
         rows.insert(ownRow(spacingAfter: spacingAfter(isLast: false)), at: start)
         return rowID
+    }
+
+    /// Whether a call of the work in progress shows a running clock.
+    static func hasRunningCall(in rows: [TranscriptItem]) -> Bool {
+        rows.reversed().prefix { isWork($0) }.contains {
+            if case .tool(let call, _) = $0.payload { return call.isRunning && call.startedAt != nil }
+            return false
+        }
     }
 
     /// Flush with the work under it, like the rows of a list: the first group takes the
@@ -94,6 +105,8 @@ final class LiveHeadingModel: ObservableObject {
         didSet { if abs(contentWidth - oldValue) > 0.5 { onContentWidthChange?() } }
     }
     var onContentWidthChange: (() -> Void)?
+    /// The phase the line shows, for the row's spoken label.
+    var spokenPhase: (() -> String)?
 
     init(style: Style) { self.style = style }
 
@@ -112,7 +125,9 @@ struct LiveHeadingView: View {
 
     private static let space = "live-heading"
 
-    private var phase: String {
+    private var phase: String { Self.phase(of: session) }
+
+    static func phase(of session: ComposerSession) -> String {
         let phase = session.composerStatus.phase
         return phase.isEmpty ? "Working" : phase
     }
