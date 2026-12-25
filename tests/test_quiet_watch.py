@@ -1,5 +1,6 @@
 import asyncio
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from pcode.quiet_watch import (
     quiet_after,
 )
 from pcode.runtime import RunStatus, TextDelta
+from pcode.stream_events import EventTranslator
 
 
 @pytest.mark.parametrize(
@@ -23,11 +25,12 @@ from pcode.runtime import RunStatus, TextDelta
         ("Thinking…", MODEL_SECONDS),
         ("Running command · make test…", TOOL_SECONDS),
         ("Running 3 tools…", TOOL_SECONDS),
+        # The retried request can hang like any other.
+        ("Retrying · overloaded", MODEL_SECONDS),
         # These already name what is being waited for.
         ("Waiting on command · sleep 600…", None),
         ("Waiting for 2 sub-agents…", None),
         ("Delegating · review…", None),
-        ("Retrying · overloaded", None),
     ],
 )
 def test_each_kind_of_work_allows_its_own_silence(status, seconds):
@@ -154,3 +157,23 @@ def test_no_running_loop_is_no_error(tmp_path):
     with pytest.raises(RuntimeError):
         asyncio.get_running_loop()
     QuietWatch(lambda: 1, lambda since: None).begin()
+
+
+def test_parallel_calls_that_all_wait_keep_the_waits_name():
+    translator = EventTranslator(
+        runtime=None,  # type: ignore[arg-type]
+        context=SimpleNamespace(run_id="r1"),  # type: ignore[arg-type]
+        plan_items=[],
+        plan_preview=None,
+        edit_preview=None,
+    )
+
+    def status(*names):
+        translator.tools = {str(n): (name, {}, 0.0) for n, name in enumerate(names)}
+        return translator.activity().text
+
+    assert status("delegate_task", "delegate_task") == "Delegating…"
+    assert status("wait_for_job", "wait_for_job") == "Waiting on command…"
+    # Anything else in the mix can show news of its own.
+    assert status("delegate_task", "shell") == "Running 2 tools…"
+    assert status("shell", "shell") == "Running 2 tools…"

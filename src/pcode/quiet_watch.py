@@ -12,7 +12,7 @@ import asyncio
 import time
 from collections.abc import Callable
 
-from pcode.tool_display import is_tool_phase
+from pcode.tool_display import WAIT_PHASES, is_tool_phase
 
 # How long each kind of work may stay silent before that is worth saying. Prose
 # streams steadily, but a long tool call can be written out after it unseen; a
@@ -21,9 +21,6 @@ RESPONDING_SECONDS = 60.0
 MODEL_SECONDS = 90.0
 TOOL_SECONDS = 120.0
 
-# Phases that already say what is being waited for, where silence is expected.
-_WAITS = ("Waiting for", "Waiting on", "Delegating", "Retrying")
-
 
 def quiet_after(status: str) -> float | None:
     """Seconds of silence `status` allows, or None when silence says nothing."""
@@ -31,7 +28,8 @@ def quiet_after(status: str) -> float | None:
     # The one "Waiting for" that names no other work: the turn is on the model.
     if phase == "Waiting for model":
         return MODEL_SECONDS
-    if phase.startswith(_WAITS):
+    # Waits that already say what for: silence is expected.
+    if phase in WAIT_PHASES or phase.startswith("Waiting for "):
         return None
     if phase == "Responding":
         return RESPONDING_SECONDS

@@ -77,6 +77,7 @@ from pcode.tool_display import (
     COMMAND_TOOLS,
     JOB_HANDLE_TOOLS,
     SPILL_READERS,
+    WAIT_PHASES,
     assignment,
     classify_activity_tool,
     command_error,
@@ -276,6 +277,8 @@ class EventTranslator:
                 return self.on_delegation_detached(event)
             case DelegationDelivered():
                 return self.on_delegation_delivered(event)
+            case DelegatesPending(count=0):
+                return iter((self.activity(),))
             case DelegatesPending():
                 agents = "a sub-agent" if event.count == 1 else f"{event.count} sub-agents"
                 return iter((RunStatus(f"Waiting for {agents}…"),))
@@ -318,6 +321,10 @@ class EventTranslator:
                 name, args = "shell", {"command": job.command, "purpose": job.purpose}
             where = target(name, args, self.spill_source(name, args))
             return RunStatus(phrase + (f" · {where}" if where else "") + "…")
+        phrases = {status_phrase(name) for name, _, _ in tools.values()}
+        if len(phrases) == 1 and phrases <= WAIT_PHASES:
+            # Several of one wait are still that wait, where silence is expected.
+            return RunStatus(phrases.pop() + "…")
         return RunStatus(tools_status(len(tools)) + "…")
 
     def spill_source(self, name: str, args: dict) -> str:

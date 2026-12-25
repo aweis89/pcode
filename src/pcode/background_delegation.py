@@ -103,7 +103,10 @@ class DelegationDelivered(CapabilityEvent, namespace="pcode_delegation", name="d
 
 @dataclass(kw_only=True)
 class DelegatesPending(CapabilityEvent, namespace="pcode_delegation", name="pending"):
-    """The model ended its response; the run waits on `count` detached children."""
+    """The model ended its response; the run waits on `count` detached children.
+
+    Sent again with 0 once the wait is over and the model has the turn.
+    """
 
     count: int
 
@@ -670,6 +673,7 @@ class BackgroundDelegation(BackgroundTools):
                 yield buffer.pop(0)
             if ctx.pending_messages or await self._wait_step(ctx):
                 break
+        await ctx.emit(DelegatesPending(count=0))
         while buffer:
             yield buffer.pop(0)
 
@@ -690,4 +694,5 @@ class BackgroundDelegation(BackgroundTools):
             await ctx.emit(DelegatesPending(count=self._live))
             while not ctx.pending_messages and not await self._wait_step(ctx):
                 pass
+            await ctx.emit(DelegatesPending(count=0))
         return result
