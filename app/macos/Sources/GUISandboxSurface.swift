@@ -164,6 +164,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
             session.streamProblem = "Pcode needs Screen Recording permission to show the app here."
             return
         }
+        let limited = !GUISandbox.hasAccessibility
+        if session.inputLimited != limited { session.inputLimited = limited }
         let pids = Set(session.runningPIDs())
         let windows = GUIGuards.onScreenWindows().filter { pids.contains($0.pid) }.map(\.frame)
         guard let crop = GUIStageLayout.crop(windows: windows, display: display) else { return }
@@ -228,6 +230,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
         guard let point = global(event), let pid = owner(at: point) else { return }
         session?.userActed()
         pointer.hide()
+        if session?.inputLimited == true {
+            target = pid
+            if button == .left { _ = AXElement.press(at: point, pid: pid) }
+            return
+        }
         (pressed[button], target, lastPoint) = (pid, pid, point)
         hold()
         GUIInput.pointer(button.events.down, at: point, pid: pid, button: button, clicks: event.clickCount, flags: event.cgFlags)

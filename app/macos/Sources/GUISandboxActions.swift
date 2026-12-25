@@ -101,6 +101,8 @@ struct GUIActionTarget {
     let displayID: CGDirectDisplayID
     /// The display in global space.
     let bounds: CGRect
+    /// Whether macOS delivers posted mouse and key events, not just presses of controls.
+    let posts: Bool
 
     private var allows: (pid_t) -> Bool { { session.allows($0) } }
 
@@ -128,7 +130,10 @@ struct GUIActionTarget {
     func tree(_ params: [String: Any]) -> [String: Any] {
         let query = params["query"] as? String
         let maxNodes = (params["max_nodes"] as? NSNumber)?.intValue ?? 120
-        let windows: [GUIAXNode] = session.runningPIDs().flatMap { AXElement.application($0).windows }
+        let windows: [GUIAXNode] = session.runningPIDs()
+            // The app in use first: a big one before it could use up the element budget.
+            .sorted { ($0 == session.lastPID ? 0 : 1, $0) < ($1 == session.lastPID ? 0 : 1, $1) }
+            .flatMap { AXElement.application($0).windows }
         let result = GUIAXTree.build(windows: windows, display: bounds, query: query, maxNodes: maxNodes)
         session.refs = result.refs
         let text = result.lines.isEmpty ? "(no elements on the GUI Sandbox\(query.map { " matching \"\($0)\"" } ?? ""))" : result.text
@@ -157,6 +162,13 @@ struct GUIActionTarget {
                 session.lastPID = node.pid
                 return ["ok": true, "message": "Pressed \(ref)."]
             }
+            if !posts {
+                guard button == .left, clicks == 1, node.takesText, (node as? AXElement)?.focus() == true else {
+                    return GUISandbox.inputFailure()
+                }
+                session.lastPID = node.pid
+                return ["ok": true, "message": "Focused \(ref)."]
+            }
             let frame = node.frame
             guard !frame.isNull, VirtualDisplayGeometry.overlaps(frame, bounds) else {
                 return GUISandbox.failure(.staleRef, "\(ref) isn't on the GUI Sandbox display.")
@@ -173,7 +185,11 @@ struct GUIActionTarget {
             case .success(let value): pid = value
             }
         }
-        GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
+        if posts {
+            GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
+        } else if button != .left || clicks != 1 || !AXElement.press(at: point, pid: pid) {
+            return GUISandbox.inputFailure()
+        }
         mark(point) { .click($0) }
         session.lastPID = pid
         let what = params["ref"] as? String ?? "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))"
@@ -185,7 +201,7 @@ struct GUIActionTarget {
             return GUISandbox.failure(.badArgs, "Give the text to type.")
         }
         let pid: pid_t
-        var replacing: AXElement?
+        var named: AXElement?, replacing: AXElement?
         if let ref = params["ref"] as? String {
             let node: GUIAXNode
             switch GUIGuards.node(for: ref, refs: session.refs, allows: allows) {
@@ -194,6 +210,7 @@ struct GUIActionTarget {
             }
             if let refusal = GUIGuards.typingRefusal(node) { return refusal.reply }
             (node as? AXElement)?.focus()
+            named = node as? AXElement
             if node.isSingleLineField { replacing = node as? AXElement }
             pid = node.pid
         } else {
@@ -210,6 +227,16 @@ struct GUIActionTarget {
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
         }
+        let submit = params["submit"] as? Bool == true
+        if !posts {
+            guard let field = named ?? focused, field.takesText,
+                  !submit || field.actions.contains(kAXConfirmAction as String),
+                  field.fill(text, replacing: replacing != nil),
+                  !submit || field.perform(kAXConfirmAction as String) else { return GUISandbox.inputFailure() }
+            session.recorder?.mark(.typed(text, submit: submit))
+            session.lastPID = pid
+            return ["ok": true, "message": "Filled in \(text.count) character(s)\(submit ? " and confirmed" : "")."]
+        }
         if let replacing {
             if !replacing.selectAllText(), !replacing.value.isEmpty {
                 // Keys go to whatever has focus: ⌘A there could select a whole document instead.
@@ -222,12 +249,12 @@ struct GUIActionTarget {
             if text.isEmpty, let delete = GUIInput.keyCode("delete") { GUIInput.press(delete, pid: pid) }
         }
         GUIInput.type(text, pid: pid)
-        session.recorder?.mark(.typed(text, submit: params["submit"] as? Bool == true))
-        if params["submit"] as? Bool == true, let code = GUIInput.keyCode("return") {
+        session.recorder?.mark(.typed(text, submit: submit))
+        if submit, let code = GUIInput.keyCode("return") {
             GUIInput.press(code, pid: pid)
         }
         session.lastPID = pid
-        return ["ok": true, "message": "Typed \(text.count) character(s)\(params["submit"] as? Bool == true ? " and pressed Return" : "")."]
+        return ["ok": true, "message": "Typed \(text.count) character(s)\(submit ? " and pressed Return" : "")."]
     }
 
     func press(_ params: [String: Any]) -> [String: Any] {
@@ -253,6 +280,7 @@ struct GUIActionTarget {
            let refusal = GUIGuards.focusRefusal(AXElement.application(pid).focusedElement, verifiedRef: false) {
             return refusal.reply
         }
+        guard posts else { return GUISandbox.inputFailure() }
         GUIInput.press(code, flags: flags, pid: pid)
         session.recorder?.mark(.pressed(key, modifiers: (params["modifiers"] as? [String]) ?? []))
         let combo = ((params["modifiers"] as? [String]) ?? []) + [key]
@@ -271,6 +299,7 @@ struct GUIActionTarget {
         }
         let dx = (params["dx"] as? NSNumber)?.intValue ?? 0
         let dy = (params["dy"] as? NSNumber)?.intValue ?? 0
+        guard posts else { return GUISandbox.inputFailure() }
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
         mark(point) { .scroll($0) }
         session.lastPID = pid

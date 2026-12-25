@@ -27,6 +27,7 @@ extension GUIAXNode {
     /// Holds one value (an address, a name), so typing into it by ref replaces that value. A
     /// text area keeps its text: that is a document.
     var isSingleLineField: Bool { role == "AXTextField" || role == "AXComboBox" }
+    var takesText: Bool { isSingleLineField || role == "AXTextArea" }
 }
 
 /// A compact, bounded text tree of the sandboxed apps' windows, with `@gN` refs.
@@ -230,6 +231,42 @@ final class AXElement: GUIAXNode {
         var range = CFRange(location: 0, length: value.utf16.count)
         guard let selection = AXValueCreate(.cfRange, &range) else { return false }
         return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, selection) == .success
+    }
+
+    var parent: AXElement? {
+        guard let value = attribute(kAXParentAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return AXElement(value as! AXUIElement, pid: pid)
+    }
+
+    private func set(_ name: String, to text: String) -> Bool {
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success, settable.boolValue else { return false }
+        return AXUIElementSetAttributeValue(element, name as CFString, text as CFString) == .success
+    }
+
+    /// Put `text` in the field without any key presses: at the insertion point, or in place of
+    /// what a single-line field holds.
+    func fill(_ text: String, replacing: Bool) -> Bool {
+        guard replacing else { return set(kAXSelectedTextAttribute, to: text) }
+        return selectAllText() && set(kAXSelectedTextAttribute, to: text) || set(kAXValueAttribute, to: text)
+    }
+
+    /// Click what is at a global point of `pid`'s windows without a mouse event: press the
+    /// control there, or focus the field. False when there is neither.
+    static func press(at point: CGPoint, pid: pid_t) -> Bool {
+        var hit: AXUIElement?
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
+        // The hit is often a control's own text or icon.
+        var current: AXElement? = AXElement(hit, pid: pid)
+        for _ in 0..<5 {
+            guard let element = current, !["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication"].contains(element.role) else { return false }
+            if element.takesText { return element.focus() }
+            if element.actions.contains(kAXPressAction as String) { return element.perform(kAXPressAction as String) }
+            current = element.parent
+        }
+        return false
     }
 
     /// The element at a global point, if any app's accessibility hierarchy has one there.

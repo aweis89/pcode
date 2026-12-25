@@ -139,7 +139,6 @@
       "ComposerSession",
       "LiveBrowserPointer",
       "LiveDriverControl",
-      "LiveStageBorder",
       "LiveSurface",
       "LiveSurfaceHost",
       "PastedImage",

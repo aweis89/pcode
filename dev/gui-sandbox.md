@@ -106,6 +106,19 @@ session keeps it until the agent collects it.
 Test builds have no Screen Recording permission, so the tests feed the writer
 drawn frames; check real capture in the installed app.
 
+## Input
+
+`CGEvent.postToPid` skips the window server, so nothing hit-tests a posted mouse or
+scroll event. AppKit and Chromium silently drop one that doesn't name its window *and*
+its place in it: `GUIInput.address` sets undocumented fields 51, 91 and 92 plus
+`CGEventSetWindowLocation` (either alone does nothing; measured on macOS 27.3 with
+Chrome and TextEdit in the background).
+
+With "Choose Apps" access (27.3+) macOS drops posted events altogether, so `click`
+presses the control under the point and `type` sets the field's text through
+Accessibility. What needs events replies `permission` with `needs_input`, after offering
+full access once.
+
 ## Actions
 
 | action | params | success reply |

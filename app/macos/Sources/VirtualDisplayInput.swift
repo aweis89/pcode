@@ -7,6 +7,9 @@ import CoreGraphics
 /// the user's pointer doesn't move and the key window (Pcode's composer, a terminal)
 /// keeps its keyboard focus. Callers pass global points that are already clamped to
 /// the virtual display (`VirtualDisplayGeometry.global(fromAgent:display:)`).
+///
+/// The window server doesn't route these, so a mouse event must name its window and where
+/// in it it is (`address`): AppKit and Chromium both drop one that doesn't, without an error.
 enum GUIInput {
     enum Button: String {
         case left, right, middle
@@ -30,10 +33,10 @@ enum GUIInput {
 
     static func click(at point: CGPoint, pid: pid_t, button: Button = .left, clicks: Int = 1) {
         let types = button.events
-        post(mouse(.mouseMoved, at: point, button: button.cg), to: pid)
+        post(mouse(.mouseMoved, at: point, button: button.cg, pid: pid), to: pid)
         for state in 1...max(1, min(clicks, 3)) {
             for type in [types.down, types.up] {
-                let event = mouse(type, at: point, button: button.cg)
+                let event = mouse(type, at: point, button: button.cg, pid: pid)
                 event?.setIntegerValueField(.mouseEventClickState, value: Int64(state))
                 post(event, to: pid)
             }
@@ -44,7 +47,7 @@ enum GUIInput {
     static func pointer(
         _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags
     ) {
-        let event = mouse(type, at: point, button: button.cg)
+        let event = mouse(type, at: point, button: button.cg, pid: pid)
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
         event?.flags = flags
         post(event, to: pid)
@@ -55,14 +58,14 @@ enum GUIInput {
 
     static func drag(from start: CGPoint, to end: CGPoint, pid: pid_t, button: Button = .left, steps: Int = 12) {
         let types = button.events
-        post(mouse(types.down, at: start, button: button.cg), to: pid)
+        post(mouse(types.down, at: start, button: button.cg, pid: pid), to: pid)
         let count = max(1, steps)
         for step in 1...count {
             let t = CGFloat(step) / CGFloat(count)
             let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            post(mouse(types.drag, at: point, button: button.cg), to: pid)
+            post(mouse(types.drag, at: point, button: button.cg, pid: pid), to: pid)
         }
-        post(mouse(types.up, at: end, button: button.cg), to: pid)
+        post(mouse(types.up, at: end, button: button.cg, pid: pid), to: pid)
     }
 
     /// Positive `dy` scrolls the content down (toward the end), as a trackpad swipe up does.
@@ -73,6 +76,7 @@ enum GUIInput {
             wheel1: -clamp(dy), wheel2: -clamp(dx), wheel3: 0
         )
         event?.location = point
+        address(event, at: point, pid: pid)
         post(event, to: pid)
     }
 
@@ -104,8 +108,35 @@ enum GUIInput {
         }
     }
 
-    private static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton) -> CGEvent? {
-        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+    private static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, pid: pid_t) -> CGEvent? {
+        let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+        address(event, at: point, pid: pid)
+        return event
+    }
+
+    /// The window a button last went down in: a drag and its release belong to it, wherever they are.
+    private static var gripped: (pid: pid_t, window: CGWindowID)?
+
+    /// Undocumented fields: the event's window, and the window under the pointer (twice).
+    private static let windowFields = [51, 91, 92].compactMap { CGEventField(rawValue: $0) }
+    private typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
+    private static let setWindowLocation: SetWindowLocation? = {
+        guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let symbol = dlsym(skyLight, "CGEventSetWindowLocation") else { return nil }
+        return unsafeBitCast(symbol, to: SetWindowLocation.self)
+    }()
+
+    private static func address(_ event: CGEvent?, at point: CGPoint, pid: pid_t) {
+        guard let event else { return }
+        let drags: Set<CGEventType> = [
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        ]
+        let windows = GUIWindow.onScreen(of: pid)
+        let held = drags.contains(event.type) && gripped?.pid == pid ? gripped?.window : nil
+        guard let window = windows.first(where: { $0.id == held }) ?? windows.first(where: { $0.frame.contains(point) }) else { return }
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { gripped = (pid, window.id) }
+        for field in windowFields { event.setIntegerValueField(field, value: Int64(window.id)) }
+        setWindowLocation?(event, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
     }
 
     private static func post(_ event: CGEvent?, to pid: pid_t) {
@@ -158,5 +189,24 @@ enum GUIInput {
             }
         }
         return .success(flags)
+    }
+}
+
+/// An app's window as the window server lists it, front to back.
+struct GUIWindow {
+    let id: CGWindowID
+    let frame: CGRect
+
+    static func onScreen(of pid: pid_t) -> [GUIWindow] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return list.compactMap { info in
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { return nil }
+            return GUIWindow(id: id, frame: frame)
+        }
     }
 }

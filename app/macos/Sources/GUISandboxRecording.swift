@@ -292,7 +292,7 @@ final class GUIRecorder: ObservableObject {
 
     static func start(displayID: CGDirectDisplayID, pids: Set<pid_t>) async throws -> GUIRecorder {
         let (filter, shown) = try await VirtualDisplayCapture.filter(for: displayID, onlyPIDs: pids)
-        let capture = try Capture(file: GUIRecording.newFile(), filter: filter)
+        let capture = try Capture(file: GUIRecording.newFile(), filter: filter, displayID: displayID)
         do { try await capture.start() } catch {
             await capture.discard()
             throw error
@@ -346,12 +346,13 @@ final class GUIRecorder: ObservableObject {
         private var onEnd: ((String) -> Void)?
         var file: URL { writer.file }
 
-        init(file: URL, filter: SCContentFilter) throws {
+        init(file: URL, filter: SCContentFilter, displayID: CGDirectDisplayID) throws {
             writer = try GUIRecordingWriter(file: file)
             super.init()
             let config = SCStreamConfiguration()
             config.width = Int(VirtualDisplayGeometry.agentSize.width)
             config.height = Int(VirtualDisplayGeometry.agentSize.height)
+            config.sourceRect = VirtualDisplayCapture.wholeDisplay(displayID)
             config.scalesToFit = true
             config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(GUIRecordingWriter.framesPerSecond))
             config.pixelFormat = kCVPixelFormatType_32BGRA

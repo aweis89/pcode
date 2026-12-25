@@ -29,9 +29,16 @@ enum VirtualDisplayCapture {
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.scalesToFit = true
+        config.sourceRect = wholeDisplay(displayID)
         config.showsCursor = false
         config.captureResolution = .best
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
+    /// The `sourceRect` for all of a display. Without one, a filter that names apps is cropped
+    /// to their windows, and a point in the picture isn't where the agent's click lands.
+    static func wholeDisplay(_ displayID: CGDirectDisplayID) -> CGRect {
+        CGRect(origin: .zero, size: CGDisplayBounds(displayID).size)
     }
 
     /// The capture filter: only `onlyPIDs`' windows. Also which of them it covers: the

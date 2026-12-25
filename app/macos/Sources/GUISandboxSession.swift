@@ -72,6 +72,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var requestPermission: ((GUISandboxPermission, @escaping (Bool?) -> Void) -> Void)?
     /// An action is asking for a permission or waiting for its grant; others just fail.
     var askingPermission = false
+    /// macOS lets Pcode press this session's controls but drops the keys and scrolling it sends.
+    @Published var inputLimited = false
     /// Permissions not offered again this session: the user said "Not Now", or was sent to
     /// grant one that only shows after a relaunch.
     var settledPermissions: Set<GUISandboxPermission> = []

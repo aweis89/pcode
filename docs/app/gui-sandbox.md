@@ -43,9 +43,21 @@ Security**, and 27.3 no longer adds apps to it for you:
 
 | macOS | List | What to do |
 | --- | --- | --- |
-| 27.3 and later | **System & App Protection Override** | Click **+**, choose Pcode, then **Override System Protections**. **Choose Apps** isn't enough. |
+| 27.3 and later | **System & App Protection Override** | Click **+**, choose Pcode, then **Override System Protections** or **Choose Apps** (see below). |
 | 27.0 to 27.2 | **Device Control and Data Access** | Turn on Pcode. |
 | Earlier | **Accessibility** | Turn on Pcode. |
+
+On macOS 27.3 and later you decide how much to allow:
+
+| | Choose Apps | Override System Protections |
+| --- | --- | --- |
+| **Reach** | Only the apps you add (set each to **Always**) | Every app on your Mac |
+| **Launch, read, move windows, screenshots** | Yes | Yes |
+| **Press buttons, fill in fields** | Yes | Yes |
+| **Shortcuts, scrolling, clicks elsewhere** | No | Yes |
+
+With **Choose Apps**, Pcode asks about each new app, and about full access only when
+an action can't be done without it.
 
 macOS ties these permissions to the app's signature. If you build Pcode.app
 yourself, `make app` signs every build with a certificate it makes for your Mac,

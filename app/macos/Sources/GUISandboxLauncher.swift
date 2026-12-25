@@ -15,6 +15,12 @@ enum GUILauncher {
         let kind: Kind
         let name: String
         var isSimulator: Bool { if case .simulator = kind { return true } else { return false } }
+        var bundleID: String? {
+            switch kind {
+            case .bundle(let url), .simulator(let url): Bundle(url: url)?.bundleIdentifier
+            case .executable: nil
+            }
+        }
     }
 
     struct Launched {

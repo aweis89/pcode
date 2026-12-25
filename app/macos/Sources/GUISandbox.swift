@@ -106,6 +106,8 @@ final class GUISandbox: ObservableObject {
     }
 
     static var hasAccessibility: Bool { GUISandboxPermission.accessibility.isGranted }
+    /// Whether Pcode may control at least one app; calls to any other just fail.
+    static var controlsAnyApp: Bool { AXIsProcessTrusted() }
 
     /// Replaced in tests, which must neither depend on this Mac's grants nor open System Settings.
     var isGranted: (GUISandboxPermission) -> Bool = { $0.isGranted }
@@ -185,7 +187,7 @@ final class GUISandbox: ObservableObject {
     }
 
     private func rescue(_ pids: [pid_t]) {
-        guard !pids.isEmpty, Self.hasAccessibility else { return }
+        guard !pids.isEmpty, Self.controlsAnyApp else { return }
         GUIWindowMover.rescue(pids, from: display.bounds)
     }
 
@@ -235,7 +237,7 @@ final class GUISandbox: ObservableObject {
     private func sweepOnce() {
         for session in sessions.values where !session.apps.isEmpty {
             pruneExited(session)
-            guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.hasAccessibility else { continue }
+            guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.controlsAnyApp else { continue }
             let pids = session.runningPIDs()
             GUIWindowMover.gather(pids, onto: bounds)
             session.recorder?.follow(Set(pids))
@@ -274,10 +276,20 @@ final class GUISandbox: ObservableObject {
         guard let id = display.displayID, let bounds = display.bounds else {
             return Self.failure(.noDisplay, "The virtual display is gone; launch the app again.")
         }
-        let target = GUIActionTarget(session: session, displayID: id, bounds: bounds)
+        let target = GUIActionTarget(session: session, displayID: id, bounds: bounds, posts: isGranted(.accessibility))
+        let reply = await run(action, params, target: target)
+        // Only this action needs to post events. Once that's allowed, start over: anything
+        // may have changed while the user was in System Settings.
+        if !target.posts, reply["needs_input"] as? Bool == true, await askPermission(.accessibility, session: session) {
+            return await perform(action, params: params, session: session)
+        }
+        return reply
+    }
+
+    private func run(_ action: String, _ params: [String: Any], target: GUIActionTarget) async -> [String: Any] {
         switch action {
         case "screenshot": return await target.screenshot()
-        case "record": return await startRecording(session, displayID: id)
+        case "record": return await startRecording(target.session, displayID: target.displayID)
         case "tree": return target.tree(params)
         case "click": return target.click(params)
         case "type": return target.type(params)
@@ -328,16 +340,28 @@ final class GUISandbox: ObservableObject {
                 return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
             }
         }
-        var needed: [GUISandboxPermission] = [.accessibility]
-        if ["screenshot", "record"].contains(action) { needed.append(.screenRecording) }
-        for permission in needed where !isGranted(permission) {
-            let granted = await askPermission(permission, session: session)
-            guard isLive(session) else {
-                return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
-            }
-            guard granted else { return Self.permissionFailure(permission) }
+        // A launch asks for its own app, once it knows which that is.
+        if action != "launch", let app = session.apps.first(where: { $0.pid == session.lastPID }) ?? session.apps.last {
+            let bundleID = NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier
+            if let refusal = await require(Self.control(bundleID, name: app.name), session: session) { return refusal }
         }
+        if ["screenshot", "record"].contains(action) { return await require(.screenRecording, session: session) }
         return nil
+    }
+
+    /// What it takes to control an app. A plain executable has no bundle ID to allow it by.
+    private static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
+        bundleID.map { .app(bundleID: $0, name: name) } ?? .accessibility
+    }
+
+    /// Ask for a permission if it's missing; the refusal when it still is.
+    private func require(_ permission: GUISandboxPermission, session: GUISandboxSession) async -> [String: Any]? {
+        if isGranted(permission) { return nil }
+        let granted = await askPermission(permission, session: session)
+        guard isLive(session) else {
+            return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
+        }
+        return granted ? nil : Self.permissionFailure(permission)
     }
 
     /// Offer to open System Settings for a missing permission, then wait for the user to
@@ -378,7 +402,7 @@ final class GUISandbox: ObservableObject {
             // They just picked Choose Apps: say now that it isn't enough, not after the timeout.
             let wasLimited = limited
             limited = isLimitedToChosenApps(permission)
-            if limited, !wasLimited { break }
+            if permission == .accessibility, limited, !wasLimited { break }
         }
         finished = true
         // Granted in System Settings while the prompt still showed, or the sandbox went off.
@@ -503,6 +527,7 @@ final class GUISandbox: ObservableObject {
         case .failure(let failure): return failure.reply
         case .success(let value): resolved = value
         }
+        if let refusal = await require(Self.control(resolved.bundleID, name: resolved.name), session: session) { return refusal }
         switch display.acquire(session.holderKey) {
         case .failure(let error): return Self.failure(.noDisplay, error.description)
         case .success: break
@@ -555,9 +580,17 @@ final class GUISandbox: ObservableObject {
         ["ok": false, "code": code.rawValue, "error": error]
     }
 
+    /// An action that can't be done by pressing a control or filling in a field.
+    static func inputFailure() -> [String: Any] {
+        var reply = permissionFailure(.accessibility)
+        reply["error"] = "macOS lets Pcode control only chosen apps, so it can't send them keys, scroll, or click where there is no control. Clicking controls and typing into fields still work."
+        reply["needs_input"] = true
+        return reply
+    }
+
     static func permissionFailure(_ permission: GUISandboxPermission) -> [String: Any] {
         var reply = failure(.permission, "Pcode.app lacks the \(permission.name) permission.")
-        reply["permission"] = permission.rawValue
+        reply["permission"] = permission.code
         reply["pane"] = permission.paneTitle
         reply["steps"] = permission.steps
         return reply
