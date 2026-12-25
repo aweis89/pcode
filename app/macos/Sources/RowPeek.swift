@@ -654,7 +654,7 @@ extension TranscriptDocumentView {
         let anchorRect = row.convert(anchor, to: self)
         presentPeek(
             text, on: item, row: row, anchorRect: anchorRect,
-            // The peek's text lines up with the row's text (and the prose).
+            // The peek's text lines up with the row's text.
             textX: anchorRect.minX - anchor.minX + ToolRowHeader.textX)
     }
 

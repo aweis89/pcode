@@ -152,7 +152,7 @@ extension TranscriptTests {
         #expect(items[0].spacingAfter == ToolGrouper.sectionGap)
     }
 
-    @Test @MainActor func aHeadingIsAHeaderLineOnTheRowsTextColumn() throws {
+    @Test @MainActor func aHeadingIsAHeaderLineOnTheRowsChevronEdge() throws {
         let theme = TranscriptTheme.make(background: .white, foreground: .black)
         let snap = Typography.shared.snapshot
         let text = "Commands · 2 completed · 1 failed"

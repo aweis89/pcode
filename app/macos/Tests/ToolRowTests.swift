@@ -182,6 +182,25 @@ extension TranscriptTests {
         }
     }
 
+    @Test @MainActor func expandedDiffAtItsNaturalWidthDoesNotScrollSideways() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let snap = Typography.shared.snapshot
+        let patch = "@@ -1 +1 @@\n-old\n+" + String(repeating: "wide_identifier ", count: 8) + "\n"
+        let payload = DiffPayload(
+            callID: "e", path: "a.swift", operation: "edit", patch: patch, added: 1, removed: 1,
+            isPreview: false, truncated: false, depth: 0, toolName: "edit_file")
+        let attributed = DiffCardView.attributedPatch(for: payload, typography: snap, theme: theme)
+        let natural = DiffCardView.naturalWidth(patch: attributed.string, typography: snap)
+        let card = DiffCardView()
+        _ = card.configure(
+            payload: payload, isExpanded: true, attributedPatch: attributed,
+            width: natural + ToolRowHeader.hang, naturalWidth: natural, typography: snap, theme: theme,
+            documentView: nil, selectedRange: nil, onToggle: {})
+        #expect(card.textView.frame.width <= card.scrollView.frame.width)
+        #expect(card.textView.frame.width >= CodeBlockView.widestLineWidth(
+            in: attributed.string, font: snap.codeNSFont(scale: snap.codeBlockScale)))
+    }
+
     @Test @MainActor func collapsedNotePutsItsChevronBesideItsFirstLine() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let snap = Typography.shared.snapshot
@@ -1134,7 +1153,8 @@ extension TranscriptTests {
             column: doc.columnMetrics(forAvailableWidth: 720), availableWidth: 720).x
         let glyph = ToolRowHeader.glyphFrame(headerHeight: ToolRowHeader.height, typography: doc.typography)
         // Under the parent's chevron, from its bottom edge to the last child's glyph line.
-        #expect(guide.x == parent.frame.minX + ToolRowHeader.chevronMidX)
+        let chevron = parent.convert(parent.glyphView.chevronContainer.frame, from: parent.glyphView)
+        #expect(guide.x == parent.frame.minX + chevron.midX)
         #expect(guide.top == parent.frame.maxY)
         #expect(guide.hookY == lastChild.yOffset + glyph.midY)
         // The hook stops short of the child's glyph, left of its text.

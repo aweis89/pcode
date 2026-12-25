@@ -250,7 +250,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             measure = NaturalMeasure(width: 0, tableMetrics: metrics)
         case .diff(let payload, _):
             let patch = cachedDiffAttributedString(for: item.id, payload: payload).string
-            measure = NaturalMeasure(width: CodeBlockView.naturalWidth(code: patch, typography: typography))
+            measure = NaturalMeasure(width: DiffCardView.naturalWidth(patch: patch, typography: typography))
         default:
             measure = NaturalMeasure(width: 0)
         }

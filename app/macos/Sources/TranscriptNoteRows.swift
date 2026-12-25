@@ -168,8 +168,9 @@ final class NoteRowView: NSView, TranscriptRowHosting {
         let insets = NSEdgeInsets(top: 1, left: ProseRowView.textInsetX, bottom: 1, right: 4)
         if tone.isHeading {
             // A heading is a header line like the rows it heads: as tall, its text on the
-            // same baseline, so the list under it keeps one rhythm and the row a long
-            // `Commands` section folds into lands exactly where the heading was.
+            // same baseline, so the list under it keeps one rhythm. It has no chevron, so its
+            // text takes the edge; the row a long `Commands` section folds into sits on the
+            // same line, with its chevron there and the text a step in.
             let header = ToolRowHeader.self
             let typography = typography ?? Typography.shared.snapshot
             let textW = max(1, width - insets.left - insets.right)

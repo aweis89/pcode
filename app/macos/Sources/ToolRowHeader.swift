@@ -407,7 +407,7 @@ final class RowDisclosureGlyph: NSView {
         case attention
     }
 
-    private let chevronContainer = NSView()
+    let chevronContainer = NSView()
     private let chevronView = NSImageView()
     private let statusView = NSImageView()
     private let spinnerView = RunningSpinnerView()
