@@ -43,49 +43,6 @@ struct ProviderLogoView: View {
     }
 }
 
-/// The logo in the model pill, moving while a turn runs so there is always a sign of life in
-/// one place: the transcript's own heading scrolls away, and steps aside for streaming text.
-/// Calm while that heading is in view, acting out the phase while it isn't.
-struct ModelLogoActivity: View {
-    let logo: ProviderLogo
-    let size: CGFloat
-    @ObservedObject var session: ComposerSession
-    @ObservedObject var heading: LiveHeadingSight
-    @Environment(\.pcodeStripMeasuring) private var measuring
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var isLive: Bool {
-        session.isTurnRunning && !session.state.isOnlyMCPWork && !measuring && !reduceMotion
-    }
-
-    /// The phase to act out. Waiting is every logo's quietest form.
-    static func shownPhase(_ phase: String, headingInView: Bool) -> String {
-        headingInView && !ActivityState.isAttention(phase) ? "Waiting" : phase
-    }
-
-    var body: some View {
-        ZStack {
-            if isLive {
-                let isLight = colorScheme == .light
-                let colors = logo.spinColors(isLight: isLight)
-                CanvasMorphSpinner(
-                    draw: logo.spin,
-                    phase: Self.shownPhase(session.composerStatus.phase, headingInView: heading.isInView),
-                    primary: colors.0.color(), secondary: colors.1.color(), isLight: isLight)
-                    // Another model's logo is another design, with turns of its own.
-                    .id(logo)
-                    .transition(.opacity)
-            } else {
-                ProviderLogoView(logo: logo, size: size)
-                    .transition(.opacity)
-            }
-        }
-        .frame(width: size, height: size)
-        .animation(Motion.micro(reduceMotion: reduceMotion), value: isLive)
-    }
-}
-
 /// A model picker row's leading icon: the provider's logo, or a symbol of the same width
 /// for a team, a chain, "Same as lead" or a provider without one, so the names stay aligned.
 struct ModelRowIcon: View {

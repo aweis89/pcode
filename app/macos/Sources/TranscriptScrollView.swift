@@ -697,7 +697,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         transcriptDocumentView.onReturnToPreviousVisibilityChanged = { [weak self] visible in
             self?.returnToPreviousButton.isHidden = !visible
         }
-        transcriptDocumentView.onLiveHeadingPlaced = { [weak self] in self?.liveHeadingMoved() }
+        transcriptDocumentView.liveHeading.onPlaced = { [weak self] in self?.liveHeadingMoved() }
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
             self.jumpToBottomWanted = visible

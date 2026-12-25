@@ -1062,10 +1062,11 @@ struct NativeSessionPaneContent: View {
                 ? [("Dismiss", { workspace?.setErrorAcknowledged(true, row: .pane(pane)) })]
                 : []
             ComposerNotice(
-                title: "Session host stopped",
+                title: session.projectMissing ? "Project folder was deleted" : "Session host stopped",
                 detail: message,
-                isError: true,
-                actions: [("Reopen", { session.triggerManualReopen() })] + dismissAction)
+                isError: !session.projectMissing,
+                actions: (session.projectMissing ? [] : [("Reopen", { session.triggerManualReopen() })])
+                    + dismissAction)
                 .padding(.vertical, verticalPadding)
         default:
             if !session.state.startupError.isEmpty {

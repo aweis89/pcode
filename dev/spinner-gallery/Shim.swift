@@ -11,12 +11,6 @@ extension NSColor {
     static var pcodeRunning: NSColor { .systemBlue }
 }
 
-/// The logos the gallery draws; the app's `ProviderIcon.swift` has the real one.
-enum ProviderLogo: String {
-    case anthropic, antigravity, google, grok, ollama, openai, openrouter, claude
-    var assetName: String { rawValue }
-}
-
 /// Keep in step with `ComposerStatus.swift`.
 enum ComposerStatus {
     static let startupPhase = "Starting"

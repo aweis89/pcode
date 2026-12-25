@@ -112,15 +112,12 @@ struct ComposerModelPillLabel: View {
     var showsLogo = true
     /// The model's thinking effort, as the row has room to say it; nil for a model without one.
     var effort: String?
-    /// What the logo follows, in the pill of a session's own composer.
-    var activity: Activity?
-
-    struct Activity {
-        let session: ComposerSession
-        let heading: LiveHeadingSight
-        /// The provider whose logo stays once the row has no room for its name.
-        let provider: String?
-    }
+    /// What the model is doing, which its logo moves to; nil while idle.
+    var activity: ActivityState?
+    /// The session retries or waits on the user, which turns the logo amber.
+    var needsAttention = false
+    /// The provider whose logo stays once the row has no room for its name.
+    var logoProvider: String?
 
     static let logoSize: CGFloat = 13
 
@@ -152,16 +149,10 @@ struct ComposerModelPillLabel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            if showsLogo, let logo = (display.provider ?? activity?.provider).flatMap(ProviderLogo.init(provider:)) {
-                Group {
-                    if let activity {
-                        ModelLogoActivity(
-                            logo: logo, size: Self.logoSize, session: activity.session, heading: activity.heading)
-                    } else {
-                        ProviderLogoView(logo: logo, size: Self.logoSize)
-                    }
-                }
-                .foregroundStyle(.secondary)
+            if showsLogo, let logo = (display.provider ?? logoProvider).flatMap(ProviderLogo.init(provider:)) {
+                LiveProviderLogo(
+                    logo: logo, size: Self.logoSize, isDark: isDark, activity: activity,
+                    needsAttention: needsAttention)
             }
             if let provider = display.provider {
                 Text(ComposerCompaction.providerLabel(provider))
@@ -909,7 +900,7 @@ struct ComposerModelPill: View {
     let interactive: Bool
     let isDark: Bool
     let layout: ComposerToolbarLayout
-    let heading: LiveHeadingSight
+    @ObservedObject var heading: LiveHeadingSight
     let showsLogo: Bool
     var aboveEditor = false
     /// The session's effort, nil for a model without one, and how the pill has room to say it.
@@ -918,13 +909,18 @@ struct ComposerModelPill: View {
 
     var body: some View {
         if let display {
+            let phase = session.composerStatus.phase
+            let isRunning = session.isTurnRunning && !session.state.isOnlyMCPWork
             let label = ComposerModelPillLabel(
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
                 isDark: isDark, aboveEditor: aboveEditor, showsLogo: showsLogo,
                 effort: effortLabel,
-                activity: .init(session: session, heading: heading, provider: display.provider)
+                activity: LiveProviderLogo.activity(
+                    phase: phase, isRunning: isRunning, headingInView: heading.isInView),
+                needsAttention: isRunning && ActivityState.isAttention(phase),
+                logoProvider: display.provider
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(

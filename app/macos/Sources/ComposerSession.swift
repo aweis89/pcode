@@ -736,37 +736,13 @@ final class ComposerSession: ObservableObject {
 
     // MARK: Spawning
 
-    enum SpawnResult: Equatable {
-        case host(id: String, socket: String, log: String, pid: Int32, existing: Bool)
-        case trust(key: String, code: [String])
-        case error(String)
-    }
-
-    /// What `pcode --host --spawn-only` printed: its last JSON line (a login shell may
-    /// print other things first).
-    static func parseSpawnOutput(_ output: String, stderr: String = "", status: Int32 = 0) -> SpawnResult {
-        let objects = output.split(whereSeparator: \.isNewline).reversed().lazy.compactMap { line in
-            (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
-        }
-        guard let obj = objects.first else {
-            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail.isEmpty { return .error("pcode exited (\(status)) without starting a session host.") }
-            return .error(String(detail.suffix(600)))
-        }
-        if let error = obj["error"] as? String { return .error(error) }
-        if let trust = obj["trust"] as? [String: Any] {
-            return .trust(key: (trust["key"] as? String) ?? "", code: (trust["code"] as? [String]) ?? [])
-        }
-        guard let id = obj["id"] as? String, let socket = obj["socket"] as? String else {
-            return .error("pcode did not say where its session host is.")
-        }
-        return .host(
-            id: id, socket: socket, log: (obj["log"] as? String) ?? "",
-            pid: Int32((obj["pid"] as? Int) ?? 0), existing: (obj["existing"] as? Bool) ?? false)
-    }
-
-    private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
+    private func spawn(
+        trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil,
+        recreateProject: Bool = false
+    ) {
         hostClosingOnRequest = nil
+        projectMissing = false
+        hostRefused = false
         connection = .starting
         spawnGeneration += 1
         let generation = spawnGeneration
@@ -776,7 +752,8 @@ final class ComposerSession: ObservableObject {
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
             isConductor: isConductor, worktreeChoice: worktreeChoice,
-            comparison: comparisonID.map { ($0, state.model) }
+            comparison: comparisonID.map { ($0, state.model) },
+            recreateProject: recreateProject
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         // The profile follows the pane's own path, or Conductor's explicit profile ID.
@@ -812,32 +789,9 @@ final class ComposerSession: ObservableObject {
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
                 guard let self else { return Self.abandon(result) }
-                self.spawned(result, generation: generation)
+                self.spawned(result, generation: generation, recreatedProject: recreateProject)
             }
         }
-    }
-
-    /// Where to run `pcode --spawn-only`. A session worktree can be removed while its
-    /// pane stays open (hibernation, or the host leaving an untouched one), and
-    /// `posix_spawn` cannot `chdir` into a missing directory, so Reopen would fail
-    /// before pcode runs. pcode recreates the worktree itself from the session's
-    /// record; it only needs to start somewhere: the project, else the nearest
-    /// directory still there, else home.
-    static func spawnDirectory(
-        _ directory: String, projectPath: String?, fileManager: FileManager = .default
-    ) -> String {
-        func isDir(_ path: String) -> Bool {
-            var flag: ObjCBool = false
-            return fileManager.fileExists(atPath: path, isDirectory: &flag) && flag.boolValue
-        }
-        if isDir(directory) { return directory }
-        if let projectPath, !projectPath.isEmpty, isDir(projectPath) { return projectPath }
-        var path = directory as NSString
-        while path.length > 1 {
-            path = path.deletingLastPathComponent as NSString
-            if isDir(path as String) { return path as String }
-        }
-        return NSHomeDirectory()
     }
 
     /// How long `--spawn-only` may take (worktree setup runs in the host, not here).
@@ -920,11 +874,32 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    private func spawned(_ result: SpawnResult, generation: Int) {
+    /// The host failed only because the project folder is gone: reopening can't help,
+    /// sending can. Set before `connection`, whose change redraws the notice.
+    private(set) var projectMissing = false
+    /// The host is alive but wouldn't take this app (another version, say). Reopening
+    /// stops it, and any turn it is running, so only the Reopen button does that.
+    private var hostRefused = false
+
+    /// Whether the user sent something the host hasn't taken yet.
+    private var hasUnsentInput: Bool { outbox.contains(where: \.marksSent) }
+
+    private func spawned(_ result: SpawnResult, generation: Int, recreatedProject: Bool) {
         // The pane closed while its host was starting, or a newer spawn replaced this
         // one: that host is nobody's now.
         guard !stopped, generation == spawnGeneration else { return Self.abandon(result) }
+        if recreatedProject, case .host = result {
+            showToast("The project folder was deleted. Continuing in a new, empty one at the same path.", seconds: 8)
+        }
         switch result {
+        case .missingProject(_, let message):
+            // Only for something sent: looking at an old session must not create folders.
+            guard hasUnsentInput, !recreatedProject else {
+                projectMissing = true
+                connection = .failed(message)
+                return
+            }
+            spawn(trust: nil, hostID: Workspace.newHostID(), recreateProject: true)
         case .error(let message):
             connection = .failed(message)
         case .trust(let key, let code):
@@ -974,7 +949,9 @@ final class ComposerSession: ObservableObject {
             case .lost(let error): self.connectionLost(error)
             case .refused(let message):
                 // Asking again gets the same answer: say so now, not after the deadline.
-                if !self.stopped { self.connection = .failed(message) }
+                guard !self.stopped else { return }
+                self.hostRefused = true
+                self.connection = .failed(message)
             }
         }
         client.connect(socketPath: socketPath)
@@ -982,6 +959,8 @@ final class ComposerSession: ObservableObject {
 
     private func retryConnect() {
         let alive = hostPID.map { kill($0, 0) == 0 } ?? true
+        // Once it is gone its PID can become another process's, which a reopen would signal.
+        if !alive { hostPID = nil }
         guard alive, Date() < connectDeadline else {
             var wasAttached = false
             if case .reconnecting = connection { wasAttached = true }
@@ -1528,6 +1507,7 @@ final class ComposerSession: ObservableObject {
 
     /// Mark the host connection attached without a socket, for tests that feed `receive`.
     func attachForTesting() { connection = .attached }
+    func failForTesting(_ message: String) { connection = .failed(message) }
 
     private func setState(_ next: HostClientState) {
         guard next != currentState else { return }
@@ -1700,6 +1680,8 @@ final class ComposerSession: ObservableObject {
         outbox.append(item)
         if case .submit(let text, _) = item { transcript.showLocalPrompt(text) }
         updatePhaseClock()
+        // Nothing else would bring a failed host back: sending is asking for it.
+        if item.marksSent, !hostRefused, case .failed = connection { triggerManualReopen() }
     }
 
     /// How a prompt names this pane: its session's title, else its folder.

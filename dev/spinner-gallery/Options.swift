@@ -5,14 +5,13 @@ private typealias V3 = SpinVec3
 
 // The morphing activity indicators. Adaptive 3D, Nebula, Filament, Mercury,
 // Glyphs, Harmonic Matrix and Astrolabe are the app's own (the strip's
-// click-to-cycle styles, drawn by the app's code). The provider logos are
-// the app's too, for the model pill above the editor. Gem, Matrix and Pulse are
-// candidates that live only here.
+// click-to-cycle styles, drawn by the app's code); the provider logos
+// (`Logos.swift`), Gem, Matrix and Pulse are candidates that live only here.
 
 let spinnerOptions: [SpinnerOption] = [
     SpinnerOption(
         id: "logo-claude",
-        name: "Claude logo",
+        name: "Claude (gallery only)",
         blurb: "The burst, with rays that move on their own.",
         forms: ["breathing", "rippling rays", "ticking turn", "voice burst"],
         kind: .custom(ClaudeLogoSpinner.draw),
@@ -21,7 +20,7 @@ let spinnerOptions: [SpinnerOption] = [
     ),
     SpinnerOption(
         id: "logo-openai",
-        name: "OpenAI logo",
+        name: "OpenAI (gallery only)",
         blurb: "The knot, with light running through its strands.",
         forms: ["breathing", "chasing light", "60° steps", "rings of light"],
         kind: .custom(OpenAILogoSpinner.draw),
@@ -30,7 +29,7 @@ let spinnerOptions: [SpinnerOption] = [
     ),
     SpinnerOption(
         id: "logo-google",
-        name: "Google logo",
+        name: "Google (gallery only)",
         blurb: "The G opens into a ring of its four colours and closes again.",
         forms: ["colours in turn", "spinning ring", "90° steps", "flowing colours"],
         kind: .custom(GoogleLogoSpinner.draw),
@@ -97,7 +96,7 @@ let spinnerOptions: [SpinnerOption] = [
         id: "glyphs",
         name: "Glyphs",
         blurb: "Three pen strokes that redraw themselves into an icon you can read.",
-        forms: ["typing dots", "asterisk", ">_ prompt", "written lines"],
+        forms: ["typing dots", "figure of eight", ">_ prompt", "written lines"],
         kind: .custom(GlyphsSpinner.draw)
     ),
     SpinnerOption(

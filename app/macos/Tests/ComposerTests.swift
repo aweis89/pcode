@@ -652,12 +652,16 @@ struct ComposerTests {
             == .trust(key: "/r", code: [".pcode/worktree-setup"]))
         #expect(ComposerSession.parseSpawnOutput(#"{"error": "Workspace /x is not an existing directory."}"#)
             == .error("Workspace /x is not an existing directory."))
+        #expect(ComposerSession.parseSpawnOutput(#"{"error": "Gone.", "missing_project": "/x"}"#)
+            == .missingProject("/x", message: "Gone."))
         #expect(ComposerSession.parseSpawnOutput("", stderr: "pcode: command not found\n", status: 127)
             == .error("pcode: command not found"))
     }
 
     @Test func spawnArguments() {
         #expect(ComposerSession.spawnArguments(resume: nil, trust: nil) == ["--host", "--spawn-only"])
+        #expect(ComposerSession.spawnArguments(resume: "s1", trust: nil, recreateProject: true)
+            == ["--host", "--spawn-only", "--recreate-project", "-c", "s1"])
         #expect(ComposerSession.spawnArguments(resume: "s1", trust: "trust")
             == ["--host", "--spawn-only=trust", "-c", "s1"])
     }
@@ -1971,6 +1975,31 @@ struct ComposerTests {
         session.stop()
         #expect(session.requestRelaunch(isManual: false) == .failed("The pane closed."))
         #expect(session.requestRelaunch(isManual: true) == .failed("The pane closed."))
+    }
+
+    /// The saved session's host can't come back by itself; sending is what retries it.
+    @Test func sendingToAFailedHostReopensItAndKeepsTheMessage() {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: "s1",
+            launchHostID: "test-send-reopens",
+            seed: SessionSeed())
+        defer { session.stop() }
+        var reopens = 0
+        session.transcript.onRequestRelaunch = { isManual, _ in
+            if isManual { reopens += 1 }
+            return .relaunched(attempt: 1, maxAttempts: 2)
+        }
+        #expect(session.submitPrompt("while starting"))
+        #expect(reopens == 0)
+        session.failForTesting("The session host stopped.")
+        session.send(.command("/context", marksSent: false))  // Not the user's doing.
+        #expect(reopens == 0)
+        #expect(session.submitPrompt("go on"))
+        #expect(reopens == 1)
+        session.sendSessionCommand("/continue")
+        #expect(reopens == 2)
+        #expect(session.outbox.filter(\.marksSent).count == 3)
     }
 
     @Test func authFailurePresentationAndActivityStateFolding() {

@@ -22,7 +22,6 @@ swiftc -O -swift-version 5 -parse-as-library \
     "$repo/app/macos/Sources/ActivitySpinner.swift" \
     "$repo/app/macos/Sources/DisplayScale.swift" \
     "$repo/app/macos/Sources/CanvasSpinners.swift" \
-    "$repo/app/macos/Sources/LogoSpinners.swift" \
     "$here"/*.swift \
     -o "$out/spinner-gallery"
 

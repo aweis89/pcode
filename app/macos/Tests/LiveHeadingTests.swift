@@ -107,4 +107,66 @@ struct LiveHeadingTests {
         #expect(model.contentWidth > 0)
         #expect(model.contentWidth <= 160)
     }
+
+    @Test func thePaneKnowsWhetherItsHeadingIsInView() async throws {
+        let scroll = TranscriptScrollView(
+            typography: .shared, theme: .make(background: .black, foreground: .white))
+        scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 300)
+        let window = NSWindow(
+            contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scroll
+        let pane = SessionPane(
+            composer: ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe1234"),
+            directory: "/tmp", sessionID: "sight")
+        pane.transcriptScrollView = scroll
+        scroll.followTurn(in: pane)
+        let doc = scroll.transcriptDocumentView
+        func settle() async throws {
+            for _ in 0..<4 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        doc.setItems((0..<40).map {
+            TranscriptItem(
+                id: "row-\($0)",
+                payload: .prose(markdown: "Paragraph \($0).", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 10)
+        }, pinToBottom: true)
+        try await settle()
+        #expect(!pane.headingSight.isInView)
+
+        doc.setTurnLive(true) { _ in NSView() }
+        try await settle()
+        #expect(pane.headingSight.isInView)
+
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle()
+        #expect(!pane.headingSight.isInView)
+
+        doc.scrollToBottomAndPin()
+        try await settle()
+        #expect(pane.headingSight.isInView)
+
+        // Scrolled up a little, then something grows over the heading: nothing scrolls.
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 20))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        doc.handleWillStartLiveScroll()
+        doc.handleDidEndLiveScroll()
+        try await settle()
+        try #require(pane.headingSight.isInView && !doc.following.followsBottom)
+        scroll.bottomContentInset = 100
+        try await settle()
+        #expect(!pane.headingSight.isInView)
+        scroll.bottomContentInset = 0
+        try await settle()
+        #expect(pane.headingSight.isInView)
+
+        scroll.isContentVisible = false
+        try await settle()
+        #expect(!pane.headingSight.isInView)
+    }
 }

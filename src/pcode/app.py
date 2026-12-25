@@ -2373,6 +2373,8 @@ def main() -> None:
     parser.add_argument(
         "--spawn-only", nargs="?", const="ask", choices=SPAWN_MODES, help=argparse.SUPPRESS
     )
+    # With it: make a resumed session's deleted project folder again, empty.
+    parser.add_argument("--recreate-project", action="store_true", help=argparse.SUPPRESS)
     # Global Conductor host (no coding/shell/file tools; workspace control RPCs).
     parser.add_argument("--conductor", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--hosts", action="store_true", help="List running session hosts and exit")
@@ -2687,8 +2689,9 @@ def _resume_workspace(info, requested: Path | None) -> Path:
     worktree was made from. Refusing outright would strand the session on a
     path nothing can recreate. A deleted session worktree is recreated first.
     """
+    from pcode.project_missing import ProjectMissing
     from pcode.sessions import SessionError
-    from pcode.worktree import restore
+    from pcode.worktree import main_checkout, restore
 
     workspace = Path(info.workspace)
     # An explicit `-C DIR` elsewhere is where the user asked to continue.
@@ -2705,10 +2708,17 @@ def _resume_workspace(info, requested: Path | None) -> Path:
                 file=sys.stderr,
             )
             return candidate
-    raise SessionError(
+    message = (
         f"The session's workspace {workspace} no longer exists, and neither does its "
         f"project checkout. Continue it elsewhere with `pcode -C DIR --continue {info.id}`."
     )
+    if not info.project:
+        # Recreated inside a live repository, a plain folder would take the edits
+        # while git commands there hit that repository's own checkout.
+        parent = next(path for path in workspace.parents if path.is_dir())
+        if main_checkout(parent) is not None:
+            raise SessionError(message)
+    raise ProjectMissing(message, Path(info.project) if info.project else workspace)
 
 
 def _kill_hosts(which: str, entries: list, code: str) -> None:

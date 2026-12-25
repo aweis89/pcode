@@ -96,15 +96,13 @@ struct StaticSpinnerView: View {
     let c1: RGB
     let c2: RGB
     let isLight: Bool
-    var attention = 0.0
 
     var body: some View {
         Canvas { gc, size in
             let scratch = SpinScratch()
             let step = 1.0 / 30.0
             func frame(at time: Double) -> SpinFrame {
-                SpinFrame(size: size, t: Self.clockStart + time, dt: step, w: weights, c1: c1, c2: c2, isLight: isLight,
-                    attention: attention)
+                SpinFrame(size: size, t: Self.clockStart + time, dt: step, w: weights, c1: c1, c2: c2, isLight: isLight)
             }
             var unseen = gc
             unseen.opacity = 0

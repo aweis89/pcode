@@ -55,9 +55,6 @@ struct SpinFrame {
     var bleed: Double = 0
     /// Blend weight (0...1) for sub-agent delegation within the executing state.
     var delegating: Double = 0
-    /// How far `c1` and `c2` have shifted to the attention amber, for a design with more
-    /// colours than those two.
-    var attention: Double = 0
 
     /// The whole drawable area in the frame's coordinates: the slot plus its bleed.
     var bounds: CGRect {
@@ -398,8 +395,7 @@ final class CanvasSpinnerHostView: NSView {
             c2: baseC2.mixed(with: attn.secondary, t: k),
             isLight: isLight,
             bleed: Double(Self.bleed),
-            delegating: engine.delegatingWeight,
-            attention: k
+            delegating: engine.delegatingWeight
         )
         frameNumber &+= 1
         let canvas = SpinCanvas(
@@ -946,10 +942,11 @@ enum MercurySpinner {
 
 enum GlyphsSpinner {
     private static let strokes = 3
-    private static let points = 5
+    /// Enough to bend a stroke smoothly.
+    private static let points = 9
 
     static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
-        sc.v[0] += f.dt * f.blend(0.0, 1.7, 0.0, 0.0)  // asterisk rotation
+        sc.v[0] += f.dt * f.blend(0.0, 2.4, 0.0, 0.0)  // progress along the loop
         let t = f.t
         let s = f.s
 
@@ -961,16 +958,16 @@ enum GlyphsSpinner {
 
         func add(_ k: Int, _ shape: [(Double, Double)], _ a: Double, _ w: Double) {
             for i in 0..<points {
-                pts[k][i].x += shape[i].0 * w
-                pts[k][i].y += shape[i].1 * w
+                // Shapes may have fewer corners than a stroke has points.
+                let at = Double(i) * Double(shape.count - 1) / Double(points - 1)
+                let from = shape[Int(at)], to = shape[min(Int(at) + 1, shape.count - 1)]
+                pts[k][i].x += M.lerp(from.0, to.0, M.fract(at)) * w
+                pts[k][i].y += M.lerp(from.1, to.1, M.fract(at)) * w
             }
             alpha[k] += a * w
         }
         func line(_ ax: Double, _ ay: Double, _ bx: Double, _ by: Double) -> [(Double, Double)] {
-            (0..<points).map { i in
-                let fr = Double(i) / Double(points - 1)
-                return (M.lerp(ax, bx, fr), M.lerp(ay, by, fr))
-            }
+            [(ax, ay), (bx, by)]
         }
 
         if f.w[0] > 0.001 {
@@ -982,11 +979,17 @@ enum GlyphsSpinner {
             }
         }
         if f.w[1] > 0.001 {
-            // A six-armed asterisk, turning, its arms breathing out of step.
+            // A thought turned over: three strokes chase each other round a figure of eight. Not a
+            // star, a knot or a ring, which are the provider logos above the editor.
             for k in 0..<strokes {
-                let a = sc.v[0] + Double(k) * .pi / 3.0
-                let len = 0.70 * (0.84 + 0.16 * sin(t * 3.4 + Double(k) * M.tau / 3.0))
-                add(k, line(-len * cos(a), -len * sin(a), len * cos(a), len * sin(a)), 1.0, f.w[1])
+                let phase = Double(k) * M.tau / 3.0
+                let length = 1.50 + 0.20 * sin(t * 2.2 + phase)
+                let loop = (0..<points).map { i -> (Double, Double) in
+                    let a = sc.v[0] - phase - length * Double(i) / Double(points - 1)
+                    let d = 1.0 + sin(a) * sin(a)
+                    return (cos(a) / d, 1.38 * sin(a) * cos(a) / d)
+                }
+                add(k, loop, 1.0, f.w[1])
             }
         }
         let del = M.clamp01(f.delegating)

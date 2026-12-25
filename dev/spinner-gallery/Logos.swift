@@ -1,32 +1,12 @@
+import Foundation
 import SwiftUI
 
 private typealias M = SpinMath
 
-extension ProviderLogo {
-    /// How the logo moves while its model works.
-    var spin: SpinDraw {
-        switch self {
-        case .claude: ClaudeLogoSpinner.draw
-        case .openai: OpenAILogoSpinner.draw
-        case .google: GoogleLogoSpinner.draw
-        case .antigravity: LogoPulse.draw(assetName, hasOwnColors: true)
-        case .anthropic, .grok, .ollama, .openrouter: LogoPulse.draw(assetName, hasOwnColors: false)
-        }
-    }
-
-    /// The colours `spin` draws with. A logo that brings its own only needs them for retries.
-    func spinColors(isLight: Bool) -> (GyroSpinner.RGB, GyroSpinner.RGB) {
-        switch self {
-        case .claude: ClaudeLogoSpinner.colors
-        case .google: GoogleLogoSpinner.colors
-        default: OpenAILogoSpinner.colors(isLight: isLight)
-        }
-    }
-}
-
-// Provider logos as activity indicators, for the model pill's icon. Each one is its
-// real mark at rest and moves the mark's own parts per state: Claude's rays, OpenAI's
-// six-fold knot, Google's colour bands. Any other logo pulses as a whole.
+// Provider logos as activity indicators. Each one is its real mark at rest and
+// moves the mark's own parts per state: Claude's rays, OpenAI's six-fold knot,
+// Google's colour bands. Claude and OpenAI are read from the app's bundled SVGs;
+// Google is redrawn as one stroke, so its colours can run along it.
 //
 // Turns are integrated in `SpinScratch` and pulled back to upright whenever the
 // state doesn't turn, so a logo always settles the right way up.
@@ -86,11 +66,11 @@ private enum LogoMotion {
 // MARK: - Claude
 
 enum ClaudeLogoSpinner {
-    static let colors = (GyroSpinner.RGB(r: 0.851, g: 0.467, b: 0.341), GyroSpinner.RGB(r: 0.96, g: 0.66, b: 0.52))
+    static let colors = (RGB(r: 0.851, g: 0.467, b: 0.341), RGB(r: 0.96, g: 0.66, b: 0.52))
 
     /// The burst's outline as polar points around its hub, cut finely enough to bend.
     private static let outline: [(angle: Double, radius: Double)] = {
-        let path = LogoArt.path(LogoArt.claude, center: CGPoint(x: 128, y: 128.5), half: 128)
+        let path = LogoArt.path("claude-code", center: CGPoint(x: 128, y: 128.5), half: 128)
         var points: [CGPoint] = []
         path.forEach { element in
             switch element {
@@ -141,7 +121,7 @@ enum ClaudeLogoSpinner {
         f.glow(&gc, f.pt(0, 0), f.s * 1.15, f.c1, f.blend(0.10 * breath, 0.16, 0.10 + 0.16 * kick, 0.22))
         let lit = f.blend(0, 0.08, 0.30 * kick, 0.10)
         gc.fill(
-            burst.applying(LogoMotion.placement(f, scale: 1, angle: sc.v[0])),
+            burst.applying(LogoMotion.placement(f, scale: 0.94, angle: sc.v[0])),
             with: .radialGradient(
                 Gradient(colors: [
                     f.color(f.blend(0, 0.7, 0.2, 0.9), lit: lit, alpha: f.blend(0.6 + 0.4 * breath, 1, 1, 1)),
@@ -154,13 +134,13 @@ enum ClaudeLogoSpinner {
 // MARK: - OpenAI
 
 enum OpenAILogoSpinner {
-    static func colors(isLight: Bool) -> (GyroSpinner.RGB, GyroSpinner.RGB) {
+    static func colors(isLight: Bool) -> (RGB, RGB) {
         isLight
-            ? (GyroSpinner.RGB(r: 0.10, g: 0.10, b: 0.11), GyroSpinner.RGB(r: 0.06, g: 0.50, b: 0.40))
-            : (GyroSpinner.RGB(r: 0.94, g: 0.95, b: 0.96), GyroSpinner.RGB(r: 0.40, g: 0.90, b: 0.74))
+            ? (RGB(r: 0.10, g: 0.10, b: 0.11), RGB(r: 0.06, g: 0.50, b: 0.40))
+            : (RGB(r: 0.94, g: 0.95, b: 0.96), RGB(r: 0.40, g: 0.90, b: 0.74))
     }
 
-    private static let knot = LogoArt.path(LogoArt.openAI, center: CGPoint(x: 305.5, y: 305.5), half: 205.5)
+    private static let knot = LogoArt.path("openai", center: CGPoint(x: 305.5, y: 305.5), half: 205.5)
 
     static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
         let t = f.t
@@ -169,7 +149,7 @@ enum OpenAILogoSpinner {
         let kick = LogoMotion.stepPulse(f, stepsPerSecond: 1.25) * f.w[2]
         let breath = 0.5 + 0.5 * sin(t * 2.1)
 
-        let scale = 1 + f.blend(-0.09 * (1 - breath), -0.02, -0.12 * kick, 0)
+        let scale = 0.94 * (1 + f.blend(-0.09 * (1 - breath), -0.02, -0.12 * kick, 0))
         let shape = knot.applying(LogoMotion.placement(f, scale: scale, angle: sc.v[0]))
         let centre = f.pt(0, 0)
         let base = f.blend(0.50 + 0.45 * breath, 0.30, 0.95, 0.30)
@@ -221,10 +201,10 @@ enum OpenAILogoSpinner {
 enum GoogleLogoSpinner {
     static let colors = (blue, red)
 
-    private static let blue = GyroSpinner.RGB(r: 0.259, g: 0.522, b: 0.957)
-    private static let green = GyroSpinner.RGB(r: 0.204, g: 0.659, b: 0.325)
-    private static let yellow = GyroSpinner.RGB(r: 0.984, g: 0.737, b: 0.020)
-    private static let red = GyroSpinner.RGB(r: 0.918, g: 0.263, b: 0.208)
+    private static let blue = RGB(r: 0.259, g: 0.522, b: 0.957)
+    private static let green = RGB(r: 0.204, g: 0.659, b: 0.325)
+    private static let yellow = RGB(r: 0.984, g: 0.737, b: 0.020)
+    private static let red = RGB(r: 0.918, g: 0.263, b: 0.208)
     private static let bands = [blue, green, yellow, red]
 
     private static let radius = 0.80
@@ -252,12 +232,11 @@ enum GoogleLogoSpinner {
         let flow = M.fract(sc.v[1]) * length
         // The gaps breathe while thinking and snap wide on each step while executing.
         let gap = open * (15 + f.w[1] * 16 * sin(t * 4.4) + 24 * kick)
+        let attention = attentionAmount(f)
 
         gc.translateBy(x: f.cx, y: f.cy)
         gc.rotate(by: .radians(sc.v[0]))
-        // The mark leaves this much of its artwork empty around it.
-        let mark = 11.0 / 12
-        gc.scaleBy(x: f.s * mark, y: f.s * mark)
+        gc.scaleBy(x: f.s * 0.88, y: f.s * 0.88)
 
         // The crossbar goes over the ring, so a colour crossing their corner has a straight edge.
         var ring: [(Path, Color, StrokeStyle, Double)] = []
@@ -268,7 +247,7 @@ enum GoogleLogoSpinner {
             // Colours light up one after another while waiting.
             let turn = 0.5 + 0.5 * cos(t * 2.6 - Double(k) * M.tau / 4)
             let alpha = 1 - f.w[0] * 0.62 * (1 - M.smooth(turn))
-            let hue = bands[k].mixed(with: f.c1, t: f.attention)
+            let hue = bands[k].mixed(with: f.c1, t: attention)
             let stroke = StrokeStyle(
                 lineWidth: thickness * (1 + f.blend(0.10 * (turn - 0.5), 0, 0.12 * kick, 0)), lineCap: .butt)
 
@@ -304,102 +283,36 @@ enum GoogleLogoSpinner {
             gc.stroke(path, with: .color(color.opacity(alpha)), style: stroke)
         }
     }
-}
 
-// MARK: - Any other logo
-
-enum LogoPulse {
-    /// Fades and swells the bundled image `asset`, deeper while there is something to show
-    /// than while waiting. One without colours of its own takes the frame's; one with them
-    /// is only tinted for attention.
-    static func draw(_ asset: String, hasOwnColors: Bool) -> SpinDraw {
-        let image = Image(asset)
-        return { gc, f, _ in
-            let rest = 0.5 - 0.5 * sin(f.t * 3)
-            let logo = gc.resolve(image)
-            var tinted = logo
-            tinted.shading = .color(f.color(0))
-            gc.opacity = 1 - f.blend(0.40, 0.60, 0.60, 0.60) * rest
-            // Artwork needn't be square: fit it as the still logo does.
-            let fit = min(f.size.width / logo.size.width, f.size.height / logo.size.height)
-            let scale = fit * (1 - f.blend(0.05, 0.12, 0.12, 0.12) * rest)
-            let size = CGSize(width: logo.size.width * scale, height: logo.size.height * scale)
-            let rect = CGRect(
-                x: f.cx - size.width / 2, y: f.cy - size.height / 2, width: size.width, height: size.height)
-            guard hasOwnColors else { return gc.draw(tinted, in: rect) }
-            // A true crossfade: laid over the picture, the tint would let its colours through.
-            gc.drawLayer { layer in
-                layer.opacity = 1 - f.attention
-                layer.draw(logo, in: rect)
-                layer.opacity = f.attention
-                layer.blendMode = .plusLighter
-                layer.draw(tinted, in: rect)
-            }
-        }
+    /// How far the engine has shifted `c1` from Google's blue to the retry amber. The app's
+    /// `SpinFrame` only carries the mixed colours, which is enough for every other design;
+    /// shipping this one should pass the weight in instead.
+    private static func attentionAmount(_ f: SpinFrame) -> Double {
+        let amber = ActivityState.attentionColors(isLight: f.isLight).primary
+        return M.clamp01((f.c1.r - blue.r) / (amber.r - blue.r))
     }
 }
 
 // MARK: - Artwork
 
-/// The logos' outlines, which an asset catalog can only hand back as pictures. Copied from
-/// the SVGs in `Assets.xcassets/Providers`; a test holds the two together.
+/// Reads the single path of a bundled provider SVG. Covers the commands those files use,
+/// not SVG in general.
 enum LogoArt {
-    static let claude = """
-        m50.228 170.321 \
-        50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 \
-        125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 \
-        2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758\
-         7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 \
-        1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42\
-         0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 \
-        2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 \
-        7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 \
-        7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 \
-        18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 \
-        8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426\
-         5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387\
-         19.314 26.767 24.887 1.36 6.157-3.434 \
-        4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 \
-        11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 \
-        3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 \
-        1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 \
-        4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 \
-        1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z
-        """
+    private static let folder = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("../../app/macos/App/Assets.xcassets/Providers")
 
-    static let openAI = """
-        M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 \
-        161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 \
-        358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 \
-        502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 \
-        449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 \
-        252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 \
-        108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 \
-        327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 \
-        409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 \
-        240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 \
-        241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868\
-         415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 \
-        296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 \
-        352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 \
-        137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 \
-        391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 \
-        177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 \
-        279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 \
-        200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 \
-        199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 \
-        339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 \
-        195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 \
-        433.135 177.867H433.137Z
-        """
-
-    /// The outline moved and scaled so `center` is the origin and `half` is 1.
-    static func path(_ data: String, center: CGPoint, half: Double) -> Path {
-        parse(data).applying(
+    /// The logo's outline, moved and scaled so `center` is the origin and `half` is 1.
+    static func path(_ name: String, center: CGPoint, half: Double) -> Path {
+        let file = folder.appendingPathComponent("\(name).imageset/\(name).svg")
+        guard let svg = try? String(contentsOf: file, encoding: .utf8),
+              let open = svg.range(of: " d=\""),
+              let close = svg.range(of: "\"", range: open.upperBound..<svg.endIndex)
+        else { fail("cannot read \(file.path)") }
+        return parse(String(svg[open.upperBound..<close.lowerBound])).applying(
             CGAffineTransform(scaleX: 1 / half, y: 1 / half).translatedBy(x: -center.x, y: -center.y))
     }
 
-    /// Covers the path commands those files use, not SVG in general.
     private static func parse(_ data: String) -> Path {
         let token = try! NSRegularExpression(pattern: "[A-Za-z]|-?(?:\\d+\\.?\\d*|\\.\\d+)(?:e-?\\d+)?")
         let tokens = token.matches(in: data, range: NSRange(data.startIndex..., in: data))
@@ -411,7 +324,7 @@ enum LogoArt {
         var i = 0
 
         func number() -> Double {
-            guard i < tokens.count, let value = Double(tokens[i]) else { preconditionFailure("bad path number") }
+            guard i < tokens.count, let value = Double(tokens[i]) else { fail("bad number in \(command) path data") }
             i += 1
             return value
         }
@@ -451,7 +364,7 @@ enum LogoArt {
                 path.closeSubpath()
                 at = first
             default:
-                preconditionFailure("unsupported path command \(command)")
+                fail("unsupported path command \(command)")
             }
         }
         return path
