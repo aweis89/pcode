@@ -24,7 +24,7 @@ struct PalettePicker: View {
         let isLight = switch typography.canvasMode {
         case .system: colorScheme == .light
         case .light: true
-        case .dark, .hardDark: false
+        case .dark, .hardDark, nil: false
         }
         return AppCanvas(palette: palette, tone: isLight ? .light : typography.hardDark ? .hardDark : .dark)
     }

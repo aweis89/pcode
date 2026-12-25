@@ -148,13 +148,20 @@ extension Typography {
         }
     }
 
-    /// System keeps the last dark canvas picked for its dark side.
-    var canvasMode: CanvasMode {
+    /// Hard Dark is one of Pcode's canvases; a Ghostty theme has no second dark side.
+    var canvasModes: [CanvasMode] {
+        usesGhosttyThemes ? [.system, .light, .dark] : CanvasMode.allCases
+    }
+
+    /// System keeps the last dark canvas picked for its dark side. Nil: no choice made here, and
+    /// the user's Ghostty config decides.
+    var canvasMode: CanvasMode? {
         get {
-            switch windowAppearance ?? Self.configuredAppearance {
+            switch windowAppearance ?? (usesGhosttyThemes ? nil : Self.configuredAppearance) {
             case .system: .system
             case .light: .light
             case .dark: hardDark && !usesGhosttyThemes ? .hardDark : .dark
+            case nil: nil
             }
         }
         set {
@@ -162,18 +169,10 @@ extension Typography {
             case .system: windowAppearance = .system
             case .light: windowAppearance = .light
             case .dark, .hardDark:
-                hardDark = newValue == .hardDark
+                if !usesGhosttyThemes { hardDark = newValue == .hardDark }
                 windowAppearance = .dark
+            case nil: windowAppearance = nil
             }
         }
     }
-
-    /// Before a choice here: the `window-theme` in the user's Ghostty config, else dark.
-    static let configuredAppearance: AppTheme.WindowAppearance = {
-        switch AppTheme.userConfig(arguments: CommandLine.arguments).windowTheme {
-        case "light": .light
-        case "system", "auto": .system
-        default: .dark
-        }
-    }()
 }

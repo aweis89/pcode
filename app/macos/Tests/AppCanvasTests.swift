@@ -90,6 +90,47 @@ struct AppCanvasTests {
         #expect(!typography.usesGhosttyThemes && !typography.hardDark && typography.proseColor == .soft)
     }
 
+    @Test func startsOnTheSideTheGhosttyConfigSuits() {
+        #expect(AppTheme.UserConfig().defaultAppearance == .dark)
+        #expect(AppTheme.UserConfig(windowTheme: "light").defaultAppearance == .light)
+        #expect(AppTheme.UserConfig(windowTheme: "auto").defaultAppearance == .system)
+        #expect(AppTheme.UserConfig(background: "#fdf6e3").defaultAppearance == .light)
+        #expect(AppTheme.UserConfig(background: "#101010").defaultAppearance == .dark)
+    }
+
+    @Test func ghosttyThemesHaveNoHardDark() {
+        let scratch = ScratchDefaults("canvas-ghostty")
+        defer { scratch.remove() }
+        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
+        typography.canvasMode = .hardDark
+        typography.usesGhosttyThemes = true
+        #expect(!typography.canvasModes.contains(.hardDark))
+        typography.canvasMode = .dark
+        typography.usesGhosttyThemes = false
+        #expect(typography.canvasMode == .hardDark, "the canvas choice survives a visit to Ghostty themes")
+        typography.windowAppearance = nil
+        typography.usesGhosttyThemes = true
+        #expect(typography.canvasMode == nil)
+    }
+
+    @Test func openResultsRedrawWhenTheirColorsChange() {
+        let saved = (AppPalette.current, AppPalette.currentProse)
+        defer {
+            AppPalette.use(saved.0)
+            AppPalette.currentProse = saved.1
+        }
+        func card() -> ResultMarkdown {
+            ResultMarkdown(
+                markdown: "Hi", typography: Typography.shared.snapshot, background: .black, foreground: .white,
+                isDark: true, directory: "/", openFile: { _, _, _ in })
+        }
+        AppPalette.currentProse = .soft
+        let before = card()
+        #expect(before == card())
+        AppPalette.currentProse = .tinted
+        #expect(before != card())
+    }
+
     @Test func modeAndProsePersist() {
         let scratch = ScratchDefaults("canvas-persist")
         defer { scratch.remove() }

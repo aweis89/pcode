@@ -54,7 +54,11 @@ struct TranscriptTheme: Equatable {
             of: .black) ?? .textBackgroundColor
         // Only just there: the font already says it is code, and an answer can have a dozen.
         let accent = NSColor.pcodeAccent
-        let inlineFill = accent.withAlphaComponent(isLight ? 0.06 : 0.10)
+        var accentHere = accent
+        NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
+            accentHere = accent.usingColorSpace(.sRGB) ?? accent
+        }
+        let inlineFill = accentHere.withAlphaComponent(isLight ? 0.06 : 0.10)
         let inlineFg = isLight
             ? primaryForeground
             : ProseColor.tinted.color(foreground: primaryForeground, background: background, accent: accent)

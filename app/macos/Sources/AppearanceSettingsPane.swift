@@ -28,8 +28,8 @@ struct AppearanceSettingsPane: View {
 
             Section {
                 Picker("Appearance", selection: $typography.canvasMode) {
-                    ForEach(Typography.CanvasMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
+                    ForEach(typography.canvasModes) { mode in
+                        Text(mode.label).tag(Typography.CanvasMode?.some(mode))
                     }
                 }
                 .pickerStyle(.segmented)

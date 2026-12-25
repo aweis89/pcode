@@ -555,6 +555,10 @@ final class Typography: ObservableObject {
         didSet { defaults.set(usesGhosttyThemes, forKey: Keys.usesGhosttyThemes) }
     }
 
+    /// Where Pcode's canvases start before a choice here, as of the last config load.
+    private(set) static var configuredAppearance =
+        AppTheme.userConfig(arguments: CommandLine.arguments).defaultAppearance
+
     /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
     var canvases: (light: AppCanvas, dark: AppCanvas)? {
         usesGhosttyThemes ? nil : (
@@ -853,6 +857,7 @@ final class Typography: ObservableObject {
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
         let userConfig = AppTheme.userConfig(arguments: CommandLine.arguments)
+        Self.configuredAppearance = userConfig.defaultAppearance
         let choice: AppTheme.Pair
         if let canvases {
             func write(_ canvas: AppCanvas) -> String? {
@@ -875,7 +880,7 @@ final class Typography: ObservableObject {
             codeFamilyAvailable: codeFamilyAvailable,
             theme: choice,
             // Pcode's canvases come in pairs, so a fixed Ghostty background can't pick the side.
-            appearance: usesGhosttyThemes ? windowAppearance : windowAppearance ?? Self.configuredAppearance,
+            appearance: windowAppearance ?? (usesGhosttyThemes ? nil : userConfig.defaultAppearance),
             userConfig: userConfig,
             noThemePath: noThemePath)
         do {
