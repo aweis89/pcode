@@ -259,11 +259,14 @@ QUERIES = {
 
 
 # Commands that change the conversation itself, refused while a turn runs or
-# prompts wait (bar /compact and /continue sent while idle, which go first).
+# prompts wait (bar /compact and /continue sent while idle, which go first, and
+# /continue sent while only MCP servers are being changed, which waits for them).
 # /login is not among them: sent while working, it waits beside the turn.
 IDLE_COMMANDS = frozenset(
     {"/continue", "/retry", "/new", "/delete", "/resume", "/logout", "/compact"}
 )
+
+CONTINUE_COMMANDS = frozenset({"/continue", "/retry"})
 
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
@@ -2038,11 +2041,16 @@ class SessionController:
         """
         name = text.split(maxsplit=1)[0]
         before_queue = name in MODEL_COMMANDS and idle and not self.working()
+        if name in CONTINUE_COMMANDS and self._only_mcp_working():
+            # It queues, as a prompt does, until the servers are ready.
+            before_queue = idle or not self.activity.queued
         # `/new PROMPT` leaves this conversation alone, and bare `/agents` opens
         # the terminal's worker viewer, so neither runs on the session controller.
         background = background_prompt(text) is not None
         terminal_only = background or bare_agents(text)
-        if (
+        if name in CONTINUE_COMMANDS and self._about_to_continue():
+            pass  # Sent twice, as by a second click: once is what was meant.
+        elif (
             name in IDLE_COMMANDS
             and (self.activity.busy or self.activity.queued)
             and not before_queue
@@ -2071,6 +2079,20 @@ class SessionController:
                 self.view.command_finished()
         await self.follow_up(tag)
         self.view.session_changed()
+
+    def _about_to_continue(self) -> bool:
+        """Whether a `/continue` already waits, or was taken and has yet to begin."""
+        turn = self.turns.current
+        return any(message.mode == "continue" for message in self.queue.waiting) or (
+            self.turns.starting and turn.stop is None and turn.message.mode == "continue"
+        )
+
+    def _only_mcp_working(self) -> bool:
+        """Whether MCP servers being changed are all that runs."""
+        running = [task for task in self.tasks() if not task.done()]
+        return running == [self.mcp_servers.task] and not (
+            self.turns.starting or self.command_jobs.running
+        )
 
     async def follow_up(self, tag=None) -> None:
         """Do what the command just handled asked for once its handler returned."""
