@@ -1096,6 +1096,8 @@ final class TranscriptScrollView: VirtualizedScrollView {
         let bottom = bottomOffset + 14
         let jumpY = isFlipped ? bounds.height - bottom - side : bottom
         jumpToBottomButton.frame = CGRect(x: x, y: jumpY, width: side, height: side)
+        // The viewport can shrink or grow over the heading without scrolling.
+        liveHeadingMoved()
     }
 }
 

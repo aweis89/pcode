@@ -54,6 +54,32 @@ struct LogoSpinnerTests {
         }
     }
 
+    /// Tinting flattens a picture that has its own colours, so only attention may.
+    @Test func aColourLogoKeepsItsColoursUntilItNeedsAttention() throws {
+        func colorfulness(attention: Double) throws -> Set<Int> {
+            let amber = ActivityState.attentionColors(isLight: false)
+            let view = Canvas { gc, size in
+                let frame = SpinFrame(
+                    size: size, t: 800_000_000, dt: 0, w: [0, 1, 0, 0], c1: amber.primary, c2: amber.secondary,
+                    isLight: false, attention: attention)
+                ProviderLogo.antigravity.spin(&gc, frame, SpinScratch())
+            }
+            .frame(width: 26, height: 26)
+            let image = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+            var hues: Set<Int> = []
+            for x in 0..<image.pixelsWide {
+                for y in 0..<image.pixelsHigh {
+                    guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.35, color.saturationComponent > 0.2 else { continue }
+                    hues.insert(Int(color.hueComponent * 12))
+                }
+            }
+            return hues
+        }
+        #expect(try colorfulness(attention: 0).count > 2)
+        #expect(try colorfulness(attention: 1).count <= 2)
+    }
+
     /// Calm beside the transcript's own spinner, except that a wait for the reader stays amber.
     @Test func itActsOutThePhaseOnlyWhileTheHeadingIsOutOfView() {
         #expect(ActivityState.classify(ModelLogoActivity.shownPhase("Running command", headingInView: true)) == .waiting)
@@ -101,6 +127,20 @@ struct LogoSpinnerTests {
         #expect(!pane.headingSight.isInView)
 
         doc.scrollToBottomAndPin()
+        try await settle()
+        #expect(pane.headingSight.isInView)
+
+        // Scrolled up a little, then something grows over the heading: nothing scrolls.
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 20))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        doc.handleWillStartLiveScroll()
+        doc.handleDidEndLiveScroll()
+        try await settle()
+        try #require(pane.headingSight.isInView && !doc.following.followsBottom)
+        scroll.bottomContentInset = 100
+        try await settle()
+        #expect(!pane.headingSight.isInView)
+        scroll.bottomContentInset = 0
         try await settle()
         #expect(pane.headingSight.isInView)
 

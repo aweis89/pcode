@@ -9,7 +9,8 @@ extension ProviderLogo {
         case .claude: ClaudeLogoSpinner.draw
         case .openai: OpenAILogoSpinner.draw
         case .google: GoogleLogoSpinner.draw
-        case .anthropic, .antigravity, .grok, .ollama, .openrouter: LogoPulse.draw(assetName)
+        case .antigravity: LogoPulse.draw(assetName, hasOwnColors: true)
+        case .anthropic, .grok, .ollama, .openrouter: LogoPulse.draw(assetName, hasOwnColors: false)
         }
     }
 
@@ -309,20 +310,31 @@ enum GoogleLogoSpinner {
 
 enum LogoPulse {
     /// Fades and swells the bundled image `asset`, deeper while there is something to show
-    /// than while waiting. One without colours of its own takes the frame's.
-    static func draw(_ asset: String) -> SpinDraw {
+    /// than while waiting. One without colours of its own takes the frame's; one with them
+    /// is only tinted for attention.
+    static func draw(_ asset: String, hasOwnColors: Bool) -> SpinDraw {
         let image = Image(asset)
         return { gc, f, _ in
             let rest = 0.5 - 0.5 * sin(f.t * 3)
-            var logo = gc.resolve(image)
-            logo.shading = .color(f.color(0))
+            let logo = gc.resolve(image)
+            var tinted = logo
+            tinted.shading = .color(f.color(0))
             gc.opacity = 1 - f.blend(0.40, 0.60, 0.60, 0.60) * rest
             // Artwork needn't be square: fit it as the still logo does.
             let fit = min(f.size.width / logo.size.width, f.size.height / logo.size.height)
             let scale = fit * (1 - f.blend(0.05, 0.12, 0.12, 0.12) * rest)
             let size = CGSize(width: logo.size.width * scale, height: logo.size.height * scale)
-            gc.draw(
-                logo, in: CGRect(x: f.cx - size.width / 2, y: f.cy - size.height / 2, width: size.width, height: size.height))
+            let rect = CGRect(
+                x: f.cx - size.width / 2, y: f.cy - size.height / 2, width: size.width, height: size.height)
+            guard hasOwnColors else { return gc.draw(tinted, in: rect) }
+            // A true crossfade: laid over the picture, the tint would let its colours through.
+            gc.drawLayer { layer in
+                layer.opacity = 1 - f.attention
+                layer.draw(logo, in: rect)
+                layer.opacity = f.attention
+                layer.blendMode = .plusLighter
+                layer.draw(tinted, in: rect)
+            }
         }
     }
 }
