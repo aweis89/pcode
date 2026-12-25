@@ -112,6 +112,8 @@ struct ComposerModelPillLabel: View {
     var showsLogo = true
     /// The model's thinking effort, as the row has room to say it; nil for a model without one.
     var effort: String?
+    /// What the model is doing, which its logo moves to; nil while idle.
+    var activity: ActivityState?
 
     static let logoSize: CGFloat = 13
 
@@ -145,8 +147,7 @@ struct ComposerModelPillLabel: View {
             }
             if let provider = display.provider {
                 if showsLogo, let logo = ProviderLogo(provider: provider) {
-                    ProviderLogoView(logo: logo, size: Self.logoSize)
-                        .foregroundStyle(.secondary)
+                    LiveProviderLogo(logo: logo, size: Self.logoSize, isDark: isDark, activity: activity)
                 }
                 Text(ComposerCompaction.providerLabel(provider))
                     .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
@@ -905,7 +906,9 @@ struct ComposerModelPill: View {
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
                 isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo,
-                effort: effortLabel
+                effort: effortLabel,
+                activity: LiveProviderLogo.activity(
+                    phase: session.composerStatus.phase, isRunning: session.isTurnRunning && !session.state.isOnlyMCPWork)
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(
