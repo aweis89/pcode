@@ -364,7 +364,7 @@ struct InspectorFilesTabView: View {
                 } label: {
                     Text("Save")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.pcodeOnAccent)
                         .padding(.horizontal, 8)
                         .frame(height: 19)
                         .background(

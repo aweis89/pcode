@@ -989,12 +989,12 @@ struct InspectorSplit<MainContent: View>: View {
                 if waitingCount > 0 {
                     Image(systemName: "questionmark.circle.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.pcodeAttention)
                 } else if running {
                     InspectorPulseDot(pulsing: true)
                 } else if hasFailure {
                     Circle()
-                        .fill(Color.orange.opacity(0.85))
+                        .fill(Color.pcodeAttention.opacity(0.85))
                         .frame(width: 5, height: 5)
                 }
                 if count > 0 {

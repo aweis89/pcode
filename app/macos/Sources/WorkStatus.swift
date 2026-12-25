@@ -672,9 +672,9 @@ struct WorkStatusButton<Details: View>: View {
                     Text(lines.filesLabel).foregroundStyle(.secondary)
                 } else {
                     Text(verbatim: "+\(WorkGlance.compactCount(lines.added))")
-                        .foregroundStyle(Color.pcodeSuccess.opacity(0.88))
+                        .foregroundStyle(Color.green.opacity(0.88))
                     Text(verbatim: "\u{2212}\(WorkGlance.compactCount(lines.removed))")
-                        .foregroundStyle(Color.pcodeError.opacity(0.88))
+                        .foregroundStyle(Color.red.opacity(0.88))
                 }
             }
             if let status = glance.status {

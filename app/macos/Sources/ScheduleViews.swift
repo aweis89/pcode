@@ -420,7 +420,7 @@ struct ScheduleSheet: View {
         } label: {
             Text(ScheduleRule.dayLabels[day])
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(on ? Color.white : Color.secondary)
+                .foregroundStyle(on ? Color.pcodeOnAccent : Color.secondary)
                 .frame(width: 36, height: 22)
                 .background(
                     on ? Color.accentColor : Color.primary.opacity(0.06),

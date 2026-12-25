@@ -6068,8 +6068,8 @@ struct TranscriptTests {
         let warnColor = warnAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let errColor = errAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         #expect(infoColor == theme.secondaryForeground)
-        #expect(warnColor == NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0))
-        #expect(errColor == .systemRed)
+        #expect(warnColor == .pcodeAttention)
+        #expect(errColor == .pcodeError)
 
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = NSRect(x: 0, y: 0, width: 640, height: 400)
@@ -7482,11 +7482,11 @@ struct TranscriptTests {
             // Turn-level errors and turn-failed status remain full-contrast systemRed.
             let noteAttr = NoteRowView.attributedText(for: "Turn failed", tone: .error, typography: snap, theme: theme)
             let noteColor = noteAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-            #expect(noteColor == .systemRed)
+            #expect(noteColor == .pcodeError)
 
             let statusAttr = StatusRowView.attributedText(for: .failed, typography: snap, theme: theme)
             let statusColor = statusAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-            #expect(statusColor == .systemRed)
+            #expect(statusColor == .pcodeError)
         }
     }
 
@@ -7592,14 +7592,12 @@ struct TranscriptTests {
         #expect(abs(promptView.topDivider.frame.height - expectedHairline) < 0.001)
         #expect(abs(promptView.bottomDivider.frame.height - expectedHairline) < 0.001)
 
-        // Light-mode warning uses deeper burnt amber rather than raw `.systemOrange`.
         let lightWarn = NoteRowView.attributedText(for: "Watch out", tone: .warning, typography: snap, theme: lightTheme)
         let darkWarn = NoteRowView.attributedText(for: "Watch out", tone: .warning, typography: snap, theme: darkTheme)
         let lightColor = lightWarn.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let darkColor = darkWarn.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-        #expect(darkColor == .systemOrange)
-        #expect(lightColor != .systemOrange)
-        #expect(lightColor == NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0))
+        #expect(darkColor == .pcodeAttention)
+        #expect(lightColor == .pcodeAttention)
 
         // The idle copy icon is quiet but findable, and the row keeps its height.
         let actionsRow = AnswerActionsRowView()
@@ -9141,7 +9139,7 @@ extension TranscriptTests {
         #expect(StatusRowView.displayLabel(for: .interrupted) == "Interrupted")
         let styled = StatusRowView.attributedText(for: .interrupted, typography: typography, theme: theme)
         #expect(styled.string == "Interrupted")
-        #expect((styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .systemOrange)
+        #expect((styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .pcodeAttention)
 
         // Preloading a history whose trailing main turn never received `.turnEnded` tracks
         // `hasOpenMainTurn == true` WITHOUT prematurely emitting an `.interrupted` status row

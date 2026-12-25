@@ -1599,7 +1599,7 @@ enum ForkSheetPresenter {
             },
             onCancel: cancelOnce
         )
-        let host = NSHostingController(rootView: root)
+        let host = NSHostingController(rootView: root.pcodePalette())
         sheet.contentViewController = host
         let fitting = host.sizeThatFits(in: CGSize(width: 490, height: 520))
         sheet.setContentSize(NSSize(width: 490, height: max(360, ceil(fitting.height))))

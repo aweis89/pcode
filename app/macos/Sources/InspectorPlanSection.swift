@@ -27,7 +27,7 @@ struct InspectorPlanSection: View {
                 header(items)
                 PlanProgressBar(
                     fraction: PlanProgress.fraction(items) ?? 0,
-                    tint: PlanProgress.isComplete(items) ? Color.green.opacity(0.9) : .accentColor)
+                    tint: PlanProgress.isComplete(items) ? Color.pcodeSuccess.opacity(0.9) : .accentColor)
                     .frame(height: 2)
                     .padding(.horizontal, 10)
                     .padding(.bottom, state.isPlanExpanded ? 4 : 8)
@@ -78,7 +78,7 @@ struct InspectorPlanSection: View {
                 if complete {
                     Image(systemName: "checkmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.green.opacity(0.9))
+                        .foregroundStyle(Color.pcodeSuccess.opacity(0.9))
                         .accessibilityHidden(true)
                 }
                 Text(PlanProgress.countLabel(items))

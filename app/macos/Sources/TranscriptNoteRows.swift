@@ -85,11 +85,9 @@ final class NoteRowView: NSView, TranscriptRowHosting {
         case .info, .resolvedError:
             color = theme.secondaryForeground
         case .warning:
-            color = theme.isDark
-                ? .systemOrange
-                : NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0)
+            color = .pcodeAttention
         case .error:
-            color = .systemRed
+            color = .pcodeError
         }
         let paragraph = NSMutableParagraphStyle()
         let lineHeight = typography.lineHeight(scale: Self.fontScale)
@@ -347,10 +345,10 @@ final class StatusRowView: NSView, TranscriptRowHosting {
     ) -> NSAttributedString {
         let color: NSColor
         switch status {
-        case .running: color = theme.accent
-        case .cancelled: color = .systemOrange
-        case .failed: color = .systemRed
-        case .interrupted: color = .systemOrange
+        case .running: color = .pcodeRunning
+        case .cancelled: color = .pcodeAttention
+        case .failed: color = .pcodeError
+        case .interrupted: color = .pcodeAttention
         case .complete: color = theme.secondaryForeground
         }
         return NSAttributedString(

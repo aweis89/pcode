@@ -1302,7 +1302,7 @@ struct ConversationTreeView: View {
         let fg: Color
         let bg: Color
         if isPrimary {
-            fg = disabled ? Color.secondary.opacity(0.50) : Color.white
+            fg = disabled ? Color.secondary.opacity(0.50) : Color.pcodeOnAccent
             bg = disabled
                 ? Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
                 : Color.accentColor

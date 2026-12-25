@@ -1098,6 +1098,8 @@ final class PulseDotNSView: NSView {
     private let minOpacity: Float
     private let duration: TimeInterval
     private var configuredDiameter: CGFloat = 0
+    /// Pulsing means live work; a still dot only marks something unseen.
+    private var pulsing = false
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1150,6 +1152,7 @@ final class PulseDotNSView: NSView {
 
     func update(pulsing: Bool, diameter: CGFloat, environmentOnScreen: Bool) {
         configuredDiameter = diameter
+        self.pulsing = pulsing
         animationController?.setEnvironmentVisible(environmentOnScreen)
         animationController?.setRequested(pulsing)
         applyLayoutAndColor(diameter: diameter)
@@ -1207,13 +1210,12 @@ final class PulseDotNSView: NSView {
     }
 
     private func applyColor() {
-        var accent = NSColor.pcodeAccent.cgColor
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            accent = NSColor.pcodeAccent.cgColor
-        }
+        let color: NSColor = pulsing ? .pcodeRunning : .pcodeAccent
+        var resolved = color.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { resolved = color.cgColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        dotLayer.backgroundColor = accent
+        dotLayer.backgroundColor = resolved
         CATransaction.commit()
     }
 }

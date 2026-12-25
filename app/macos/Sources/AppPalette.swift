@@ -155,6 +155,10 @@ extension NSColor {
     static var pcodeError: NSColor { AppPalette.current.color(.error) }
     static var pcodeLink: NSColor { AppPalette.current.color(.link) }
     static var pcodeSideThread: NSColor { AppPalette.current.color(.sideThread) }
+    /// Symbols and text on a fill of the accent. Every dark-canvas accent is too bright for white.
+    static let pcodeOnAccent = NSColor(name: "pcode.onAccent") {
+        $0.isDark ? NSColor(hex: AppPalette.inkOnAccent) : .white
+    }
 }
 
 /// For SwiftUI. `Color.accentColor` is the palette's accent too, under `pcodePalette()`.
@@ -165,7 +169,6 @@ extension ShapeStyle where Self == Color {
     static var pcodeSuccess: Color { LiveColors.success }
     static var pcodeError: Color { LiveColors.error }
     static var pcodeSideThread: Color { LiveColors.sideThread }
-    /// Symbols and text on a fill of the accent. Every dark-canvas accent is too bright for white.
     static var pcodeOnAccent: Color { LiveColors.onAccent }
 }
 
@@ -176,9 +179,7 @@ private enum LiveColors {
     static let success = AppPalette.live(.success)
     static let error = AppPalette.live(.error)
     static let sideThread = AppPalette.live(.sideThread)
-    static let onAccent = Color(nsColor: NSColor(name: "pcode.onAccent") {
-        $0.isDark ? NSColor(hex: AppPalette.inkOnAccent) : .white
-    })
+    static let onAccent = Color(nsColor: .pcodeOnAccent)
 }
 
 extension AppPalette {

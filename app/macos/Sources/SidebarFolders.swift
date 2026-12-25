@@ -729,14 +729,14 @@ private struct FolderHeader<FolderMenu: View>: View {
             HStack(spacing: 5) {
                 if counts.waiting > 0 {
                     HStack(spacing: 3) {
-                        Circle().fill(Color.orange).frame(width: 6, height: 6)
+                        Circle().fill(Color.pcodeAttention).frame(width: 6, height: 6)
                         collapsedCount(counts.waiting)
                     }
                     .help("\(counts.waiting) waiting for your input")
                 }
                 if counts.failed > 0 {
                     HStack(spacing: 3) {
-                        Circle().fill(Color.red).frame(width: 6, height: 6)
+                        Circle().fill(Color.pcodeError).frame(width: 6, height: 6)
                         collapsedCount(counts.failed)
                     }
                     .help("\(counts.failed) failed or incomplete")

@@ -362,7 +362,7 @@ struct NotificationBell: View {
                 .frame(width: ChromeStyle.titleBarIconWidth, height: ChromeStyle.titleBarControlHeight)
                 .overlay(alignment: .topTrailing) {
                     if let label = Unread.badgeLabel(count) {
-                        Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                        Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(Color.pcodeOnAccent)
                             .padding(.horizontal, 3).frame(minWidth: 13, minHeight: 13)
                             .background(Color.accentColor, in: Capsule())
                             .offset(x: 1, y: 0)

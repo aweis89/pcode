@@ -366,7 +366,7 @@ struct BrowserAssistantToggle: View {
         func makeBody(configuration: Configuration) -> some View {
             let pressed = configuration.isPressed
             return configuration.label
-                .foregroundStyle(active ? Color.white : Color.accentColor)
+                .foregroundStyle(active ? Color.pcodeOnAccent : Color.accentColor)
                 .background {
                     if grouped {
                         active

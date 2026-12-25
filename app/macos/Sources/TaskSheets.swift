@@ -2209,7 +2209,7 @@ struct TodoPickerSheet: View {
                             let isBlocked = !blockers.isEmpty
                             HStack(alignment: .center, spacing: 8) {
                                 Circle()
-                                    .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
+                                    .fill(isBlocked ? Color.pcodeAttention : Color.secondary.opacity(0.45))
                                     .frame(width: 7, height: 7)
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -2220,7 +2220,7 @@ struct TodoPickerSheet: View {
                                         if isBlocked {
                                             Text("Blocked")
                                                 .font(.caption2.weight(.medium))
-                                                .foregroundStyle(.orange)
+                                                .foregroundStyle(.pcodeAttention)
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
                                                 .background(Color.orange.opacity(0.14), in: Capsule())

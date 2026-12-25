@@ -67,7 +67,7 @@ struct DictationBar: View {
             } label: {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11 * scale, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.pcodeOnAccent)
                     .frame(width: side, height: side)
                     .background(Circle().fill(Color(nsColor: accent)))
                     .contentShape(Circle())

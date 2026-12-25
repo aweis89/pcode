@@ -294,7 +294,7 @@ struct ResultCard: View {
                 Spacer(minLength: 8)
                 Text(item.statusLine)
                     .font(.system(size: 11))
-                    .foregroundStyle(item.needsInput ? Color.orange : Color.secondary)
+                    .foregroundStyle(item.needsInput ? Color.pcodeAttention : Color.secondary)
                     .lineLimit(1)
             }
             if !item.summary.isEmpty {
@@ -356,9 +356,9 @@ struct ResultCard: View {
     private func checkGlyph(_ observed: SessionResults.Check.Observed?) -> some View {
         switch observed {
         case .passed:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeSuccess)
         case .failed:
-            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.red)
+            Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.pcodeError)
         case .running:
             RunningDot().frame(width: 11, height: 11)
         case .ran:
@@ -996,6 +996,7 @@ enum TranscriptResultFooter {
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .pcodePalette()
         }
     }
 

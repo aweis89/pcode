@@ -18,7 +18,7 @@ struct QuickKeycap: View {
         let shape = RoundedRectangle(cornerRadius: regular ? 5.5 : 4, style: .continuous)
         Text(label)
             .font(.system(size: regular ? 12 : 10, weight: .semibold, design: .rounded))
-            .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .foregroundStyle(highlighted ? AnyShapeStyle(Color.pcodeOnAccent) : AnyShapeStyle(.primary))
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, regular ? 6 : 4)

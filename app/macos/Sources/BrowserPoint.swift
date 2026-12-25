@@ -657,16 +657,16 @@ final class BrowserPointOverlayView: NSView {
             color.setStroke()
             path.lineWidth = 2
             path.stroke()
-            drawTag(highlight.label, near: rect, color: color)
+            drawTag(highlight.label, near: rect, color: color, ink: rejected ? .white : .pcodeOnAccent)
         }
         drawHint()
     }
 
-    private func drawTag(_ text: String, near rect: CGRect, color: NSColor) {
+    private func drawTag(_ text: String, near rect: CGRect, color: NSColor, ink: NSColor) {
         guard !text.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: ink,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let box = CGSize(width: min(size.width + 10, bounds.width - 8), height: size.height + 4)
@@ -840,7 +840,7 @@ struct BrowserPointButton: View {
         func makeBody(configuration: Configuration) -> some View {
             let highlight = enabled && (hovering || configuration.isPressed)
             return configuration.label
-                .foregroundStyle(active ? Color.white : Color.accentColor)
+                .foregroundStyle(active ? Color.pcodeOnAccent : Color.accentColor)
                 .background(
                     active
                         ? Color.accentColor

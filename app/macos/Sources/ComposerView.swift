@@ -1402,7 +1402,7 @@ private struct ComposerNotice: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Circle()
-                .fill(isError ? Color.red : Color.orange)
+                .fill(isError ? Color.pcodeError : Color.pcodeAttention)
                 .frame(width: 7, height: 7)
                 .padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
