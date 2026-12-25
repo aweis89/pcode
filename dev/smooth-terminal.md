@@ -8,6 +8,11 @@ program asks it to. It is for people who want pcode in a terminal rather than
 in Pcode.app, and shares no code with that app. It revives the terminal half
 of the archived `aweis89/ghostty-smooth` fork (its `pcode-smooth` branch).
 
+That fork started from Travis Pinney's `tlpinney/ghostty` (branch `smooth`):
+pixel scrolling, app-declared regions and the `smooth;` protocol up to version
+3 are his. Ours start at 4: `advance`, reveals, reader mode. Credit him in
+anything public.
+
 ## Pieces
 
 - `terminal/ghostty.lock`, `terminal/patches/`: the upstream commit and our

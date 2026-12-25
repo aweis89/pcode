@@ -8,6 +8,10 @@ Programs declare scroll regions with 'ESC _ smooth;... ESC \' and ask for
 support with 'smooth;?' (protocol 10). The renderer glides scrolled rows in,
 fades the bottom edge and reveals new rows on its own frame clock. The
 'reader' key table glides back through scrollback.
+
+Builds on Travis Pinney's work in tlpinney/ghostty (branch smooth): the
+pixel-shifted scrollback and app regions, the region and shift commands,
+pointer mapping and the capability query (protocols 1 to 3).
 ---
  src/Surface.zig                    |  300 ++++-
  src/config/Config.zig              |  124 +-
