@@ -11,7 +11,7 @@ hidden overscan row. pcode hands each settled batch of rows to scrollback in
 one synchronized frame and sends a batch ``advance`` for the rows it scrolled,
 plus ``reveal`` animations for the rows it committed. The terminal paces the
 rest on its own frame clock: a conveyor glide whose speed follows its own
-backlog, a soft bottom-edge dissolve, and a queue of ink-sweep (prose) and
+backlog, a soft-edge dissolve, and a queue of ink-sweep (prose) and
 curtain (everything else) reveals, so pcode's busy event loop cannot make the
 motion stutter.
 
@@ -25,7 +25,7 @@ import math
 import re
 
 # The smooth-scroll protocol pcode speaks: 9 adds batch conveyor glides of up
-# to MAX_BATCH_GLIDE rows backed by scrollback, soft bottom-edge dissolve, and
+# to MAX_BATCH_GLIDE rows backed by scrollback, soft-edge dissolve, and
 # queued multi-segment ink-sweep / curtain reveals with signed rows; 10 adds
 # reader-mode row marks and park. The glide works from MIN_PROTOCOL up, since
 # older fork builds still answer 9; marks need MARKS_PROTOCOL.
@@ -44,7 +44,7 @@ VERSION = re.compile(rb"ok;(\d{1,4})")
 MAX_BATCH_GLIDE = 128
 BATCH_MIN_RATE = 5.0
 BATCH_MAX_RATE = 30.0
-BATCH_CATCH_UP_SECONDS = 2.5
+BATCH_CATCH_UP_SECONDS = 1.5
 ADVANCE_BATCH = 1
 ADVANCE_FADE = 2
 REVEAL_SWEEP = 0
@@ -164,7 +164,7 @@ def advance(rows: int, region: int = REGION_ID, flags: int = 0) -> str:
     Plain, the terminal springs the region back into place (a few rows at
     most; it jumps the rest). ``ADVANCE_BATCH`` queues the rows on its
     conveyor instead, which adapts its speed to the backlog, and
-    ``ADVANCE_FADE`` softens the region's bottom edge while it glides.
+    ``ADVANCE_FADE`` softens the region's edges while it glides.
     """
     if flags:
         return f"\x1b_smooth;advance;{region};{rows};0;{flags}\x1b\\"
