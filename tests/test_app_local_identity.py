@@ -14,7 +14,9 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS co
 
 
 def run(*args: str | Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, check=True, capture_output=True, text=True)
+    result = subprocess.run(args, capture_output=True, text=True)
+    assert result.returncode == 0, f"{args[0]} failed: {result.stderr}"
+    return result
 
 
 @pytest.fixture
