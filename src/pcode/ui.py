@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
-from functools import cache, cached_property, lru_cache, partial, wraps
+from functools import cache, lru_cache, partial, wraps
 from io import StringIO
 from time import monotonic
 from time import time as wall_time
@@ -50,7 +50,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from pcode import glyphs, kitty_spinner
+from pcode import glyphs, kitty_spinner, smooth_scroll
 from pcode.activity import NOTICE_SECONDS as NOTICE_SECONDS
 from pcode.activity import SYSTEM_COMMAND_LABELS, ActivityState
 from pcode.activity import TOOL_LINGER_SECONDS as TOOL_LINGER_SECONDS
@@ -71,12 +71,14 @@ from pcode.edit_transcript import (
 )
 from pcode.file_refs import FileReferenceCompleter, ReferenceLexer, reference_fragment
 from pcode.frame import TITLE_CHROME, Frame
+from pcode.glide import GlidingOutput, MeasuredSplit, layout_top_row
 from pcode.input_keys import configure_newline_keys
 from pcode.jobs import WATCHED_PREFIX
 from pcode.keyboard_protocol import keyboard_output
 from pcode.keymap import PromptKeymap
 from pcode.layout_speed import install_fast_layout_division
 from pcode.markdown import Markdown
+from pcode.pacing import OSC, Pacer, QueuedRow, split_rows, typed_prose
 from pcode.popup_ui import shortcut_hint
 from pcode.preferences import (
     COMMAND_MODES,
@@ -90,6 +92,7 @@ from pcode.preferences import (
 )
 from pcode.prefix_keys import PrefixKeys, shortcut_label
 from pcode.prompt_keys import PromptCallbacks, prompt_key_bindings
+from pcode.row_marks import marking, take_mark
 from pcode.runtime import (
     CacheBust,
     CommandOutput,
@@ -105,7 +108,12 @@ from pcode.syntax_colors import derive_colors
 from pcode.task_prompt import TaskPrompt
 from pcode.terminal_color import color_depth, true_color
 from pcode.terminal_text import safe_text
-from pcode.theme import detect_theme, terminal_background
+from pcode.theme import (
+    detect_theme,
+    glide_supported,
+    marks_supported,
+    terminal_background,
+)
 from pcode.theme_gallery import SyntaxGallery
 from pcode.thinking_markdown import ThinkingMarkdown
 from pcode.tool_display import (
@@ -1715,18 +1723,6 @@ class Handoff:
         self.rows_written: int | None = None
 
 
-def layout_top_row(app: Application) -> int | None:
-    """The terminal row the editor starts on, if the renderer still knows it."""
-    renderer = app.renderer
-    if (
-        renderer._in_alternate_screen
-        or renderer._min_available_height <= 0
-        or renderer._last_size != app.output.get_size()
-    ):
-        return None
-    return renderer.rows_above_layout + 1
-
-
 @asynccontextmanager
 async def suspended_editor(app: Application, *, atomic: bool = False):
     """Hand the terminal to direct output, then repaint the editor exactly once.
@@ -2051,137 +2047,6 @@ def install_nowrap_editor(app: Application) -> None:
     renderer.reset = wrapping_reset
 
 
-# Frames a paced backlog takes to drain, so a settled block rolls out row by
-# row when small and lands within about a second however big it is.
-PACED_DRAIN_FRAMES = 30
-# Typed prose advances every TYPED_STEP_FRAMES frames (every frame: 30 a
-# second). A step reveals TYPED_CHARS_PER_STEP characters (about 270 a second,
-# a little under a model's own pace, so each line reads as it lands), sped up
-# so a backlog types out within TYPED_DRAIN_STEPS steps (about two seconds).
-TYPED_STEP_FRAMES = 1
-TYPED_CHARS_PER_STEP = 9
-TYPED_DRAIN_STEPS = 60
-
-# Rich writes only SGR styles and OSC 8 hyperlinks. prompt_toolkit's ANSI parser
-# knows SGR but would print an OSC's payload as text, so the live row drops them.
-OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-ESCAPES = re.compile(OSC.pattern + r"|\x1b\[[0-?]*[ -/]*[@-~]")
-# Blocks whose rows only make sense whole: typing them out character by
-# character would show a half-drawn rule, table border, or code line.
-UNTYPED_TOKENS = frozenset({"fence", "code_block", "table_open", "html_block", "hr"})
-
-
-def typed_prose(objects: tuple) -> bool:
-    """Whether a write is prose that reads well typed out rather than rolled in."""
-    if not objects:
-        return False
-    for obj in objects:
-        if isinstance(obj, RichMarkdown):
-            tokens = obj.parsed
-        elif isinstance(obj, ThinkingMarkdown):
-            tokens = Markdown(obj.source).parsed
-        else:
-            return False
-        if any(token.type in UNTYPED_TOKENS for token in tokens):
-            return False
-    return True
-
-
-@dataclass
-class QueuedRow:
-    """One rendered row waiting for scrollback.
-
-    ``visible`` counts what a reader sees, without escapes or the trailing
-    padding Rich adds, so a blank row costs nothing to reveal. ``lead`` is its
-    leading indentation, shown at once so a centred heading or indented list
-    item does not spend frames typing spaces. Both are computed on first use:
-    a replay queues every row but writes them all without asking.
-    """
-
-    text: str
-    typed: bool = False
-
-    @cached_property
-    def _plain(self) -> str:
-        return ESCAPES.sub("", self.text).rstrip()
-
-    @property
-    def visible(self) -> int:
-        return len(self._plain)
-
-    @property
-    def lead(self) -> int:
-        return len(self._plain) - len(self._plain.lstrip())
-
-
-@dataclass
-class Pacer:
-    """How fast queued rows come out, frame by frame; see ``advance``.
-
-    The rates are fixed when rows arrive rather than recomputed as they
-    leave, or the tail of a backlog would crawl. ``reset`` once it drains.
-    """
-
-    reveal_rate: int = 0
-    type_rate: int = 0
-    # Frames skipped since the last typing step; see TYPED_STEP_FRAMES.
-    skipped: int = 0
-
-    def reset(self) -> None:
-        self.reveal_rate = self.type_rate = self.skipped = 0
-
-    def advance(self, rows: list[QueuedRow], typed: int) -> tuple[int, int]:
-        """One paced frame: whole rows now due, and characters shown of the next.
-
-        ``typed`` is how much of ``rows[0]`` is already shown. Rows roll in one
-        at a time and prose types out a few characters a step; both speed up so
-        a backlog never falls far behind. Blank rows are free, so the gap
-        between paragraphs does not stall the reveal, and so is a typed row's
-        indentation.
-        """
-        self.reveal_rate = max(self.reveal_rate, -(-len(rows) // PACED_DRAIN_FRAMES))
-        if typed and rows[0].typed and self.skipped < TYPED_STEP_FRAMES - 1:
-            # Mid-row and between steps: nothing moves this frame.
-            self.skipped += 1
-            return 0, typed
-        self.skipped = 0
-        backlog = sum(row.visible for row in rows if row.typed) - typed
-        self.type_rate = max(
-            self.type_rate,
-            TYPED_CHARS_PER_STEP,
-            -(-backlog // TYPED_DRAIN_STEPS),
-        )
-        reveal, chars = self.reveal_rate, self.type_rate
-        due = 0
-        for row in rows:
-            if row.typed:
-                typed = max(typed, row.lead)
-                if row.visible - typed > chars:
-                    return due, typed + chars
-                chars -= row.visible - typed
-                typed = 0
-            elif row.visible:
-                if not reveal:
-                    break
-                reveal -= 1
-            due += 1
-        return due, 0
-
-
-def split_rows(text: str) -> list[str]:
-    """Split rendered output into rows, each keeping its newline.
-
-    Only ``\\n`` ends a row; ``str.splitlines`` would also split on control
-    characters that escape sequences never contain but text could.
-    """
-    rows = text.split("\n")
-    last = rows.pop()
-    result = [row + "\n" for row in rows]
-    if last:
-        result.append(last)
-    return result
-
-
 class RowCounter:
     """Tee for the Rich console's file that counts the rows a batch advances.
 
@@ -2233,7 +2098,7 @@ def settled_lines(source: str) -> int:
     return end
 
 
-class TerminalOutput:
+class TerminalOutput(GlidingOutput):
     """Commit completed Markdown blocks once; buffer unfinished text.
 
     All writes run through one batched terminal handoff. Never hold the handoff
@@ -2287,11 +2152,32 @@ class TerminalOutput:
         self._queued_transient: list[tuple[tuple, int]] = []
         # Absolute index of ``rows[0]``: rows written or dropped so far.
         self._row_base = 0
+        self._init_glide()
+        # Reader mode (protocol 10): write each row's mark, and arm a park
+        # before the next submitted prompt (`begin_turn`) once it is rendered.
+        self.marks = False
+        self.park = False
+        # The submitted prompt's write, whose turn row takes the park.
+        self._park_entry = None
+        # The turn ended: once its last rows are written, end its park.
+        self._park_off = False
+        # Whether the pending replay keeps a reader's place (`regenerate`), and
+        # the marks written since the screen was last cleared, to tell the
+        # terminal how many a replay adds (`smooth_scroll.replay_end`).
+        self._same_content = False
+        self._marks_written = 0
 
-    def regenerate(self, replay) -> None:
-        """Clear the screen and write `replay()` on the next flush."""
+    def regenerate(self, replay, *, same_content: bool = False) -> None:
+        """Clear the screen and write `replay()` on the next flush.
+
+        `same_content` says the replay rewrites what is there at another
+        size (a resize), so a reader scrolled back can be kept at their
+        place. A display toggle or a restored session moves the marks that
+        place is found by.
+        """
         # Coalesce requests. Snapshot only inside the handoff so arrivals during
         # the CPR await are included exactly once, including queued writes.
+        self._same_content = same_content and (self._regenerate is None or self._same_content)
         self._regenerate = replay
         self.changed.set()
 
@@ -2305,10 +2191,26 @@ class TerminalOutput:
     def begin_turn(self, prompt: str, *, source: str = "") -> None:
         # The live row shows the running tool, not the prompt, so the quote goes
         # to scrollback as soon as the turn starts rather than waiting for output.
+        self._park_off = False
+        start = len(self.pending)
         if source:
             self.commit_user(prompt, source=source)
         else:
             self.commit_user(prompt)
+        # The park belongs to this prompt's own write, not to whichever turn
+        # row is queued next (a steering prompt still pending, say).
+        self._park_entry = (
+            next(
+                (
+                    entry
+                    for entry in self.pending[start:]
+                    if any(isinstance(obj, TaskPrompt) for obj in entry[0])
+                ),
+                None,
+            )
+            if self.park
+            else None
+        )
 
     def user(self, prompt: str, *, source: str = "") -> None:
         self.print()
@@ -2322,6 +2224,7 @@ class TerminalOutput:
     def end_turn(self) -> None:
         self.finish_thinking(complete=True)
         self.finish()
+        self._park_off = self.park
 
     def _commit(self, source: str) -> None:
         if source.strip():
@@ -2436,6 +2339,9 @@ class TerminalOutput:
         """
         transient = [] if replay else self.transient_pending
         self.transient_pending = []
+        if replay:
+            # A submitted prompt not yet written is in the replay: no park for it.
+            self._park_entry = None
         pieces = [
             (entry, piece, self.typed and not replay and typed_prose(entry[0]))
             for entry, piece in zip(pending, self._render(pending, width), strict=True)
@@ -2447,14 +2353,33 @@ class TerminalOutput:
             for part in split_rows(piece):
                 text, typed = text + part, typed and piece_typed
                 if text.endswith("\n"):
-                    self.rows.append(QueuedRow(text, typed))
+                    self._queue_row(text, typed, entry)
                     text, typed = "", True
             if any(entry is note for note in transient):
                 # Its last character is in the open row, or the one just closed.
                 last = len(self.rows) + (1 if text else 0)
                 self._queued_transient.append((entry, self._row_base + last))
         if text:
-            self.rows.append(QueuedRow(text, typed))
+            self._queue_row(text, typed, pieces[-1][0])
+
+    def _queue_row(self, text: str, typed: bool, entry) -> None:
+        """Queue one rendered row, its reader-mode sentinel taken out into ``mark``."""
+        text, mark = take_mark(text)
+        park = (
+            self._park_entry is not None
+            and entry is self._park_entry
+            and mark == smooth_scroll.MARK_TURN
+        )
+        if park:
+            self._park_entry = None
+        self.rows.append(QueuedRow(text, typed, mark, park))
+
+    def _row_text(self, row: QueuedRow) -> str:
+        """A row as written to scrollback, led by its reader-mode mark when on."""
+        if not self.marks or row.mark is None:
+            return row.text
+        lead = smooth_scroll.PARK if row.park and self.park else ""
+        return lead + smooth_scroll.mark(row.mark) + row.text
 
     def _render(self, entries: list, width: int) -> list[str]:
         """Each write rendered on its own, as terminal text at ``width``."""
@@ -2462,7 +2387,9 @@ class TerminalOutput:
         pieces = []
         previous_file = self.console._file
         try:
-            with self.console.use_theme(self.rich_theme()):
+            # Only a terminal that takes marks gets sentinels: everyone else
+            # renders exactly as before.
+            with self.console.use_theme(self.rich_theme()), marking(self.marks):
                 for objects, end, soft_wrap in entries:
                     self.console.file = rendered = StringIO()
                     with self.console:
@@ -2509,13 +2436,23 @@ class TerminalOutput:
         async with self.lock:
             paced = self.paced and not drain
             due = typed = 0
+            if self.gliding and (drain or self._regenerate is not None):
+                # A popup or a rebuilt screen must not be drawn gliding.
+                self._reset_native_state()
+                self._declare(None)
+            # The layout's drawn height before this write, to work out how far
+            # the write scrolls the screen (see `_scrolled`).
+            drawn = self._drawn_height() if self.gliding and self._regenerate is None else None
             if paced and self._regenerate is None:
                 # Decide what this frame reveals before paying for a handoff: a
                 # frame that only types further repaints the live row instead.
                 if self.pending:
                     width = max(1, self._screen_size().columns)
                     self._enqueue(self._take_pending(), width)
-                if self.rows:
+                if self.gliding:
+                    # The terminal paces and reveals the batch itself.
+                    due = self._native_batch()
+                elif self.rows:
                     due, typed = self._advance()
                 if not due and typed != self._typed:
                     self._typed = typed
@@ -2529,7 +2466,13 @@ class TerminalOutput:
                         # Snapshot after entering: input/model events can arrive while
                         # the handoff waits for CPR, but not during these sync writes.
                         width = max(1, self._screen_size().columns)
+                        rebuilt = keep_place = False
+                        marks_before = 0
                         if self._regenerate is not None:
+                            rebuilt = True
+                            if self.gliding:
+                                self._reset_native_state()
+                                self._declare(None)
                             # Transient writes are not in the replay; keep those
                             # still queued as rows as well as those not rendered.
                             notes = [entry for entry, _ in self._queued_transient]
@@ -2542,7 +2485,14 @@ class TerminalOutput:
                             # The handoff has erased the editor. Clear the
                             # normal-screen history and home before replay; its
                             # exit will request fresh CPR and restore the draft.
-                            self.app.output.write_raw("\x1b[H\x1b[2J\x1b[3J")
+                            # With marks, the terminal keeps a reader scrolled
+                            # back where they were (`REPLAY_BEGIN`).
+                            keep_place = self.marks and self._same_content
+                            self._same_content = False
+                            marks_before, self._marks_written = self._marks_written, 0
+                            begin = smooth_scroll.REPLAY_BEGIN if keep_place else ""
+                            clear = begin + "\x1b[H\x1b[2J\x1b[3J"
+                            self.app.output.write_raw(clear)
                             self.app.output.flush()
                             handoff.top_row = 1
                             self._enqueue(pending, width, replay=True)
@@ -2557,9 +2507,36 @@ class TerminalOutput:
                         self._written(due)
                         self._typed = typed
                         counter = RowCounter(self.console.file)
-                        counter.write("".join(row.text for row in chunk))
+                        written = "".join(self._row_text(row) for row in chunk)
+                        if self.marks:
+                            self._marks_written += sum(row.mark is not None for row in chunk)
+                        if rebuilt and keep_place:
+                            # Rows that were still queued are on screen for the
+                            # first time, their marks with them.
+                            added = max(0, self._marks_written - marks_before)
+                            written += smooth_scroll.replay_end(added)
+                        if self._park_off and not self.rows and not self.pending:
+                            written += smooth_scroll.PARK_OFF
+                            self._park_off = False
+                        counter.write(written)
                         counter.flush()
                         handoff.rows_written = counter.rows
+                        scrolled = self._scrolled(drawn, counter.rows)
+                        # The exit repaint's growth is in ``scrolled`` already.
+                        self._handoff_render = True
+                        if (
+                            not rebuilt
+                            and self.gliding
+                            and paced
+                            and self._declared is not None
+                            and counter.rows > 0
+                        ):
+                            # Sent in `_track_layout` right after the editor
+                            # redraws and before SYNC_END so the terminal sees
+                            # the final committed rows when scanning reveal spans.
+                            self._native_commit = (counter.rows, scrolled, self._native_runs(chunk))
+                # Ensure a commit never leaks past this handoff if `_track_layout` skipped it.
+                self._native_commit = None
                 # The handoff already repainted the editor on exit.
             self.changed.clear()
             if self.rows:
@@ -2570,19 +2547,31 @@ class TerminalOutput:
                 self._pacer.reset()
 
     def _before_render(self, app) -> None:
-        """Hold the terminal's frame for the repaint, until `_after_render` ends it.
+        """Hold the terminal's frame for the repaint and what `_after_render` adds.
 
         Every repaint hides the cursor, moves it to the rows that changed (the
         spinner, the typing row) and back, then shows it again. Unsynchronized,
         a terminal such as iTerm2 can draw a frame mid-sequence, so the cursor
         visibly blinks and jumps on every spinner tick and typed step.
+
+        Gliding, a region declaration or a glide for a scroll the repaint
+        caused must also land in the same frame as the repaint, or the
+        terminal draws the moved rows unglided for a frame first.
         """
         app.output.write_raw(SYNC_START)
 
     def _after_render(self, app) -> None:
-        """End the frame `_before_render` began."""
-        app.output.write_raw(SYNC_END)
-        app.output.flush()
+        """Keep the glide region's bottom on the reserved row, glide panel growth, end the frame.
+
+        The layout starts with the typing row (0-based row ``top - 1``) and
+        the reserved row under it, the region's hidden bottom row.
+        """
+        try:
+            if self.gliding:
+                self._track_layout(app)
+        finally:
+            app.output.write_raw(SYNC_END)
+            app.output.flush()
 
     async def run(self) -> None:
         if not isinstance(self.app, Application):
@@ -2595,6 +2584,7 @@ class TerminalOutput:
         finally:
             self.app.before_render -= self._before_render
             self.app.after_render -= self._after_render
+            self._declare(None)
 
     def _screen_size(self):
         """The transcript's terminal: the editor's."""
@@ -2623,7 +2613,7 @@ class TerminalOutput:
                 if current != size:
                     size, resized_at = current, monotonic()
                 elif resized_at is not None and monotonic() - resized_at >= 0.25:
-                    self.regenerate(self.resize_replay)
+                    self.regenerate(self.resize_replay, same_content=True)
                     resized_at = None
             await asyncio.sleep(1 / 30)
             await self.flush()
@@ -2753,7 +2743,7 @@ class PromptLayout:
         self.kitty_spinners = kitty_spinners
         self.editor = _fit_editor(session)
         self.render_cache = None
-        self.root: HSplit | None = None  # set by `layout()`
+        self.root: MeasuredSplit | None = None  # set by `layout()`
         self.animation_task = None
         self.preview_body = lru_cache(maxsize=1)(_preview_body)
         self.live_delta = LiveDeltaPreview(lambda: self.session.app.invalidate())
@@ -3246,7 +3236,10 @@ class PromptLayout:
         the layout calculation.
         """
         transcript = self.transcript
-        if transcript is None:
+        if transcript is None or self.gliding():
+            # Gliding, the reserved row below the typing row is the gap. One
+            # that came and went with each line would resize the layout
+            # under the glide region and jolt it.
             return False
         if not transcript.ends_blank:
             return True
@@ -3265,7 +3258,8 @@ class PromptLayout:
         # Attached, the thought never sits above the box.
         unboxed = not self.activity.attach_activity
         return (
-            bool(self.typing_row())
+            # Gliding, the typing row and the reserved row are always there.
+            (2 if self.gliding() else bool(self.typing_row()))
             + (len(self.thought_rows()) if unboxed else 0)
             + len(self.tool_rows())
             + len(self.group_rows())
@@ -3637,6 +3631,13 @@ class PromptLayout:
             filter=Condition(lambda: bool(self.activity.queued_prompts)),
         )
 
+    def glide_reserve(self) -> ConditionalContainer:
+        """Gliding, a blank row under the typing row: the region's hidden bottom row."""
+        return ConditionalContainer(
+            Window(height=1, dont_extend_height=True),
+            filter=Condition(self.gliding),
+        )
+
     def typing(self) -> ConditionalContainer:
         # Flush left like the scrollback row it becomes, and placed above the
         # layout's justifying filler so it sits directly beneath scrollback rather
@@ -3648,8 +3649,14 @@ class PromptLayout:
                 wrap_lines=False,
                 dont_extend_height=True,
             ),
-            filter=Condition(lambda: bool(self.typing_row())),
+            # Gliding, the row is always reserved, so the layout's height
+            # never changes under the region.
+            filter=Condition(lambda: bool(self.typing_row()) or self.gliding()),
         )
+
+    def gliding(self) -> bool:
+        output = self.transcript.output if self.transcript is not None else None
+        return output is not None and output.gliding
 
     def session_name(self) -> str:
         """The session's /rename name or model-given title, on one line; else empty.
@@ -3985,7 +3992,7 @@ class PromptLayout:
             self.editor_frame(),
         ]
         if self.transcript is not None:
-            children[:0] = [self.typing(), Window()]
+            children[:0] = [self.typing(), self.glide_reserve(), Window()]
         if self.session.bottom_toolbar is not None:
             children.append(
                 ConditionalContainer(
@@ -3993,7 +4000,7 @@ class PromptLayout:
                     filter=Condition(self.toolbar_shown),
                 )
             )
-        self.root = HSplit(
+        self.root = MeasuredSplit(
             children,
             align=VerticalAlign.JUSTIFY if self.transcript else VerticalAlign.BOTTOM,
         )
@@ -4032,6 +4039,8 @@ class PromptLayout:
 
     def before_render(self, app) -> None:
         self.render_cache = {}
+        if self.root is not None:
+            self.root.begin_frame()
         self.btw.sync()
         transcript, activity = self.transcript, self.activity
         if (
@@ -4488,8 +4497,9 @@ class Transcript:
     ) -> None:
         # `probe_width`: also measure the terminal's ambiguous-width glyphs
         # (`pcode.theme`), for the editor's terminal only: its late replies
-        # need the editor's input to take them out. `probe_capabilities`, the
-        # same for the drawer, popups and Kitty graphics.
+        # need the editor's input to take them out. `probe_capabilities`: also
+        # ask whether it glides (the ``smooth_scroll`` setting), opens popups
+        # and draws Kitty graphics.
         preferences = load_preferences() if preferences is None else preferences
         self.error_scrollback_lines = int(preferences.get("error_scrollback_lines", "20"))
         self.tool_error_scrollback = preferences.get("tool_error_scrollback", "off") == "on"
@@ -4507,10 +4517,15 @@ class Transcript:
         self.activity = activity
         self.console = console
         self.theme = theme
+        # Experimental, and only for Glide, which the probe asks after.
+        self.smooth_scroll = preferences.get("smooth_scroll", SETTINGS["smooth_scroll"].default)
         self.detected_theme = (
             detect_theme(
                 probe_width=probe_width,
                 probe_cursor=probe_cursor,
+                # Reader mode marks need the answer too, glide or not; the
+                # drawer query already makes this Ghostty-only round trip.
+                probe_glide=probe_capabilities,
                 # Asked whatever `popup_view` says, so turning it on needs no restart.
                 probe_drawer=probe_capabilities,
                 probe_kitty=probe_capabilities
@@ -4527,6 +4542,7 @@ class Transcript:
         self.paced_scrollback = preferences.get(
             "paced_scrollback", SETTINGS["paced_scrollback"].default
         )
+        self.reader_park = preferences.get("reader_park", SETTINGS["reader_park"].default)
         self.log = TranscriptLog(
             max_chars=int(
                 preferences.get("transcript_max_chars", SETTINGS["transcript_max_chars"].default)
@@ -4565,7 +4581,10 @@ class Transcript:
                 and self.console.is_terminal
                 and isinstance(output.app, Application)
             )
+            output.gliding = output.paced and self.smooth_scroll == "auto" and glide_supported()
             output.typed = output.paced and self.paced_scrollback == "typed"
+            output.marks = self.console.is_terminal and marks_supported()
+            output.park = output.marks and self.reader_park == "on"
             if self.replays_on_resize:
                 output.resize_replay = self.replay
 

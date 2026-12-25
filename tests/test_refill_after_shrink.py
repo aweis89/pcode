@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout import Window
 from prompt_toolkit.output import DummyOutput
 
 from pcode import ui
@@ -97,3 +98,23 @@ async def test_a_busy_turn_waits_for_its_end():
     render(prompt, app, height=18, needed=4)
     await settle()
     assert replays == [True]
+
+
+def test_the_real_layout_root_reports_what_the_gap_reads():
+    """The other tests stub ``root.drawn``; a plain `HSplit` root never sets it."""
+    from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+    from prompt_toolkit.layout.screen import Screen, WritePosition
+
+    from pcode.glide import MeasuredSplit
+
+    root = MeasuredSplit([Window(height=3)])
+    root.begin_frame()
+    root.preferred_height(80, 24)
+    root.write_to_screen(Screen(), MouseHandlers(), WritePosition(0, 0, 80, 3), "", False, None)
+    assert root.drawn == (80, 24, 3)
+
+    with create_pipe_input() as pipe:
+        session = PromptSession(input=pipe, output=DummyOutput())
+        prompt = PromptLayout(session, Activity(), None, None)
+        prompt.layout()
+    assert isinstance(prompt.root, MeasuredSplit)

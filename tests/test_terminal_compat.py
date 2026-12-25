@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.table import Table
 
 from pcode import glyphs, terminal_color, theme
+from pcode.glide import _row_keys
 from pcode.runtime import ToolStarted, ToolSummary
 from pcode.startup_input import TerminalReplyParser
 from pcode.tool_panel import panel_fragments, plan_row
@@ -198,6 +199,18 @@ def test_nerd_icons_are_single_cell_and_active_when_enabled():
     # `fit_fragments` preserves Nerd Font turn marks.
     fitted = "".join(t for _, t in fit_fragments([("class:session.done", glyphs.icon("ok"))], 10))
     assert fitted == glyphs.NERD_ICONS["ok"]
+
+    # Smooth-scroll `_row_keys` matches a running tool row to its settled row.
+    class _Cell:
+        def __init__(self, char: str) -> None:
+            self.char = char
+
+    class _Screen:
+        def __init__(self, row_text: str) -> None:
+            self.height = 3
+            self.data_buffer = {2: {i: _Cell(ch) for i, ch in enumerate(row_text)}}
+
+    assert _row_keys(_Screen(running_text)) == _row_keys(_Screen(settled_text))
 
     # ASCII mode always wins over Nerd Fonts, regardless of call order.
     master, slave = pty.openpty()

@@ -53,7 +53,10 @@ def test_popup_restores_transcript_after_terminal_release(monkeypatch, outcome, 
 
         monkeypatch.setattr("pcode.popups.suspended_editor", suspend)
         monkeypatch.setattr(app.transcript, "regenerate", regenerate)
-        app.output, app.prompt_session = SimpleNamespace(lock=lock, flush=flush), session
+        app.output, app.prompt_session = (
+            SimpleNamespace(lock=lock, flush=flush, release_screen=lambda: None),
+            session,
+        )
 
         async def popup():
             async with app.popups.open() as inp:
