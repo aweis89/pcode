@@ -67,6 +67,13 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     /// allow) or nil (no answer: dismissed, replaced, or another prompt was showing).
     /// Nil approves without asking (tests).
     var requestActivation: ((@escaping (Bool?) -> Void) -> Void)?
+    /// Offers, in the composer, to open System Settings for a missing permission; answers as
+    /// `requestActivation` does. Nil never asks (tests).
+    var requestPermission: ((GUISandboxPermission, @escaping (Bool?) -> Void) -> Void)?
+    /// An action is asking for a permission or waiting for its grant; others just fail.
+    var askingPermission = false
+    /// Permissions the user answered "Not Now" to: not offered again this session.
+    var refusedPermissions: Set<GUISandboxPermission> = []
     /// Answers (as `requestActivation` does) the prompt it put up, if still showing, and removes it.
     var settlePrompt: ((Bool?) -> Void)?
     /// Actions waiting on the approval prompt that's showing; all get its answer.

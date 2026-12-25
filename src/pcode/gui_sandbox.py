@@ -55,9 +55,12 @@ def format_gui_error(result: dict[str, Any]) -> str:
         name = _PERMISSION_NAMES.get(
             str(result.get("permission")), "Accessibility and Screen Recording"
         )
+        # macOS renames these lists, so the app says where to look on this version.
+        pane = f" > {result['pane']}" if result.get("pane") else ""
+        steps = f" ({result['steps']})" if result.get("steps") else ""
         hint = (
             f"Pcode is missing the {name} permission. Ask the user to grant it to Pcode in "
-            "System Settings > Privacy & Security, then retry."
+            f"System Settings > Privacy & Security{pane}{steps}, then retry."
         )
     else:
         hint = {

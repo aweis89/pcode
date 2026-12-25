@@ -527,6 +527,74 @@ struct GUISandboxLifecycleTests {
         #expect(session.activation == .declined)
     }
 
+    @MainActor private func sandboxMissing(_ missing: GUISandboxPermission) -> GUISandbox {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.access = .allow
+        sandbox.isGranted = { $0 != missing }
+        sandbox.openSettings = { _ in }
+        sandbox.grantPoll = .milliseconds(1)
+        return sandbox
+    }
+
+    @Test @MainActor func anActionGoesOnOnceItsPermissionIsGranted() async {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = sandbox.session("s", directory: "/tmp")
+        var opened: [GUISandboxPermission] = []
+        sandbox.openSettings = { opened.append($0); sandbox.isGranted = { _ in true } }
+        session.requestPermission = { _, decide in decide(true) }
+        let reply = await sandbox.perform("tree", params: [:], session: session)
+        #expect(opened == [.accessibility])
+        #expect(reply["code"] as? String == "no_app")  // Past the permission.
+    }
+
+    @Test @MainActor func notNowIsNotAskedAgainButADismissalIs() async {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = sandbox.session("s", directory: "/tmp")
+        var asked = 0
+        var answer: Bool?
+        session.requestPermission = { _, decide in asked += 1; decide(answer) }
+        for next in [nil, false, false] as [Bool?] {
+            answer = next
+            let reply = await sandbox.perform("tree", params: [:], session: session)
+            #expect(reply["code"] as? String == "permission")
+            #expect(reply["pane"] as? String == GUISandboxPermission.accessibility.paneTitle)
+        }
+        #expect(asked == 2)
+    }
+
+    @Test @MainActor func waitingForAGrantTimesOut() async {
+        let sandbox = sandboxMissing(.accessibility)
+        sandbox.grantTimeout = .milliseconds(5)
+        let session = sandbox.session("s", directory: "/tmp")
+        session.requestPermission = { _, decide in decide(true) }
+        #expect(await sandbox.perform("tree", params: [:], session: session)["code"] as? String == "permission")
+    }
+
+    /// Its grant shows only after a relaunch, so waiting would always time out.
+    @Test @MainActor func screenRecordingOpensSettingsWithoutWaiting() async {
+        let sandbox = sandboxMissing(.screenRecording)
+        let session = sandbox.session("s", directory: "/tmp")
+        var opened = 0
+        sandbox.openSettings = { _ in opened += 1 }
+        session.requestPermission = { _, decide in decide(true) }
+        let reply = await sandbox.perform("screenshot", params: [:], session: session)
+        #expect(opened == 1)
+        #expect(reply["permission"] as? String == "screen_recording")
+    }
+
+    @Test @MainActor func turningTheSandboxOffTakesThePermissionPromptDown() async {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = sandbox.session("s", directory: "/tmp")
+        var settled = 0
+        session.requestPermission = { [weak session] _, _ in session?.settlePrompt = { _ in settled += 1 } }
+        async let reply = sandbox.perform("tree", params: [:], session: session)
+        for _ in 0..<50 where !session.askingPermission { await Task.yield() }
+        sandbox.access = .off
+        #expect(await reply["ok"] as? Bool == false)
+        #expect(settled == 1)
+    }
+
     @Test @MainActor func endingASessionReleasesWaitersOnItsPrompt() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)

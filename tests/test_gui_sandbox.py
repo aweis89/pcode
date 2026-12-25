@@ -177,7 +177,11 @@ def test_failed_reply_comes_back_as_an_error_string():
     [
         ({"code": "permission", "permission": "accessibility"}, "Accessibility permission"),
         ({"code": "permission", "permission": "screen_recording"}, "Screen Recording permission"),
-        ({"code": "permission"}, "System Settings > Privacy & Security"),
+        ({"code": "permission"}, "System Settings > Privacy & Security, then"),
+        (
+            {"code": "permission", "pane": "Device Control", "steps": "Turn on Pcode."},
+            "Privacy & Security > Device Control (Turn on Pcode.), then",
+        ),
         ({"code": "disabled"}, "Settings > Agents > GUI Sandbox"),
         ({"code": "not_allowed"}, "launched with `gui_launch`"),
         ({"code": "stale_ref"}, "`gui_tree` again"),

@@ -105,21 +105,14 @@ final class GUISandbox: ObservableObject {
         updateSweep()
     }
 
-    static var hasAccessibility: Bool { AXIsProcessTrusted() }
+    static var hasAccessibility: Bool { GUISandboxPermission.accessibility.isGranted }
 
-    /// Show the system's Accessibility prompt (and list Pcode in its pane).
-    static func requestAccessibility() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-    }
-
-    static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
-
-    static func openPrivacyPane(_ anchor: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+    /// Replaced in tests, which must neither depend on this Mac's grants nor open System Settings.
+    var isGranted: (GUISandboxPermission) -> Bool = { $0.isGranted }
+    var openSettings: (GUISandboxPermission) -> Void = { $0.openSettings() }
+    /// How long an action waits for the user to finish in System Settings.
+    var grantTimeout: Duration = .seconds(180)
+    var grantPoll: Duration = .milliseconds(500)
 
     func session(_ id: String, directory: String) -> GUISandboxSession {
         if let existing = sessions[id] {
@@ -334,13 +327,44 @@ final class GUISandbox: ObservableObject {
                 return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
             }
         }
-        if !Self.hasAccessibility {
-            return Self.permissionFailure("accessibility")
-        }
-        if ["screenshot", "record"].contains(action), !VirtualDisplayCapture.hasScreenRecording {
-            return Self.permissionFailure("screen_recording")
+        var needed: [GUISandboxPermission] = [.accessibility]
+        if ["screenshot", "record"].contains(action) { needed.append(.screenRecording) }
+        for permission in needed where !isGranted(permission) {
+            guard await askPermission(permission, session: session) else { return Self.permissionFailure(permission) }
         }
         return nil
+    }
+
+    /// Offer to open System Settings for a missing permission, then wait for the user to
+    /// grant it there, so the agent's action goes on by itself. "Not Now" sticks for the
+    /// session. Polls because macOS doesn't announce a grant.
+    private func askPermission(_ permission: GUISandboxPermission, session: GUISandboxSession) async -> Bool {
+        guard let request = session.requestPermission, !session.askingPermission,
+              !session.refusedPermissions.contains(permission) else { return false }
+        session.askingPermission = true
+        defer { session.askingPermission = false }
+        var deadline: ContinuousClock.Instant?
+        var finished = false
+        request(permission) { [weak self, weak session] answer in
+            guard let self, !finished else { return }
+            switch answer {
+            case true?:
+                self.openSettings(permission)
+                deadline = .now + self.grantTimeout
+                finished = !permission.appliesWithoutRelaunch
+            case false?:
+                session?.refusedPermissions.insert(permission)
+                finished = true
+            case nil: finished = true
+            }
+        }
+        while !finished, isLive(session), !isGranted(permission), deadline.map({ .now < $0 }) ?? true {
+            try? await Task.sleep(for: grantPoll)
+        }
+        finished = true
+        // Granted in System Settings while the prompt still showed, or the sandbox went off.
+        session.settlePrompt?(nil)
+        return isLive(session) && isGranted(permission)
     }
 
     /// Ask once, however many actions arrive while the prompt shows: later callers wait
@@ -512,10 +536,11 @@ final class GUISandbox: ObservableObject {
         ["ok": false, "code": code.rawValue, "error": error]
     }
 
-    static func permissionFailure(_ which: String) -> [String: Any] {
-        let name = which == "accessibility" ? "Accessibility" : "Screen Recording"
-        var reply = failure(.permission, "Pcode.app lacks the \(name) permission.")
-        reply["permission"] = which
+    static func permissionFailure(_ permission: GUISandboxPermission) -> [String: Any] {
+        var reply = failure(.permission, "Pcode.app lacks the \(permission.name) permission.")
+        reply["permission"] = permission.rawValue
+        reply["pane"] = permission.paneTitle
+        reply["steps"] = permission.steps
         return reply
     }
 }

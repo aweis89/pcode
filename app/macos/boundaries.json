@@ -136,12 +136,14 @@
       "OpenURLServer"
     ],
     "GUISandbox -> Core": [
+      "ComposerSession",
       "LiveBrowserPointer",
       "LiveDriverControl",
       "LiveStageBorder",
       "LiveSurface",
       "LiveSurfaceHost",
       "PastedImage",
+      "PendingApproval",
       "SettingLabel"
     ],
     "LSP -> Core": [

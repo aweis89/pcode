@@ -81,8 +81,7 @@ private struct GUISandboxSessionView: View {
                     message(problem) {
                         if !VirtualDisplayCapture.hasScreenRecording {
                             Button("Open System Settings") {
-                                GUISandbox.requestScreenRecording()
-                                GUISandbox.openPrivacyPane("Privacy_ScreenCapture")
+                                GUISandboxPermission.screenRecording.openSettings()
                             }
                         }
                     }
@@ -171,15 +170,11 @@ struct GUISandboxSettingsSection: View {
             .settingsAnchor("agents.guiSandbox.simulator")
             if sandbox.enabled {
                 permissionRow(
-                    "Accessibility", granted: accessibility,
-                    detail: "Needed to move, read and drive the agent's windows.",
-                    request: GUISandbox.requestAccessibility,
-                    anchor: "Privacy_Accessibility")
+                    .accessibility, granted: accessibility,
+                    detail: "Needed to move, read and drive the agent's windows.")
                 permissionRow(
-                    "Screen Recording", granted: screenRecording,
-                    detail: "Needed for screenshots, recordings and showing apps in the Inspector. Only the virtual display is captured.",
-                    request: GUISandbox.requestScreenRecording,
-                    anchor: "Privacy_ScreenCapture")
+                    .screenRecording, granted: screenRecording,
+                    detail: "Needed for screenshots, recordings and showing apps in the Inspector. Only the virtual display is captured.")
             }
             LabeledContent {
                 Button("Rescue Windows") { sandbox.rescueAll() }
@@ -190,7 +185,7 @@ struct GUISandboxSettingsSection: View {
         } header: {
             Text("GUI Sandbox")
         } footer: {
-            Text("A locally signed build may need its permissions granted again after each rebuild.")
+            Text("The Homebrew app may need its permissions granted again after an update.")
                 .settingsFooter()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -200,19 +195,18 @@ struct GUISandboxSettingsSection: View {
     }
 
     private func permissionRow(
-        _ name: String, granted: Bool, detail: String, request: @escaping () -> Void, anchor: String
+        _ permission: GUISandboxPermission, granted: Bool, detail: String
     ) -> some View {
         LabeledContent {
             if granted {
                 Label("Granted", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
-                Button("Grant…") {
-                    request()
-                    GUISandbox.openPrivacyPane(anchor)
-                }
+                Button("Grant…") { permission.openSettings() }
             }
         } label: {
-            SettingLabel(name, detail: detail)
+            SettingLabel(
+                permission.name,
+                detail: granted ? detail : "\(detail) In \(permission.paneTitle): \(permission.steps)")
         }
     }
 }

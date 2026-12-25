@@ -62,7 +62,7 @@ the model) and `code`:
 | `disabled` | Settings > Agents > GUI Sandbox is off |
 | `declined` | the user declined this session's activation (sticks for the session, unless Settings switches to Allow Without Asking) |
 | `unanswered` | the activation prompt was dismissed, replaced, or another prompt was showing; asked again next time |
-| `permission` | a TCC permission is missing; `permission` is `accessibility` or `screen_recording` |
+| `permission` | a TCC permission is missing, and the user didn't grant it when the composer offered System Settings ("Not Now" sticks for the session; Accessibility is waited for up to 3 minutes, Screen Recording needs a relaunch); `permission` is `accessibility` or `screen_recording`, `pane` and `steps` say where and how on this macOS |
 | `not_allowed` | the target PID isn't one this session launched (or is refused outright) |
 | `stale_ref` | a `@gN` ref isn't from the latest `tree`, or its element is gone |
 | `secure_field` | typing into an `AXSecureTextField` |

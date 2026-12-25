@@ -40,7 +40,9 @@
 #                            (--dev defaults them to "Pcode Dev" and
 #                            com.pcode.terminal.dev)
 #   APP_VERSION              the bundle's version, with --out
-#   CODESIGN_IDENTITY        signing identity forwarded to brand.sh (default "-")
+#   CODESIGN_IDENTITY        signing identity forwarded to brand.sh (default:
+#                            this machine's own certificate when installing, see
+#                            local-identity.sh; "-", ad-hoc, otherwise)
 #   PCODE_HARDENED_RUNTIME   "1" to enable Hardened Runtime + entitlements in
 #                            brand.sh (automatic when CODESIGN_IDENTITY != "-")
 #   PCODE_ENTITLEMENTS       optional entitlements plist forwarded to brand.sh
@@ -423,6 +425,18 @@ if [ "$mode" = "out" ]; then
     exit 0
 fi
 [ "$mode" = "install" ] || exit 0
+
+# Sign installed apps with the same certificate every time, so macOS keeps the
+# privacy permissions the user granted across rebuilds.
+if [ -z "${CODESIGN_IDENTITY:-}" ] && [ "$is_ci" = 0 ]; then
+    CODESIGN_KEYCHAIN="$HOME/Library/Keychains/pcode-signing.keychain-db"
+    CODESIGN_IDENTITY=$(app/scripts/local-identity.sh "$CODESIGN_KEYCHAIN") || {
+        echo "error: no local signing certificate (CODESIGN_IDENTITY=- signs ad-hoc instead)" >&2
+        exit 1
+    }
+    export CODESIGN_KEYCHAIN CODESIGN_IDENTITY
+    export PCODE_HARDENED_RUNTIME="${PCODE_HARDENED_RUNTIME:-0}"
+fi
 
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 

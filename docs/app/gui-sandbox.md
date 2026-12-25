@@ -28,18 +28,30 @@ To change that, choose **Change in Settings…** on the prompt, or open
 | **Allow Without Asking** | Agents use it straight away, in every session. |
 | **Off** | Agents can't use it, and aren't offered a prompt. Apps they already launched are closed. |
 
-It also needs two macOS permissions, granted from the **Grant…** buttons in the
-same section:
+It also needs two macOS permissions. When an agent needs one that's missing, the
+composer offers **Open System Settings**, which takes you to the right list. Once
+you grant Accessibility there, the agent carries on by itself. You can also use
+the **Grant…** buttons in the same settings section.
 
 - **Accessibility** lets Pcode move the agent's windows onto the display and
   read and drive their controls.
 - **Screen Recording** is for screenshots, recordings and showing apps in the Inspector. Only
   the virtual display is ever captured, never your own screens.
 
-If you build Pcode.app yourself, macOS ties these permissions to the app's
-signature, so a locally signed build may need them granted again after a
-rebuild. If a tool reports a missing permission you've already granted, remove
-Pcode from the list in System Settings > Privacy & Security and add it again.
+macOS 27 renamed the Accessibility list under **System Settings > Privacy &
+Security**, and 27.3 no longer adds apps to it for you:
+
+| macOS | List | What to do |
+| --- | --- | --- |
+| 27.3 and later | **System & App Protection Override** | Click **+**, choose Pcode, then **Override System Protections**. **Choose Apps** isn't enough. |
+| 27.0 to 27.2 | **Device Control and Data Access** | Turn on Pcode. |
+| Earlier | **Accessibility** | Turn on Pcode. |
+
+macOS ties these permissions to the app's signature. If you build Pcode.app
+yourself, `make app` signs every build with a certificate it makes for your Mac,
+so they last across rebuilds. The Homebrew app may need them again after an
+update. If a tool reports a missing permission you've already granted, remove
+Pcode from the list and add it again.
 
 ## What the agent can touch
 

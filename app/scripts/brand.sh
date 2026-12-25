@@ -8,6 +8,8 @@
 #   APP_NAME                 (default Pcode)
 #   BUNDLE_ID                (default com.pcode.terminal)
 #   CODESIGN_IDENTITY        (default "-" for local ad-hoc signing)
+#   CODESIGN_KEYCHAIN        keychain holding CODESIGN_IDENTITY, when it isn't on
+#                             the search list (used without Hardened Runtime)
 #   PCODE_HARDENED_RUNTIME   ("1" enables Hardened Runtime + entitlements +
 #                             inside-out signing; automatically "1" when
 #                             CODESIGN_IDENTITY != "-", else "0")
@@ -235,8 +237,8 @@ if [ "$hardened_runtime" = "1" ]; then
         codesign --force --options runtime --entitlements "$entitlements" --sign "$identity" "$app" >/dev/null
     fi
 else
-    # Default local build: plain ad-hoc signing without Hardened Runtime so
-    # local `make app` requires zero certificates and keeps lldb debugging open.
-    codesign --force --deep --sign - "$app" >/dev/null 2>&1
+    # Local build: no Hardened Runtime, which keeps lldb debugging open. Ad-hoc,
+    # or with this machine's own certificate when build.sh installs it.
+    codesign --force --deep ${CODESIGN_KEYCHAIN:+--keychain "$CODESIGN_KEYCHAIN"} --sign "$identity" "$app"
 fi
 codesign --verify --deep --strict "$app"
