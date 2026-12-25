@@ -47,7 +47,6 @@ private struct LiveBrowserView: View {
             if browser.listedPages.count > 1 { LiveBrowserTabs(browser: browser) }
             LiveBrowserToolbar(browser: browser, pane: pane)
             if !browser.reason.isEmpty { request }
-            if browser.changingLogins || browser.notice != nil { loginsNotice }
             ZStack {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
@@ -56,6 +55,7 @@ private struct LiveBrowserView: View {
                 if browser.status == .closed { closed }
             }
             .overlay { LiveStageBorder(held: browser.held, agentActive: browser.agentActive && !browser.userDriving) }
+            .overlay(alignment: .bottom) { if browser.changingLogins || browser.notice != nil { loginsNotice } }
             .overlay(alignment: .bottomTrailing) { statsBadge }
         }
     }
@@ -104,7 +104,10 @@ private struct LiveBrowserView: View {
         }
         .font(.callout)
         .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(.primary.opacity(0.05))
+        .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 8))
+        .shadow(radius: 6)
+        .frame(maxWidth: 420)
+        .padding(12)
     }
 
     @ViewBuilder private var statsBadge: some View {
@@ -229,7 +232,6 @@ private struct LiveBrowserTabItem: View {
 private struct LiveBrowserToolbar: View {
     @ObservedObject var browser: LiveBrowser
     let pane: SessionPane
-    @State private var confirmingSave = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -271,7 +273,7 @@ private struct LiveBrowserToolbar: View {
             if let logins = browser.logins {
                 Section("Logins for \(logins.project)") {
                     Button(logins.saved ? "Update Saved Logins" : "Save Logins…") {
-                        if logins.saved { browser.saveLogins() } else { confirmingSave = true }
+                        browser.askToSaveLogins()
                     }
                     if logins.saved { Button("Forget Saved Logins") { browser.forgetLogins() } }
                 }
@@ -287,7 +289,7 @@ private struct LiveBrowserToolbar: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Browser options")
         .confirmationDialog(
-            "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $confirmingSave
+            "Save this browser's logins for \(browser.logins?.project ?? "this project")?", isPresented: $browser.confirmingSave
         ) {
             Button("Save Logins") { browser.saveLogins() }
         } message: {

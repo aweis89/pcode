@@ -322,7 +322,11 @@ final class AppHooksImpl: NSObject, AppHooks {
                 return finish(["ok": true])
             }
             if action == "live_logins" {
-                params["forget"] as? Bool == true ? pane.liveBrowser?.forgetLogins() : pane.liveBrowser?.saveLogins()
+                switch params["do"] as? String {
+                case "forget": pane.liveBrowser?.forgetLogins()
+                case "ask": pane.liveBrowser?.askToSaveLogins()
+                default: pane.liveBrowser?.saveLogins()
+                }
                 return finish(["ok": true])
             }
             if action == "live_state" { return finish(pane.liveBrowser?.debugState ?? ["ok": false]) }

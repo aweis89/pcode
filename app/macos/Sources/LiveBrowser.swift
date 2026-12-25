@@ -85,6 +85,7 @@ final class LiveBrowser: ObservableObject {
     /// The project's saved logins, or nil when the host can't keep any.
     @Published private(set) var logins: Logins?
     @Published private(set) var changingLogins = false
+    @Published var confirmingSave = false
     /// How saving or forgetting them went.
     @Published private(set) var notice: Notice?
     /// The shown page is frozen until this is answered.
@@ -533,6 +534,11 @@ final class LiveBrowser: ObservableObject {
     }
 
     // MARK: Saved logins
+
+    /// The first save is when the agent first gets to act as the user later on: they confirm it.
+    func askToSaveLogins() {
+        if logins?.saved == true { saveLogins() } else { confirmingSave = true }
+    }
 
     func saveLogins() { changeLogins("save_logins") }
     func forgetLogins() { changeLogins("forget_logins") }
