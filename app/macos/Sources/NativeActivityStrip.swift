@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Live phase at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner in
-/// the gutter, text on the prose's edge. Keep clock ticks local to the elapsed label.
+/// Live phase at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
+/// the prose's edge, text a step in. Keep clock ticks local to the elapsed label.
 struct TurnPhaseView: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.colorScheme) private var scheme

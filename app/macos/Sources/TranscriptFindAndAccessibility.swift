@@ -356,7 +356,7 @@ extension TranscriptDocumentView {
         case .table:
             return (.table, "Table", "Table", false)
         case .tool(let call, let isExpanded):
-            // The row's status lives in its gutter glyph, so say it.
+            // The row's status lives in its glyph, so say it.
             let status = ToolCardView.statusLabel(for: call).lowercased()
             let state = "\(status), \(isExpanded ? "expanded" : "collapsed")"
             return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)

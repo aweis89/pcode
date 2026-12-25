@@ -864,6 +864,11 @@ struct StripActivityIndicator: View {
         }
     }
 
+    /// Fits a canvas style's drawing in the step between a row's glyph edge and its text.
+    static let canvasScale: CGFloat = 0.9
+    /// Blank space left of that drawing, once scaled.
+    static let canvasMargin: CGFloat = 2.7
+
     static func showsParallelOverlay(style: ActivitySpinnerStyle, phase: String) -> Bool {
         style.morphs
             && ActivityState.isParallel(phase)
@@ -881,9 +886,12 @@ struct StripActivityIndicator: View {
                     .accessibilityHidden(true)
                 }
             }
-            // Centred on the gutter like a tool row's glyph, whatever the style's own size.
-            .frame(width: 2 * ToolRowHeader.glyphX + ToolRowHeader.glyphSize)
-            .frame(width: ToolRowHeader.textX, alignment: .leading)
+            // Starts on the prose's edge like a tool row's glyph, and leaves the same step
+            // before the text. The canvases keep a margin around their drawing.
+            .scaleEffect(style == .shimmerArc ? 1 : Self.canvasScale, anchor: .leading)
+            .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
+            .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
+            .padding(.leading, ToolRowHeader.glyphX)
             PhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,
