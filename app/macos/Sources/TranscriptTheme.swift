@@ -5,13 +5,10 @@ import QuickLookUI
 import SwiftUI
 
 extension NSColor {
-    /// Marks everything that belongs to a `/btw` side thread. A violet of its own: orange means
-    /// waiting or warning in the app, and washes out to brown as a fill over a dark surface.
-    static let pcodeSideThread = NSColor(name: "pcodeSideThread") { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.60, green: 0.54, blue: 0.97, alpha: 1)
-            : NSColor(srgbRed: 0.42, green: 0.33, blue: 0.85, alpha: 1)
-    }
+    /// Marks everything that belongs to a `/btw` side thread: the app's own violet, from the
+    /// `AccentColor` asset. `controlAccentColor` is the same violet unless the user picked an
+    /// accent in System Settings; this one stays violet either way.
+    static let pcodeSideThread = NSColor(named: "AccentColor") ?? .controlAccentColor
 }
 
 extension Color {
@@ -40,6 +37,12 @@ struct TranscriptTheme: Equatable {
         var theme = self
         theme.accent = accent
         return theme
+    }
+
+    /// The wash behind a prompt in the transcript. A full-width band covers more, so it is fainter.
+    func promptFill(_ style: PromptStyle, accent: NSColor? = nil) -> NSColor {
+        let alpha: CGFloat = style == .band ? (isDark ? 0.11 : 0.075) : (isDark ? 0.16 : 0.08)
+        return (accent ?? self.accent).withAlphaComponent(alpha)
     }
 
     static func make(background: NSColor, foreground: NSColor) -> TranscriptTheme {

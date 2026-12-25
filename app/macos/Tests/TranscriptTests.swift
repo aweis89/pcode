@@ -3484,6 +3484,26 @@ struct TranscriptTests {
         #expect(pill.width <= PromptRowView.maxPillWidth(rowWidth: 600))
     }
 
+    @Test(arguments: [PromptStyle.rightPill, .leftWash, .band])
+    @MainActor func mainPromptsTakeTheAccentLikeSidePrompts(style: PromptStyle) throws {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white).withAccent(.pcodeSideThread)
+        func fill(isSide: Bool) throws -> CGColor {
+            let row = PromptRowView()
+            row.appearance = NSAppearance(named: .darkAqua)
+            let height = row.configure(
+                attributedText: NSAttributedString(string: "Hello"),
+                isSidePrompt: isSide, style: style, width: 600, theme: theme, selectedRange: nil)
+            let surface = try #require(row.layer?.sublayers?.first {
+                $0.frame.height == height && $0.backgroundColor != nil
+            })
+            return try #require(surface.backgroundColor)
+        }
+        let main = try fill(isSide: false)
+        #expect(main == (try fill(isSide: true)))
+        let rgb = try #require(NSColor(cgColor: main)?.usingColorSpace(.sRGB))
+        #expect(rgb.blueComponent > rgb.greenComponent + 0.2, "a violet wash, not grey")
+    }
+
     @Test @MainActor func visibleTextWidthCoversRightToLeftLines() {
         let hebrew = "שלום עולם וברוכים הבאים"
         let font = NSFont.systemFont(ofSize: 15)

@@ -794,30 +794,19 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
             switch lastStyle {
             case .rightPill:
-                let fill: NSColor = lastIsSide
-                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.055)
-                let border: NSColor = lastIsSide
-                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.20 : 0.14)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.065 : 0.08)
-                surfaceLayer.backgroundColor = fill.cgColor
+                let border = accent.withAlphaComponent(theme.isDark ? 0.20 : 0.14)
+                surfaceLayer.backgroundColor = theme.promptFill(lastStyle, accent: accent).cgColor
                 surfaceLayer.cornerRadius = min(Self.pillCornerRadius, surfaceLayer.bounds.height * 0.5)
                 surfaceLayer.cornerCurve = .continuous
                 surfaceLayer.borderWidth = 1.0 / max(1.0, DisplayScale.of(self))
                 surfaceLayer.borderColor = border.cgColor
             case .leftWash:
-                let fill: NSColor = lastIsSide
-                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.16 : 0.08)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.062)
-                surfaceLayer.backgroundColor = fill.cgColor
+                surfaceLayer.backgroundColor = theme.promptFill(lastStyle, accent: accent).cgColor
                 surfaceLayer.cornerRadius = 11
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
             case .band:
-                let fill: NSColor = lastIsSide
-                    ? NSColor.pcodeSideThread.withAlphaComponent(theme.isDark ? 0.11 : 0.075)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.035 : 0.036)
-                surfaceLayer.backgroundColor = fill.cgColor
+                surfaceLayer.backgroundColor = theme.promptFill(lastStyle, accent: accent).cgColor
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil

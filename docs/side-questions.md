@@ -164,9 +164,8 @@ its own composer, `@` file picker, model/effort pills, and **Summarize** /
 `/side` to toggle the drawer, and `Ctrl+\` to cycle between threads.
 
 The drawer's composer edits like [the main one](app/composer.md): vi mode,
-dictation, pasted images, and Up for earlier side questions all work there. Its
-violet accent tells you which conversation you're typing into, and an unsent
-draft is still there when you reopen the drawer.
+dictation, pasted images, and Up for earlier side questions all work there. An
+unsent draft is still there when you reopen the drawer.
 
 When pcode runs in one of Pcode.app's terminal splits, opening a drawer routes
 the main editor to that side thread (Enter sends a follow-up rather than steering

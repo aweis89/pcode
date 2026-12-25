@@ -348,7 +348,7 @@ struct TranscriptPreview: View {
         let text = Text(TranscriptPreviewModel.prompt)
             .font(typography.proseFont(scale: scale, weight: prefs.promptStyle == .bar ? .semibold : nil))
             .lineLimit(1)
-        let fill = Color(nsColor: theme.promptBackground)
+        let fill = Color(nsColor: theme.promptFill(prefs.promptStyle))
         switch prefs.promptStyle {
         case .rightPill:
             HStack {
