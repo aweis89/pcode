@@ -99,7 +99,9 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     var questionContext: String? {
         let asks = asks
         let topics = asks.map { $0.header.isEmpty ? $0.question : $0.header }.joined(separator: ", ")
-        return message.isEmpty || message == topics || message == asks.first?.question ? nil : message
+        // The question itself, which pcode cuts shorter here than in `questions`.
+        let repeats = asks.count == 1 && asks[0].question.hasPrefix(message)
+        return message.isEmpty || message == topics || repeats ? nil : message
     }
 
     var label: String { Self.label(forKind: kind) }
@@ -352,6 +354,10 @@ final class NotificationWatcher: ObservableObject {
     /// Questions waiting in the floating panel (`QuestionPanel`), oldest first.
     @Published private(set) var panelQuestions: [SessionAttention] = []
     @Published private var panelQuestionID: String?
+    /// Counts the times the question in the panel left it, answered or put away.
+    @Published private(set) var panelDepartures = 0
+    /// Uncovered by the reader while previews are off.
+    @Published var revealedQuestionID: String?
     var playQuestionSound: @MainActor () -> Void = { NSSound(named: "Glass")?.play() }
     @MainActor private var drafts: [String: QuestionDraft] = [:]
 
@@ -482,6 +488,7 @@ final class NotificationWatcher: ObservableObject {
         let index = panelQuestions.firstIndex { $0.id == panelQuestion?.id } ?? 0
         let before = panelQuestions[..<index].filter { !gone($0) }.count
         let left = panelQuestions.filter { !gone($0) }
+        if let current = panelQuestion, gone(current) { panelDepartures += 1 }
         panelQuestionID = left.isEmpty ? nil : left[min(before, left.count - 1)].id
         panelQuestions = left
     }

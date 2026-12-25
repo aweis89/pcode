@@ -102,9 +102,20 @@ final class SessionAttentionStore: ObservableObject {
     /// A new turn answers whatever the session last asked for, unless that arrived moments ago:
     /// a fast mid-turn `notify_user` can get here ahead of the host poll.
     func turnStarted(_ sessionID: String, now: Date) {
-        guard bySession[sessionID] != nil, !receivedRecently(sessionID, now: now) else { return }
+        guard let current = bySession[sessionID], !receivedRecently(sessionID, now: now) else { return }
+        guard current.kind == "question" else { return settled(current) }
+        // A finished job or a scheduled prompt starts turns too, and answers nothing. pcode
+        // removes the file when a message does, moments after the host starts working.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard SessionAttention.load(sessionID: sessionID)?.id != current.id else { return }
+            self?.settled(current)
+        }
+    }
+
+    private func settled(_ event: SessionAttention) {
+        guard bySession[event.sessionID]?.id == event.id else { return }
         generation &+= 1
-        bySession.removeValue(forKey: sessionID)
+        bySession.removeValue(forKey: event.sessionID)
     }
 
     /// Take the flags a history reload read from disk, which it began at `scanGeneration`.

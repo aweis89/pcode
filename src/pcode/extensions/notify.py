@@ -88,7 +88,8 @@ def _question_text(questions: tuple[notif.AskedQuestion, ...]) -> str:
     """The questions as a terminal shows them, where the reply is typed."""
     lines: list[str] = []
     for asked in questions:
-        lines.append(f"Question: {asked.question}")
+        several = " (pick any that apply)" if asked.multi_select else ""
+        lines.append(f"Question: {asked.question}{several}")
         for number, option in enumerate(asked.options, 1):
             detail = f" — {option.description}" if option.description else ""
             star = " (recommended)" if option.recommended else ""
@@ -121,6 +122,12 @@ def setup(pcode) -> None:
         if not asked or len(asked) < len(questions):
             raise ModelRetry("Every question needs its text in `question`.")
         session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        # A session has one card. Replacing it would throw away a half-given answer.
+        if await asyncio.to_thread(notif.has_open_question, session_dir, session_id):
+            raise ToolFailed(
+                "Not asked: the user hasn't answered your earlier question, and it is still in "
+                "front of them. Carry on with work that doesn't depend on it, or end your turn."
+            )
         only = asked[0] if len(asked) == 1 else None
         topics = ", ".join(item.header or item.question for item in asked)
 
@@ -178,6 +185,14 @@ def setup(pcode) -> None:
                 "Provide a concise one-line `message` explaining why you're notifying the user."
             )
         session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+
+        if kind != "info" and await asyncio.to_thread(
+            notif.has_open_question, session_dir, session_id
+        ):
+            raise ToolFailed(
+                "Not sent: your question is still waiting for the user, which already marks this "
+                "session as needing them. Say this in your reply instead."
+            )
 
         def _publish() -> notif.SessionNotification:
             title = _session_title(session_dir, session_id)

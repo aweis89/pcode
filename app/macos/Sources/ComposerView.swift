@@ -388,7 +388,7 @@ struct NativeSessionPaneContent: View {
                 VStack(spacing: Self.stripCardSpacing) {
                     cards(
                         verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
-                        showsQuestion: interactive && workerID == nil)
+                        showsQuestion: interactive)
                     if workerID == nil, !hideComposer, !session.quotes.isEmpty {
                         ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
                     }

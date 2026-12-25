@@ -352,3 +352,29 @@ def test_malformed_saved_questions_are_dropped():
     loaded = notif.SessionNotification.from_dict(raw)
     assert [question.question for question in loaded.questions] == ["Q?"]
     assert [option.label for option in loaded.questions[0].options] == ["A", "3"]
+
+
+def test_only_a_real_message_settles_a_question(tmp_path, monkeypatch):
+    _ask(tmp_path, monkeypatch, [{"question": "Which store?"}])
+    session_dir = tmp_path / "sessions"
+    for source in ("job", "schedule", "side"):
+        notif.message_arrived(session_dir, "sess-ask", source)
+        assert notif.has_open_question(session_dir, "sess-ask")
+    notif.message_arrived(session_dir, "sess-ask")
+    assert not notif.has_open_question(session_dir, "sess-ask")
+    # Work moving again does settle a blocker.
+    notif.publish(session_dir=session_dir, session_id="sess-ask", kind="blocked", message="No key")
+    notif.message_arrived(session_dir, "sess-ask", "job")
+    assert notif.load_attention(session_dir, "sess-ask") is None
+
+
+def test_an_open_question_is_not_replaced(tmp_path, monkeypatch):
+    _, _, first = _ask(tmp_path, monkeypatch, [{"question": "Which store?"}])
+    api, _, session_dir = _make_api(tmp_path)
+    ctx = SimpleNamespace(conversation_id="sess-ask", agent=None, capabilities={})
+    with pytest.raises(ToolFailed, match="Not asked"):
+        asyncio.run(_tool_fn(api, "ask_user")(ctx, [notify_ext.Question(question="And now?")]))
+    with pytest.raises(ToolFailed, match="Not sent"):
+        asyncio.run(_tool_fn(api)(ctx, "No access", kind="blocked"))
+    asyncio.run(_tool_fn(api)(ctx, "Halfway there", kind="info"))
+    assert notif.load_attention(session_dir, "sess-ask") == first

@@ -59,6 +59,13 @@ struct AskedQuestionTests {
         #expect(SessionAttention(id: "b", sessionID: "s", kind: "blocked", message: "x").asks.isEmpty)
     }
 
+    @Test func aLongQuestionIsNotAlsoItsOwnContext() {
+        let long = String(repeating: "Which one? ", count: 40)
+        let event = SessionAttention(
+            id: "a", sessionID: "s", kind: "question", message: String(long.prefix(300)), questions: [.init(long)])
+        #expect(event.questionContext == nil)
+    }
+
     // MARK: Answering
 
     @Test func oneClickAnswersALoneQuestion() async {
@@ -195,6 +202,8 @@ struct AskedQuestionTests {
         #expect(watcher.panelQuestion?.id == "b")
         watcher.closeCard(id: "b")
         #expect(watcher.panelQuestion?.id == "c")
+        // Once for "b": the others left without being the one on show.
+        #expect(watcher.panelDepartures == 1)
         // Put away, not answered.
         #expect(!watcher.resolvedIDs.contains("b"))
     }

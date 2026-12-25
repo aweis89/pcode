@@ -16,11 +16,14 @@ final class QuestionPanel {
     static let margin: CGFloat = 28
 
     private var panel: Panel?
-    private var subscription: AnyCancellable?
+    private var subscriptions: Set<AnyCancellable> = []
+    /// Bumped by every show and hide, so a finished fade can tell it was overtaken.
+    private var generation = 0
 
     func start(_ watcher: NotificationWatcher) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        subscription = watcher.$panelQuestions
+        subscriptions.removeAll()
+        watcher.$panelQuestions
             .map(\.isEmpty)
             .removeDuplicates()
             // `@Published` sends before it stores. A panel built right then would draw the old,
@@ -32,6 +35,12 @@ final class QuestionPanel {
                     if watcher.panelQuestions.isEmpty { self.hide() } else { self.show(watcher) }
                 }
             }
+            .store(in: &subscriptions)
+        watcher.$panelDepartures
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.panel?.releaseKeyboard() } }
+            .store(in: &subscriptions)
     }
 
     private func show(_ watcher: NotificationWatcher) {
@@ -40,33 +49,37 @@ final class QuestionPanel {
         // The screen in use, chosen once: a card must not jump while it is being read.
         let mouse = NSEvent.mouseLocation
         panel.anchor = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        panel.alphaValue = 1
-        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
-            // A harness-launched test app stays behind the user's windows.
-            panel.level = .normal
-            panel.orderBack(nil)
-        } else {
-            panel.orderFrontRegardless()
+        generation += 1
+        // Through the animator, to replace a fade still running.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            panel.animator().alphaValue = 1
         }
+        panel.bringUp()
         NSAccessibility.post(element: panel, notification: .created)
     }
 
     private func hide() {
         guard let panel, panel.isVisible else { return }
+        generation += 1
+        let mine = generation
         guard !Motion.appKitReduceMotion else { return panel.orderOut(nil) }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Motion.scaled(Motion.toastExitDuration)
             panel.animator().alphaValue = 0
-        } completionHandler: {
+        } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 // Another question may have come in while it faded.
-                if panel.alphaValue == 0 { panel.orderOut(nil) }
+                if self?.generation == mine { panel.orderOut(nil) }
             }
         }
     }
 
     private final class Panel: NSPanel {
         private let watcher: NotificationWatcher
+        /// Whether the reader clicked in the panel for the question it shows. Until then keys
+        /// answer nothing, even if the panel is still the key window from the last one.
+        private var engaged = false
         var anchor: NSScreen? { didSet { place(height: frame.height) } }
 
         init(watcher: NotificationWatcher) {
@@ -96,14 +109,36 @@ final class QuestionPanel {
         override var canBecomeMain: Bool { false }
 
         private func place(height: CGFloat) {
-            guard let visible = (anchor ?? NSScreen.main)?.visibleFrame else { return }
+            // Its display may have been unplugged since.
+            let screen = NSScreen.screens.first { $0 == anchor } ?? NSScreen.main
+            guard let visible = screen?.visibleFrame else { return }
             let top = visible.maxY - 8 + QuestionPanel.margin
             setFrame(
                 NSRect(x: (visible.midX - frame.width / 2).rounded(), y: top - height, width: frame.width, height: height),
                 display: true)
         }
 
+        func bringUp() {
+            if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+                // A harness-launched test app stays behind the user's windows.
+                level = .normal
+                orderBack(nil)
+            } else {
+                orderFrontRegardless()
+            }
+        }
+
+        /// The question clicked in is gone. Whoever types next is typing in their own app.
+        func releaseKeyboard() {
+            engaged = false
+            guard isKeyWindow else { return }
+            // Ordering out is what hands the keyboard back; `resignKey` only tells this window.
+            orderOut(nil)
+            if !watcher.panelQuestions.isEmpty { bringUp() }
+        }
+
         override func sendEvent(_ event: NSEvent) {
+            if event.type == .leftMouseDown { engaged = true }
             if event.type == .keyDown, handleKey(event) { return }
             super.sendEvent(event)
         }
@@ -117,7 +152,9 @@ final class QuestionPanel {
                 watcher.closeCard(id: question.id)
                 return true
             }
-            guard editor == nil, NotificationSettings().previews, let key = Self.key(for: event) else { return false }
+            guard engaged, editor == nil,
+                  NotificationSettings().previews || watcher.revealedQuestionID == question.id,
+                  let key = Self.key(for: event) else { return false }
             return watcher.draft(for: question).handle(key)
         }
 
@@ -149,7 +186,6 @@ struct QuestionPanelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shownID: String?
     @State private var armedID: String?
-    @State private var revealedID: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -159,13 +195,11 @@ struct QuestionPanelView: View {
                     .offset(y: shownID == event.id || reduceMotion ? 0 : -14)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
-                    .task(id: event.id) {
-                        withAnimation(.snappy(duration: Motion.scaled(0.28))) { shownID = event.id }
-                        try? await Task.sleep(for: Self.armDelay)
-                        if !Task.isCancelled { armedID = event.id }
-                    }
             }
         }
+        // Not the card's own `task` or `onDisappear`: handing the keyboard back orders the panel
+        // out for a moment, which ends both while the card stays.
+        .onChange(of: watcher.panelQuestion?.id, initial: true) { _, id in arrive(id) }
         .padding(QuestionPanel.margin)
         .frame(width: QuestionPanel.width + QuestionPanel.margin * 2)
         .fixedSize(horizontal: false, vertical: true)
@@ -173,12 +207,24 @@ struct QuestionPanelView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    /// Slide in the question now on show, and take clicks a moment later. `nil` starts over, so
+    /// one that comes back as a reminder arrives like a new one.
+    private func arrive(_ id: String?) {
+        armedID = nil
+        guard let id else { return shownID = nil }
+        withAnimation(.snappy(duration: Motion.scaled(0.28))) { shownID = id }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.armDelay)
+            if watcher.panelQuestion?.id == id { armedID = id }
+        }
+    }
+
     private func card(_ event: SessionAttention) -> some View {
-        let hidden = !previews && revealedID != event.id
+        let hidden = !previews && watcher.revealedQuestionID != event.id
         return VStack(alignment: .leading, spacing: 10) {
             header(event, hidden: hidden)
             if hidden {
-                Button("Show Question") { revealedID = event.id }
+                Button("Show Question") { watcher.revealedQuestionID = event.id }
             } else {
                 if let context = event.questionContext {
                     Text(verbatim: context)

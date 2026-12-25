@@ -26,6 +26,8 @@ from uuid import uuid4
 KINDS = ("question", "blocked", "incomplete", "info")
 ATTENTION_KINDS = frozenset({"question", "blocked", "incomplete"})
 ATTENTION_FILE = "attention.json"
+# What starts a turn, or joins one, with no answer in it (`Steer.source`).
+UNATTENDED_SOURCES = frozenset({"job", "schedule", "side"})
 MAX_EVENT_AGE_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_CHARS = 120
@@ -225,6 +227,22 @@ def load_attention(session_dir: Path, session_id: str) -> SessionNotification | 
     except OSError, ValueError:
         return None
     return SessionNotification.from_dict(raw)
+
+
+def message_arrived(session_dir: Path, session_id: str, source: str = "") -> None:
+    """A message reached the session, which settles whatever it had asked for.
+
+    A question is the exception for messages nobody wrote: a finished job or a scheduled
+    prompt gets the agent going again without answering anything.
+    """
+    if source in UNATTENDED_SOURCES and has_open_question(session_dir, session_id):
+        return
+    clear_attention(session_dir, session_id)
+
+
+def has_open_question(session_dir: Path, session_id: str) -> bool:
+    flag = load_attention(session_dir, session_id)
+    return flag is not None and flag.kind == "question"
 
 
 def clear_attention(session_dir: Path, session_id: str) -> bool:

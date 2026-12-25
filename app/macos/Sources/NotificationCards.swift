@@ -122,6 +122,7 @@ private struct NotificationCard: View {
     @State private var sent = false
     @State private var failed = false
     @State private var drafting = false
+    @State private var typing = false
     @FocusState private var focused: Bool
 
     private var resolved: Bool { watcher.resolvedIDs.contains(event.id) }
@@ -188,7 +189,9 @@ private struct NotificationCard: View {
                 if let context = event.questionContext {
                     Text(verbatim: context).foregroundStyle(.secondary).lineLimit(toast ? 3 : nil)
                 }
-                QuestionForm(draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320)
+                QuestionForm(
+                    draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
+                    typingChanged: { typing = $0 })
                     .onReceive(watcher.draft(for: event).$answers) { answers in
                         drafting = answers.contains { !$0.isEmpty }
                     }
@@ -203,7 +206,7 @@ private struct NotificationCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
         .shadow(color: .black.opacity(toast ? 0.15 : 0), radius: 4, y: 2)
         .onHover { hovering = $0 }
-        .onChange(of: !resolved && (focused || drafting || !answer.isEmpty)) { _, active in editingChanged(active) }
+        .onChange(of: !resolved && (focused || drafting || typing || !answer.isEmpty)) { _, active in editingChanged(active) }
         .onDisappear { editingChanged(false) }
     }
 

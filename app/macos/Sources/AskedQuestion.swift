@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SwiftUI
 
 /// One question of an `ask_user` call (`src/pcode/notifications.py`).
@@ -191,6 +191,8 @@ struct QuestionForm: View {
     @ObservedObject var draft: QuestionDraft
     /// Room the answers may take before they scroll.
     var maxAnswersHeight: CGFloat = 320
+    var typingChanged: (Bool) -> Void = { _ in }
+    @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var answersHeight: CGFloat = 1
 
@@ -215,7 +217,9 @@ struct QuestionForm: View {
                                 number: index + 1, option: option, multiSelect: draft.current.multiSelect,
                                 picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
                                 sent: draft.phase == .sent
-                            ) { draft.pick(index) }
+                            ) {
+                                if !Self.isSecondClick { draft.pick(index) }
+                            }
                                 .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
                         }
                         ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
@@ -240,6 +244,14 @@ struct QuestionForm: View {
     private var showsFooter: Bool {
         draft.phase == .failed || draft.current.multiSelect || !draft.answer.trimmed.isEmpty
             || (draft.questions.count > 1 && !draft.answer.isEmpty)
+    }
+
+    /// The second half of a double-click, which would land on the next question. Only a mouse
+    /// event may be asked for its click count; any other raises.
+    private static var isSecondClick: Bool {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown
+        else { return false }
+        return event.clickCount > 1
     }
 
     private var steps: some View {
@@ -281,6 +293,8 @@ struct QuestionForm: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .lineLimit(1...5)
+                .focused($typing)
+                .onChange(of: typing) { _, typing in typingChanged(typing) }
                 .onSubmit { draft.advance() }
                 .accessibilityLabel("Your own answer")
         }
