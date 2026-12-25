@@ -230,7 +230,8 @@ private struct RunningEdge: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        // The margins belong to the buttons, so the whole line but its actions folds.
+        HStack(spacing: 0) {
             Button { collapsed.toggle() } label: {
                 HStack(spacing: 6) {
                     if collapsed {
@@ -245,6 +246,8 @@ private struct RunningEdge: View {
                         .fill(Color(nsColor: .separatorColor))
                         .frame(height: 1)
                 }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
@@ -258,6 +261,8 @@ private struct RunningEdge: View {
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                     .frame(width: 10)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 14)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
@@ -266,7 +271,6 @@ private struct RunningEdge: View {
             // The line beside it is the same control.
             .accessibilityHidden(true)
         }
-        .padding(.horizontal, 14)
         .frame(height: collapsed ? 28 : 22)
         .onHover { hovering = $0 }
     }

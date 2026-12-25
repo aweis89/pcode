@@ -139,7 +139,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 
 Use the filter button (three shrinking lines) to show only the projects you tick. It turns into the project's initials, or a count for several. The filter applies to every view, including **Unread Only**, and to stepping between sessions. Choose **All Projects** in the same menu to clear it. Adding a project or starting a session in one adds it to the filter. Each Space keeps its own filter until you quit Pcode.
 
-**To Do** treats sessions as a list to work through. Pinned sessions come first, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
+**To Do** treats sessions as a list to work through. Pinned sessions come first, each marked with a pin (in your accent color when it has an unread reply), then everything left to do. A pinned session that needs you or is running moves to that group and keeps its pin. Running sessions sit below a line near the bottom, directly above **Done**, and finished sessions tuck into **Done**. Click the line to fold the running sessions away.
 
 - Below the pins, the list starts with anything waiting for you, followed by drafts and your most recent sessions. Reading a reply doesn't move its row.
 - The first time you open this view, everything you have already read starts in **Done**, unless it is pinned, running or waiting for you.

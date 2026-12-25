@@ -1014,6 +1014,11 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         }
     }
 
+    /// To Do has nothing to unfold here, and must not undo the folds made in Status.
+    private func unfold(_ kind: SidebarFlatSectionKind) {
+        if showsHeaders { collapsed(kind).wrappedValue = false }
+    }
+
     private func header(_ kind: SidebarFlatSectionKind, count: Int) -> some View {
         SidebarSectionHeader(
             title: kind.title, count: count,
@@ -1126,7 +1131,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                 }
                 // VoiceOver still hears which section it is in without a header to read.
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(section.kind.title)
+                .accessibilityLabel(showsHeaders ? "" : section.kind.title)
             }
         }
         .padding(.top, 2)
@@ -1134,7 +1139,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         .onChange(of: resources.sessionHistory.starredSessionIDs) { [previous = resources.sessionHistory.starredSessionIDs] current in
             let added = current.subtracting(previous)
             // This onChange captures the old sections, before the row moved.
-            guard pinnedCollapsed, !added.isEmpty,
+            guard showsHeaders, pinnedCollapsed, !added.isEmpty,
                   let pins = list.flatSections().first(where: { $0.kind == .pinned }) else { return }
             if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
                 pinnedCollapsed = false
@@ -1144,14 +1149,14 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }
         .onAppear {
-            if let selectedKind, selectedKind.shouldRevealSelection() { collapsed(selectedKind).wrappedValue = false }
+            if let selectedKind, selectedKind.shouldRevealSelection() { unfold(selectedKind) }
         }
         .onChange(of: selectedKind) { kind in
-            if let kind, kind.shouldRevealSelection() { collapsed(kind).wrappedValue = false }
+            if let kind, kind.shouldRevealSelection() { unfold(kind) }
         }
         .onChange(of: selectedKey) { [selectedKey] _ in
             if let selectedKind, selectedKind.shouldRevealSelection(previousKey: selectedKey) {
-                collapsed(selectedKind).wrappedValue = false
+                unfold(selectedKind)
             }
         }
     }
