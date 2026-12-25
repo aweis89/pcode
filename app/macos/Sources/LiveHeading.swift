@@ -65,6 +65,13 @@ enum LiveHeading {
     }
 }
 
+/// Whether the reader can see the pane's live heading, for what stands in for it elsewhere.
+final class LiveHeadingSight: ObservableObject {
+    @Published private(set) var isInView = false
+
+    @MainActor func update(_ inView: Bool) { if isInView != inView { isInView = inView } }
+}
+
 /// What the document tells the heading about the row it stands on.
 @MainActor
 final class LiveHeadingModel: ObservableObject {

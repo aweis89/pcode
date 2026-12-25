@@ -34,7 +34,7 @@ struct ModelEffortHost<Content: View>: View {
     var body: some View {
         ComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker, _ in
             content(ModelEffortRow(
-                session: session, model: activeModel, team: activeTeam, effort: activeEffort, worker: worker,
+                session: session, heading: pane.headingSight, model: activeModel, team: activeTeam, effort: activeEffort, worker: worker,
                 rateLimitFallbackFrom: session.state.model.isEmpty
                     ? pane.rateLimitFallbackFrom : session.state.rateLimitFallbackFrom,
                 servedModel: session.state.model.isEmpty ? "" : session.state.servedModel,
@@ -53,6 +53,7 @@ struct ModelEffortHost<Content: View>: View {
 
 struct ModelEffortRow: View {
     @ObservedObject var session: ComposerSession
+    let heading: LiveHeadingSight
     let model: String
     let team: ModelTeamInfo?
     let effort: String
@@ -78,6 +79,7 @@ struct ModelEffortRow: View {
             auto: auto,
             interactive: interactive, isDark: scheme == .dark,
             layout: ComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal),
+            heading: heading, showsLogo: density.showsLogo,
             aboveEditor: aboveEditor, effort: effort, effortLabel: effortLabel)
             .pcodeIdealWidth(
                 atMost: density.modelNameCap + ComposerModelPillLabel.effortWidth(effortLabel))

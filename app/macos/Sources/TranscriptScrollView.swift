@@ -423,6 +423,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             guard oldValue != isContentVisible else { return }
             transcriptDocumentView.liveHeadingView?.isHidden = !isContentVisible
             notifyLatestChanged()
+            liveHeadingMoved()
         }
     }
     /// What pauses this transcript's bottom-following: focus, or only being covered.
@@ -516,6 +517,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             .sink { [weak self] _ in self?.syncLiveTurn() }
         syncLiveTurn()
         notifyLatestChanged()
+        liveHeadingMoved()
     }
 
     private func syncLiveTurn() {
@@ -532,6 +534,24 @@ final class TranscriptScrollView: VirtualizedScrollView {
             }
         } else {
             document.setTurnLive(false) { _ in NSView() }
+        }
+    }
+
+    private var isLiveHeadingInView: Bool {
+        let document = transcriptDocumentView
+        guard isContentVisible, document.liveHeadingID != nil, let heading = document.liveHeadingView else { return false }
+        let y = heading.frame.midY, clip = contentView.bounds
+        return y >= clip.minY + contentInsets.top && y <= clip.maxY - contentInsets.bottom
+    }
+
+    /// The heading was placed or removed, or the transcript scrolled under it.
+    private func liveHeadingMoved() {
+        guard let pane = turnPane, isLiveHeadingInView != pane.headingSight.isInView else { return }
+        // This can run inside a SwiftUI update.
+        DispatchQueue.main.async { [weak self, weak pane] in
+            // Another mount of the same pane speaks for it now.
+            guard let pane, pane.transcriptScrollView == nil || pane.transcriptScrollView === self else { return }
+            pane.headingSight.update(self?.turnPane === pane && self?.isLiveHeadingInView == true)
         }
     }
 
@@ -677,6 +697,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         transcriptDocumentView.onReturnToPreviousVisibilityChanged = { [weak self] visible in
             self?.returnToPreviousButton.isHidden = !visible
         }
+        transcriptDocumentView.onLiveHeadingPlaced = { [weak self] in self?.liveHeadingMoved() }
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
             self.jumpToBottomWanted = visible
@@ -710,6 +731,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             queue: .main
         ) { [weak self] _ in
             self?.transcriptDocumentView.handleBoundsDidChange()
+            self?.liveHeadingMoved()
         })
 
         subscribeTypography(typography)

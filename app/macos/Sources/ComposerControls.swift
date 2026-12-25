@@ -112,6 +112,15 @@ struct ComposerModelPillLabel: View {
     var showsLogo = true
     /// The model's thinking effort, as the row has room to say it; nil for a model without one.
     var effort: String?
+    /// What the logo follows, in the pill of a session's own composer.
+    var activity: Activity?
+
+    struct Activity {
+        let session: ComposerSession
+        let heading: LiveHeadingSight
+        /// The provider whose logo stays once the row has no room for its name.
+        let provider: String?
+    }
 
     static let logoSize: CGFloat = 13
 
@@ -143,11 +152,18 @@ struct ComposerModelPillLabel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            if let provider = display.provider {
-                if showsLogo, let logo = ProviderLogo(provider: provider) {
-                    ProviderLogoView(logo: logo, size: Self.logoSize)
-                        .foregroundStyle(.secondary)
+            if showsLogo, let logo = (display.provider ?? activity?.provider).flatMap(ProviderLogo.init(provider:)) {
+                Group {
+                    if let activity {
+                        ModelLogoActivity(
+                            logo: logo, size: Self.logoSize, session: activity.session, heading: activity.heading)
+                    } else {
+                        ProviderLogoView(logo: logo, size: Self.logoSize)
+                    }
                 }
+                .foregroundStyle(.secondary)
+            }
+            if let provider = display.provider {
                 Text(ComposerCompaction.providerLabel(provider))
                     .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -893,6 +909,8 @@ struct ComposerModelPill: View {
     let interactive: Bool
     let isDark: Bool
     let layout: ComposerToolbarLayout
+    let heading: LiveHeadingSight
+    let showsLogo: Bool
     var aboveEditor = false
     /// The session's effort, nil for a model without one, and how the pill has room to say it.
     var effort: String?
@@ -904,8 +922,9 @@ struct ComposerModelPill: View {
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
-                isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo,
-                effort: effortLabel
+                isDark: isDark, aboveEditor: aboveEditor, showsLogo: showsLogo,
+                effort: effortLabel,
+                activity: .init(session: session, heading: heading, provider: display.provider)
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(

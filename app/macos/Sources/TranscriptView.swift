@@ -3844,6 +3844,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return model
     }()
     private(set) var liveHeadingView: NSView?
+    var onLiveHeadingPlaced: (() -> Void)?
 
     /// A turn started or ended. `makeView` builds the heading's view, one for the whole turn.
     func setTurnLive(_ live: Bool, makeView: (LiveHeadingModel) -> NSView) {
@@ -3884,6 +3885,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring the heading's view in line with the row it stands on.
     private func updateLiveHeading() {
         guard let view = liveHeadingView else { return }
+        defer { onLiveHeadingPlaced?() }
         guard let id = liveHeadingID, let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index),
               case .toolGroup(let group) = items[index].payload
         else { return liveHeading.show(nil) }

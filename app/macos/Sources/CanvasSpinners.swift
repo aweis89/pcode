@@ -55,6 +55,9 @@ struct SpinFrame {
     var bleed: Double = 0
     /// Blend weight (0...1) for sub-agent delegation within the executing state.
     var delegating: Double = 0
+    /// How far `c1` and `c2` have shifted to the attention amber, for a design with more
+    /// colours than those two.
+    var attention: Double = 0
 
     /// The whole drawable area in the frame's coordinates: the slot plus its bleed.
     var bounds: CGRect {
@@ -395,7 +398,8 @@ final class CanvasSpinnerHostView: NSView {
             c2: baseC2.mixed(with: attn.secondary, t: k),
             isLight: isLight,
             bleed: Double(Self.bleed),
-            delegating: engine.delegatingWeight
+            delegating: engine.delegatingWeight,
+            attention: k
         )
         frameNumber &+= 1
         let canvas = SpinCanvas(

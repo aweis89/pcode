@@ -266,7 +266,7 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double) {
             let amber = ActivityState.attentionColors(isLight: isLight)
             return StaticSpinnerView(
                 draw: draw, weights: w, t: t, c1: retrying ? amber.primary : c1,
-                c2: retrying ? amber.secondary : c2, isLight: isLight)
+                c2: retrying ? amber.secondary : c2, isLight: isLight, attention: retrying ? 1 : 0)
                 .frame(width: slot.width * zoom, height: slot.height * zoom)
                 .background(RoundedRectangle(cornerRadius: 6).fill(theme.shelf))
         }

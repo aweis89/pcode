@@ -57,7 +57,7 @@ struct ComposerStripFitTests {
         let strip = ComposerStripFit {
             HStack(spacing: 4) {
                 ModelEffortRow(
-                    session: session, model: model, team: nil, effort: "medium", worker: nil,
+                    session: session, heading: pane.headingSight, model: model, team: nil, effort: "medium", worker: nil,
                     rateLimitFallbackFrom: "", servedModel: "", auto: nil, interactive: true, aboveEditor: true)
                     .layoutPriority(1)
                 ComposerAgentsButton(
