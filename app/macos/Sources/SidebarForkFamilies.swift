@@ -151,8 +151,12 @@ struct SidebarForkFamilies {
 
     /// Brings each family together in one of `sections`, which are the lists this was made of.
     /// Done is where sessions are put away, so one there only comes back above a fork that
-    /// isn't. `requestCounts` are the sections' leading rows that need the user.
-    func gather(_ sections: inout [SidebarRowList.FlatSection], requestCounts: [Int]) {
+    /// isn't. `requestCounts` are the sections' leading rows that need the user, and `held` is
+    /// the selected row kept out of the section of its live status, where it already counts.
+    func gather(
+        _ sections: inout [SidebarRowList.FlatSection], requestCounts: [Int],
+        held: (key: String, live: SidebarFlatSectionKind)? = nil
+    ) {
         guard !parents.isEmpty else { return }
         struct Place { let section: Int, entry: Row, rank: Int }
         var members: [String: [(id: String, place: Place)]] = [:]
@@ -183,10 +187,14 @@ struct SidebarForkFamilies {
             let leaving = sections[index].entries.filter { targets[$0.row.key] != nil }
             guard !leaving.isEmpty else { continue }
             sections[index].entries.removeAll { targets[$0.row.key] != nil }
-            sections[index].liveCount = max(0, sections[index].liveCount - leaving.count)
             for entry in leaving {
                 guard let target = targets[entry.row.key], let id = entry.row.sessionID else { continue }
+                if let held, held.key == entry.row.key {
+                    arrivals.append((target, held.live, entry))
+                    continue
+                }
                 arrivals.append((target, home, entry))
+                sections[index].liveCount -= 1
                 sections[index].away.append(.init(
                     id: id, title: facts.displayTitle(for: entry.row), status: sections[target].kind.title))
             }
@@ -194,9 +202,11 @@ struct SidebarForkFamilies {
         // Last, so a family keeps the place its own members give it there.
         for arrival in arrivals {
             sections[arrival.target].entries.append(arrival.entry)
-            sections[arrival.target].homes[arrival.entry.row.key] = arrival.home
+            if arrival.home != sections[arrival.target].kind {
+                sections[arrival.target].homes[arrival.entry.row.key] = arrival.home
+            }
         }
-        sections.removeAll { $0.entries.isEmpty && ($0.kind == .pinned || $0.kind == .unread) }
+        sections.removeAll { $0.entries.isEmpty && $0.away.isEmpty && ($0.kind == .pinned || $0.kind == .unread) }
     }
 
     /// One line of a section: a row, or the line its folded forks leave.

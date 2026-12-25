@@ -771,6 +771,14 @@ enum SidebarGrouping {
         var countAdjustment = 0
         /// How many of To Do's `ids`, first in order, need the user now.
         var requestCount = 0
+        /// The selected row while it is kept here, and the section its live status puts it in.
+        var held: Held?
+
+        struct Held: Equatable {
+            let id: ID
+            let live: SidebarFlatSectionKind
+        }
+
         var liveCount: Int { ids.count + countAdjustment }
     }
 
@@ -851,6 +859,7 @@ enum SidebarGrouping {
            let live = flatSections([row]).first?.kind,
            let shown = result.firstIndex(where: { $0.ids.contains(row.id) }), result[shown].kind != live {
             result[shown].countAdjustment = -1
+            result[shown].held = .init(id: row.id, live: live)
             if let target = result.firstIndex(where: { $0.kind == live }) { result[target].countAdjustment = 1 }
         }
         return result
@@ -869,6 +878,13 @@ enum SidebarGrouping {
             return candidate
         }
         let queues = flatSections(open, sticky: sticky?.reason == .unread ? nil : sticky)
+            .map { queue in
+                var queue = queue
+                if let held = queue.held, held.live == .needsYou || held.live == .idle {
+                    queue.held = .init(id: held.id, live: .todo)
+                }
+                return queue
+            }
         let todo = queues.filter { $0.kind == .needsYou || $0.kind == .idle }
         var done: [(offset: Int, date: Date, id: ID)] = []
         for (offset, candidate) in candidates.enumerated() {
@@ -879,7 +895,8 @@ enum SidebarGrouping {
         var result = queues.filter { $0.kind == .pinned }
         result.append(FlatSection(
             kind: .todo, ids: todo.flatMap(\.ids), countAdjustment: todo.reduce(0) { $0 + $1.countAdjustment },
-            requestCount: todo.first { $0.kind == .needsYou }?.ids.count ?? 0))
+            requestCount: todo.first { $0.kind == .needsYou }?.ids.count ?? 0,
+            held: todo.lazy.compactMap(\.held).first))
         result += queues.filter { $0.kind == .running }
         if !done.isEmpty { result.append(FlatSection(kind: .done, ids: done.map(\.id))) }
         return result

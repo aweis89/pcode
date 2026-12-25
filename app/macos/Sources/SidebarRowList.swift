@@ -101,11 +101,12 @@ enum SidebarRowList {
         gathersFamilies: Bool = true
     ) -> [FlatSection] {
         let requestCounts = sections.map(\.requestCount)
+        let held = sections.lazy.compactMap(\.held).first.map { (key: entries[$0.id].row.key, live: $0.live) }
         var sections = sections.map { section in
             FlatSection(kind: section.kind, liveCount: section.liveCount, entries: section.ids.map { entries[$0] })
         }
         let families = SidebarForkFamilies(sections.map { ($0.kind, $0.entries) }, facts: facts, links: false)
-        if gathersFamilies { families.gather(&sections, requestCounts: requestCounts) }
+        if gathersFamilies { families.gather(&sections, requestCounts: requestCounts, held: held) }
         for index in sections.indices {
             sections[index].entries = families.nested(sections[index].entries).map(\.entry)
         }

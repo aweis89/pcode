@@ -131,13 +131,14 @@ struct SidebarForkFamiliesTests {
     // MARK: Across sections
 
     private static func gathered(
-        _ sections: [(kind: SidebarFlatSectionKind, rows: [Row])], requests: Int = 0
+        _ sections: [(kind: SidebarFlatSectionKind, rows: [Row])], requests: Int = 0,
+        held: (key: String, live: SidebarFlatSectionKind)? = nil
     ) -> [SidebarFlatSectionKind: SidebarRowList.FlatSection] {
         var result = sections.map {
             SidebarRowList.FlatSection(kind: $0.kind, liveCount: $0.rows.count, entries: $0.rows)
         }
         SidebarForkFamilies(sections.map { ($0.kind, $0.rows) }, facts: facts(), links: false)
-            .gather(&result, requestCounts: result.map { $0.kind == .todo ? requests : 0 })
+            .gather(&result, requestCounts: result.map { $0.kind == .todo ? requests : 0 }, held: held)
         return Dictionary(uniqueKeysWithValues: result.map { ($0.kind, $0) })
     }
 
@@ -196,7 +197,7 @@ struct SidebarForkFamiliesTests {
         #expect(Self.drawn(quiet[.pinned]) == ["pin", ">fork"])
         let request = Self.gathered([(.pinned, pinned), (.todo, fork)], requests: 1)
         #expect(Self.drawn(request[.todo]) == ["(pin)", ">fork"])
-        #expect(request[.pinned] == nil)
+        #expect(request[.pinned]?.away.map(\.status) == ["To Do"])
     }
 
     @Test func forksAlongForCompanyFoldFromTwoUp() {
@@ -210,6 +211,26 @@ struct SidebarForkFamiliesTests {
         #expect(Self.drawn(section, expanded: ["parent"]) == ["parent", ">(busy)", ">(quiet)", ">(quieter)"])
         // The selected one is always in sight.
         #expect(Self.drawn(section, selected: "busy") == ["parent", ">(busy)", ">2 idle forks"])
+    }
+
+    /// The selected fork finished: it is held among the running, but counts in To Do already.
+    @Test func aHeldForkIsNotCountedAsElsewhere() {
+        let fork = Self.row("fork", from: "parent")
+        let sections = Self.gathered([
+            (.todo, [Self.row("parent")]), (.running, [fork, Self.row("alone")]),
+        ], held: (fork.row.key, .todo))
+        #expect(Self.drawn(sections[.todo]) == ["parent", ">fork"])
+        #expect(sections[.running]?.away.isEmpty == true)
+        #expect(sections[.running]?.liveCount == 2)
+    }
+
+    @Test @MainActor func unfoldedForksStayUnfolded() {
+        let list = SidebarStore(history: HistoryStore(), readState: ReadStateStore())
+        list.toggleForksUnfolded("parent")
+        list.pruneExpandedActiveForkParents()
+        #expect(list.unfoldedForkParents == ["parent"])
+        list.toggleForksUnfolded("parent")
+        #expect(list.unfoldedForkParents.isEmpty)
     }
 
     @Test func aFamilyAcrossProjectsStaysApart() {

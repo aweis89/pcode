@@ -305,6 +305,8 @@ final class SidebarStore: ObservableObject {
     /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
     /// family is in an active status section (`Inbox` / `Running`).
     @Published var expandedActiveForkParents: Set<String> = []
+    /// Parent session IDs whose folded forks are shown in To Do and Status.
+    @Published private(set) var unfoldedForkParents: Set<String> = []
     let folderHeights = FolderHeights()
 
     func toggleCollapsed(_ path: String) {
@@ -348,6 +350,12 @@ final class SidebarStore: ObservableObject {
         } else {
             expandedActiveForkParents.insert(sessionID)
         }
+    }
+
+    /// Show or fold the forks that stand with `sessionID` in To Do and Status only for company.
+    func toggleForksUnfolded(_ sessionID: String) {
+        rowsWillMove()
+        unfoldedForkParents.formSymmetricDifference([sessionID])
     }
 
     /// Expand `sessionID` and its fork ancestors inside active status sections (used when

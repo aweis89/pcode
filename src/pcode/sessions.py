@@ -51,6 +51,9 @@ class SessionInfo(BaseModel):
     # A copy goes by its source's title (or `/rename` name) only until its own first
     # prompt names it, so the two can be told apart (`SessionNames.start_naming`).
     title_from_source: bool = False
+    # A fork's own first prompt, while `title` only stands in for one still to come.
+    # The journal's first prompt is the source's.
+    title_prompt: str | None = None
     # The session this one was copied from (`--fork`, `/fork`); /resume nests it there.
     forked_from: str | None = None
     # The comparison this session belongs to: sessions with the same ID answer the same
@@ -995,6 +998,7 @@ class SavedSession(SessionJournal):
                 "name": None,
                 "title": info.name or info.title,
                 "title_from_source": True,
+                "title_prompt": None,
                 # A copy is a new session in use, not part of the archive.
                 "archived_at": None,
             }

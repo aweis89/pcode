@@ -548,3 +548,40 @@ def test_a_fork_renamed_before_its_first_prompt_keeps_that_name(tmp_path):
         assert app.controller.session_title() == "Mine"
     finally:
         fork.close()
+
+
+def test_a_forks_stand_in_title_gives_way_to_a_later_one(tmp_path, monkeypatch):
+    save_preferences(session_naming="on")
+    asked = []
+
+    async def suggest(model, prompt, *, workspace=None, source_title=""):
+        asked.append(prompt)
+        raise TimeoutError
+
+    monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
+    app, saved, root = saved_app(tmp_path)
+    saved.close()
+    fork = SavedSession.fork(saved.directory)
+    app.runtime.session = fork
+    names = app.controller.names
+
+    async def run():
+        # The source's agent may still push a title for the conversation it was copied from.
+        names.apply_provider_title("The source's")
+        assert app.controller.session_title() == ""
+        names.start_naming("Try token rotation")
+        await names.naming_task
+        # Reopened, it is asked again, from the fork's prompt and not the journal's first.
+        names._naming_tried.clear()
+        names.start_naming()
+        await names.naming_task
+
+    try:
+        asyncio.run(run())
+        assert asked == ["Try token rotation", "Try token rotation"]
+        assert app.controller.session_title() == "Try token rotation"
+        names.apply_provider_title("Token rotation")
+        names.apply_provider_title("Another")
+        assert app.controller.session_title() == "Token rotation"
+    finally:
+        fork.close()

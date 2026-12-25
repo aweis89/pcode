@@ -158,7 +158,7 @@ class SessionNames:
         from pcode.models import runs_own_loop
 
         session = getattr(self.runtime, "session", None)
-        source_title = None
+        source_title = ""
         if session is not None and session.info.title_from_source:
             if session.info.name or not (prompt and prompt.strip()):
                 return
@@ -167,8 +167,9 @@ class SessionNames:
         if session is None or not self.controller.model or runs_own_loop(self.controller.model):
             return
         info = session.info
-        if info.name or (info.title and source_title is None) or info.id in self._naming_tried:
+        if info.name or (info.title and not info.title_prompt) or info.id in self._naming_tried:
             return
+        prompt = info.title_prompt or prompt
         if self.naming_task is not None and not self.naming_task.done():
             return
         setting = SETTINGS["session_naming"]
@@ -176,7 +177,7 @@ class SessionNames:
             return
         self._naming_tried.add(info.id)
         self.naming_task = asyncio.create_task(
-            self._name_session(session, self.controller.model, prompt, source_title or "")
+            self._name_session(session, self.controller.model, prompt, source_title)
         )
 
     def _leave_source_title(self, session, prompt: str) -> str:
@@ -184,11 +185,12 @@ class SessionNames:
 
         Without this it falls back to the conversation's first prompt, which is the source's.
         """
-        from pcode.session_naming import prompt_title
+        from pcode.session_naming import PROMPT_CHARS, prompt_title
 
         source_title = session.info.title or ""
         session.info.title = prompt_title(prompt)
         session.info.title_from_source = False
+        session.info.title_prompt = prompt.strip()[:PROMPT_CHARS]
         try:
             session.save_info(touch=False)
         except OSError:
@@ -201,7 +203,9 @@ class SessionNames:
         from pcode.session_naming import clean_title
 
         session = getattr(self.runtime, "session", None)
-        if session is None or session.info.name or session.info.title:
+        if session is None or session.info.name or session.info.title_from_source:
+            return
+        if session.info.title and not session.info.title_prompt:
             return
         setting = SETTINGS["session_naming"]
         if load_preferences().get("session_naming", setting.default) != "on":
@@ -210,6 +214,7 @@ class SessionNames:
         if not cleaned:
             return
         session.info.title = cleaned
+        session.info.title_prompt = None
         try:
             session.save_info(touch=False)
         except OSError:
@@ -247,6 +252,7 @@ class SessionNames:
         if not title or session.info.name or getattr(self.runtime, "session", None) is not session:
             return
         session.info.title = title
+        session.info.title_prompt = None
         try:
             session.save_info(touch=False)
         except OSError:

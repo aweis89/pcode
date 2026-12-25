@@ -1027,14 +1027,14 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         titleDetails: [String: String]
     ) -> some View {
         let lines = families.lines(
-            entries, in: section, selectedKey: list.selectedRowKey, expandedParents: list.expandedActiveForkParents)
+            entries, in: section, selectedKey: list.selectedRowKey, expandedParents: list.unfoldedForkParents)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                 let topSpacing: CGFloat = index == 0 || line.isNested ? 0
                     : lines[index - 1].endsFamily ? SidebarForkTree.familyBottomSpacing : 2
                 switch line {
                 case .folded(let toggle):
-                    SidebarQuietForksRow(toggle: toggle) { list.toggleActiveForksExpanded(toggle.parentSessionID) }
+                    SidebarQuietForksRow(toggle: toggle) { list.toggleForksUnfolded(toggle.parentSessionID) }
                         .transition(.identity)
                 case .row(let entry, let nesting):
                     row(entry, nesting: nesting, in: section, families: families, selected: selected, titleDetails: titleDetails)
@@ -1052,7 +1052,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     ) -> some View {
         var toggleForks: (() -> Void)?
         if let control = nesting?.collapseControl, control != .none, let id = entry.row.sessionID {
-            toggleForks = { list.toggleActiveForksExpanded(id) }
+            toggleForks = { list.toggleForksUnfolded(id) }
         }
         return SidebarRowView(
             workspace: workspace,
@@ -1082,7 +1082,8 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         let selectedKey = list.selectedRowKey
         let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
         let families = list.forkFamilies(allSections)
-        let requests = rowKeys(in: .needsYou)
+        // Not the relatives that came along, which ask for nothing.
+        let requests = rowKeys(in: .needsYou).subtracting(sections.first { $0.kind == .needsYou }?.homes.keys.map { $0 } ?? [])
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
@@ -1106,7 +1107,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         selected: { $0.row.key == selectedKey }
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    if showsHeaders && section.kind != .done && (section.kind == .todo || count > 0 || !section.away.isEmpty) {
+                    if showsHeaders && section.kind != .done && (section.kind == .todo || count > 0 || (section.kind != .idle && !section.away.isEmpty)) {
                         header(section, count: section.liveCount + olderCount)
                     }
                     if section.kind == .todo && section.entries.isEmpty {
