@@ -859,7 +859,10 @@ final class Workspace: ObservableObject {
         }
         readState.pruneDismissedHosts(liveStatuses: statuses)
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] })
-            || newDetached.contains(where: { previous[$0.key]?.runningCommands != $0.value.runningCommands }) {
+            || newDetached.contains(where: {
+                previous[$0.key]?.runningCommands != $0.value.runningCommands
+                    || previous[$0.key]?.quietSince != $0.value.quietSince
+            }) {
             resources.objectWillChange.send()
         }
         syncActivityTracker()

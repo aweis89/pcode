@@ -20,6 +20,11 @@ struct TranscriptTheme: Equatable {
     /// Desaturated, secondary-weight tint for failed tool calls so retried tool errors
     /// stay legible on inspection without pulling attention away from prose.
     let toolFailureForeground: NSColor
+    private var ownProse: NSColor?
+
+    /// The agent's prose. Derived themes (thinking, dimmed notes) set their own `foreground`,
+    /// and their prose follows it.
+    var prose: NSColor { ownProse ?? foreground }
 
     /// The same palette for a conversation marked by a color of its own (`/btw`).
     func withAccent(_ accent: NSColor) -> Self {
@@ -48,14 +53,15 @@ struct TranscriptTheme: Equatable {
             withFraction: isLight ? 0.06 : 0.28,
             of: .black) ?? .textBackgroundColor
         // Only just there: the font already says it is code, and an answer can have a dozen.
-        let inlineFill = isLight
-            ? NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.05)
-            : NSColor(srgbRed: 0.48, green: 0.60, blue: 0.84, alpha: 0.09)
-        let inlineFg: NSColor = isLight
+        let accent = NSColor.pcodeAccent
+        var accentHere = accent
+        NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
+            accentHere = accent.usingColorSpace(.sRGB) ?? accent
+        }
+        let inlineFill = accentHere.withAlphaComponent(isLight ? 0.06 : 0.10)
+        let inlineFg = isLight
             ? primaryForeground
-            : (primaryForeground.blended(
-                withFraction: 0.20,
-                of: NSColor(srgbRed: 0.72, green: 0.83, blue: 1.0, alpha: 1.0)) ?? primaryForeground)
+            : ProseColor.tinted.color(foreground: primaryForeground, background: background, accent: accent)
         let toolBg = isLight ? NSColor.black.withAlphaComponent(0.04) : NSColor.white.withAlphaComponent(0.05)
         let toolFailureForeground: NSColor = {
             var resolvedRed = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.22, alpha: 1)
@@ -79,13 +85,15 @@ struct TranscriptTheme: Equatable {
             background: background,
             foreground: primaryForeground,
             secondaryForeground: primaryForeground.withAlphaComponent(0.68),
-            accent: .pcodeAccent,
+            accent: accent,
             linkColor: .pcodeLink,
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,
             inlineCodeForeground: inlineFg,
             toolBackground: toolBg,
-            toolFailureForeground: toolFailureForeground)
+            toolFailureForeground: toolFailureForeground,
+            ownProse: AppPalette.currentProse.color(
+                foreground: primaryForeground, background: background, accent: accent))
     }
 }

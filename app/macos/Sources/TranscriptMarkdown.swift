@@ -1410,7 +1410,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if blockquoteDepth > 0 {
             return theme.secondaryForeground
         }
-        return theme.foreground
+        return inHeading ? theme.foreground : theme.prose
     }
 
     private func paragraphStyle(

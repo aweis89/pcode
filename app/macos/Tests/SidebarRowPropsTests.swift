@@ -541,6 +541,33 @@ struct SidebarRowPropsTests {
         #expect(value == "Unread, Running, Sent message to worker")
     }
 
+    /// A silent turn redraws its row and says so, whether or not the session is open here.
+    @Test func quietTurnIsStillRunningButSaysSo() throws {
+        func resolve(state: String = "working", quiet: Date?, pane: SessionPane.Activity? = nil, waiting: Bool = false)
+            -> SidebarStatus.Resolution {
+            SidebarStatus.resolve(paneActivity: pane, host: HostStatus(
+                hostID: "h", pid: 1, sessionID: "s", state: state, title: "", outcome: "", turns: 1,
+                unseen: false, updated: 1, waitingForUser: waiting, quietSince: quiet))
+        }
+        for pane in [nil, SessionPane.Activity.running] {
+            let quiet = resolve(quiet: now, pane: pane)
+            #expect(quiet.activity == .running)
+            #expect(quiet.isQuiet)
+            #expect(!resolve(quiet: nil, pane: pane).isQuiet)
+        }
+        #expect(!resolve(quiet: now, waiting: true).isQuiet)
+        #expect(!resolve(state: "idle", quiet: now).isQuiet)
+
+        let source = FakeSource()
+        let row = SidebarRow.recent(try makeInfo("s"))
+        source.resolutions[row.id] = resolve(quiet: nil)
+        let live = make(row, source)
+        source.resolutions[row.id] = resolve(quiet: now)
+        #expect(make(row, source) != live)
+        #expect(SessionRow<EmptyView>.stateDescription(unread: true, activity: .running, quiet: true)
+            == "Unread, Running, no recent updates")
+    }
+
     @Test func needsYouUsesRequestTimeRatherThanLastAnswer() throws {
         let source = FakeSource()
         let row = SidebarRow.recent(try makeInfo("q"))

@@ -190,7 +190,7 @@ extension ThemeRGB {
 
 /// A color in Björn Ottosson's OKLab space, where lightness can move without
 /// shifting perceived hue.
-private struct OKLab {
+struct OKLab {
     var l: Double
     var a: Double
     var b: Double
@@ -200,6 +200,14 @@ private struct OKLab {
         self.a = a
         self.b = b
     }
+
+    /// `hue` in degrees.
+    init(l: Double, chroma: Double, hue: Double) {
+        self.init(l: l, a: chroma * cos(hue * .pi / 180), b: chroma * sin(hue * .pi / 180))
+    }
+
+    var chroma: Double { hypot(a, b) }
+    var hue: Double { atan2(b, a) * 180 / .pi }
 
     init(_ rgb: ThemeRGB) {
         func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
@@ -245,7 +253,7 @@ private struct OKLab {
     }
 
     /// In sRGB at this lightness and hue, with chroma reduced only as far as needed.
-    private var gamutMapped: ThemeRGB {
+    var gamutMapped: ThemeRGB {
         if inGamut { return rgb }
         var (low, high) = (0.0, 1.0)
         for _ in 0..<16 {

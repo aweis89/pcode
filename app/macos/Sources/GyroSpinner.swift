@@ -848,7 +848,7 @@ struct StripActivityIndicator: View {
             )
             // Each style keeps its own engine and integrated phases.
             .id(style)
-            .frame(width: 28, height: 22)
+            .frame(width: 24, height: 18.5)
         } else if style == .adaptive {
             MorphSpinner(
                 phase: phase,
@@ -857,7 +857,7 @@ struct StripActivityIndicator: View {
                 isLight: isLight,
                 phaseStabilized: phaseStabilized
             )
-            .frame(width: 28, height: 22)
+            .frame(width: 24, height: 18.5)
         } else {
             MinimalArcSpinner(primary: primary, secondary: secondary)
                 .frame(width: 12, height: 12)
@@ -871,7 +871,7 @@ struct StripActivityIndicator: View {
     }
 
     var body: some View {
-        HStack(spacing: style.morphs ? 5 : 6) {
+        HStack(spacing: 0) {
             spinner.overlay(alignment: .bottomTrailing) {
                 if Self.showsParallelOverlay(style: style, phase: phase) {
                     HStack(spacing: 1) {
@@ -881,6 +881,9 @@ struct StripActivityIndicator: View {
                     .accessibilityHidden(true)
                 }
             }
+            // Centred on the gutter like a tool row's glyph, whatever the style's own size.
+            .frame(width: 2 * ToolRowHeader.glyphX + ToolRowHeader.glyphSize)
+            .frame(width: ToolRowHeader.textX, alignment: .leading)
             PhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,

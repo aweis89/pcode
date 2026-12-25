@@ -232,6 +232,9 @@ class HostEntry:
     # Commands of this session still running, which can outlast its turn: an idle
     # host with one is waiting on it, not finished.
     running_commands: int = 0
+    # When the running turn last showed anything new, once it has been silent for
+    # a while (`pcode.quiet_watch`); 0 while updates arrive and between turns.
+    quiet_since: float = 0.0
     # What keeps it running with no terminal attached ("" for nothing), so a
     # host that should have stopped itself says why it has not.
     held: str = ""

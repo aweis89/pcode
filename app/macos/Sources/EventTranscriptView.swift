@@ -205,10 +205,10 @@ struct EventTranscriptView: NSViewRepresentable {
     }
 
     static func themeKey(_ theme: TranscriptTheme) -> [CGFloat] {
-        [theme.background, theme.foreground].flatMap { color -> [CGFloat] in
+        [theme.background, theme.foreground, theme.prose].flatMap { color -> [CGFloat] in
             guard let rgb = color.usingColorSpace(.sRGB) else { return [-1] }
             return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent]
-        } + [theme.isDark ? 1 : 0]
+        } + [theme.isDark ? 1 : 0, CGFloat(AppPalette.all.firstIndex(of: .current) ?? 0)]
     }
 
     final class Coordinator {
