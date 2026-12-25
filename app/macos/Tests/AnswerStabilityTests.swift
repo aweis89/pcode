@@ -690,6 +690,7 @@ extension TranscriptTests {
         doc.setResultFooterHeight(0)
 
         // Even a short scroll that hides the phase offers Latest, never two controls.
+        scroll.jumpControlInRow = true
         doc.unpinFromBottom()
         scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 70))
         scroll.reflectScrolledClipView(scroll.contentView)

@@ -33,6 +33,11 @@ final class SessionPane: ObservableObject, Identifiable {
             }
         }
     }
+    /// How many mounted rows above the editor hold this transcript's jump control
+    /// (`TranscriptLatestReader`). With none, the transcript floats an arrow instead.
+    @MainActor var jumpControlRows = 0 {
+        didSet { transcriptScrollView?.jumpControlInRow = jumpControlRows > 0 }
+    }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = ThinkingVisibility.loadDefaultFromPreferences()
     /// The transcript this pane has on screen.
