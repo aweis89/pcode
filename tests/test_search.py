@@ -67,9 +67,9 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
     assert load_extensions(tmp_path).report(tmp_path) == [
         "browser (bundled): /browser",
         "conductor (bundled): 11 tools",
-        f"gui_sandbox (bundled): {'8 tools' if sys.platform == 'darwin' else 'no contributions'}",
+        f"gui_sandbox (bundled): {'9 tools' if sys.platform == 'darwin' else 'no contributions'}",
         "manager (bundled): 1 tool, 2 hooks, /manager",
-        "notify (bundled): 1 tool",
+        "notify (bundled): 2 tools",
         "plan_mode (bundled): 1 tool, 2 hooks, /plan",
         "ponytail (bundled): off by default (/extensions on ponytail)",
         "reflect (bundled): /reflect",
