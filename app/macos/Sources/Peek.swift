@@ -2022,9 +2022,7 @@ final class PeekController: ObservableObject {
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
-///   work; everything else in the pane is shielded. A terminal pane fills the detail area
-///   instead, since a smaller card would resize its PTY and reflow the hidden session; for
-///   the same reason it has no header row, and its name floats centered at the top.
+///   work; everything else in the pane is shielded.
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
@@ -2201,7 +2199,8 @@ struct PeekOverlay: View {
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
-    /// Keep the gutters outside the hover region so stopping there dismisses a passive Peek.
+    /// Keep the gutters, except the drawer's gap to the sidebar, outside the hover region so
+    /// stopping there dismisses a passive Peek.
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let drawer = placement.drawerWidth != nil
         let isDark = transcriptColorScheme == .dark
@@ -2230,6 +2229,15 @@ struct PeekOverlay: View {
             // Part of the hover region, so crossing the gap from the sidebar doesn't leave Peek.
             .padding(.leading, drawer ? PeekPlacement.drawerInset : 0)
             .contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                // That gap hides the backdrop's strip, so a click there has to close Peek itself.
+                if drawer && !placement.isBeside {
+                    Color.clear
+                        .frame(width: PeekPlacement.drawerInset)
+                        .contentShape(Rectangle())
+                        .onTapGesture { peek.dismiss() }
+                }
+            }
             .onHover { peek.overlayHoverChanged($0) }
             .padding(.horizontal, drawer ? 0 : sideInset)
             .padding(.vertical, drawer ? PeekPlacement.drawerInset : Self.cardVerticalInset)
