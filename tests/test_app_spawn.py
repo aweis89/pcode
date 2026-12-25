@@ -139,6 +139,26 @@ def test_continue_resumes_in_the_sessions_workspace(monkeypatch, capsys, tmp_pat
     assert kwargs["workspace"] == tmp_path.resolve()
 
 
+def test_a_deleted_project_is_recreated_only_when_asked(monkeypatch, capsys, tmp_path, host_dir):
+    """Pcode.app asks once the user sends something, not for opening the session."""
+    root, project = tmp_path / "sessions", (tmp_path / "proj").resolve()
+    saved = SavedSession.create("test:local", project / ".worktrees" / "pcode-gone", root)
+    saved.info.project = str(project)
+    saved.save_info()
+    identity = saved.info.id
+    saved.close()
+    argv = ("-c", identity, "--session-dir", str(root))
+    with fake_spawn() as spawn:
+        code, reply = run(monkeypatch, capsys, *argv)
+        assert code == 1 and reply["missing_project"] == str(project)
+        assert "Send a message" in reply["error"]
+        assert not project.exists() and not spawn.called
+        code, reply = run(monkeypatch, capsys, "--recreate-project", *argv)
+    assert code == 0 and "missing_project" not in reply
+    assert spawn.call_args.kwargs["workspace"] == project
+    assert list(project.iterdir()) == []
+
+
 def test_continue_attaches_to_the_host_already_holding_it(monkeypatch, capsys, host_dir):
     entry = HostEntry(
         id="feedbeef",
