@@ -128,6 +128,98 @@ struct SidebarForkFamiliesTests {
         }
     }
 
+    // MARK: Across sections
+
+    private static func gathered(
+        _ sections: [(kind: SidebarFlatSectionKind, rows: [Row])], requests: Int = 0
+    ) -> [SidebarFlatSectionKind: SidebarRowList.FlatSection] {
+        var result = sections.map {
+            SidebarRowList.FlatSection(kind: $0.kind, liveCount: $0.rows.count, entries: $0.rows)
+        }
+        SidebarForkFamilies(sections.map { ($0.kind, $0.rows) }, facts: facts(), links: false)
+            .gather(&result, requestCounts: result.map { $0.kind == .todo ? requests : 0 })
+        return Dictionary(uniqueKeysWithValues: result.map { ($0.kind, $0) })
+    }
+
+    /// Rows indented and, when only along for company, in parentheses. A fold is its label.
+    private static func drawn(
+        _ section: SidebarRowList.FlatSection?, selected: String? = nil, expanded: Set<String> = []
+    ) -> [String] {
+        guard let section else { return [] }
+        let key = section.entries.first { $0.row.sessionID == selected && selected != nil }?.row.key
+        return SidebarForkFamilies([(section.kind, section.entries)], facts: facts(), homes: section.homes)
+            .lines(section.entries, in: section, selectedKey: key, expandedParents: expanded)
+            .map { line in
+                switch line {
+                case .row(let entry, let nesting):
+                    let id = entry.row.sessionID ?? ""
+                    let fades = section.homes[entry.row.key]?.fadesAwayFromHome == true
+                    return String(repeating: ">", count: nesting?.depth ?? 0) + (fades ? "(\(id))" : id)
+                case .folded(let toggle): return String(repeating: ">", count: toggle.depth) + toggle.label
+                }
+            }
+    }
+
+    @Test func aRunningForkStandsUnderItsParentInToDo() {
+        let sections = Self.gathered([
+            (.todo, [Self.row("other"), Self.row("parent"), Self.row("near", from: "parent")]),
+            (.running, [Self.row("busy", from: "parent"), Self.row("alone")]),
+        ])
+        #expect(Self.drawn(sections[.todo]) == ["other", "parent", ">near", ">(busy)"])
+        #expect(Self.drawn(sections[.running]) == ["alone"])
+        #expect(sections[.running]?.liveCount == 1)
+        #expect(sections[.running]?.away.map(\.id) == ["busy"])
+        #expect(sections[.running]?.away.map(\.status) == ["To Do"])
+        #expect(sections[.todo]?.liveCount == 3)
+    }
+
+    @Test func aDoneParentComesBackAboveItsRunningForkButDoneForksStayPutAway() {
+        let sections = Self.gathered([
+            (.todo, []), (.running, [Self.row("first"), Self.row("busy", from: "parent")]),
+            (.done, [Self.row("parent"), Self.row("finished", from: "parent"), Self.row("old")]),
+        ])
+        #expect(Self.drawn(sections[.running]) == ["first", "(parent)", ">busy"])
+        #expect(Self.drawn(sections[.done]) == ["finished", "old"])
+    }
+
+    @Test func runningStaysListedWhenEverythingInItIsElsewhere() {
+        let sections = Self.gathered([(.todo, [Self.row("parent")]), (.running, [Self.row("busy", from: "parent")])])
+        #expect(sections[.running]?.entries.isEmpty == true)
+        #expect(sections[.running]?.liveCount == 0)
+        #expect(sections[.running]?.away.count == 1)
+    }
+
+    @Test func aPinKeepsItsPlaceUnlessAForkNeedsTheUser() {
+        let pinned = [Self.row("pin")], fork = [Self.row("fork", from: "pin")]
+        let quiet = Self.gathered([(.pinned, pinned), (.todo, fork)])
+        // A fork with something to do keeps its strength there.
+        #expect(Self.drawn(quiet[.pinned]) == ["pin", ">fork"])
+        let request = Self.gathered([(.pinned, pinned), (.todo, fork)], requests: 1)
+        #expect(Self.drawn(request[.todo]) == ["(pin)", ">fork"])
+        #expect(request[.pinned] == nil)
+    }
+
+    @Test func forksAlongForCompanyFoldFromTwoUp() {
+        let sections = Self.gathered([
+            (.needsYou, [Self.row("parent")]),
+            (.running, [Self.row("busy", from: "parent")]),
+            (.idle, [Self.row("quiet", from: "parent"), Self.row("quieter", from: "parent")]),
+        ])
+        let section = sections[.needsYou]
+        #expect(Self.drawn(section) == ["parent", ">3 forks · 1 running"])
+        #expect(Self.drawn(section, expanded: ["parent"]) == ["parent", ">(busy)", ">(quiet)", ">(quieter)"])
+        // The selected one is always in sight.
+        #expect(Self.drawn(section, selected: "busy") == ["parent", ">(busy)", ">2 idle forks"])
+    }
+
+    @Test func aFamilyAcrossProjectsStaysApart() {
+        let sections = Self.gathered([
+            (.todo, [Self.row("parent")]), (.running, [Self.row("fork", from: "parent", project: "~/else")]),
+        ])
+        #expect(Self.drawn(sections[.running]) == ["fork"])
+        #expect(sections[.running]?.away.isEmpty == true)
+    }
+
     @Test @MainActor func aLinkRevealsOnlyTheSessionItOpened() {
         let list = SidebarStore(history: HistoryStore(), readState: ReadStateStore())
         list.revealWhenSelected("fork")

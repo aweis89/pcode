@@ -102,6 +102,8 @@ Selecting any turn (with a full prompt and response preview for inactive branche
 - **Jump** scrolls the transcript directly to that turn on the active path.
 - **Fork session** launches a separate parallel session starting from that turn.
 
+The first and last also have buttons in the transcript: the pencil beside a prompt goes back to just before it and puts its text in the editor, and the fork icon under an answer starts a separate session from there.
+
 You can also click **Start fresh** on **Conversation start** to begin an empty context inside the same session without deleting earlier branches. While a turn is running, branch switching pauses until the turn finishes, while jumping and forking remain available. See [conversation tree navigation](../conversation-tree.md) for branching semantics.
 
 ## Relationship to the terminal transcript

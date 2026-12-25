@@ -164,6 +164,12 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
             isBusy: treeSnapshot.isBusy,
             onEditAndFork: onEditAndForkTurn.map { cb in { cb(turnID) } },
             onBranchFromHere: onBranchFromTurn.map { cb in { cb(turnID) } },
+            onForkSession: onForkSessionFromTurn.map { cb in
+                { [weak self] in
+                    guard let payload = self?.forkPayload(for: turn) else { return }
+                    cb(payload.turnID, payload.turnNumber, payload.promptExcerpt)
+                }
+            },
             onBuildMoreMenu: { [weak self] in
                 self?.turnMoreMenu(for: turn, answerMarkdown: copyMarkdown)
             })
@@ -187,7 +193,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     func turnMoreMenu(for turn: TranscriptRowTurn, answerMarkdown: String?) -> NSMenu? {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for item in branchItems(for: turn) { menu.addItem(item) }
+        // An answer has a button for Fork, beside this one.
+        for item in branchItems(for: turn, offersFork: turn.isPromptRow) { menu.addItem(item) }
 
         let copyItem: NSMenuItem?
         if turn.isPromptRow {
@@ -284,7 +291,14 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     }
 
     /// Edit or branch, then fork: whichever apply to `turn`.
-    private func branchItems(for turn: TranscriptRowTurn) -> [NSMenuItem] {
+    private func forkPayload(for turn: TranscriptRowTurn) -> TurnForkPayload {
+        TurnForkPayload(
+            turnID: turn.turnID,
+            turnNumber: treeSnapshot.turnNumberByID[turn.turnID],
+            promptExcerpt: ConversationTurnNode.singleLineExcerpt(turn.promptText, limit: 120))
+    }
+
+    private func branchItems(for turn: TranscriptRowTurn, offersFork: Bool = true) -> [NSMenuItem] {
         let isBusy = treeSnapshot.isBusy
         var items: [NSMenuItem] = []
         if turn.isPromptRow {
@@ -304,14 +318,9 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
                 : "Continue from after this answer on a new branch"
             items.append(item)
         }
-        if onForkSessionFromTurn != nil {
+        if offersFork, onForkSessionFromTurn != nil {
             items.append(makeItem(
-                "Fork into New Session…",
-                #selector(forkSessionFromTurnFromMenu(_:)),
-                TurnForkPayload(
-                    turnID: turn.turnID,
-                    turnNumber: treeSnapshot.turnNumberByID[turn.turnID],
-                    promptExcerpt: ConversationTurnNode.singleLineExcerpt(turn.promptText, limit: 120))))
+                "Fork into New Session…", #selector(forkSessionFromTurnFromMenu(_:)), forkPayload(for: turn)))
         }
         return items
     }

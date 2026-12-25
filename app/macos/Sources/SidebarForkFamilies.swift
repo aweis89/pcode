@@ -31,16 +31,19 @@ struct SidebarForkLink: Equatable {
 
 /// Fork relationships across the rows of the lists that cross folders.
 ///
-/// A family travels together inside a section: forks go directly under their parent, and the
-/// family stands where its first member would. It isn't pulled across sections, which say what
-/// state a session is in, so relatives in different sections link to each other instead.
+/// A family stands together, forks under their parent, in the most pressing section any member
+/// is in. Members of other sections are only along for company and drawn as such, since a
+/// section says what state a session is in. Relatives that can't be drawn together (in another
+/// project, or in lists sorted by time) link to each other instead.
 struct SidebarForkFamilies {
     typealias Row = SidebarRowList.FolderRow
 
     private struct Listed {
         let row: SidebarRow
+        let folderPath: String
         /// Which of the lists passed in holds it.
         let list: Int
+        /// The section its own status puts it in.
         let kind: SidebarFlatSectionKind?
     }
 
@@ -54,10 +57,11 @@ struct SidebarForkFamilies {
     private var forksElsewhere: [String: [SidebarForkLink.Member]] = [:]
 
     /// `lists` are the view's sections, or its one unsectioned list with a nil kind. Without
-    /// `links`, only `nested` can be asked, which spares resolving every relative's status.
+    /// `links`, only the layout can be asked, which spares resolving every relative's status.
+    /// `homes` are the sections of rows that a relative brought into another.
     init(
         _ lists: [(kind: SidebarFlatSectionKind?, entries: [Row])], facts: SidebarRowFacts, selectedKey: String? = nil,
-        links: Bool = true
+        homes: [String: SidebarFlatSectionKind] = [:], links: Bool = true
     ) {
         self.facts = facts
         var selected: String?
@@ -65,7 +69,8 @@ struct SidebarForkFamilies {
             for entry in list.entries {
                 guard let id = Self.sessionID(entry.row), listed[id] == nil else { continue }
                 if entry.row.key == selectedKey { selected = id }
-                listed[id] = Listed(row: entry.row, list: index, kind: list.kind)
+                listed[id] = Listed(
+                    row: entry.row, folderPath: entry.folderPath, list: index, kind: homes[entry.row.key] ?? list.kind)
                 order.append(id)
                 if let parent = facts.forkedFrom(for: entry.row), !parent.isEmpty, parent != id { parents[id] = parent }
             }
@@ -131,10 +136,145 @@ struct SidebarForkFamilies {
 
     // MARK: Travelling together
 
+    /// How soon a section wants the user: a family stands where its first member by this is.
+    private static func rank(_ kind: SidebarFlatSectionKind, isRequest: Bool) -> Int {
+        switch kind {
+        case .needsYou: return 0
+        case .pinned: return 1
+        case .todo: return isRequest ? 0 : 2
+        case .unread: return 2
+        case .running: return 3
+        case .idle: return 4
+        case .done: return 5
+        }
+    }
+
+    /// Brings each family together in one of `sections`, which are the lists this was made of.
+    /// Done is where sessions are put away, so one there only comes back above a fork that
+    /// isn't. `requestCounts` are the sections' leading rows that need the user.
+    func gather(_ sections: inout [SidebarRowList.FlatSection], requestCounts: [Int]) {
+        guard !parents.isEmpty else { return }
+        struct Place { let section: Int, entry: Row, rank: Int }
+        var members: [String: [(id: String, place: Place)]] = [:]
+        for (index, section) in sections.enumerated() {
+            for (offset, entry) in section.entries.enumerated() {
+                guard let id = Self.sessionID(entry.row), let own = listed[id], own.row.key == entry.row.key else { continue }
+                // The topmost relative it can be drawn under.
+                let top = ancestors(of: id).last { listed[$0]?.folderPath == own.folderPath } ?? id
+                members[top, default: []].append((id, Place(
+                    section: index, entry: entry,
+                    rank: Self.rank(section.kind, isRequest: offset < requestCounts[index]))))
+            }
+        }
+        var targets: [String: Int] = [:]
+        for family in members.values where family.count > 1 {
+            guard let target = family.min(by: { $0.place.rank < $1.place.rank })?.place.section,
+                  family.contains(where: { $0.place.section != target }) else { continue }
+            let above = Set(family.filter { sections[$0.place.section].kind != .done }.flatMap { ancestors(of: $0.id) })
+            for (id, place) in family
+            where place.section != target && (sections[place.section].kind != .done || above.contains(id)) {
+                targets[place.entry.row.key] = target
+            }
+        }
+        guard !targets.isEmpty else { return }
+        var arrivals: [(target: Int, home: SidebarFlatSectionKind, entry: Row)] = []
+        for index in sections.indices {
+            let home = sections[index].kind
+            let leaving = sections[index].entries.filter { targets[$0.row.key] != nil }
+            guard !leaving.isEmpty else { continue }
+            sections[index].entries.removeAll { targets[$0.row.key] != nil }
+            sections[index].liveCount = max(0, sections[index].liveCount - leaving.count)
+            for entry in leaving {
+                guard let target = targets[entry.row.key], let id = entry.row.sessionID else { continue }
+                arrivals.append((target, home, entry))
+                sections[index].away.append(.init(
+                    id: id, title: facts.displayTitle(for: entry.row), status: sections[target].kind.title))
+            }
+        }
+        // Last, so a family keeps the place its own members give it there.
+        for arrival in arrivals {
+            sections[arrival.target].entries.append(arrival.entry)
+            sections[arrival.target].homes[arrival.entry.row.key] = arrival.home
+        }
+        sections.removeAll { $0.entries.isEmpty && ($0.kind == .pinned || $0.kind == .unread) }
+    }
+
+    /// One line of a section: a row, or the line its folded forks leave.
+    enum Line: Identifiable {
+        case row(Row, nesting: SidebarForkTree.Entry?)
+        case folded(SidebarForkTree.QuietToggle)
+
+        var id: String {
+            switch self {
+            case .row(let entry, _): return entry.row.id
+            case .folded(let toggle): return "folded-forks-\(toggle.parentSessionID)"
+            }
+        }
+
+        var isNested: Bool {
+            switch self {
+            case .row(_, let nesting): return nesting?.isNested == true
+            case .folded: return true
+            }
+        }
+
+        var endsFamily: Bool {
+            switch self {
+            case .row(_, let nesting): return nesting?.endsFamily == true
+            case .folded(let toggle): return toggle.endsFamily
+            }
+        }
+    }
+
+    /// `entries` of `section` as drawn: two or more forks of one parent that are only along for
+    /// company fold into a line, unless `expandedParents` has the parent.
+    func lines(
+        _ entries: [Row], in section: SidebarRowList.FlatSection, selectedKey: String?, expandedParents: Set<String>
+    ) -> [Line] {
+        guard !parents.isEmpty else { return entries.map { .row($0, nesting: nil) } }
+        return SidebarForkTree.layoutNodes(
+            items: items(entries) { entry, item in
+                let home = section.homes[entry.row.key]
+                item.isActive = home?.foldsAwayFromHome != true || entry.row.key == selectedKey
+                item.isRunning = home == .running
+            },
+            expandedActiveParents: expandedParents, foldQuietBranches: true, minimumFold: 2, foldsInline: true
+        ).map { node in
+            switch node {
+            case .item(let laidOut):
+                let entry = entries[laidOut.id]
+                return .row(entry, nesting: nesting(laidOut, for: entry, collapseControl: laidOut.collapseControl))
+            case .quietToggle(let toggle): return .folded(toggle)
+            }
+        }
+    }
+
     /// `entries` with each family gathered and its forks under their parents. `nesting` is nil
     /// for a row that isn't nested and has nothing nested under it.
     func nested(_ entries: [Row]) -> [(entry: Row, nesting: SidebarForkTree.Entry?)] {
         guard !parents.isEmpty else { return entries.map { ($0, nil) } }
+        return SidebarForkTree.layout(items: items(entries)).map { laidOut in
+            let entry = entries[laidOut.id]
+            return (entry, nesting(laidOut, for: entry, collapseControl: .none))
+        }
+    }
+
+    private func nesting(
+        _ node: SidebarForkTree.LaidOut<Int>, for entry: Row, collapseControl: SidebarForkTree.CollapseControl
+    ) -> SidebarForkTree.Entry? {
+        guard node.isNested || node.directChildCount > 0 else { return nil }
+        return SidebarForkTree.Entry(
+            row: entry.row, depth: node.depth, isFork: node.isFork,
+            isFirstSibling: node.isFirstSibling, isLastSibling: node.isLastSibling,
+            ancestorHasMoreSiblings: node.ancestorHasMoreSiblings,
+            directChildCount: node.directChildCount, totalDescendantCount: node.totalDescendantCount,
+            isCollapsed: false, collapseControl: collapseControl, parentTitle: nil)
+    }
+
+    /// `entries` to lay out, by index, with each family side by side.
+    private func items(
+        _ entries: [Row], configure: (Row, inout SidebarForkTree.Item<Int>) -> Void = { _, _ in }
+    ) -> [SidebarForkTree.Item<Int>] {
         var indexByID: [String: Int] = [:]
         for (index, entry) in entries.enumerated() {
             if let id = Self.sessionID(entry.row), indexByID[id] == nil { indexByID[id] = index }
@@ -155,7 +295,7 @@ struct SidebarForkFamilies {
                 clusters.append([index])
             }
         }
-        let items = clusters.joined().map { index in
+        return clusters.joined().map { index in
             let entry = entries[index]
             let id = Self.sessionID(entry.row)
             // Skips an ancestor that is in another section. A nested row doesn't name its
@@ -165,18 +305,9 @@ struct SidebarForkFamilies {
                     indexByID[ancestor].map { entries[$0].folderPath == entry.folderPath } == true
                 }
             }
-            return SidebarForkTree.Item(id: index, sessionID: id, forkedFrom: above, tier: 0, title: "")
-        }
-        return SidebarForkTree.layout(items: items).map { node in
-            let entry = entries[node.id]
-            guard node.isNested || node.directChildCount > 0 else { return (entry, nil) }
-            return (entry, SidebarForkTree.Entry(
-                row: entry.row, depth: node.depth, isFork: node.isFork,
-                isFirstSibling: node.isFirstSibling, isLastSibling: node.isLastSibling,
-                ancestorHasMoreSiblings: node.ancestorHasMoreSiblings,
-                directChildCount: node.directChildCount, totalDescendantCount: node.totalDescendantCount,
-                // Done is how a worklist puts forks away, so there is nothing to fold here.
-                isCollapsed: false, collapseControl: SidebarForkTree.CollapseControl.none, parentTitle: nil))
+            var item = SidebarForkTree.Item(id: index, sessionID: id, forkedFrom: above, tier: 0, title: "")
+            configure(entry, &item)
+            return item
         }
     }
 

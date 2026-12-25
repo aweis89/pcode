@@ -12,6 +12,7 @@ struct TurnRowActions {
     let isBusy: Bool
     let onEditAndFork: (() -> Void)?
     let onBranchFromHere: (() -> Void)?
+    var onForkSession: (() -> Void)?
     let onBuildMoreMenu: (() -> NSMenu?)?
 }
 
@@ -25,10 +26,11 @@ struct PromptSiblingActions {
 enum TurnActionTooltips {
     static let busyBranch = "Wait for or cancel the current turn before branching"
     static let busySwitch = "Wait for or cancel the current turn before switching branches"
-    static let editAndFork = "Edit prompt"
+    static let editAndFork = "Edit prompt (go back to before it)"
     static let copyPrompt = "Copy prompt"
     static let copyAnswer = "Copy answer as Markdown"
     static let branchFromHere = "Branch from here (continue after this answer)"
+    static let forkSession = "Fork into a new session from here"
     static let moreActions = "More actions"
 }
 
@@ -38,6 +40,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private static let actionButtonWidth: CGFloat = 24
     private static let actionButtonHeight: CGFloat = 20
     private static let actionButtonGap: CGFloat = 2
+    /// Over the buttons' own `0.78`, so they come out at an answer's `idleButtonAlpha`.
+    private static let restingBarAlpha: CGFloat = 0.7
     private static let actionPillInsetX: CGFloat = 3
     private static let actionPillInsetY: CGFloat = 2
     static let siblingBarGap: CGFloat = 4
@@ -686,7 +690,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.08)
 
         let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
-        actionBarView.alphaValue = showBar ? 1.0 : 0.0
+        // At rest as quiet as an answer's actions; hidden where they would cover the prompt.
+        actionBarView.alphaValue = showBar ? 1.0 : needsOpaqueActionBackdrop ? 0.0 : Self.restingBarAlpha
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             if needsOpaqueActionBackdrop {

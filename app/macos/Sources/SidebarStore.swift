@@ -546,14 +546,15 @@ final class SidebarStore: ObservableObject {
     /// Every session with a turn running, first started first: the Running section, whatever
     /// the sidebar is grouped by.
     var runningRows: [SidebarRow] {
-        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil)
+        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil, gathersFamilies: false)
             .first { $0.kind == .running }?.entries.map(\.row) ?? []
     }
 
     /// How the forks in `sections`, all of this view's, relate.
     func forkFamilies(_ sections: [SidebarRowList.FlatSection]) -> SidebarForkFamilies {
         SidebarForkFamilies(
-            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey)
+            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey,
+            homes: sections.reduce(into: [:]) { $0.merge($1.homes) { first, _ in first } })
     }
 
     /// Visual display items for `group` as this window lays it out. `collapsedParents`

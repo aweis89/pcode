@@ -289,6 +289,7 @@ struct PaneRow<Actions: View>: View {
     var forkEntry: SidebarForkTree.Entry? = nil
     var flatSection: SidebarFlatSectionKind? = nil
     var titleDetail: String? = nil
+    var homeSection: SidebarFlatSectionKind? = nil
     var forkLink: SidebarForkLink? = nil
     var onOpenFork: ((String) -> Void)? = nil
     var onSelect: () -> Void
@@ -345,6 +346,7 @@ struct PaneRow<Actions: View>: View {
                 forkEntry: forkEntry,
                 flatSection: flatSection,
                 titleDetail: titleDetail,
+                homeSection: homeSection,
                 forkLink: forkLink,
                 onOpenFork: onOpenFork,
                 browserPane: pane,
@@ -452,6 +454,8 @@ struct SessionRow<Actions: View>: View {
     /// Short id telling apart an untitled row or one whose title another row shares
     /// (`SidebarTitleDetail`): after the project in Status/Recent, else after the title.
     var titleDetail: String? = nil
+    /// The section this row would be in alone, when a fork relative brought it into this one.
+    var homeSection: SidebarFlatSectionKind? = nil
     /// Fork relatives in other sections: the parent is named, forks are counted.
     var forkLink: SidebarForkLink? = nil
     var onOpenFork: ((String) -> Void)? = nil
@@ -521,6 +525,15 @@ struct SessionRow<Actions: View>: View {
         forkLink?.parent.map { "Forked from \($0.title)" }
     }
 
+    /// Here for a fork relative only: the text gives way, the status keeps its strength.
+    private var isFaded: Bool {
+        homeSection?.fadesAwayFromHome == true && !isSelected && !unread && !isPeeked
+    }
+
+    private var homeNote: String? {
+        homeSection.map { "\($0.title), shown here with its fork family" }
+    }
+
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
             return "Forked from \(parent)"
@@ -551,7 +564,7 @@ struct SessionRow<Actions: View>: View {
             case .activeQuiet(let count, let isExpanded):
                 Button(
                     isExpanded
-                        ? "Hide idle forks"
+                        ? "Hide other forks"
                         : "Show \(count) idle fork\(count == 1 ? "" : "s")",
                     action: onToggleForkCollapse
                 )
@@ -661,6 +674,7 @@ struct SessionRow<Actions: View>: View {
         let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
             if isDraft { return Color.secondary }
+            if isFaded { return Color.primary.opacity(0.48) }
             if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
             // Idle titles stay a step below active ones but readable at a glance.
             if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.8) }
@@ -723,6 +737,7 @@ struct SessionRow<Actions: View>: View {
                                     }
                                     .font(.system(size: 11))
                                     .foregroundStyle(Color.secondary)
+                                    .opacity(isFaded ? 0.7 : 1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     if !hovering {
                                         restingTrailingControls(compact: false)
@@ -752,7 +767,7 @@ struct SessionRow<Actions: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Peek already names the session, and a tooltip would cover its card.
                     .help(isPeeked ? "" : [
-                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin,
+                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin, homeNote,
                     ].compactMap { $0 }.joined(separator: "\n"))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
@@ -846,7 +861,7 @@ struct SessionRow<Actions: View>: View {
         .focusable(false)
         .accessibilityLabel(Self.accessibilityTitle(
             title: title, titleDetail: titleDetail,
-            subtitle: [subtitleText, forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
+            subtitle: [subtitleText, forkOrigin ?? "", homeNote ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
@@ -1039,7 +1054,7 @@ struct SessionRow<Actions: View>: View {
                         isCollapsed: !isExpanded,
                         compact: compact,
                         helpText: isExpanded
-                            ? "Hide idle forks"
+                            ? "Hide other forks"
                             : "Show \(count) idle fork\(count == 1 ? "" : "s")",
                         action: onToggleForkCollapse
                     )
@@ -1178,18 +1193,14 @@ struct SidebarQuietForksRow: View {
     let onExpand: () -> Void
     @State private var hovering = false
 
-    private var label: String {
-        let count = toggle.hiddenTotalCount
-        return count == 1 ? "1 idle fork" : "\(count) idle forks"
-    }
-
     var body: some View {
         let pillLeadingX = SidebarForkTree.pillLeadingX(forDepth: toggle.depth)
         Button(action: onExpand) {
             HStack(spacing: 3.5) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 7.5, weight: .semibold))
-                Text(label)
+                if toggle.hiddenRunningCount > 0 { RunningDot().frame(width: 9, height: 9) }
+                Text(toggle.label)
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -1219,8 +1230,8 @@ struct SidebarQuietForksRow: View {
                 isHovered: hovering
             )
         }
-        .help("Show \(label)")
-        .accessibilityLabel("Show \(label)")
+        .help("Show \(toggle.label)")
+        .accessibilityLabel("Show \(toggle.label)")
     }
 }
 

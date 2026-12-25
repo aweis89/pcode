@@ -6,7 +6,17 @@ enum SidebarRowList {
     /// A row in a list that crosses folders, with the folder it belongs to.
     typealias FolderRow = (row: SidebarRow, folder: String, folderPath: String)
     /// A status section across all projects, before disclosure and idle history limits.
-    typealias FlatSection = (kind: SidebarFlatSectionKind, liveCount: Int, entries: [FolderRow])
+    struct FlatSection {
+        let kind: SidebarFlatSectionKind
+        /// The sessions that belong here by their own status, without those listed `away`.
+        var liveCount: Int
+        var entries: [FolderRow]
+        /// The section that rows here only for a fork relative would be in alone, by row key.
+        var homes: [String: SidebarFlatSectionKind] = [:]
+        /// Sessions of this section that stand with a fork relative in another one, which
+        /// their `status` names.
+        var away: [SidebarForkLink.Member] = []
+    }
 
     /// One window's choices for how a folder lays out its rows.
     struct FolderLayout {
@@ -58,11 +68,14 @@ enum SidebarRowList {
     }
 
     /// Group By Status: the sections, each with its rows from every folder.
+    /// `gathersFamilies` is off where each session is wanted under its own status.
     static func flatSections(
-        _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?
+        _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?, gathersFamilies: Bool = true
     ) -> [FlatSection] {
         let (entries, candidates) = candidates(groups, facts: facts)
-        return sections(SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries, facts: facts)
+        return sections(
+            SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries, facts: facts,
+            gathersFamilies: gathersFamilies)
     }
 
     /// The To Do view's sections. `heldKey` is the selected row while it stays in To Do,
@@ -81,15 +94,22 @@ enum SidebarRowList {
         return sections(SidebarGrouping.todoSections(candidates, sticky: sticky), of: entries, facts: facts)
     }
 
-    /// The sections' rows, with forks under their parent where both are in the same one.
+    /// The sections' rows, with fork families together in the most pressing section any member
+    /// is in, and forks under their parent.
     private static func sections(
-        _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow], facts: SidebarRowFacts
+        _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow], facts: SidebarRowFacts,
+        gathersFamilies: Bool = true
     ) -> [FlatSection] {
-        let rows = sections.map { section in section.ids.map { entries[$0] } }
-        let families = SidebarForkFamilies(zip(sections, rows).map { ($0.kind, $1) }, facts: facts, links: false)
-        return zip(sections, rows).map { section, rows in
-            (kind: section.kind, liveCount: section.liveCount, entries: families.nested(rows).map(\.entry))
+        let requestCounts = sections.map(\.requestCount)
+        var sections = sections.map { section in
+            FlatSection(kind: section.kind, liveCount: section.liveCount, entries: section.ids.map { entries[$0] })
         }
+        let families = SidebarForkFamilies(sections.map { ($0.kind, $0.entries) }, facts: facts, links: false)
+        if gathersFamilies { families.gather(&sections, requestCounts: requestCounts) }
+        for index in sections.indices {
+            sections[index].entries = families.nested(sections[index].entries).map(\.entry)
+        }
+        return sections
     }
 
     /// Every row once, as a sorting candidate whose id is its index.

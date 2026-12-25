@@ -260,8 +260,13 @@ In a git repository with commits, the fork automatically starts in a new git wor
 In the sidebar, forks sit directly under the session they came from:
 
 - **Projects** collapses idle forks to keep the list short.
-- **To Do** and **Status** keep forks with their parent while both are in the same section. When they aren't, for example because the fork is still running, the fork's row names its parent and the parent shows how many unfinished forks are elsewhere. Click either to jump to the other.
-- **Recent** and **Unread Only** stay in time order and show the same links.
+- **To Do** and **Status** keep a family together in the most pressing section any of its sessions is in. A running fork of a session in **To Do** stands under it there, and a finished parent comes back above its running fork.
+    - Sessions that are only there with their family have a faded title, but keep their status icon. Two or more faded forks fold into one line that says how many are running. Click it to show them.
+    - A section's heading says when some of its sessions are with their family elsewhere, such as **Running 4 +1 in To Do**. Click that to go to them.
+    - A fork you mark done moves to **Done** even while its parent stays.
+- **Recent** and **Unread Only** stay in time order. A fork's row names its parent there, and the parent shows how many unfinished forks it has. Click either to jump to the other. Forks in another project link the same way in every view.
+
+A fork starts out with its parent's title, and gets one of its own from the first message you send it.
 
 Links related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
 

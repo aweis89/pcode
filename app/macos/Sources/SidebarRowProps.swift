@@ -130,6 +130,8 @@ struct SidebarRowProps: Equatable {
         var activitySince: Date? = nil
         /// Non-nil for Status and To Do. Recent also supplies a project, but has no section.
         var flatSection: SidebarFlatSectionKind? = nil
+        /// The section this row would be in alone, when a fork relative brought it into this one.
+        var homeSection: SidebarFlatSectionKind? = nil
         /// Short id drawn beside a title that can't tell the row apart (`SidebarTitleDetail`).
         var titleDetail: String? = nil
         /// Fork relatives drawn elsewhere, in the lists that cross folders.
@@ -208,6 +210,7 @@ struct SidebarRowProps: Equatable {
         folderPath: String? = nil,
         forkEntry: SidebarForkTree.Entry? = nil,
         flatSection: SidebarFlatSectionKind? = nil,
+        homeSection: SidebarFlatSectionKind? = nil,
         doneAction: DoneAction? = nil,
         titleDetail: String? = nil,
         forkLink: SidebarForkLink? = nil,
@@ -288,6 +291,7 @@ struct SidebarRowProps: Equatable {
             forkLayout: forkEntry.map(forkLayout(of:)),
             activitySince: activitySince,
             flatSection: flatSection,
+            homeSection: homeSection,
             titleDetail: titleDetail,
             forkLink: forkLink)
         return SidebarRowProps(row: row, forkEntry: forkEntry, state: state)

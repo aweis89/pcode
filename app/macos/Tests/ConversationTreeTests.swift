@@ -604,7 +604,8 @@ struct ConversationTreeTests {
                 onBuildMoreMenu: { NSMenu() }))
 
         #expect(!row.isBranchSwitcherVisible)
-        #expect(!row.isActionBarVisible)
+        // Quiet but findable at rest, with room beside the prompt.
+        #expect(row.isActionBarVisible)
         row.setHovered(true)
         #expect(row.isActionBarVisible)
         #expect(!row.editButton.isHidden && row.editButton.isEnabled)
@@ -735,13 +736,16 @@ struct ConversationTreeTests {
         let answerTitles = answerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(answerTitles == [
             "Branch from Here",
-            "Fork into New Session…",
             "Copy Answer as Markdown",
             "Show in Tree",
         ])
 
-        doc.menus.forkSessionFromTurnFromMenu(answerMoreMenu.items.first { $0.title == "Fork into New Session…" })
+        // Fork has a button of its own on every answer.
+        #expect(!firstAnswer.forkButton.isHidden && !headAnswer.forkButton.isHidden)
+        firstAnswer.forkButton.performClick(nil)
         #expect(forkedTurn == "t1")
+        headAnswer.forkButton.performClick(nil)
+        #expect(forkedTurn == "t2")
         doc.menus.showTurnInTreeFromMenu(answerMoreMenu.items.first { $0.title == "Show in Tree" })
         #expect(shownInTree == "t1")
 
@@ -751,7 +755,6 @@ struct ConversationTreeTests {
             answerMarkdown: "Second answer."))
         let headAnswerTitles = headAnswerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(headAnswerTitles == [
-            "Fork into New Session…",
             "Copy Answer as Markdown",
             "Show in Tree",
         ])
@@ -767,6 +770,8 @@ struct ConversationTreeTests {
             "Copy Prompt",
             "Show in Tree",
         ])
+        doc.menus.forkSessionFromTurnFromMenu(promptMoreMenu.items.first { $0.title == "Fork into New Session…" })
+        #expect(forkedTurn == "t1")
         doc.menus.editAndForkTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
         #expect(editedTurn == "t1")
 
@@ -829,7 +834,7 @@ struct ConversationTreeTests {
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: false),
             answerMarkdown: "First answer."))
         #expect(busyAnswerMore.items.first { $0.title == "Branch from Here" }?.isEnabled == false)
-        #expect(busyAnswerMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
+        #expect(firstAnswer.forkButton.isEnabled)
         let busyPromptMore = try #require(doc.menus.turnMoreMenu(
             for: .init(turnID: "t1", promptText: "First prompt", isPromptRow: true),
             answerMarkdown: nil))
@@ -923,7 +928,7 @@ struct ConversationTreeTests {
         #expect(TranscriptRowTurn.owning(itemAt: indexOf("Live 3 streaming."), in: doc.items) == nil)
     }
 
-    @Test @MainActor func unhoveredPromptActionBarDoesNotStealClicksAndStaysWithinBounds() {
+    @Test @MainActor func hiddenPromptActionBarDoesNotStealClicksAndStaysWithinBounds() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let row = PromptRowView()
         let h = row.configure(
@@ -957,10 +962,24 @@ struct ConversationTreeTests {
         let editCenter = container.convert(CGPoint(x: editRect.midX, y: editRect.midY), from: row)
         // Action bar must fit cleanly inside row bounds (no vertical overflow).
         #expect(editRect.maxY <= row.bounds.maxY)
-        // While unhovered (alpha == 0), hitTest must NOT return the invisible button.
-        #expect(!(row.hitTest(editCenter) is NSButton))
-        // Once hovered, hitTest reaches the button.
-        row.setHovered(true)
+        // Beside the prompt the buttons show at rest, and take clicks.
         #expect(row.hitTest(editCenter) === row.editButton)
+
+        // Over the prompt's text they wait for the pointer, and must not take clicks unseen.
+        let long = NSAttributedString(string: String(repeating: "Refactor the parser ", count: 12))
+        let longHeight = row.configure(
+            attributedText: long, isSidePrompt: false, style: .band, width: 500, theme: theme, selectedRange: nil,
+            promptText: long.string,
+            turnActions: TurnRowActions(
+                turnID: "t1", promptText: long.string, isActiveHead: true, isBusy: false,
+                onEditAndFork: {}, onBranchFromHere: {}, onBuildMoreMenu: { NSMenu() }))
+        row.frame = CGRect(x: 0, y: 0, width: 500, height: longHeight)
+        container.frame = row.frame
+        let covering = row.convert(row.editButton.bounds, from: row.editButton)
+        let coveringCenter = container.convert(CGPoint(x: covering.midX, y: covering.midY), from: row)
+        #expect(!row.isActionBarVisible)
+        #expect(!(row.hitTest(coveringCenter) is NSButton))
+        row.setHovered(true)
+        #expect(row.hitTest(coveringCenter) === row.editButton)
     }
 }
