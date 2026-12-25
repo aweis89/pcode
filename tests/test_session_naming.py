@@ -495,8 +495,9 @@ def test_tab_title_is_disabled_when_off_or_not_a_terminal():
         os.close(writer)
 
 
+@pytest.mark.parametrize("source_name", ["Parser work", ""])
 @pytest.mark.parametrize("naming", ["on", "off"])
-def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming):
+def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming, source_name):
     save_preferences(session_naming=naming)
     asked = []
 
@@ -506,7 +507,8 @@ def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming):
 
     monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
     app, saved, root = saved_app(tmp_path)
-    app.controller.names.rename("Parser work")
+    if source_name:
+        app.controller.names.rename(source_name)
     saved.close()
     fork = SavedSession.fork(saved.directory)
     app.runtime.session = fork
@@ -516,7 +518,7 @@ def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming):
         # Until it is asked something of its own, it goes by the original's name.
         names.start_naming()
         assert names.naming_task is None
-        assert app.controller.session_title() == "Parser work"
+        assert app.controller.session_title() == source_name
         names.start_naming("Try token rotation instead")
         assert app.controller.session_title() == "Try token rotation instead"
         if names.naming_task is not None:
@@ -526,10 +528,10 @@ def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming):
         asyncio.run(run())
         infos = {info.id: info for info in list_sessions(root)}
         titled = naming == "on"
-        assert asked == ([("Try token rotation instead", "Parser work")] if titled else [])
+        assert asked == ([("Try token rotation instead", source_name)] if titled else [])
         expected = "Token rotation" if titled else "Try token rotation instead"
         assert infos[fork.info.id].title == expected
-        assert infos[saved.info.id].name == "Parser work"
+        assert infos[saved.info.id].name == (source_name or None)
     finally:
         fork.close()
 

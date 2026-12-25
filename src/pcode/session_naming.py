@@ -119,7 +119,9 @@ async def suggest_title(model: str, prompt: str, *, workspace=None, source_title
         if workspace is not None:
             settings[CWD_SETTING] = str(workspace)
     messages = [
-        ModelRequest(parts=[UserPromptPart(request_text(prompt, source_title))], instructions=INSTRUCTIONS)
+        ModelRequest(
+            parts=[UserPromptPart(request_text(prompt, source_title))], instructions=INSTRUCTIONS
+        )
     ]
 
     async def ask() -> str:
