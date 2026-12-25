@@ -181,6 +181,9 @@ struct MotionTests {
             #expect(!over.isBeside)
             #expect(drawer >= min(width, PeekOverlay.minimumCardWidth))
             #expect(drawer <= width)
+            // The edge hangs past the drawer, so it needs panel left to draw on.
+            #expect(over.drawerFillsPanel || width - drawer >= 2 * ChromeStyle.panelCornerRadius)
+            if drawer == width { #expect(over.drawerFillsPanel) }
             if width >= PeekOverlay.minimumCardWidth + PeekOverlay.cardSideInset {
                 #expect(width - drawer >= PeekOverlay.cardSideInset)
             }
@@ -212,7 +215,7 @@ struct MotionTests {
         let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1")
         let insets = PeekRevealOverlay.startInsets(
             containerWidth: 980, detailWidth: 1600, drawerWidth: promotion?.placement.drawerWidth)
-        #expect(insets == EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 360))
+        #expect(insets == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 360))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)
         #expect(promotion?.sessionID == "sess-live-1")

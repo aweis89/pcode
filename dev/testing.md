@@ -28,6 +28,10 @@ Two common traps:
 
 A test that launches `pcode` from the repo (a subprocess, or in-process `main()`) with `worktree` on checks out a real `.worktrees/pcode-*` and waits on its `uv sync`: slow startups, timeouts, and leaked worktrees. The committed `.pcode/preferences.json` keeps it off, but `conftest.py` still hides the overlay for in-process runs and subprocesses pass `--no-worktree` (the tmux `pane` fixture, `test_terminal.py`) so a local override can't trigger it.
 
+### Waiting for a child's PID file
+
+Wait with `written(path)` from `tests/conftest.py`, not `path.exists()`: the file exists before the PID is in it, so `int(path.read_text())` fails now and again on a busy CI runner.
+
 ## Artificial CPU load
 
 When a test needs artificial CPU load, give each burner its own deadline:

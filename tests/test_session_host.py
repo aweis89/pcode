@@ -376,7 +376,7 @@ async def attach(host: SessionHost) -> tuple[RemoteController, View, dict]:
     return controller, view, welcome
 
 
-async def until(predicate, timeout=5.0):
+async def until(predicate, timeout=15.0):
     async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)

@@ -321,6 +321,14 @@ final class AppHooksImpl: NSObject, AppHooks {
                 pane.liveBrowser?.togglePicking()
                 return finish(["ok": true])
             }
+            if action == "live_logins" {
+                switch params["do"] as? String {
+                case "forget": pane.liveBrowser?.forgetLogins()
+                case "ask": pane.liveBrowser?.askToSaveLogins()
+                default: pane.liveBrowser?.saveLogins()
+                }
+                return finish(["ok": true])
+            }
             if action == "live_state" { return finish(pane.liveBrowser?.debugState ?? ["ok": false]) }
             if ["open", "navigate", "screenshot", "resize_viewport"].contains(action) {
                 controller.workspace.openBrowser(for: pane)

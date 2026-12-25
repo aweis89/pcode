@@ -9,6 +9,8 @@ struct PeekPlacement: Equatable {
     /// How far the active conversation moves over. Less than the drawer takes up when the
     /// drawer has to cover part of it.
     var leadingReserve: CGFloat = 0
+    /// The drawer leaves too little of the conversation's panel to give it an edge.
+    var drawerFillsPanel = false
 
     /// Peek's share of the room beside other panels: enough for a comfortable column of
     /// text, with the active conversation still plainly the main one.
@@ -55,6 +57,8 @@ struct PeekPlacement: Equatable {
             // Move over as far as the line breaks allow, so the drawer covers less text.
             placement.leadingReserve = canShiftWhenCovering ? max(0, free) : 0
         }
+        placement.drawerFillsPanel =
+            available - (placement.drawerWidth ?? 0) < 2 * ChromeStyle.panelCornerRadius
         return placement
     }
 }

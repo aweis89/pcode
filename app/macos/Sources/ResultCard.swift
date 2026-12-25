@@ -949,7 +949,7 @@ struct PeekResultScroll<Content: View>: View {
                 .help("Show everything the session did")
             }
             .frame(width: columnWidth, alignment: .leading)
-            .padding(.top, 16)
+            .padding(.top, 12)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }

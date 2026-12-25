@@ -644,6 +644,14 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
     assert host_dir() == hosts
 
 
+def test_live_browser_logins_are_out_of_reach_wherever_state_lives(repo, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "elsewhere"))
+    policy = sandbox.Policy.build([repo], config={})
+    for state in (tmp_path / "elsewhere", Path.home() / ".local" / "state"):
+        for name in ("live-browser", "live-browser-logins"):
+            assert not policy.can_read(state / "pcode" / name / "x" / "Default" / "Cookies")
+
+
 def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
     from pcode.library_log import library_log_path
 

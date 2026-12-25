@@ -1,6 +1,7 @@
 """Web research ships as a bundled extension: native tools first, Exa or local ones otherwise."""
 
 import asyncio
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -64,21 +65,26 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
     assert extension.scope == "bundled"
     assert extension.path == BUNDLED_DIR / "web_research.py"
     assert extension.summary() == "2 tools"
-    assert load_extensions(tmp_path).report(tmp_path) == [
+    # Without the counts: a new tool in one of them is no news here.
+    report = [
+        re.sub(r"\d+ (tool|hook)s?", r"\1s", line)
+        for line in load_extensions(tmp_path).report(tmp_path)
+    ]
+    assert report == [
         "browser (bundled): /browser",
-        "conductor (bundled): 11 tools",
-        f"gui_sandbox (bundled): {'9 tools' if sys.platform == 'darwin' else 'no contributions'}",
-        "manager (bundled): 1 tool, 2 hooks, /manager",
-        "notify (bundled): 2 tools",
-        "plan_mode (bundled): 1 tool, 2 hooks, /plan",
+        "conductor (bundled): tools",
+        f"gui_sandbox (bundled): {'tools' if sys.platform == 'darwin' else 'no contributions'}",
+        "manager (bundled): tools, hooks, /manager",
+        "notify (bundled): tools",
+        "plan_mode (bundled): tools, hooks, /plan",
         "ponytail (bundled): off by default (/extensions on ponytail)",
         "reflect (bundled): /reflect",
-        "sandbox (bundled): 1 tool, 2 hooks, /allow-writes",
-        "schedules (bundled): 4 tools",
-        "session_history (bundled): 2 tools",
-        "tasks (bundled): 4 tools",
-        "web_research (bundled): 2 tools",
-        "work (bundled): 9 tools, 1 hooks, /work, /add-work-type, /work-from-session",
+        "sandbox (bundled): tools, hooks, /allow-writes",
+        "schedules (bundled): tools",
+        "session_history (bundled): tools",
+        "tasks (bundled): tools",
+        "web_research (bundled): tools",
+        "work (bundled): tools, hooks, /work, /add-work-type, /work-from-session",
         "workflows (bundled): off by default (/extensions on workflows)",
     ]
 

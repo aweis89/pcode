@@ -18,7 +18,7 @@ anything public.
 - `terminal/ghostty.lock`, `terminal/patches/`: the upstream commit and our
   patches. `0001` is the protocol, renderer and reader mode; `0002` the name,
   the bundle ID, and no Ghostty update feed (it would replace Glide with
-  Ghostty).
+  Ghostty); `0003` steadier motion, a soft top edge and less lag.
 - `terminal/build.sh [output dir]`: clones upstream into `tmp/glide-src`,
   applies the patches and builds `tmp/glide/Glide.app`.
 - `src/pcode/smooth_scroll.py`: the escape sequences. `src/pcode/glide.py`:
@@ -49,6 +49,11 @@ config is in `dev.pcode.glide`, so one kept under Ghostty's bundle ID is ignored
 - `script -q <file> pcode` records what pcode sends; look for `_smooth;`.
 - `open -g` starts Glide without a window, since Ghostty makes its first one
   on activation. `open -g -a Glide.app <directory>` makes one in the background.
+- Every new Ghostty window activates the app (`NSApp.activate`), even on another
+  display, so a scripted launch takes the keyboard from whoever is typing. Build
+  a scratch copy with those calls removed before automating it.
+- A video at 15 or 30 fps can't show the difference. Measure pixels moved per
+  frame instead: a frame of 0 followed by a double step is a hitch.
 
 ## Editing the patches
 

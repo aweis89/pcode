@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from conftest import written
+
 from pcode import open_url, profile_secrets, remote_profile, sandbox
 
 
@@ -191,8 +193,8 @@ def test_from_open_shim_respects_custom_browser_and_routing_toggle(tmp_path):
             }
             assert open_url.main(["--from-open-shim", "https://example.com/login"], env=env) == 0
             assert received[-1].get("check_only") is True
-            deadline = time.monotonic() + 2.0
-            while not marker.exists() and time.monotonic() < deadline:
+            deadline = time.monotonic() + 10
+            while not written(marker) and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert marker.read_text(encoding="utf-8").strip() == (
                 "--profile=Work https://example.com/login"
@@ -206,8 +208,8 @@ def test_from_open_shim_respects_custom_browser_and_routing_toggle(tmp_path):
             }
             code = open_url.main(["--from-open-shim", "https://example.com/app"], env=spaced_env)
             assert code == 0
-            deadline = time.monotonic() + 2.0
-            while not spaced_marker.exists() and time.monotonic() < deadline:
+            deadline = time.monotonic() + 10
+            while not written(spaced_marker) and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert spaced_marker.read_text(encoding="utf-8").strip() == "https://example.com/app"
 

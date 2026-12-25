@@ -58,7 +58,8 @@ SIGN_IN_INSTRUCTIONS = (
 LIVE_INSTRUCTIONS = (
     "The browser is hidden and shown live inside Pcode, where the user can watch, click and "
     "type. Only one of you drives at a time: while they do, your browser tools wait. Its "
-    "profile starts empty and is deleted when the browser closes. When a page needs the "
+    "profile is deleted when the browser closes, and starts signed in only to sites whose "
+    "logins the user saved for this project; saving is theirs to do. When a page needs the "
     "user (sign-in, a CAPTCHA, a choice only they can make), never type credentials: call "
     "`browser_request_human` and continue from the page they leave you on. You start on the "
     'tab they were looking at when they wrote to you, so "this page" is that one: take a '
@@ -460,7 +461,7 @@ def setup(pcode) -> None:
             if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
             turn_on()
-            STATE.live = LiveBrowser()
+            STATE.live = LiveBrowser(Path(pcode.workspace))
             STATE.open()
             _spawn(_launch())
         elif argument == "attach":

@@ -69,7 +69,6 @@ struct PeekTarget: Equatable {
 enum PeekStyle {
     static let outline = Color.accentColor.opacity(0.4)
     static let outlineWidth: CGFloat = 1
-    static let drawerCornerRadius: CGFloat = 16
 }
 
 extension View {
@@ -83,16 +82,6 @@ extension View {
                     .allowsHitTesting(false)
             }
         }
-    }
-}
-
-extension View {
-    /// Clip a pane, reaching as far under the sidebar (which draws above it) as the Peek
-    /// drawer tucks its edge. A clip that cuts through the drawer's rounded corners makes
-    /// SwiftUI mask every layer in it.
-    func clippedBesideSidebar(_ beside: Bool = true) -> some View {
-        let reach = beside ? PeekStyle.drawerCornerRadius : 0
-        return padding(.leading, reach).clipped().padding(.leading, -reach)
     }
 }
 
@@ -2025,8 +2014,8 @@ final class PeekController: ObservableObject {
 }
 
 /// A session preview in a drawer out of the sidebar: beside the active conversation when it
-/// fits, otherwise over its leading edge. The drawer lies on the conversation's own panel,
-/// shorter than it, so it never reads as a second column of the split. Without a sidebar to
+/// fits, otherwise over its leading edge. The drawer runs the full height of the conversation's
+/// panel in the window frame's color, so it reads as more of the sidebar. Without a sidebar to
 /// come out of (session search, a hidden sidebar), for board tasks, and while another panel
 /// already floats over the conversation, it is a floating card centered over it, clear of a
 /// split Inspector. A session's card has a
@@ -2053,7 +2042,7 @@ struct PeekOverlay: View {
         return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
-    /// Gap above and below the card or drawer.
+    /// Gap above and below the card. The drawer has none.
     static let cardVerticalInset: CGFloat = 14
 
     @EnvironmentObject var ghostty: Ghostty.App
@@ -2214,46 +2203,37 @@ struct PeekOverlay: View {
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let drawer = placement.drawerWidth != nil
         let isDark = transcriptColorScheme == .dark
-        let radius = drawer ? PeekStyle.drawerCornerRadius : 12
-        // Tuck the drawer's leading corners and edge under the sidebar, which draws above it.
-        // Rounding only two corners instead would cost a mask layer over the live transcript.
-        let tucked = drawer && joinsSidebar ? radius : 0
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        // The drawer runs the panel's full height, as more of the frame around it.
+        let shape = RoundedRectangle(cornerRadius: drawer ? 0 : 12, style: .continuous)
         return content()
             // The drawer keeps its own width: `placed` stops sizing the overlay the moment Peek
             // is dismissed, while a closing drawer is still fading out.
             .frame(width: placement.drawerWidth)
             .frame(maxWidth: placement.drawerWidth ?? Self.cardMaxWidth, maxHeight: .infinity)
-            .padding(.leading, tucked)
             .clipShape(shape)
             .background(
                 shape
                     .fill(surfaceColors.background)
-                    .shadow(
-                        color: .black.opacity(drawer ? (isDark ? 0.25 : 0.12) : 0.42),
-                        radius: drawer ? 12 : 24, x: drawer ? 4 : 0, y: drawer ? 2 : 10)
+                    .shadow(color: .black.opacity(drawer ? 0 : 0.42), radius: drawer ? 0 : 24, y: drawer ? 0 : 10)
             )
-            .overlay {
-                if drawer {
-                    shape.strokeBorder(ChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
             .overlay(alignment: .leading) {
-                // The outline's own leading edge is under the sidebar; this is the seam between
-                // two surfaces of the same color.
-                if tucked > 0 {
+                // The seam between two surfaces of the same color.
+                if drawer && joinsSidebar {
                     ChromeStyle.panelBorderColor(isDark: isDark)
                         .frame(width: 1)
-                        .padding(.leading, tucked)
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.leading, -tucked)
+            .overlay(alignment: .trailing) {
+                if drawer && !placement.drawerFillsPanel {
+                    PeekDrawerEdge(color: surfaceColors.background, isDark: isDark)
+                        .offset(x: ChromeStyle.panelCornerRadius)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
             .padding(.horizontal, drawer ? 0 : sideInset)
-            .padding(.vertical, Self.cardVerticalInset)
+            .padding(.vertical, drawer ? 0 : Self.cardVerticalInset)
             .padding(.trailing, drawer ? 0 : placement.trailingReserve)
             .frame(maxWidth: .infinity, alignment: drawer ? .leading : .center)
     }

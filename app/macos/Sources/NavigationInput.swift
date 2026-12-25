@@ -392,7 +392,7 @@ struct SwipeNavigationTransition: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .clippedBesideSidebar()
+            .clipped()
             .background(NavigationInput(workspace: workspace, amount: $amount))
     }
 }

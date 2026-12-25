@@ -66,6 +66,15 @@ import Testing
         #expect(LiveBrowser.Dialog(["url": "about:blank"]).site == "This page")
     }
 
+    @Test func savingLoginsSaysHowItWent() {
+        #expect(LiveBrowser.Logins(["project": "shop", "saved": true])?.saved == true)
+        #expect(LiveBrowser.Logins(nil) == nil)
+        let saved = LiveBrowser.Notice(action: "save", error: "", project: "shop")
+        #expect(!saved.failed && saved.text.contains("shop"))
+        let failed = LiveBrowser.Notice(action: "forget", error: "disk full", project: "shop")
+        #expect(failed.failed && failed.text.contains("disk full"))
+    }
+
     @Test func onlyAFolderInputPicksFolders() {
         #expect(LiveBrowserFiles.wantsFolder(["type", "file", "webkitdirectory", ""]))
         #expect(!LiveBrowserFiles.wantsFolder(["type", "file", "id", "webkitdirectory"]))

@@ -1,6 +1,7 @@
 """The live browser: a hidden real Chrome that Pcode.app shows and the user can drive.
 
-`/browser live` starts Chrome headless with a throwaway profile. Two parties use it:
+`/browser live` starts Chrome headless with a throwaway profile, signed in to what the user
+saved for the project (`pcode.live_browser_logins`). Two parties use it:
 
 - **The user**, through Pcode.app, which connects straight to Chrome's debugging
   socket for frames and input, so nothing here adds latency to what they see.
@@ -20,7 +21,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import signal
 import subprocess
@@ -30,7 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pcode.browser import CHROME_START_SECONDS, _free_port, _read_port_file, chrome_executable
+from pcode import live_chrome
+from pcode.browser import _free_port, chrome_executable
+from pcode.live_browser_logins import ProjectLogins
 
 # The user's own clicks and keys hold control this long past the last one.
 BRIEF_HOLD_SECONDS = 2.5
@@ -102,26 +104,6 @@ def sweep_stale(root: Path) -> None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(chrome, signal.SIGKILL)
         shutil.rmtree(profile, ignore_errors=True)
-
-
-def _user_agent(executable: str) -> str | None:
-    """What this Chrome calls itself with a window; hidden, it says HeadlessChrome.
-
-    Sites turn that name away. A flag rather than a command per page, so popups, workers
-    and first requests carry it too. Chrome itself reports only its major version.
-    """
-    try:
-        version = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True, timeout=5
-        ).stdout
-    except OSError, subprocess.SubprocessError:
-        return None
-    if not (found := re.search(r"\b(\d+)(?:\.\d+){3}\b", version)):
-        return None
-    return (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-        f"(KHTML, like Gecko) Chrome/{found[1]}.0.0.0 Safari/537.36"
-    )
 
 
 def _refusal(method: str) -> dict:
@@ -238,8 +220,10 @@ class Control:
 class LiveBrowser:
     """One hidden Chrome, the relay in front of it, and who is driving."""
 
-    def __init__(self) -> None:
+    def __init__(self, workspace: Path | None = None) -> None:
         self.control = Control()
+        self.logins = ProjectLogins(workspace) if workspace is not None else None
+        self._logins_change: asyncio.Task | None = None
         self.process: subprocess.Popen | None = None
         self.profile = live_root() / f"{os.getpid()}-{secrets.token_hex(4)}"
         self.port = _free_port()
@@ -297,47 +281,15 @@ class LiveBrowser:
         executable = chrome_executable()
         if executable is None:
             raise RuntimeError("The live browser needs Google Chrome installed.")
+        if self.logins is not None and not self.profile.exists():
+            self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            await self.logins.copy_to(self.profile)
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
-        port_file = self.profile / "DevToolsActivePort"
-        port_file.unlink(missing_ok=True)
-        user_agent = await asyncio.to_thread(_user_agent, executable)
         self.chrome_url = ""
-        self.process = subprocess.Popen(
-            [
-                executable,
-                "--headless=new",
-                "--remote-debugging-port=0",
-                f"--user-data-dir={self.profile}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--window-size=1280,900",
-                # Frames stream at the scale Chrome starts with, not a page's own setting.
-                "--force-device-scale-factor=2",
-                *([f"--user-agent={user_agent}"] if user_agent else []),
-                *shlex.split(os.environ.get("PCODE_LIVE_BROWSER_ARGS", "")),
-                "about:blank",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        (self.profile / "owner.json").write_text(
-            json.dumps({"host": os.getpid(), "chrome": self.process.pid})
-        )
-        deadline = time.monotonic() + CHROME_START_SECONDS
-        while time.monotonic() < deadline and not self._closed:
-            if self.process.poll() is not None:
-                raise RuntimeError(f"Chrome exited at startup (code {self.process.returncode}).")
-            if found := _read_port_file(port_file):
-                self.chrome_url = f"ws://127.0.0.1:{found[0]}{found[1]}"
-                return True
-            await asyncio.sleep(0.05)
-        raise RuntimeError(
-            "The live browser was closed."
-            if self._closed
-            else f"Chrome did not start within {CHROME_START_SECONDS}s."
-        )
+        agent = await asyncio.to_thread(live_chrome.user_agent, executable)
+        self.process = live_chrome.start(executable, self.profile, agent)
+        self.chrome_url = await live_chrome.ready(self.process, self.profile, lambda: self._closed)
+        return True
 
     async def wait_for_agent_turn(self) -> bool:
         """Return once the user isn't driving; True if they were since the last action."""
@@ -481,7 +433,42 @@ class LiveBrowser:
     def _broadcast(self) -> None:
         from websockets.asyncio.server import broadcast
 
-        broadcast(self.viewers, json.dumps(self.control.snapshot()))
+        broadcast(self.viewers, json.dumps(self._state()))
+
+    def _state(self) -> dict[str, Any]:
+        state = self.control.snapshot()
+        if self.logins is not None:
+            state["logins"] = {"project": self.logins.project.name, "saved": self.logins.saved}
+        return state
+
+    def _change_logins(self, action: str, *, update: bool) -> None:
+        """Save or forget the project's logins, and tell the app how it went."""
+        if self.logins is None or (self._logins_change and not self._logins_change.done()):
+            return
+
+        async def change(logins: ProjectLogins) -> None:
+            from websockets.asyncio.server import broadcast
+
+            error = ""
+            try:
+                if action == "forget":
+                    await logins.forget()
+                elif update and not logins.saved:
+                    # The user was told nothing about what a first save means.
+                    error = (
+                        "They were forgotten in another session. Choose Save Logins to start again."
+                    )
+                elif (executable := chrome_executable()) and self.chrome_url:
+                    await logins.save(self.profile, self.chrome_url, executable)
+                else:
+                    error = "The browser isn't running."
+            except Exception as failure:  # noqa: BLE001 - shown in the browser.
+                error = str(failure) or type(failure).__name__
+            self._broadcast()
+            result = {"type": "logins", "action": action, "error": error}
+            broadcast(self.viewers, json.dumps(result))
+
+        self._logins_change = asyncio.create_task(change(self.logins))
 
     async def _connected(self, socket) -> None:
         path = socket.request.path
@@ -500,7 +487,7 @@ class LiveBrowser:
 
         self.viewers.add(socket)
         try:
-            await socket.send(json.dumps(self.control.snapshot()))
+            await socket.send(json.dumps(self._state()))
             async for raw in socket:
                 message = json.loads(raw)
                 if message.get("type") == "take":
@@ -526,6 +513,9 @@ class LiveBrowser:
                     self._busy_reports += 1
                     self.control.set_waiting(deciding=bool(message.get("on")))
                     self._broadcast()
+                elif message.get("type") in ("save_logins", "forget_logins"):
+                    action = message["type"].removesuffix("_logins")
+                    self._change_logins(action, update=bool(message.get("update")))
         except ConnectionClosed:
             pass  # The app quit or crashed.
         finally:

@@ -41,6 +41,32 @@ final class LiveBrowser: ObservableObject {
         }
     }
 
+    struct Logins: Equatable {
+        let project: String
+        let saved: Bool
+
+        init?(_ value: Any?) {
+            guard let value = value as? [String: Any], let project = value["project"] as? String else { return nil }
+            self.project = project
+            saved = value["saved"] as? Bool ?? false
+        }
+    }
+
+    struct Notice: Equatable {
+        let text: String
+        let failed: Bool
+
+        init(action: String, error: String, project: String) {
+            failed = !error.isEmpty
+            text = switch (action, failed) {
+            case ("forget", false): "Forgot the saved logins. This browser stays signed in until it closes."
+            case ("forget", true): "Couldn't forget the logins: \(error)"
+            case (_, false): "Saved. New browsers in \(project) start with these logins."
+            case (_, true): "Couldn't save the logins: \(error)"
+            }
+        }
+    }
+
     static let icon = "macwindow.and.cursorarrow"
 
     enum Status: Equatable { case connecting, live, closed }
@@ -56,6 +82,12 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var agentActive = false
     @Published private(set) var picking = false
     @Published var showsStats = false
+    /// The project's saved logins, or nil when the host can't keep any.
+    @Published private(set) var logins: Logins?
+    @Published private(set) var changingLogins = false
+    @Published var confirmingSave = false
+    /// How saving or forgetting them went.
+    @Published private(set) var notice: Notice?
     /// The shown page is frozen until this is answered.
     @Published private(set) var dialog: Dialog?
     @Published private(set) var stats = ""
@@ -117,6 +149,7 @@ final class LiveBrowser: ObservableObject {
     private var handBackWaiters: [() -> Void] = []
     /// Open on the shown page, perhaps not on screen yet.
     private var openDialog: Dialog?
+    private var noticesShown = 0
     private var dialogsHeard = 0
     private var pickingFiles = false
     /// The tab the user last drove, until the agent acts there.
@@ -169,6 +202,7 @@ final class LiveBrowser: ObservableObject {
         guard status != .closed else { return }
         status = .closed
         (dialog, openDialog) = (nil, nil)
+        changingLogins = false
         for socket in [control, chrome, page] { socket?.close() }
         (control, chrome, page) = (nil, nil, nil)
         dragTimer?.invalidate()
@@ -474,6 +508,8 @@ final class LiveBrowser: ObservableObject {
             if active != agentActive { agentActive = active }
             if driving { surface.hidePointer() }
             usersTab = message["users_tab"] as? String ?? ""
+            let logins = Logins(message["logins"])
+            if logins != self.logins { self.logins = logins }
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
                 agentPageID = target
@@ -483,6 +519,11 @@ final class LiveBrowser: ObservableObject {
         case "pointer":
             guard shownID == agentPageID, !userDriving, let x = message["x"] as? Double, let y = message["y"] as? Double else { return }
             surface.showPointer(at: CGPoint(x: x, y: y), pressed: message["pressed"] as? Bool ?? false)
+        case "logins":
+            changingLogins = false
+            show(Notice(
+                action: message["action"] as? String ?? "", error: message["error"] as? String ?? "",
+                project: logins?.project ?? "this project"))
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -491,6 +532,37 @@ final class LiveBrowser: ObservableObject {
         default: break
         }
     }
+
+    // MARK: Saved logins
+
+    /// The first save is when the agent first gets to act as the user later on: they confirm it.
+    func askToSaveLogins() {
+        if logins?.saved == true { saveLogins() } else { confirmingSave = true }
+    }
+
+    func saveLogins() { changeLogins("save_logins") }  // The host refuses an update of none.
+    func forgetLogins() { changeLogins("forget_logins") }
+
+    private func changeLogins(_ type: String) {
+        guard status != .closed, !changingLogins else { return }
+        changingLogins = true
+        notice = nil
+        control?.send(["type": type, "update": logins?.saved == true])
+    }
+
+    private func show(_ notice: Notice) {
+        self.notice = notice
+        noticesShown += 1
+        let shown = noticesShown
+        guard !notice.failed else { return }  // A failure stays until it is read.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            MainActor.assumeIsolated { if self?.noticesShown == shown { self?.notice = nil } }
+        }
+    }
+
+    func dismissNotice() { notice = nil }
+
+    // MARK: Taking over
 
     /// Take over until `handBack`.
     func takeOver() { take(held: true) }
@@ -698,7 +770,7 @@ final class LiveBrowser: ObservableObject {
         return [
             "ok": true, "status": "\(status)", "stats": meter.summary, "driver": userDriving ? "user" : "agent",
             "held": held, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
-            "dialog": dialog?.message ?? "",
+            "dialog": dialog?.message ?? "", "logins_saved": logins?.saved ?? false, "notice": notice?.text ?? "",
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
         ]
