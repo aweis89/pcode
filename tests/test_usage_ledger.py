@@ -616,44 +616,7 @@ def test_compaction_summarize_records_subscription_usage(monkeypatch, tmp_path):
     assert cost.usd == pytest.approx(3.06, rel=1e-6)
 
 
-def _make_legacy_pcode_messages_session(
-    sessions_dir: Path,
-    session_id: str,
-    workspace: Path,
-    messages: list[tuple[str, dict]],
-    *,
-    mtime: float,
-) -> None:
-    import zlib
-
-    sdir = sessions_dir / session_id
-    sdir.mkdir(parents=True)
-    iso = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
-    info = SessionInfo(
-        id=session_id,
-        workspace=str(workspace),
-        project=str(workspace),
-        model="claude:claude-opus-5-5",
-        created=iso,
-        updated=iso,
-        packages={},
-    )
-    (sdir / "session.json").write_text(info.model_dump_json())
-    steps = sdir / "steps.sqlite3"
-    conn = sqlite3.connect(steps)
-    conn.execute(
-        "CREATE TABLE pcode_messages (hash TEXT PRIMARY KEY, body BLOB NOT NULL) WITHOUT ROWID"
-    )
-    conn.executemany(
-        "INSERT INTO pcode_messages (hash, body) VALUES (?, ?)",
-        [(h, zlib.compress(json.dumps(msg).encode("utf-8"))) for h, msg in messages],
-    )
-    conn.commit()
-    conn.close()
-    os.utime(steps, (mtime, mtime))
-
-
-def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_path):
+def test_full_history_backfill_follows_a_recent_one_without_duplicates(tmp_path):
     sessions_dir = tmp_path / "sessions"
     db = tmp_path / "ledger.sqlite3"
     ws = tmp_path / "repo"
@@ -678,26 +641,25 @@ def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_
             },
         }
 
-    # Legacy compressed `pcode_messages` session with:
-    # - an old response (120d ago),
-    # - a response also migrated into `snapshot_messages` (30d ago),
-    # - a recent response (1h ago) that `backfill_v1` will already insert via `s-modern`.
-    _make_legacy_pcode_messages_session(
+    # A session older than the recent backfill reaches, holding:
+    # - a response only it has (120d ago),
+    # - a response another session also has, under another hash (30d ago),
+    # - a recent response (1h ago) that `backfill_v1` will already insert via `s-recent`.
+    _make_session_with_responses(
         sessions_dir,
-        "s-legacy",
+        "s-old",
         ws,
         [
-            ("pm-old", _resp(ts_old)),
-            ("pm-dup", _resp(ts_dup)),
-            ("pm-recent-dup", _resp(ts_recent)),
+            ("old", _resp(ts_old)),
+            ("old-dup", _resp(ts_dup)),
+            ("old-recent-dup", _resp(ts_recent)),
         ],
         mtime=ts_old,
     )
-    # Modern `snapshot_messages` session with a re-serialized duplicate of `ts_dup`
-    # under a second sha256 (matching resumed migrated sessions in `sessions._store_once`).
+    # A re-serialized duplicate of `ts_dup` is stored under a second sha256.
     _make_session_with_responses(
         sessions_dir,
-        "s-modern",
+        "s-recent",
         ws,
         [
             ("sha-dup-1", _resp(ts_dup)),
@@ -706,24 +668,6 @@ def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_
         ],
         mtime=ts_recent,
     )
-    # Interrupted migration session: both an empty `snapshot_messages` table and
-    # a populated legacy `pcode_messages` table coexist in the same DB.
-    ts_interrupted = now - 95 * 86400
-    _make_legacy_pcode_messages_session(
-        sessions_dir,
-        "s-interrupted",
-        ws,
-        [("pm-interrupted", _resp(ts_interrupted))],
-        mtime=ts_interrupted,
-    )
-    interrupted_conn = sqlite3.connect(sessions_dir / "s-interrupted" / "steps.sqlite3")
-    interrupted_conn.execute(
-        "CREATE TABLE snapshot_messages ("
-        "sha256 TEXT PRIMARY KEY, message TEXT NOT NULL) WITHOUT ROWID"
-    )
-    interrupted_conn.commit()
-    interrupted_conn.close()
-
     # Bounded `max_age_days=8` backfill stamps `backfill_v1` (NOT `backfill_v2_all`).
     inserted_v1 = usage_ledger.backfill_from_sessions(
         sessions_dir=sessions_dir, path=db, max_age_days=8, now=now
@@ -737,16 +681,15 @@ def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_
         assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone() == (1,)
 
     # Full `ensure_backfilled(require_full=True)` upgrades to `backfill_v2_all` without
-    # duplicating `sha-recent`/`pm-recent-dup` or `sha-dup-1`/`sha-dup-2`/`pm-dup`,
-    # while still picking up `pm-old` and `pm-interrupted`.
+    # duplicating the recent or `ts_dup` responses, while still picking up `old`.
     usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=True)
     with sqlite3.connect(db) as conn:
         count, total_usd, min_ts = conn.execute(
             "SELECT COUNT(*), SUM(api_cost_usd), MIN(ts) FROM usage_events"
         ).fetchone()
-    # Exactly 4 distinct responses: ts_old + ts_interrupted + ts_dup + ts_recent (each $3.06).
-    assert count == 4
-    assert total_usd == pytest.approx(12.24, rel=1e-6)
+    # Exactly 3 distinct responses: ts_old + ts_dup + ts_recent (each $3.06).
+    assert count == 3
+    assert total_usd == pytest.approx(9.18, rel=1e-6)
     assert min_ts == pytest.approx(ts_old, abs=1e-3)
 
 

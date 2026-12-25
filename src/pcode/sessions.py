@@ -1,16 +1,13 @@
 """Private session metadata/journal around Harness's native step persistence."""
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
 import shutil
 import sqlite3
 import tempfile
-import zlib
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -513,73 +510,6 @@ pre-compaction history for a run, which `history_at` takes from the tree.
 """
 
 
-def _store_bytes(database: Path) -> int:
-    """The store's size including its write-ahead log, where recent writes still live."""
-    names = (database.name, database.name + "-wal", database.name + "-shm")
-    return sum(
-        (database.parent / name).stat().st_size
-        for name in names
-        if (database.parent / name).is_file()
-    )
-
-
-def compact_snapshots(directory: Path, keep: int = SNAPSHOTS_PER_RUN) -> tuple[int, int]:
-    """Shrink one existing session's store, returning its size before and after.
-
-    Sessions written before the retain bound existed keep every step
-    checkpoint, and ones written before messages were stored once hold a whole
-    history in every row, so this applies the bound and then stores each
-    message once, in Harness's form (see `LEGACY_MESSAGE_REFS`).
-    Deleting rows alone frees pages for reuse without returning them to the
-    filesystem, so it vacuums as well. A gigabyte session takes seconds.
-
-    A session open elsewhere is skipped (its size reported unchanged) rather
-    than compacted underneath the process still writing to it.
-    """
-    database = directory / "steps.sqlite3"
-    if not database.is_file():
-        return 0, 0
-    before = _store_bytes(database)
-    lock = FileLock(directory / ".lock", mode=0o600)
-    try:
-        lock.acquire(timeout=0)
-    except Timeout:
-        return before, before
-    try:
-        # Its triggers release the messages of the rows deleted below.
-        _ensure_harness_schema(database)
-        connection = sqlite3.connect(database)
-        try:
-            # Mirrors Harness's retain set: the newest `keep` of each run, plus
-            # each run's newest settled snapshot, which is the one every read
-            # here takes. A row predating the state column counts as complete.
-            connection.execute(
-                "DELETE FROM snapshots WHERE seq NOT IN ("
-                "  SELECT seq FROM ("
-                "    SELECT seq, row_number() OVER ("
-                "      PARTITION BY run_id ORDER BY seq DESC) AS rank FROM snapshots"
-                "  ) WHERE rank <= ?"
-                "  UNION SELECT max(seq) FROM snapshots"
-                "  WHERE coalesce(state, 'complete') = 'complete' GROUP BY run_id)",
-                (keep,),
-            )
-            _store_rows_once(connection, whole_histories=True)
-            connection.commit()
-            connection.execute("VACUUM")
-            connection.commit()
-            # A vacuum in WAL mode rewrites the store into the log; the file on
-            # disk only shrinks once that log is folded back and truncated.
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        finally:
-            connection.close()
-    except sqlite3.Error, ValueError:
-        # A session whose store cannot be rewritten is left exactly as it was.
-        return before, _store_bytes(database)
-    finally:
-        lock.release()
-    return before, _store_bytes(database)
-
-
 def resolve_session(selector: str, root: Path | None = None, workspace: Path | None = None) -> Path:
     """Resolve an ID/prefix, or the newest session, optionally scoped to a workspace."""
     root = root or session_root()
@@ -603,70 +533,14 @@ def resolve_session(selector: str, root: Path | None = None, workspace: Path | N
     return root / matches[0].id
 
 
-LEGACY_MESSAGE_REFS = "pcode_message_refs"
-"""Key of a snapshot row pcode wrote while it stored messages once by itself.
-
-Such a row lists its messages by hash, with their compressed bodies in
-`pcode_messages`. Harness now stores each message once itself
-(`snapshot_messages` and `snapshot_message_refs`), so `adopt_legacy_messages`
-moves those rows into Harness's form the first time a session is opened.
-"""
-
-# Hashes per lookup, under SQLite's lowest default host-parameter limit.
-_LOOKUP_CHUNK = 500
-
-
-def _legacy_refs(text: str) -> list[str] | None:
-    """The hashes a legacy pcode row lists, or None for any other row."""
-    if not text.lstrip().startswith("{"):
-        return None
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or LEGACY_MESSAGE_REFS not in data:
-        return None
-    refs = data[LEGACY_MESSAGE_REFS]
-    if not isinstance(refs, list) or not all(isinstance(key, str) for key in refs):
-        raise ValueError("snapshot row has malformed message references")
-    return refs
-
-
-def _legacy_messages(connection: sqlite3.Connection, hashes: list[str]) -> list:
-    """The messages a legacy row lists, from `pcode_messages`, None for one lost or corrupt."""
-    distinct = list(set(hashes))
-    bodies: dict[str, bytes] = {}
-    for start in range(0, len(distinct), _LOOKUP_CHUNK):
-        chunk = distinct[start : start + _LOOKUP_CHUNK]
-        marks = ",".join("?" * len(chunk))
-        bodies.update(
-            connection.execute(
-                f"SELECT hash, body FROM pcode_messages WHERE hash IN ({marks})", chunk
-            ).fetchall()
-        )
-    messages = []
-    for key in hashes:
-        try:
-            messages.append(json.loads(zlib.decompress(bodies[key])))
-        except KeyError, zlib.error, ValueError:
-            messages.append(None)
-    return messages
-
-
 def snapshot_messages_json(connection: sqlite3.Connection, seq: int, text: str) -> str:
-    """Snapshot row `seq`'s messages as a JSON list, whichever form the row is in.
+    """Snapshot row `seq`'s messages as a JSON list.
 
     For read-only tools that query `snapshots` directly; the store's own reads
     already do this. Raises ValueError for a row missing a stored message.
     """
     if not text.lstrip().startswith("{"):
-        return text
-    refs = _legacy_refs(text)
-    if refs is not None:
-        messages = _legacy_messages(connection, refs)
-        if None in messages:
-            raise ValueError("snapshot references messages the store does not hold")
-        return json.dumps(messages)
+        return text  # An empty history, which Harness stores as it is.
     expected = json.loads(text).get("stored_messages")
     if not isinstance(expected, int):
         raise ValueError("snapshot row holds neither messages nor references")
@@ -685,125 +559,15 @@ def snapshot_messages_json(connection: sqlite3.Connection, seq: int, text: str) 
     return "[" + ",".join(found) + "]"
 
 
-def _store_once(connection: sqlite3.Connection, seq: int, messages: list) -> None:
-    """Rewrite snapshot `seq` to reference its messages, as Harness writes a row.
-
-    Harness's on-disk form, which it keeps reading: each message's compact JSON
-    once in `snapshot_messages` under its SHA-256, the row's order in
-    `snapshot_message_refs`, and only a count in the row itself. A None (a
-    message a legacy row lost) is counted but not stored, so Harness reports
-    that row as missing messages and reads every other row as usual.
-
-    Legacy bodies were written with sorted keys, so they hash differently from
-    the same message as Harness writes it: a migrated session stores its
-    history once more when it continues, then never again.
-    """
-    keyed = []
-    for message in messages:
-        if message is None:
-            continue
-        text = json.dumps(message, separators=(",", ":"))
-        keyed.append((hashlib.sha256(text.encode()).hexdigest(), text))
-    # Refs first: Harness's trigger drops a message once nothing references it.
-    connection.execute("DELETE FROM snapshot_message_refs WHERE snapshot_seq = ?", (seq,))
-    connection.executemany(
-        "INSERT OR IGNORE INTO snapshot_messages (sha256, message) VALUES (?, ?)", keyed
-    )
-    connection.executemany(
-        "INSERT INTO snapshot_message_refs (snapshot_seq, position, sha256) VALUES (?, ?, ?)",
-        [(seq, position, sha256) for position, (sha256, _) in enumerate(keyed)],
-    )
-    connection.execute(
-        "UPDATE snapshots SET messages = ? WHERE seq = ?",
-        (json.dumps({"stored_messages": len(messages)}), seq),
-    )
-
-
-def _has_table(connection: sqlite3.Connection, name: str) -> bool:
-    query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
-    return connection.execute(query, (name,)).fetchone() is not None
-
-
-def _ensure_harness_schema(database: Path) -> None:
-    """Have Harness create or migrate its tables, through a read that needs them.
-
-    Runs on its own loop in a worker thread, so it works whether or not the
-    caller is already inside one.
-    """
-    from pydantic_ai_harness.step_persistence import SqliteStepStore
-
-    store = SqliteStepStore(database=database, media_store=None)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, store.get_run(run_id="")).result()
-
-
-def _store_rows_once(connection: sqlite3.Connection, *, whole_histories: bool) -> None:
-    """Move legacy pcode rows (and, if asked, whole-history rows) into Harness's form.
-
-    Needs Harness's tables (`_ensure_harness_schema`). Only safe while no store
-    has the session open. A row it cannot read stays as it was, and only that
-    row fails to load.
-    """
-    legacy = _has_table(connection, "pcode_messages")
-    for (seq,) in connection.execute("SELECT seq FROM snapshots").fetchall():
-        # One row at a time: a single whole-history row can hold tens of megabytes.
-        (text,) = connection.execute(
-            "SELECT messages FROM snapshots WHERE seq = ?", (seq,)
-        ).fetchone()
-        if not isinstance(text, str):
-            continue
-        if text.lstrip().startswith("{"):
-            try:
-                refs = _legacy_refs(text) if legacy else None
-            except ValueError:
-                continue  # Malformed references: left for Harness to refuse.
-            if refs is None:
-                continue  # Already Harness's form.
-            messages = _legacy_messages(connection, refs)
-        elif whole_histories:
-            try:
-                messages = json.loads(text)
-            except ValueError:
-                continue
-            if not isinstance(messages, list):
-                continue  # Not a shape Harness writes; left for its reader to judge.
-        else:
-            continue
-        _store_once(connection, seq, messages)
-    if legacy:
-        connection.execute("DROP TABLE pcode_messages")
-
-
 def _snapshot_count(database: Path) -> int:
     try:
         with closing(sqlite3.connect(database)) as connection:
-            if not _has_table(connection, "snapshots"):
+            query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snapshots'"
+            if connection.execute(query).fetchone() is None:
                 return 0
             return connection.execute("SELECT count(*) FROM snapshots").fetchone()[0]
     except sqlite3.Error:
         return 0
-
-
-def adopt_legacy_messages(database: Path) -> None:
-    """Move a session's own message store into Harness's, once. Call under the session lock.
-
-    A row that lost a message moves too, marked as missing it, so only that
-    snapshot fails to load, as before. A store SQLite cannot rewrite is left as
-    it was, and the session still opens.
-    """
-    if not database.is_file():
-        return
-    connection = sqlite3.connect(database)
-    try:
-        if not _has_table(connection, "pcode_messages"):
-            return
-        _ensure_harness_schema(database)
-        _store_rows_once(connection, whole_histories=False)
-        connection.commit()
-    except sqlite3.Error:
-        connection.rollback()
-    finally:
-        connection.close()
 
 
 def _parse(line: bytes) -> dict | None:
@@ -1069,7 +833,6 @@ class SavedSession(SessionJournal):
             for name in ("steps.sqlite3", "transcript.jsonl", "session.json"):
                 private_file(directory / name)
             self._repair_store_if_damaged()
-            adopt_legacy_messages(directory / "steps.sqlite3")
             from pcode.step_store import PrivateStepStore
 
             self.store = PrivateStepStore(

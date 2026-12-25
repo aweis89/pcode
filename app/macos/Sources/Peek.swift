@@ -2507,7 +2507,7 @@ private struct ClosedSessionPeekCard<Header: View>: View {
 }
 
 /// Replays closed Peek cards with the live transcript renderer, without starting a host.
-private struct PeekSettledTranscriptView: NSViewRepresentable {
+private struct PeekSettledTranscriptView: FillingRepresentable {
     let sessionID: String
     let directory: String
     let journal: SettledJournal

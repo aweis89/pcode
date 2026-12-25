@@ -688,19 +688,6 @@ def test_excerpt_anchors_on_the_densest_match_and_carries_the_conclusion(tmp_pat
     assert hit["conclusion"] == "Shipped: strict tools is the default now."
 
 
-def test_snapshot_compaction_leaves_search_intact(tmp_path, root):
-    # `pcode --sessions --compact` prunes the step store, never the transcript.
-    from pcode.sessions import compact_snapshots
-
-    saved = SavedSession.create("test", tmp_path, root=root)
-    saved.append("turn_started", run_id="run-a", prompt="Fix flicker")
-    saved.append("Message", markdown="Suspend the editor during redraws.")
-    saved.close()
-    compact_snapshots(root / saved.info.id)
-    (group,) = call(tools(tmp_path, root)["search_sessions"], query="redraws")["results"]
-    assert group["turns"][0]["turn_id"] == "run-a"
-
-
 def test_user_override_disables_extension(tmp_path, root):
     from pcode.ext import load_extensions
 

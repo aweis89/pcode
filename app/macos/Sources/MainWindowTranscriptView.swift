@@ -90,7 +90,7 @@ private final class SideThreadMenu: NSMenu {
 
 /// SwiftUI `NSViewRepresentable` hosting `TranscriptScrollView` connected to
 /// `LiveTranscriptController`.
-struct LiveTranscriptRepresentable: NSViewRepresentable {
+struct LiveTranscriptRepresentable: FillingRepresentable {
     let sessionID: String?
     var hostID: String? = nil
     let theme: TranscriptTheme

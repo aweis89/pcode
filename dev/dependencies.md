@@ -81,11 +81,6 @@ Coder's prompt (`CODER_INSTRUCTIONS` started as a copy of it), and fixes to
 `_ReportExhaustedRetries`, which pcode's `ReportExhaustedRetries` was adapted
 from.
 
-Session stores only migrate forward. Opening a session moves pcode's old
-`pcode_messages` rows into Harness's `snapshot_messages` tables
-(`sessions.adopt_legacy_messages`), and a pcode on Harness 0.56 cannot read
-those rows back, so a session opened by a newer pcode stays with it.
-
 ### Local Harness checkout
 
 Harness upstream source is the one dependency worth reading in full, because the

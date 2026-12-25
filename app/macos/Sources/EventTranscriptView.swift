@@ -135,7 +135,7 @@ final class EventTranscriptHostView: NSView {
 /// A live event stream drawn as a session transcript, sized for embedding: it reports its
 /// content height so the caller can grow it up to a cap, and scrolls the outer view once
 /// it reaches its own top or bottom.
-struct EventTranscriptView: NSViewRepresentable {
+struct EventTranscriptView: FillingRepresentable {
     @Environment(\.pcodeWebLinks) private var webLinks
     let feed: TranscriptEventFeed
     let theme: TranscriptTheme

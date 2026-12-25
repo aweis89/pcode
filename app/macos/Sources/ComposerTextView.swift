@@ -801,7 +801,7 @@ final class ComposerEditorView: NSScrollView {
 }
 
 /// Mounts a session's editor view in SwiftUI and reports how tall its text wants to be.
-struct ComposerEditor: NSViewRepresentable {
+struct ComposerEditor: FillingRepresentable {
     let editor: ComposerEditorView
     let foreground: NSColor
     let accent: NSColor

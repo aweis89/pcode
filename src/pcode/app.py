@@ -2305,11 +2305,6 @@ def main() -> None:
         help="With --sessions, list archived sessions instead",
     )
     parser.add_argument(
-        "--compact",
-        action="store_true",
-        help="With --sessions: drop superseded step checkpoints and report the space freed",
-    )
-    parser.add_argument(
         "--completions",
         choices=COMPLETION_SHELLS,
         metavar="SHELL",
@@ -3050,7 +3045,6 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             args.attach is not None,
             args.fork,
             args.sessions,
-            args.compact,
             args.theme_preview,
             args.hosts,
             args.json,
@@ -3120,8 +3114,6 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         from pcode.app_spawn import spawn_only
 
         sys.exit(spawn_only(args))
-    if args.compact and not args.sessions:
-        parser.error("--compact applies to --sessions")
     if args.archived and not args.sessions:
         parser.error("--archived applies to --sessions")
     if args.json and not args.hosts:
@@ -3136,28 +3128,19 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if args.prompt is not None and not args.prompt.strip() and not args.task:
             parser.error("--print needs a non-empty prompt")
     if args.sessions:
-        from pcode.sessions import compact_snapshots, list_sessions, session_root
+        from pcode.sessions import list_sessions
 
         console = Transcript(Console(), args.theme)
-        # Compaction covers archived sessions too; they keep their snapshots.
-        records = list_sessions(args.session_dir, include_archived=args.archived or args.compact)
+        records = list_sessions(args.session_dir, include_archived=args.archived)
         if args.archived:
             records = [info for info in records if info.archived_at]
         if not records:
             console.note("No archived sessions." if args.archived else "No saved sessions.")
         # Rows are plain so the listing can be piped; only the summary is a note.
-        root = args.session_dir or session_root()
-        freed = 0
         for info in records:
             status = f"{info.status} (archived)" if info.archived_at else info.status
             line = f"{info.id}  {status}  {info.model}  {info.workspace}"
-            if args.compact:
-                before, after = compact_snapshots(root / info.id)
-                freed += before - after
-                line += f"  {(before - after) / 1_000_000:.0f} MB freed"
             console.print(Text(line))
-        if args.compact:
-            console.note(f"Reclaimed {freed / 1_000_000_000:.2f} GB. Open sessions were skipped.")
         return
     if args.theme_preview:
         # --theme-preview never constructs a provider, even when -m is also supplied.
