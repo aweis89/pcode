@@ -87,7 +87,8 @@ class _Checks:
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise _Blocked(f"Could not verify {' '.join(args[:2])}") from exc
-        return result.stdout.decode().rstrip("\n")
+        # File names are bytes: an odd one must not cost the session its verdict.
+        return result.stdout.decode(errors="surrogateescape").rstrip("\n")
 
     def git(self, *args: str, cwd: Path | None = None, stdin: str = "") -> str:
         return self.run("git", *args, cwd=cwd, stdin=stdin)

@@ -180,6 +180,12 @@ def test_a_long_session_is_verified_in_a_fixed_number_of_git_processes(repo, mon
         checks.verify_commits(shas, paths | {"other"})
     with pytest.raises(_Blocked, match="Uncommitted"):
         checks.verify_commits(shas, set(), {"file3"})
+    # macOS can't check out a name that isn't UTF-8, but history can hold one.
+    blob = subprocess.check_output(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=b"")
+    entry = b"100644 blob " + blob.strip() + b"\tbad\xffname\n"
+    odd_tree = subprocess.check_output(["git", "mktree"], cwd=repo, input=entry).decode().strip()
+    odd = git(repo, "commit-tree", "-m", "odd", odd_tree)
+    assert checks.verify_commits([*shas, odd], paths) == [*full, odd]
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     for bad in ("deadbeef", tree):
         with pytest.raises(_Blocked, match="Invalid session commit"):

@@ -926,10 +926,19 @@ def test_claude_summary_asks_for_limits_without_the_transcript_scan(monkeypatch)
         {"subtype": "error", "error": "Unsupported control request"},
         {"response": {"rate_limits": None}},
         {"response": {"rate_limits": {"limits": []}}},
+        {
+            "response": {
+                "rate_limits": {
+                    "extra_usage": {"is_enabled": True, "monthly_limit": None, "used_credits": 5}
+                }
+            }
+        },
     ):
         calls = fake_cli(monkeypatch, answer(response) + cli_json(CLI_REPORT))
         assert [w["key"] for w in usage.claude_usage_summary()["windows"]] == ["5h", "weekly"]
         assert ["/usage" in args for args, _ in calls] == [False, True]
+        # The app allows the whole command 35 seconds.
+        assert sum(kwargs["timeout"] for _, kwargs in calls) <= 30
 
 
 def test_print_usage_json_emits_email_on_logged_in_usage_error(monkeypatch, capsys):

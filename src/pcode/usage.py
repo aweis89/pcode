@@ -59,6 +59,7 @@ CLAUDE_LIMITS_REQUEST = {
     "request": {"subtype": "get_usage", "skip_behaviors": True},
 }
 CLAUDE_USAGE_TIMEOUT = 30
+CLAUDE_LIMITS_TIMEOUT = 8  # Normally under a second; leaves the rest to `/usage`.
 CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
 ANTIGRAVITY_USAGE_TIMEOUT = 15
@@ -357,7 +358,10 @@ def _parse_claude_output(stdout: str) -> tuple[dict | None, dict | None]:
 
 
 def _fetch_claude_report(
-    *, executable: str | None = None, env: dict[str, str] | None = None
+    *,
+    executable: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = CLAUDE_USAGE_TIMEOUT,
 ) -> tuple[str, dict | None]:
     """Run `claude -p /usage` headless and return `(report_text, usage_report)`."""
     if executable is None or env is None:
@@ -368,7 +372,7 @@ def _fetch_claude_report(
             [executable, *CLAUDE_USAGE_ARGS, "--setting-sources", ""],
             capture_output=True,
             text=True,
-            timeout=CLAUDE_USAGE_TIMEOUT,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             cwd=tempfile.gettempdir(),
             env=env,
@@ -399,21 +403,21 @@ def _fetch_claude_limits(executable: str, env: dict[str, str]) -> dict | None:
             [executable, *CLAUDE_LIMITS_ARGS, "--setting-sources", ""],
             capture_output=True,
             text=True,
-            timeout=CLAUDE_USAGE_TIMEOUT,
+            timeout=CLAUDE_LIMITS_TIMEOUT,
             input=json.dumps(CLAUDE_LIMITS_REQUEST) + "\n",
             cwd=tempfile.gettempdir(),
             env=env,
         )
-    except subprocess.TimeoutExpired:
-        raise UsageUnavailable("Claude Code did not answer in time.", timed_out=True) from None
-    except OSError as error:
-        raise UsageUnavailable(f"Could not run Claude Code ({type(error).__name__}).") from None
+    except OSError, subprocess.SubprocessError:
+        return None
     for line in result.stdout.splitlines():
         try:
             report = json.loads(line)["response"]["response"]
         except ValueError, KeyError, TypeError:
             continue
-        if any(_extract_claude_structured(report)):
+        windows, spend = _extract_claude_structured(report)
+        # Spend alone is a whole answer only when the CLI says there are no windows.
+        if windows or (spend and report["rate_limits"].get("limits") == []):
             return report
     return None
 
@@ -661,7 +665,12 @@ def claude_usage_summary() -> dict:
         try:
             report, usage_report = "", _fetch_claude_limits(executable, env)
             if usage_report is None:
-                report, usage_report = _fetch_claude_report(executable=executable, env=env)
+                # One budget for both: the app gives up on this command soon after it.
+                report, usage_report = _fetch_claude_report(
+                    executable=executable,
+                    env=env,
+                    timeout=CLAUDE_USAGE_TIMEOUT - CLAUDE_LIMITS_TIMEOUT,
+                )
         except UsageUnavailable as error:
             if auth_proc is not None and (not error.timed_out or auth_proc.poll() is not None):
                 if email := _read_claude_email(auth_proc):

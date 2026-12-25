@@ -209,6 +209,19 @@ struct WorkTests {
             monitor.noteCheck(work(.review), previous: previous, at: date)
             #expect(interval(monitor) == 60)
         }
+        let monitor = WorkMonitor()
+        func check(updated: Date? = nil, policy: CompletionPolicy = CompletionPolicy()) -> TimeInterval {
+            monitor.noteCheck(work(.blocked), previous: work(.blocked), updated: updated, policy: policy, at: date)
+            return interval(monitor)
+        }
+        #expect([check(), check(), check()] == [60, 120, 240])
+        #expect(check(updated: date.addingTimeInterval(1)) == 60)  // A new turn, even with the same answer.
+        #expect(check() == 120)
+        monitor.resetIntervals()
+        #expect(interval(monitor) == 60)
+        var ci = CompletionPolicy()
+        ci.requireCI = true
+        #expect([check(policy: ci), check(policy: ci)] == [60, 60])
         var pullRequest = work(.blocked)
         pullRequest.source = .pullRequest
         for snapshot in [work(.review), work(.waiting), pullRequest] {

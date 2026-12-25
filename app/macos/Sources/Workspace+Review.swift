@@ -96,6 +96,11 @@ final class WorkMonitor {
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self, weak workspace] _ in
+                self?.resetIntervals()
+                workspace?.refreshSessionWork()
+            }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: .pcodeCompletionPolicyChanged)
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] note in
@@ -121,23 +126,32 @@ final class WorkMonitor {
 
     /// Each check runs dozens of git commands, and a settled session usually has the
     /// same answer every time, so repeats back off. A new turn or policy is checked at
-    /// once whatever the interval, and a review or anything waiting on GitHub or CI,
-    /// which moves without either, keeps minute checks.
-    func noteCheck(_ snapshot: WorkSnapshot, previous: WorkSnapshot?, at date: Date) {
+    /// once whatever the interval, and a review or anything that depends on a remote
+    /// (a pull request, or a policy that needs a push or CI) keeps minute checks.
+    func noteCheck(_ snapshot: WorkSnapshot, previous: WorkSnapshot?, updated: Date? = nil,
+                   policy: CompletionPolicy = CompletionPolicy(), at date: Date) {
         let id = snapshot.sessionID
         defer { checked[id] = date }
-        guard checked[id] != nil else { return }
+        guard let last = checked[id], (updated ?? .distantPast) <= last else {
+            intervals.removeValue(forKey: id)
+            return
+        }
+        let remote = snapshot.source == .pullRequest || policy.requirement == .pushed
+            || policy.requirePush || policy.requireCI
         if snapshot.status == .manual, previous == nil {
             // No delivery evidence, common for ordinary chat: the host has flushed by now.
             intervals[id] = Self.slowestCheckInterval
         } else if snapshot.status == .unverified || snapshot.status == .blocked,
-                  snapshot.source != .pullRequest,
+                  !remote,
                   previous?.status == snapshot.status, previous?.reason == snapshot.reason {
             intervals[id] = min((intervals[id] ?? Self.checkInterval) * 2, Self.slowestCheckInterval)
         } else {
             intervals.removeValue(forKey: id)
         }
     }
+
+    /// The reader may have committed or merged elsewhere while the app was in the background.
+    func resetIntervals() { intervals.removeAll() }
 
     func forget(_ id: String) {
         checked.removeValue(forKey: id)
@@ -307,7 +321,8 @@ extension Workspace {
                       generation[sid] == monitor.generation[sid], !monitor.processing.contains(sid),
                       latest[card.id] == decisions[card.id],
                       let live = eligible.first(where: { $0.id == card.id }), card.canApplyProbe(to: live) else { continue }
-                monitor.noteCheck(row, previous: self.reviewItems[sid]?.snapshot, at: now)
+                monitor.noteCheck(row, previous: self.reviewItems[sid]?.snapshot,
+                                  updated: card.session?.updatedDate, policy: policy, at: now)
                 self.record(row, card: live, project: project, date: now, decisions: &latest)
             }
             if original != latest { self.saveBoardDecisions(latest, project: project) }
