@@ -101,7 +101,7 @@ struct SessionColumns: View {
                         detailWidth: max(1, width - promotion.placement.trailingReserve),
                         drawerWidth: promotion.placement.drawerWidth,
                         surfaceBackground: NSColor(surfaceColors.background),
-                        startCornerRadius: promotion.placement.drawerWidth == nil ? 12 : 0,
+                        startCornerRadius: PeekOverlay.cardCornerRadius,
                         reduceMotion: reduceMotion,
                         onComplete: { workspace.clearPeekPromotion(token: promotion.token) }
                     )

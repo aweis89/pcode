@@ -64,7 +64,7 @@ struct PeekTarget: Equatable {
 }
 
 /// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
-/// The preview itself has no coloured edge: the drawer's sidebar-coloured surface sets it apart,
+/// The preview itself has no coloured edge: the drawer's raised surface sets it apart,
 /// and on the floating card an accent edge made the expand reveal look off.
 enum PeekStyle {
     static let outline = Color.accentColor.opacity(0.4)
@@ -2013,9 +2013,9 @@ final class PeekController: ObservableObject {
     }
 }
 
-/// A session preview in a drawer out of the sidebar: beside the active conversation when it
-/// fits, otherwise over its leading edge. The drawer runs the full height of the conversation's
-/// panel in the window frame's color, so it reads as more of the sidebar. Without a sidebar to
+/// A session preview in a drawer next to the sidebar: beside the active conversation when it
+/// fits, otherwise over its leading edge. The drawer is a raised card lying in the
+/// conversation's panel, which stays whole and in view on every side of it. Without a sidebar to
 /// come out of (session search, a hidden sidebar), for board tasks, and while another panel
 /// already floats over the conversation, it is a floating card centered over it, clear of a
 /// split Inspector. A session's card has a
@@ -2042,8 +2042,9 @@ struct PeekOverlay: View {
         return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
-    /// Gap above and below the card. The drawer has none.
+    /// Gap above and below the card. The drawer's is `PeekPlacement.drawerInset`.
     static let cardVerticalInset: CGFloat = 14
+    static let cardCornerRadius: CGFloat = 12
 
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeSurfaceColors) private var windowColors
@@ -2052,7 +2053,7 @@ struct PeekOverlay: View {
     @ObservedObject private var typography = Typography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var sideInset: CGFloat = Self.cardSideInset
-    /// The sidebar is right beside this overlay, so the drawer sits flush against it.
+    /// The sidebar is right beside this overlay, so the drawer can come out of it.
     var joinsSidebar = false
     var placement = PeekPlacement()
 
@@ -2061,7 +2062,7 @@ struct PeekOverlay: View {
         overlay.placement = placement
         return overlay
             // Over the conversation, the backdrop needs the full width.
-            .frame(width: placement.isBeside ? placement.drawerWidth : nil)
+            .frame(width: placement.isBeside ? placement.drawerWidth.map { $0 + PeekPlacement.drawerInset } : nil)
             .onChange(of: placement, initial: true) { _, next in peek.placement = next }
             .onDisappear { peek.placement = PeekPlacement() }
     }
@@ -2073,7 +2074,8 @@ struct PeekOverlay: View {
     let onOpen: (PeekTarget) -> Void
     let onOpenAlongside: (PeekTarget) -> Void
 
-    /// The drawer is a piece of the sidebar, so everything in it is drawn on the sidebar's color.
+    /// The drawer is raised off the conversation's panel, so everything in it is drawn on the
+    /// window frame's lifted color.
     private var surfaceColors: SurfaceColors {
         guard placement.drawerWidth != nil else { return windowColors }
         var colors = windowColors
@@ -2203,8 +2205,7 @@ struct PeekOverlay: View {
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let drawer = placement.drawerWidth != nil
         let isDark = transcriptColorScheme == .dark
-        // The drawer runs the panel's full height, as more of the frame around it.
-        let shape = RoundedRectangle(cornerRadius: drawer ? 0 : 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
         return content()
             // The drawer keeps its own width: `placed` stops sizing the overlay the moment Peek
             // is dismissed, while a closing drawer is still fading out.
@@ -2214,26 +2215,24 @@ struct PeekOverlay: View {
             .background(
                 shape
                     .fill(surfaceColors.background)
-                    .shadow(color: .black.opacity(drawer ? 0 : 0.42), radius: drawer ? 0 : 24, y: drawer ? 0 : 10)
+                    // Beside the conversation the drawer rests in its panel; the card floats.
+                    .shadow(
+                        color: .black.opacity(drawer ? (isDark ? 0.28 : 0.10) : 0.42),
+                        radius: drawer ? 8 : 24, y: drawer ? 2 : 10)
             )
-            .overlay(alignment: .leading) {
-                // The seam between two surfaces of the same color.
-                if drawer && joinsSidebar {
-                    ChromeStyle.panelBorderColor(isDark: isDark)
-                        .frame(width: 1)
+            .overlay {
+                if drawer {
+                    shape
+                        .strokeBorder(ChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .trailing) {
-                if drawer && !placement.drawerFillsPanel {
-                    PeekDrawerEdge(color: surfaceColors.background, isDark: isDark)
-                        .offset(x: ChromeStyle.panelCornerRadius)
-                }
-            }
+            // Part of the hover region, so crossing the gap from the sidebar doesn't leave Peek.
+            .padding(.leading, drawer ? PeekPlacement.drawerInset : 0)
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
             .padding(.horizontal, drawer ? 0 : sideInset)
-            .padding(.vertical, drawer ? 0 : Self.cardVerticalInset)
+            .padding(.vertical, drawer ? PeekPlacement.drawerInset : Self.cardVerticalInset)
             .padding(.trailing, drawer ? 0 : placement.trailingReserve)
             .frame(maxWidth: .infinity, alignment: drawer ? .leading : .center)
     }
@@ -2298,7 +2297,7 @@ struct PeekOverlay: View {
             onClose: { peek.dismiss() }, title: title, status: status)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
+        .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
         .background(surfaceColors.background)
         .environment(\.colorScheme, transcriptColorScheme)
     }
