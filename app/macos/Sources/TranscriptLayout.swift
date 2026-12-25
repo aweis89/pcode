@@ -458,7 +458,7 @@ struct StickyBottomState: Equatable {
         min(max(viewportHeight * 0.5, 160), 480)
     }
 
-    /// Whether the "Jump to bottom" pill should show. Unread content below the fold shows it
+    /// Whether the "Jump to bottom" control should show. Unread content below the fold shows it
     /// whenever unpinned; otherwise it shows once the user has scrolled meaningfully away.
     /// Paused-away panes only use the unread rule: the reader didn't scroll, the pane just lost
     /// focus. `currentlyVisible` adds hysteresis so it doesn't flicker at the threshold.
@@ -471,11 +471,11 @@ struct StickyBottomState: Equatable {
     ) -> Bool {
         if hasUnread && showsJumpToBottomWhenUnread {
             // In `.pausedAway`, once unread content overflowed below the fold, keep the
-            // pill steady across tool collapses/folds until the reader returns or clicks it,
+            // control steady across tool collapses/folds until the reader returns or clicks it,
             // as long as the document still has scrollable overflow. When the whole
-            // conversation fits inside the viewport, hide the pill immediately.
+            // conversation fits inside the viewport, hide the control immediately.
             // Otherwise (`.userScrolledUp`, `.resumingDwell`), require content below the fold
-            // so a transcript that fits on screen never sticks the pill.
+            // so a transcript that fits on screen never sticks the control.
             if hasScrollableOverflow && (mode == .pausedAway || distanceFromBottom > unpinThreshold) {
                 return true
             }
@@ -562,7 +562,7 @@ struct StickyBottomState: Equatable {
 
     /// Re-pins near the bottom unless the gesture's last movement was upward. The reader
     /// scrolling back down is a re-pin even in a paused pane: staying `.pausedAway` there
-    /// cleared the pill only for the next row growing below the fold to bring it back.
+    /// cleared the control only for the next row growing below the fold to bring it back.
     mutating func didEndLiveScroll(distanceFromBottom: CGFloat) {
         isLiveScrolling = false
         if distanceFromBottom <= unpinThreshold

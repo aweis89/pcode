@@ -36,9 +36,10 @@ struct TranscriptLatestButton: View {
 private let pcodeTranscriptLatestChanged = PassthroughSubject<ObjectIdentifier, Never>()
 
 /// Whether `pane`'s transcript has scrolled away from its end. While mounted, the row it
-/// builds is where the transcript's jump control shows.
+/// builds is where the transcript's jump control shows, unless `rowHidden`.
 struct TranscriptLatestReader<Content: View>: View {
     let pane: SessionPane
+    var rowHidden = false
     @ViewBuilder let content: (Bool) -> Content
     @State private var visible = false
 
@@ -51,10 +52,15 @@ struct TranscriptLatestReader<Content: View>: View {
             .onAppear(perform: refresh)
             .onChange(of: pane.id) { _, _ in refresh() }
             .background {
-                Color.clear
-                    .onAppear { pane.jumpControlRows += 1 }
-                    .onDisappear { pane.jumpControlRows -= 1 }
-                    .id(pane.id)
+                if !rowHidden {
+                    Color.clear
+                        .onAppear {
+                            pane.jumpControlRows += 1
+                            refresh()
+                        }
+                        .onDisappear { pane.jumpControlRows -= 1 }
+                        .id(pane.id)
+                }
             }
             .onReceive(
                 pcodeTranscriptLatestChanged.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)
@@ -1038,7 +1044,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         let top = topContentInsetValue + 12
         let y = isFlipped ? viewport.minY + top : viewport.maxY - side - top
         returnToPreviousButton.frame = CGRect(x: x, y: y, width: side, height: side)
-        let bottom = bottomOffset + 12
+        let bottom = bottomOffset + 14
         let jumpY = isFlipped ? bounds.height - bottom - side : bottom
         jumpToBottomButton.frame = CGRect(x: x, y: jumpY, width: side, height: side)
     }
