@@ -280,6 +280,7 @@ struct DefaultModelField: View {
 
     @State private var draft = ""
     @State private var error: String?
+    @State private var saving = false
 
     private var saved: String { store.snapshots[profileID]?.defaultModel ?? "" }
 
@@ -316,7 +317,9 @@ struct DefaultModelField: View {
                     }
                 }
                 .frame(minWidth: 220, maxWidth: 320)
-                if draft != saved, !draft.isEmpty, !draft.hasSuffix(":") {
+                if saving {
+                    ProgressView().controlSize(.small)
+                } else if draft != saved, !draft.isEmpty, !draft.hasSuffix(":") {
                     Button("Save") { save(draft) }.controlSize(.small)
                 }
             }
@@ -337,6 +340,10 @@ struct DefaultModelField: View {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = model
         guard !model.isEmpty, model != saved else { return }
-        Task { @MainActor in error = await store.setDefaultModel(model, profileID: profileID) }
+        saving = true
+        Task { @MainActor in
+            error = await store.setDefaultModel(model, profileID: profileID)
+            saving = false
+        }
     }
 }

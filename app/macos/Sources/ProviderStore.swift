@@ -194,7 +194,11 @@ final class ProviderStore: ObservableObject {
     /// Start new sessions in `profileID` on `model`.
     func setDefaultModel(_ model: String, profileID: UUID) async -> String? {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return await change(["provider-default", model], profileID: profileID)
+        let output = await run(["provider-default", model], profileID: profileID, on: Self.queue)
+        guard output.status == 0 else { return output.errorMessage ?? "Could not save that model." }
+        // Nothing else changed, so don't wait seconds for every provider to be checked again.
+        snapshots[profileID]?.defaultModel = model
+        return nil
     }
 
     // MARK: - Browser sign-in

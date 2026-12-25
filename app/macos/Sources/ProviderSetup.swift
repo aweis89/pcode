@@ -55,12 +55,9 @@ final class ProviderSetup: ObservableObject {
 
     /// What Conductor is asked when it takes over the rest of setup.
     static let conductorPrompt = """
-        I just installed Pcode and connected my first AI provider. Help me set up the rest. \
-        Check Pcode's docs for how each part works, then ask me a couple of short questions about what I work on \
-        and suggest the few steps that fit: adding my projects, separating work and personal accounts with profiles, \
-        connecting tools over MCP, and backup models for rate limits. Take one step at a time and ask before \
-        changing anything. If something needs a password or API key, point me to the right page in Settings \
-        instead of asking for it here.
+        Help me finish setting up Pcode. Using its docs, ask what I work on, then suggest the few steps that fit: \
+        projects, work and personal profiles, MCP tools, backup models. One step at a time, and ask before \
+        changing anything. For passwords or API keys, send me to Settings instead of asking here.
         """
 }
 
