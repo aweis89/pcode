@@ -181,7 +181,7 @@ final class SidebarStore: ObservableObject {
             runningCommands: facts.runningCommands(for: row),
             waitingSince: facts.activityTracker.waitingSince[row.key], finishedAt: facts.responseDate(for: row),
             runningSince: facts.activityTracker.runningSince[row.key], recencyDate: facts.recencyDate(for: row),
-            workStatus: row.sessionID.flatMap { facts.reviewItems[$0]?.snapshot.status },
+            workStatus: facts.workStatus(for: row),
             isUnread: facts.isUnread(row), inProject: groupMode == .project
         )
     }
@@ -211,13 +211,14 @@ final class SidebarStore: ObservableObject {
         toDoStarted()
     }
 
-    /// What `row` offers in the To Do view: nothing while its turn runs or waits on the user.
+    /// What `row` offers in the To Do view: nothing while its turn runs or waits on
+    /// the user. A question left after the turn ended doesn't count: marking it done answers that.
     func doneAction(for row: SidebarRow) -> DoneAction? {
         guard groupMode == .todo, let id = row.sessionID, !id.isEmpty else { return nil }
         if case .pane(let pane) = row, pane.isBlank { return nil }
         let facts = rowFacts()
-        let activity = facts.activity(for: row)
-        guard activity == .idle || activity == .failed else { return nil }
+        let resolution = facts.statusResolution(for: row), activity = resolution.activity
+        guard activity == .idle || activity == .failed || resolution.waitsOnFlagOnly else { return nil }
         let done = row.key != todoHeldKey
             && facts.isDone(row, activity: activity, isPinned: history.isStarred(id))
         return done ? .reopen : .markDone
@@ -504,10 +505,10 @@ final class SidebarStore: ObservableObject {
         let groups = filteredProjectGroups
         guard hideInactiveProjects else { return groups }
         let pinned = Set(history.pinnedFolders)
-        let reviewItems = rowFacts().reviewItems
+        let facts = rowFacts()
         return groups.filter { group in
             pinned.contains(group.path) || group.hasWorkspaceContent(unseen: readState.unseenIDs) { id in
-                reviewItems[id]?.snapshot.status.needsAction == true
+                facts.workNeedsAction(id)
             }
         }
     }
