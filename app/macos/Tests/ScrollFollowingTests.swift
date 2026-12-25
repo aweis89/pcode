@@ -86,6 +86,16 @@ struct ScrollFollowingTests {
         #expect(page.viewport.originY == 900 && !page.following.isGliding)
     }
 
+    /// A new pane has no size at first, and everything would seem to overflow it.
+    @Test func aPaneNotLaidOutYetOffersNoJump() {
+        let page = Page()
+        page.following.paneLeft()
+        page.following.noteUnread()
+        #expect(page.jump(viewport: TranscriptViewport(originY: 0, height: 0)) == nil)
+        // Once it has one, what is below the fold counts.
+        #expect(page.jump() == true)
+    }
+
     @Test func aGlideInFlightLandsAfterTheTurnEnds() {
         let page = Page()
         page.place(1100)

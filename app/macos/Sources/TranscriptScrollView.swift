@@ -62,9 +62,12 @@ struct TranscriptLatestReader<Content: View>: View {
                         .id(pane.id)
                 }
             }
-            .onReceive(
-                pcodeTranscriptLatestChanged.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)
-            ) { _ in refresh() }
+            // Hop after receiving: a publisher that hops is made anew by each redraw, which
+            // drops a change on its way and leaves the control showing.
+            .onReceive(pcodeTranscriptLatestChanged) { changed in
+                guard changed == ObjectIdentifier(pane) else { return }
+                DispatchQueue.main.async { refresh() }
+            }
     }
 }
 
