@@ -3742,8 +3742,8 @@ struct TranscriptTests {
         // Chunks of one code block share the widest chunk's width.
         #expect(doc.rowSpan(at: 3).width == midWidth)
         #expect(doc.rowSpan(at: 4).width == midWidth)
-        // Tool cards stay on the prose measure even with long output; they hang into the
-        // gutter so their text keeps the prose's edge, and end where the column ends.
+        // Tool cards stay on the prose measure even with long output; they start a
+        // little left so their chevron sits on the prose's edge, and end where the column ends.
         let hang = ToolRowHeader.hang
         #expect(doc.rowSpan(at: 5).width == column.proseWidth + hang)
         #expect(doc.rowSpan(at: 5).x == doc.rowSpan(at: 0).x - hang)
@@ -4038,7 +4038,7 @@ struct TranscriptTests {
         #expect(RowDisclosureGlyph.statusSymbol(.none) == nil)
     }
 
-    @Test func gutterGlyphShowsStatusAtRestAndTheChevronOnHoverOrExpanded() {
+    @Test func rowGlyphShowsStatusAtRestAndTheChevronOnHoverOrExpanded() {
         typealias G = RowDisclosureGlyph
         // A plain row that can expand always shows its chevron.
         #expect(G.showsChevron(status: .none, canExpand: true, isExpanded: false, hovered: false))
@@ -6923,7 +6923,7 @@ struct TranscriptTests {
         #expect(card.elapsedLabel.frame.width > ToolRowHeader.durationWidth("1.4s"))
         #expect(abs(card.hugRect.maxX - (width - ToolRowHeader.trailingInset)) <= 1)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + ToolRowHeader.hugTrailingPad)) < 0.5)
-        // The text shares the prose's left edge; the chevron hangs in the gutter before it.
+        // The chevron sits on the prose's left edge; the text follows a step in.
         #expect(card.textView.frame.minX == ToolRowHeader.textX)
         #expect(card.glyphView.frame.maxX <= card.textView.frame.minX)
         #expect(card.glyphView.showsChevron)
@@ -7382,7 +7382,7 @@ struct TranscriptTests {
                 #expect(chroma < 0.25)
             }
 
-            // Exit tags are plain metadata in an expanded header (the gutter glyph carries
+            // Exit tags are plain metadata in an expanded header (the glyph carries
             // the failure). Collapsed they ride in the trailing slot, where only a failed
             // row's code wears the same muted failure tint as its glyph.
             let failedCall = PeekToolCall(
@@ -7422,7 +7422,7 @@ struct TranscriptTests {
                 #expect(nonZeroExitColor == ToolRowHeader.secondaryColor(theme))
             }
 
-            // A failed edit gets the same gutter cross.
+            // A failed edit gets the same cross.
             let failedDiff = DiffPayload(
                 callID: "e1", path: "a.swift", operation: "edit", patch: "", added: 0, removed: 0,
                 isPreview: false, truncated: false, depth: 0, toolName: "edit_file", failed: true)

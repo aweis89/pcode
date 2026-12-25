@@ -66,7 +66,13 @@ Click the grid button on the sidebar's **Running** line to see up to six running
 | Take a tile out | `⌘W`, or the `×` beside its name. The session keeps running. |
 | Go back to the sessions you had open | `Esc`, or the grid button again |
 
-A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Choosing a session that isn't in the grid closes it.
+A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Sessions running as `pcode` in a plain terminal don't get a tile. Choosing a session that isn't in the grid closes it.
+
+#### Message all of them
+
+Type in the bar across the top of the grid and press `Return` (or type in the focused tile and press `⌘Return`) to tell every running session something at once: "staging is frozen until 5pm", "the disk is full, clean up after yourselves". Without the grid, click the megaphone on the **Running** line.
+
+It goes to every session at work, in every project and Space, including those without a tile. Each one reads it at its next step and carries on. Finished sessions don't get it, since a message would start them again. If some couldn't be reached, such as `pcode` running in a plain terminal, the bar says how many.
 
 ## Compare models on the same question
 

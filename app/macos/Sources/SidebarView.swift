@@ -1029,7 +1029,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         .accessibilityLabel("\(kind.title), \(count) sessions")
         .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
         .overlay(alignment: .trailing) {
-            if kind == .running { RunningGridButton(workspace: workspace).padding(.trailing, 4) }
+            if kind == .running { RunningControls(workspace: workspace).padding(.trailing, 4) }
         }
     }
 

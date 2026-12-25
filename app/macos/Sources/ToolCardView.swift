@@ -6,7 +6,7 @@ import QuartzCore
 
 /// Crisp CoreAnimation spinning arc indicator for running tool calls and live edit
 /// previews, in a 12pt box: a ring about as wide as the disclosure chevron it stands in
-/// for and stroked about as heavily, so a running row's gutter weighs what a settled one's
+/// for and stroked about as heavily, so a running row's glyph weighs what a settled one's
 /// does. Animates smoothly on the GPU without timers or Kitty spinners.
 final class RunningSpinnerView: NSView {
     private static let animationKey = "pcode.spinner.rotation"
@@ -1349,7 +1349,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         return out
     }
 
-    /// The gutter status for a group: running, every call failed, or some failed (muted);
+    /// The glyph status for a group: running, every call failed, or some failed (muted);
     /// a group that simply succeeded shows just its chevron.
     static func glyphStatus(for payload: ToolGroupPayload) -> RowDisclosureGlyph.Status {
         // A folded section is a heading: its counts say how the commands ended, and its

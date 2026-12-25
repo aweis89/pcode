@@ -162,6 +162,9 @@ final class ComposerSession: ObservableObject {
     @Published var comparedModels: [String] = []
     /// Start a comparison with the first message; returns whether it was taken.
     var onCompare: ((String) -> Bool)?
+    /// Send the draft to every running session (`sendDraftToEveryone`); false outside the grid.
+    var onSendToEveryone: (() -> Bool)?
+    var heldNotices = Set<AnyCancellable>()
 
     @Published private var checkoutChoice: WorktreeChoice = .automatic
     @Published private var checkoutLocked = false
@@ -1665,7 +1668,7 @@ final class ComposerSession: ObservableObject {
     /// A prompt always ends a blank pane (`hasSentInput`); a command only if it has
     /// `marksSent` and waits for the host, since one sent to an attached host shows
     /// its effect (a turn, transcript rows) on its own.
-    private func send(_ item: Outgoing) {
+    func send(_ item: Outgoing) {
         // Even a command with no transcript row can have side effects in this checkout.
         if item.marksSent && !checkoutLocked { checkoutLocked = true }
         let attached = client != nil && connection == .attached
@@ -2319,6 +2322,8 @@ final class ComposerSession: ObservableObject {
                 clearDraft()
             }
             return true
+        case .submitToEveryone:
+            return onSendToEveryone?() ?? false
         case .interruptSubmit:
             let text = textView.string
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

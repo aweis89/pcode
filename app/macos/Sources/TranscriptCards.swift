@@ -225,7 +225,16 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         return out
     }
 
-    /// The gutter status for an edit: a live preview spins, a failed edit gets the cross,
+    /// What an expanded card takes from its column beside the patch: the patch starts at the
+    /// header text's `textX`, though the row itself starts `hang` left of the column.
+    static let bodyChrome: CGFloat = ToolRowHeader.textX - ToolRowHeader.hang + CodeBlockView.textInsetX
+
+    /// Column width that shows `patch` without scrolling sideways.
+    static func naturalWidth(patch: String, typography: TypographySnapshot) -> CGFloat {
+        CodeBlockView.naturalWidth(code: patch, typography: typography) - CodeBlockView.textInsetX * 2 + bodyChrome
+    }
+
+    /// The glyph status for an edit: a live preview spins, a failed edit gets the cross,
     /// and an applied one shows just its chevron.
     static func glyphStatus(for payload: DiffPayload) -> RowDisclosureGlyph.Status {
         if payload.isPreview { return .running }
@@ -429,11 +438,11 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             return headerHeight
         }
 
-        // The patch starts on the same left edge as the header text (and the prose).
+        // The patch starts on the same left edge as the header text.
         let bodyX = header.textX
         let contentWidth = max(1, width - bodyX - padX)
-        // `naturalWidth` is `CodeBlockView.naturalWidth` of the patch, cached per revision.
-        let layoutWidth = max(contentWidth, naturalWidth - padX * 2)
+        // `naturalWidth` is `Self.naturalWidth` of the patch, cached per revision.
+        let layoutWidth = max(contentWidth, naturalWidth - Self.bodyChrome)
         let textHeight = attributedPatch.length > 0
             ? textView.configure(attributedText: attributedPatch, width: layoutWidth)
             : 0

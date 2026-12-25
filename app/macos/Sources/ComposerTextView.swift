@@ -31,6 +31,8 @@ final class ComposerTextView: NSTextView {
     enum Action: Equatable {
         case submit
         case interruptSubmit
+        /// Cmd+Return in the running grid: the draft goes to every running session.
+        case submitToEveryone
         case newline
         case clearOrCancel
         case cycleSendMode
@@ -118,6 +120,7 @@ final class ComposerTextView: NSTextView {
             switch mods {
             case []: return .submit
             case .control: return .interruptSubmit
+            case .command: return .submitToEveryone
             case .shift, .option: return .newline
             default: return nil
             }
@@ -269,7 +272,8 @@ final class ComposerTextView: NSTextView {
                 return
             }
             if onAction?(action) == true { return }
-            if action == .historyPrevious || action == .historyNext || action == .escape || action == .nextThread {
+            if action == .historyPrevious || action == .historyNext || action == .escape || action == .nextThread
+                || action == .submitToEveryone {
                 return super.keyDown(with: event)
             }
             return
