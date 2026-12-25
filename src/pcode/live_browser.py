@@ -392,6 +392,7 @@ class LiveBrowser:
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 3)
             self._thread = None
+        self.control.busy = False  # Nobody is left to say it is over.
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             process.terminate()
