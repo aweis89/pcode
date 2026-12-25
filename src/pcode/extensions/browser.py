@@ -64,7 +64,7 @@ LIVE_INSTRUCTIONS = (
     'tab they were looking at when they wrote to you, so "this page" is that one: take a '
     "snapshot before navigating away. A confirm or prompt your action opens is dismissed and "
     "reported with the result; when accepting is what the user wants, call "
-    "`browser_accept_dialog` first and then repeat the action."
+    "`handle_next_dialog(accept=True)` first and then repeat the action."
 )
 
 TAB_MARK_INSTRUCTIONS = (
@@ -355,20 +355,8 @@ def _capability(pcode, toolset):
             return _USER_QUIT
         return "The user handed the browser back. Take a snapshot to see where they left it."
 
-    async def browser_accept_dialog(text: str | None = None) -> str:
-        """Accept the next JavaScript dialog, a confirm or prompt, that your next action opens.
-
-        Call it right before the action. It covers one dialog, and lapses if that action
-        opens none or the user takes over.
-
-        Args:
-            text: What to type into a prompt. Omit to accept with nothing typed.
-        """
-        await STATE.live.accept_next_dialog(text)
-        return "The next dialog will be accepted. Now do the action that opens it."
-
-    own = [browser_open] if STATE.live is None else [browser_request_human, browser_accept_dialog]
-    browser_tools.update(tool.__name__ for tool in own)
+    shown = browser_open if STATE.live is None else browser_request_human
+    browser_tools.add(shown.__name__)
 
     class Browser(Capability):
         async def before_tool_execute(self, ctx, *, call, tool_def, args):
@@ -386,7 +374,7 @@ def _capability(pcode, toolset):
     return Browser(
         id="browser",
         toolsets=[toolset],
-        tools=[*own, browser_tabs, save_file, upload_file],
+        tools=[shown, browser_tabs, save_file, upload_file],
         instructions="\n".join(
             (
                 guidance,

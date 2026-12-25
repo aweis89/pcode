@@ -119,6 +119,8 @@ final class LiveBrowser: ObservableObject {
     private var openDialog: Dialog?
     private var dialogsHeard = 0
     private var pickingFiles = false
+    /// The tab the user last drove, until the agent acts there.
+    private var usersTab = ""
     private var dragTimer: Timer?
 
     private let decoder = LiveBrowserFrameDecoder()
@@ -285,7 +287,8 @@ final class LiveBrowser: ObservableObject {
         guard let url = parts.url else { return }
         closePage()
         shownID = id
-        control?.send(["type": "shown", "target": id])
+        // Not this one until it can hear the page: a dialog left to the user has to be heard.
+        control?.send(["type": "shown", "target": ""])
         ours.insert(id)
         surface.hidePointer()
         surface.show(nil)  // Never the last tab's picture under this one's name.
@@ -327,7 +330,12 @@ final class LiveBrowser: ObservableObject {
         page = opened
         decoder.page = id
         opened.open()
-        opened.call("Page.enable")
+        opened.call("Page.enable") { [weak self] result in
+            guard result != nil else { return }
+            Task { @MainActor in
+                if let self, self.shownID == id { self.control?.send(["type": "shown", "target": id]) }
+            }
+        }
         opened.call("Page.setInterceptFileChooserDialog", ["enabled": true])
         // Another tab in front would otherwise hide this page, and Chrome stops drawing it.
         opened.call("Emulation.setFocusEmulationEnabled", ["enabled": true])
@@ -337,11 +345,11 @@ final class LiveBrowser: ObservableObject {
     }
 
     /// Leaves the shown page. An open dialog is cancelled first: only a client that heard it
-    /// open can answer it, and the page stays frozen until one does.
+    /// open can answer it, and the page stays frozen until one does. Asked even when none is
+    /// known, since word of one may be on its way.
     private func closePage() {
         let page = page
         self.page = nil
-        guard openDialog != nil else { page?.close(); return }
         dialogClosed()
         page?.call("Page.handleJavaScriptDialog", ["accept": false]) { _ in page?.close() }
     }
@@ -358,7 +366,7 @@ final class LiveBrowser: ObservableObject {
                 guard let self, self.openDialog != nil, self.dialogsHeard == heard else { return }
                 guard self.visible else { return self.answerDialog(false) }
                 self.dialog = dialog
-                self.setBusy(true)
+                self.reportBusy()
             }
         }
     }
@@ -367,7 +375,7 @@ final class LiveBrowser: ObservableObject {
         openDialog = nil
         guard dialog != nil else { return }
         dialog = nil
-        setBusy(false)
+        reportBusy()
     }
 
     func answerDialog(_ accept: Bool, text: String? = nil) {
@@ -377,13 +385,13 @@ final class LiveBrowser: ObservableObject {
     }
 
     /// The user is deciding something outside the page: the agent waits, however long it takes.
-    private func setBusy(_ busy: Bool) { control?.send(["type": "busy", "on": busy]) }
+    private func reportBusy() { control?.send(["type": "busy", "on": dialog != nil || pickingFiles]) }
 
     /// Hidden Chrome has no file picker. The agent's uploads open one too, and answer it themselves.
     private func pickFiles(for input: Int, many: Bool) {
-        guard visible, userDriving || !agentActive, !pickingFiles, let window = surface.window, let page else { return }
+        guard visible, userDriving || usersTab == shownID, !pickingFiles, let window = surface.window, let page else { return }
         pickingFiles = true
-        setBusy(true)
+        reportBusy()
         page.call("DOM.describeNode", ["backendNodeId": input]) { [weak self] result in
             let attributes = (result?["node"] as? [String: Any])?["attributes"] as? [String] ?? []
             Task { @MainActor in
@@ -397,7 +405,7 @@ final class LiveBrowser: ObservableObject {
                         page.call("DOM.setFileInputFiles", ["files": panel.urls.map(\.path), "backendNodeId": input])
                     }
                     self?.pickingFiles = false
-                    self?.setBusy(false)
+                    self?.reportBusy()
                 }
             }
         }
@@ -414,6 +422,11 @@ final class LiveBrowser: ObservableObject {
             page?.call("Page.stopScreencast")
             holdWhileDragging(false)  // The button can't be let go of here any more.
             addressFocusHandled = true
+            // Unseen, it would keep the agent waiting for good. Not at once: a view that only
+            // moves, as when the pane is maximized, leaves the window for a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                MainActor.assumeIsolated { if let self, !self.visible { self.answerDialog(false) } }
+            }
         }
     }
 
@@ -460,6 +473,7 @@ final class LiveBrowser: ObservableObject {
             let active = message["agent_active"] as? Bool ?? false
             if active != agentActive { agentActive = active }
             if driving { surface.hidePointer() }
+            usersTab = message["users_tab"] as? String ?? ""
             let target = message["target"] as? String ?? ""
             if target != agentPageID {
                 agentPageID = target

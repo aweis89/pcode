@@ -47,19 +47,23 @@ key. Only the question of who may drive goes through the host.
 
 Hidden Chrome draws neither, and Playwright dismisses every dialog it hears of.
 
-- The relay decides whose a dialog is. It is the user's if they set it off (they are driving,
-  or acted last) and its tab is on their screen (`shown`). Playwright is then not told, and
-  the app draws it over the page. Any other goes to Playwright, and what it said is added to
-  the agent's tool result. `browser_accept_dialog` has the relay accept the next one instead.
+- The relay decides whose a dialog is, and Playwright is told of none. It is the user's if its
+  tab is on their screen (`shown`) and they are driving, or were the last to act on that tab
+  (`users_tab`); the app draws it over the page. The relay answers any other: dismissed,
+  unless `handle_next_dialog` said otherwise, which holds only for the agent's own tab. What
+  it said is added to the agent's tool result.
+- The app says which tab is `shown` only once it can hear that page. If it still misses a
+  dialog left to it, the relay cancels that after 3 s without a `busy`.
 - The app hears every dialog on the shown page, and draws one only if it is still open after
   150 ms. That also covers a page no agent has connected to, where nobody else would answer.
+- Hiding the browser cancels its dialog, or the agent would wait on one nobody sees.
 - While a dialog or file picker is up the app reports `busy`, and the agent waits. The page
   is frozen behind a dialog, so an agent that went ahead would hang.
 - Only a client that was connected when a dialog opened can answer it. So the app cancels one
   before leaving its tab, and the relay cancels it if the app goes away. If no agent had
   connected by then, that page stays frozen until its tab is closed.
 - The app and Playwright can both intercept file pickers, and both hear of each. The app
-  ignores those opened while the agent acts.
+  shows a picker only for a tab the user drove last.
 
 ## Tabs
 
