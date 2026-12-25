@@ -52,7 +52,8 @@ struct QuickEditors {
     /// Whether a click at `point` (in the window) lands in `area`, not on a scrim, an expanded
     /// inspector or anything else lying over it.
     private static func reaches(_ area: NSView, at point: NSPoint, in content: NSView) -> Bool {
-        let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        // From the window's frame view, which holds a `WorkspacePreview` over the content.
+        let hit = content.superview?.hitTest(point) ?? content.hitTest(point)
         return hit.map { $0.isDescendant(of: area) } ?? false
     }
 

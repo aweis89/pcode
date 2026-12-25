@@ -18,6 +18,8 @@ enum NestingGuides {
         let maxY: CGFloat
         /// An expanded card: it has an edge of its own for the hook to meet.
         let isCard: Bool
+        /// How far the row is stepped in besides its depth (under the live heading).
+        var indent: CGFloat = 0
     }
 
     struct Guide: Equatable {
@@ -68,8 +70,8 @@ enum NestingGuides {
                 // A spine hangs from the row one level out. Rows that arrive deeper than
                 // that (their own parent not shown) have no glyph above to hang from.
                 if start > 0, rows[start - 1].depth != level - 1 { continue }
-                let x = spineX(level)
                 let child = rows[last]
+                let x = spineX(level) + child.indent
                 // A run with no parent in the stretch starts at its own first row.
                 let top = start > 0 ? rows[start - 1].maxY : rows[start].minY
                 let hookY = min(child.minY + glyphMidY, child.maxY)
@@ -138,7 +140,8 @@ extension TranscriptDocumentView {
             default: isCard = false
             }
             return NestingGuides.Row(
-                depth: item.depth, minY: entry.yOffset, maxY: entry.yOffset + entry.height, isCard: isCard)
+                depth: item.depth, minY: entry.yOffset, maxY: entry.yOffset + entry.height, isCard: isCard,
+                indent: liveIndent(for: item))
         }
         // A nested row's view starts one `depthIndent` right of its parent's, and the spine
         // sits under the parent's glyph, so every nested card's edge is this far from it.

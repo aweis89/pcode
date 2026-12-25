@@ -268,6 +268,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.showingDirectoryPicker = false
         }
         workspace.peek.dismiss(restoreFocus: false)
+        // The window can outlive its closing, and a video in it would play on.
+        _ = WorkspacePreview.dismissActive(in: window)
         Self.windows.closed(self)
         workspace.sidebar.windowWillClose()
     }

@@ -17,7 +17,11 @@ not yet trusted gets `{"trust": {"key": ..., "code": [...]}}` back and nothing
 is started; the app asks, then runs again with `=trust` (record trust, then
 spawn) or `=skip` (spawn with that code skipped for this launch).
 
-Failures print `{"error": message}` and exit 1.
+Failures print `{"error": message}` and exit 1. When the session's project
+folder was deleted, the reply also names it as `missing_project`. Once the user
+sends something, the app runs this again with `--recreate-project`, which makes
+that folder again, empty, so the conversation can go on. Merely looking at an old
+session never creates one.
 """
 
 import argparse
@@ -35,10 +39,20 @@ def _emit(payload: dict) -> None:
 
 def spawn_only(args: argparse.Namespace) -> int:
     """Run `--spawn-only` for parsed `args`; returns the exit status."""
+    from pcode.project_missing import ProjectMissing
     from pcode.remote import HostError
 
     try:
         _emit(spawn_for_app(args))
+    except ProjectMissing as error:
+        _emit(
+            {
+                "error": f"This session's project folder {error.project} no longer exists. "
+                "Send a message to continue in a new, empty folder there.",
+                "missing_project": str(error.project),
+            }
+        )
+        return 1
     except (HostError, LookupError, OSError, ValueError) as error:
         from pcode.error_report import error_message
 
@@ -66,6 +80,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
         set_project_root,
     )
     from pcode.profiles import apply_profile_env
+    from pcode.project_missing import ProjectMissing
     from pcode.project_trust import is_trusted, project_code, prompt_trust, trust, trust_key
     from pcode.remote import app_host_id, spawn_host
     from pcode.sessions import SessionError, read_info, resolve_session
@@ -87,7 +102,13 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
                 }
         path = resolve_session(args.resume, args.session_dir, workspace)
         info = read_info(path)
-        workspace = _resumed_workspace(info, args.workspace).resolve()
+        try:
+            workspace = _resumed_workspace(info, args.workspace).resolve()
+        except ProjectMissing as error:
+            if not args.recreate_project:
+                raise
+            error.project.mkdir(parents=True, exist_ok=True)
+            workspace = _resumed_workspace(info, args.workspace).resolve()
         resume, saved_model = path.name, info.model
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")

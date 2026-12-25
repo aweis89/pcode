@@ -736,37 +736,12 @@ final class ComposerSession: ObservableObject {
 
     // MARK: Spawning
 
-    enum SpawnResult: Equatable {
-        case host(id: String, socket: String, log: String, pid: Int32, existing: Bool)
-        case trust(key: String, code: [String])
-        case error(String)
-    }
-
-    /// What `pcode --host --spawn-only` printed: its last JSON line (a login shell may
-    /// print other things first).
-    static func parseSpawnOutput(_ output: String, stderr: String = "", status: Int32 = 0) -> SpawnResult {
-        let objects = output.split(whereSeparator: \.isNewline).reversed().lazy.compactMap { line in
-            (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
-        }
-        guard let obj = objects.first else {
-            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail.isEmpty { return .error("pcode exited (\(status)) without starting a session host.") }
-            return .error(String(detail.suffix(600)))
-        }
-        if let error = obj["error"] as? String { return .error(error) }
-        if let trust = obj["trust"] as? [String: Any] {
-            return .trust(key: (trust["key"] as? String) ?? "", code: (trust["code"] as? [String]) ?? [])
-        }
-        guard let id = obj["id"] as? String, let socket = obj["socket"] as? String else {
-            return .error("pcode did not say where its session host is.")
-        }
-        return .host(
-            id: id, socket: socket, log: (obj["log"] as? String) ?? "",
-            pid: Int32((obj["pid"] as? Int) ?? 0), existing: (obj["existing"] as? Bool) ?? false)
-    }
-
-    private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
+    private func spawn(
+        trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil,
+        recreateProject: Bool = false
+    ) {
         hostClosingOnRequest = nil
+        projectMissing = false
         connection = .starting
         spawnGeneration += 1
         let generation = spawnGeneration
@@ -776,7 +751,8 @@ final class ComposerSession: ObservableObject {
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
             isConductor: isConductor, worktreeChoice: worktreeChoice,
-            comparison: comparisonID.map { ($0, state.model) }
+            comparison: comparisonID.map { ($0, state.model) },
+            recreateProject: recreateProject
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         // The profile follows the pane's own path, or Conductor's explicit profile ID.
@@ -812,7 +788,7 @@ final class ComposerSession: ObservableObject {
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
                 guard let self else { return Self.abandon(result) }
-                self.spawned(result, generation: generation)
+                self.spawned(result, generation: generation, recreatedProject: recreateProject)
             }
         }
     }
@@ -920,11 +896,29 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    private func spawned(_ result: SpawnResult, generation: Int) {
+    /// The host failed only because the project folder is gone: reopening can't help,
+    /// sending can. Set before `connection`, whose change redraws the notice.
+    private(set) var projectMissing = false
+
+    /// Whether the user sent something the host hasn't taken yet.
+    private var hasUnsentInput: Bool { outbox.contains(where: \.marksSent) }
+
+    private func spawned(_ result: SpawnResult, generation: Int, recreatedProject: Bool) {
         // The pane closed while its host was starting, or a newer spawn replaced this
         // one: that host is nobody's now.
         guard !stopped, generation == spawnGeneration else { return Self.abandon(result) }
         switch result {
+        case .missingProject(let project, let message):
+            // Only for something sent: looking at an old session must not create folders.
+            guard hasUnsentInput, !recreatedProject else {
+                projectMissing = true
+                connection = .failed(message)
+                return
+            }
+            showToast(
+                "\((project as NSString).abbreviatingWithTildeInPath) was deleted. Continuing in a new, empty folder there.",
+                seconds: 8)
+            spawn(trust: nil, hostID: Workspace.newHostID(), recreateProject: true)
         case .error(let message):
             connection = .failed(message)
         case .trust(let key, let code):
@@ -1528,6 +1522,7 @@ final class ComposerSession: ObservableObject {
 
     /// Mark the host connection attached without a socket, for tests that feed `receive`.
     func attachForTesting() { connection = .attached }
+    func failForTesting(_ message: String) { connection = .failed(message) }
 
     private func setState(_ next: HostClientState) {
         guard next != currentState else { return }
@@ -1700,6 +1695,8 @@ final class ComposerSession: ObservableObject {
         outbox.append(item)
         if case .submit(let text, _) = item { transcript.showLocalPrompt(text) }
         updatePhaseClock()
+        // Nothing else would bring a failed host back: sending is asking for it.
+        if item.marksSent, case .failed = connection { triggerManualReopen() }
     }
 
     /// How a prompt names this pane: its session's title, else its folder.

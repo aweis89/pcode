@@ -448,6 +448,7 @@ extension Workspace {
         guard runningGrid != nil, spaceLayout.focused == .sessions, !peek.isShowing, !sessionSearchOwnsEscape,
               commandPalette == nil, !showingDirectoryPicker, !showingQuickAddTask, !conductor.isDockedVisible
         else { return false }
+        guard WorkspacePreview.active(in: window) == nil else { return false }
         guard let text = window?.firstResponder as? NSTextView, text.isEditable else { return true }
         // Only the focused tile's own editor gives Escape up, and not while it has a use for it.
         guard let composer = selectedPane?.composer, let editor = composer.textView, text === editor else { return false }
