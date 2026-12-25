@@ -133,7 +133,7 @@ final class SwipeRegion: NSView {
               event.momentumPhase.isEmpty else { return event }
         if event.phase.contains(.began) {
             cancel()
-            tracking = event.window?.contentView?.subviews.contains(where: { $0 is WorkspacePreview }) == true
+            tracking = WorkspacePreview.active(in: event.window) != nil
                 ? nil : region(at: event)
             gesture = SidebarSwipe()
             if tracking !== revealed { dismiss() }
@@ -514,7 +514,7 @@ private struct NavigationInput: NSViewRepresentable {
         private var activeWorkspace: Workspace? {
             guard let workspace, let window, window === workspace.window,
                   workspace.allowsSidebarSwipe(in: window), !workspace.peek.isShowing,
-                  window.contentView?.subviews.contains(where: { $0 is WorkspacePreview }) != true
+                  WorkspacePreview.active(in: window) == nil
             else { return nil }
             return workspace
         }

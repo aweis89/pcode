@@ -263,12 +263,12 @@ enum MarkdownImage {
 
     // MARK: Videos
 
-    /// A GUI Sandbox recording, or any other clip an answer shows. Quick Look plays it.
+    /// A GUI Sandbox recording, or any other clip an answer shows. `WorkspacePreview` plays it.
     static func isVideo(_ file: URL) -> Bool {
         ["mp4", "m4v", "mov"].contains(file.pathExtension.lowercased())
     }
 
-    private static func video(_ file: URL) -> AVURLAsset? {
+    static func video(_ file: URL) -> AVURLAsset? {
         guard let (handle, _) = open(file, maxBytes: 1024 * 1024 * 1024) else { return nil }
         try? handle.close()
         // A movie can point at other files or the network; read only this one.

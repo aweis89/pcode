@@ -1,4 +1,6 @@
 import AppKit
+import AVKit
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -118,6 +120,26 @@ struct NavigationHistoryTests {
         WorkspacePreview.show(NSAttributedString(string: "sample"), background: .white, from: source)
         #expect(WorkspacePreview.dismissActive(in: window))
         #expect(!WorkspacePreview.dismissActive(in: window))
+    }
+
+    /// Inside SwiftUI's hosting view the preview took every click but was never drawn.
+    @Test @MainActor func workspacePreviewIsDrawnAboveASwiftUIWindow() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = NSHostingController(rootView: Color.red.frame(width: 640, height: 480))
+        let source = try #require(window.contentView)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString).mov")
+        try Data("not a real video".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(WorkspacePreview.quickLook(file, from: source))
+        let preview = try #require(WorkspacePreview.active(in: window))
+        let frame = try #require(source.superview)
+        #expect(preview.superview === frame)
+        #expect(preview.subviews.contains { $0 is AVPlayerView })
+        let order = frame.subviews
+        #expect(try #require(order.firstIndex(of: preview)) > #require(order.firstIndex(of: source)))
+        #expect(WorkspacePreview.dismissActive(in: window))
+        #expect(WorkspacePreview.active(in: window) == nil)
     }
 
     @Test @MainActor func sameDiffFileIsOnlyVisibleInTheMatchingScope() {

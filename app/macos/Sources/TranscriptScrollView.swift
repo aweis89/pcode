@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import Combine
 import QuartzCore
 import QuickLookUI
@@ -225,11 +226,14 @@ struct TranscriptPinch {
 /// dismissing the reader leaves the original scroll position and disclosure state intact.
 final class WorkspacePreview: NSView {
     private weak var previousResponder: NSResponder?
-    private weak var preview: QLPreviewView?
+    private var closeContent: () -> Void = {}
+
+    static func active(in window: NSWindow?) -> WorkspacePreview? {
+        window?.contentView?.superview?.subviews.last { $0 is WorkspacePreview } as? WorkspacePreview
+    }
 
     static func dismissActive(in window: NSWindow?) -> Bool {
-        guard let overlay = window?.contentView?.subviews.last(where: { $0 is WorkspacePreview })
-            as? WorkspacePreview else { return false }
+        guard let overlay = active(in: window) else { return false }
         overlay.dismiss()
         return true
     }
@@ -251,18 +255,32 @@ final class WorkspacePreview: NSView {
     }
 
     static func quickLook(_ url: URL, from source: NSView) -> Bool {
-        guard let file = localFile(url), source.window != nil,
-              let view = QLPreviewView(frame: .zero, style: .normal) else { return false }
+        guard let file = localFile(url), source.window != nil else { return false }
+        // Quick Look plays videos in another process, which can keep Escape to itself.
+        if MarkdownImage.isVideo(file), let asset = MarkdownImage.video(file) {
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            let view = AVPlayerView()
+            view.player = player
+            present(view, from: source, focus: view) { player.pause() }
+            player.play()
+            return true
+        }
+        guard let view = QLPreviewView(frame: .zero, style: .normal) else { return false }
         view.previewItem = file as NSURL
-        present(view, from: source, focus: view)
+        present(view, from: source, focus: view) { [weak view] in view?.close() }
         return true
     }
 
-    private static func present(_ content: NSView, from source: NSView, focus: NSView) {
-        guard let window = source.window, let root = window.contentView else { return }
+    private static func present(
+        _ content: NSView, from source: NSView, focus: NSView, onClose: @escaping () -> Void = {}
+    ) {
+        // Above the content view, never inside it: SwiftUI's hosting view leaves the layer of a
+        // subview it didn't make out of its tree, so the reader took every click unseen.
+        guard let window = source.window, let contentView = window.contentView,
+              let root = contentView.superview else { return }
         let overlay = WorkspacePreview(frame: root.convert(window.contentLayoutRect, from: nil))
         overlay.previousResponder = window.firstResponder
-        overlay.preview = content as? QLPreviewView
+        overlay.closeContent = onClose
         overlay.autoresizingMask = [.width, .height]
         overlay.wantsLayer = true
         overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -280,7 +298,7 @@ final class WorkspacePreview: NSView {
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
-        root.addSubview(overlay)
+        root.addSubview(overlay, positioned: .above, relativeTo: contentView)
         window.makeFirstResponder(focus)
     }
 
@@ -289,7 +307,7 @@ final class WorkspacePreview: NSView {
 
     @objc private func dismiss() {
         let host = window
-        preview?.close()
+        closeContent()
         removeFromSuperview()
         host?.makeFirstResponder(previousResponder)
     }
