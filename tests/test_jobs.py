@@ -7,6 +7,7 @@ import shlex
 import sys
 
 import pytest
+from conftest import written
 from pydantic_ai import Agent
 from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -95,7 +96,7 @@ def test_stop_kills_the_whole_process_group(tmp_path):
         ),
         cwd=tmp_path,
     )
-    wait_for(lambda: marker.exists())
+    wait_for(lambda: written(marker))
     child = int(marker.read_text())
     assert jobs.stop(job)
 

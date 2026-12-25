@@ -42,6 +42,15 @@ TRANSPORT_ENV = "PCODE_TEST_TRANSPORT"
 AUTO_WORKER_CAP = 4
 
 
+def written(path: Path) -> bool:
+    """Whether another process has put something in `path`.
+
+    `path.exists()` turns true when the file is opened, before the write: reading
+    a PID then finds an empty file now and again on a busy machine.
+    """
+    return path.exists() and path.stat().st_size > 0
+
+
 def pytest_xdist_auto_num_workers(config):
     if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
         return None  # xdist's own implementation reads it

@@ -483,7 +483,7 @@ extension UnreadTests {
         #expect(reopened.lastSeenTurns == ["store-test-1": 4])
     }
 
-    @Test @MainActor func attentionReloadKeepsLiveFlagsAndDropsDismissedOnes() {
+    @Test @MainActor func attentionReloadKeepsLiveFlagsAndDropsDismissedOnes() async throws {
         func flag(_ session: String, _ id: String) -> SessionAttention {
             SessionAttention(
                 id: id, sessionID: session, kind: "question", message: "?", workspace: "", title: "",
@@ -501,10 +501,15 @@ extension UnreadTests {
         store.merge(disk: [old.sessionID: old], scanGeneration: scan)
         #expect(store.bySession == [live.sessionID: live])
 
-        // Moments old, so a new turn does not clear it yet; later it does.
+        // Moments old, so a new turn does not clear it.
         store.turnStarted(live.sessionID, now: Date())
         #expect(store.event(for: live.sessionID) == live)
+        // Later it does, but a question only once its file turns out to be gone.
         store.turnStarted(live.sessionID, now: Date().addingTimeInterval(5))
+        #expect(store.event(for: live.sessionID) == live)
+        for _ in 0..<200 where store.event(for: live.sessionID) != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(store.event(for: live.sessionID) == nil)
     }
 }

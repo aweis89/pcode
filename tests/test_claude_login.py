@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from conftest import written
 
 from pcode.auth import LoginError
 from pcode.claude_sdk import login as cl
@@ -111,8 +112,7 @@ def test_cancelled_login_stops_the_cli(tmp_path):
 
     async def run():
         task = asyncio.create_task(cl.claude_login(lambda _: None, claude))
-        # The redirect creates the file before `echo` writes the pid into it.
-        while not (pid_file.exists() and pid_file.read_text().strip()):
+        while not written(pid_file):
             await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

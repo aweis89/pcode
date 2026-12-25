@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
+from conftest import written
 from pydantic_ai.exceptions import ModelRetry
 
 from pcode import operation_worker, resources
@@ -155,7 +156,7 @@ time.sleep(60)
     status = directory / "status.json"
     marker = tmp_path / "child"
     try:
-        wait(registry(), lambda: status.exists() and (queued or marker.exists()))
+        wait(registry(), lambda: status.exists() and (queued or written(marker)))
         snapshot = json.loads(status.read_text())
         assert (snapshot["pid"] is None) == queued
     finally:
@@ -226,7 +227,7 @@ time.sleep(60)
     status = tmp_path / "jobs" / str(owner.pid) / "j1" / "status.json"
     marker = tmp_path / "direct"
     try:
-        wait(registry(), lambda: status.exists() and marker.exists())
+        wait(registry(), lambda: status.exists() and written(marker))
         snapshot = json.loads(status.read_text())
         child_pid = int(marker.read_text())
     finally:
@@ -277,7 +278,7 @@ def test_stopping_resource_holder_waits_for_term_immune_grandchild(tmp_path, new
         f"{shlex.quote(sys.executable)} -c {shlex.quote(spawner)}", cwd=tmp_path, resource="build"
     )
     marker = tmp_path / "grand"
-    wait(jobs, lambda: marker.exists() and holder.pid is not None)
+    wait(jobs, lambda: written(marker) and holder.pid is not None)
     grand_pid = int(marker.read_text())
     waiter = jobs.launch("echo next", cwd=tmp_path, resource="build")
     wait(jobs, lambda: waiter.position == 1)
@@ -307,7 +308,7 @@ def test_resource_holder_waits_for_background_descendant_on_clean_exit(tmp_path)
     cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(grandchild)} &"
     holder = jobs.launch(cmd, cwd=tmp_path, resource="build")
     marker = tmp_path / "bg"
-    wait(jobs, lambda: marker.exists())
+    wait(jobs, lambda: written(marker))
     waiter = jobs.launch("echo after", cwd=tmp_path, resource="build")
     wait(jobs, lambda: waiter.position == 1)
     # Shell exited immediately, yet the background descendant still holds the lease.
@@ -329,7 +330,7 @@ def test_traditional_non_owned_job_handles_term_immune_child_without_refresh(tmp
     )
     job = jobs.launch(f"exec {shlex.quote(sys.executable)} -c {shlex.quote(child)}", cwd=tmp_path)
     marker = tmp_path / "imm"
-    wait(jobs, lambda: marker.exists())
+    wait(jobs, lambda: written(marker))
     child_pid = int(marker.read_text())
     # Send SIGTERM directly without calling jobs.refresh() to verify the
     # supervisor itself escalates and cleans up the TERM-immune child.
@@ -361,7 +362,7 @@ def test_operation_stop_kills_separate_process_group_and_fails_closed(tmp_path, 
         owner_pid=os.getpid(),
     )
     marker = tmp_path / "sep"
-    wait(jobs, lambda: marker.exists() and not job.running)
+    wait(jobs, lambda: written(marker) and not job.running)
     child_pid = int(marker.read_text())
     # Supervisor and shell already exited, leaving child alive in its own pgrp.
     assert not _pid_dead(child_pid)

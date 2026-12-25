@@ -5,6 +5,7 @@ import subprocess
 from contextlib import closing
 
 import pytest
+from conftest import written
 
 from pcode import operation_worker as worker
 from pcode.jobs import OUTPUT_TAIL_BYTES
@@ -94,7 +95,7 @@ async def test_waits_for_process_death_before_release(inbox, tmp_path, withdraw)
         worker.execute_operation(row["batch_id"], "echo $$ > pid; exec sleep 60")
     )
     async with asyncio.timeout(10):
-        while not (tmp_path / "pid").exists():
+        while not written(tmp_path / "pid"):
             if task.done():
                 pytest.fail(str(task.result()))
             await asyncio.sleep(0.05)
