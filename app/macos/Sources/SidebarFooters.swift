@@ -165,7 +165,7 @@ struct RunningFooter<Content: View>: View {
                     Text("Running")
                     Text(count, format: .number).monospacedDigit()
                     Spacer(minLength: 0)
-                    Color.clear.frame(width: RunningGridButton.width, height: 1)
+                    Color.clear.frame(width: RunningControls.width, height: 1)
                     Image(systemName: collapsed ? "chevron.up" : "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                 }
@@ -182,7 +182,7 @@ struct RunningFooter<Content: View>: View {
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             .overlay(alignment: .trailing) {
                 // Left of the disclosure arrow, in the room the label leaves for it.
-                RunningGridButton(workspace: workspace).padding(.trailing, 32)
+                RunningControls(workspace: workspace).padding(.trailing, 32)
             }
             if !collapsed {
                 ScrollViewReader { proxy in

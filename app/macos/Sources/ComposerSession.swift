@@ -1643,6 +1643,10 @@ final class ComposerSession: ObservableObject {
         return true
     }
 
+    /// A message to every running session joins this one's turn whatever its send mode is, and
+    /// is no sign that the user read or came back to it (`noteUserSubmit`).
+    func submitNotice(_ text: String) { send(.submit(text: text, mode: SendMode.steering.rawValue)) }
+
     /// A prompt that starts with an absolute path (`/tmp/shot.png what is this?`, as
     /// `/paste-image` into an empty composer leaves), not a command: its first word is
     /// no command the catalog knows and holds another `/`.
