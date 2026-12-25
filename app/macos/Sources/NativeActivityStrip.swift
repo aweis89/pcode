@@ -2,62 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Live line at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
-/// the prose's edge, text a step in. It reads: time since the prompt, the phase (with its own
-/// time once that is long), then the plan step. The first clock leads, so a change of phase
-/// never moves it. Keep clock ticks local to the elapsed labels.
-struct TurnPhaseView: View {
-    @ObservedObject var session: ComposerSession
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(spacing: 3) {
-            HStack(spacing: 0) {
-                StripActivityIndicator(
-                    phase: session.composerStatus.phase, primary: .pcodeRunning,
-                    secondary: .pcodeRunningTrail, isLight: scheme == .light, phaseStabilized: true,
-                    turnStartedAt: session.turnStartedAt)
-                if let quietSince = session.quietSince {
-                    // Silence says more than how long the phase has lasted, so it takes its place.
-                    LiveClockLabel(startedAt: quietSince) { " · No updates for \(ComposerStatus.liveClock($0))" }
-                        .help("Nothing new has arrived. A long think or a silent command looks the same.")
-                } else if session.state.promptKind == "user", let startedAt = session.phaseStartedAt {
-                    // Work pcode started itself has one phase, its name, for the whole turn.
-                    LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { " \($0)" } }
-                }
-            }
-            .layoutPriority(1)
-            if let step = PlanProgress.liveLabel(session.state.plan) {
-                Text(step)
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(step)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// A clock in the live line, ticking without redrawing the line.
-struct LiveClockLabel: View {
-    let startedAt: Date
-    let text: (TimeInterval) -> String?
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        AppKitElapsedLabel(
-            startedAt: startedAt, minWidth: 0, alignment: .left, isLightOverride: scheme == .light
-        ) { elapsed in
-            text(elapsed).map {
-                ElapsedLabelStyle(text: $0, fontSize: 11, weight: .regular, color: .secondaryLabelColor)
-            }
-        }
-        .fixedSize()
-    }
-}
-
 /// Pane-local controls remain available even when the transcript tail is off screen.
 struct NativeActivityStrip: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -322,7 +266,7 @@ struct NativeActivityStrip: View {
             overflowMenu.layoutPriority(0.9)
 
             if showsCompactStop {
-                StripStopButton(help: "Stop turn") { session.cancel() }
+                StripStopButton(help: "Stop turn", startedAt: session.turnStartedAt) { session.cancel() }
                     .environment(\.colorScheme, stripColorScheme)
                 .layoutPriority(4)
             }
@@ -501,6 +445,8 @@ struct ThinkingToggle: View {
 /// Stops the running answer, in a composer's controls row.
 struct StripStopButton: View {
     let help: String
+    /// When the turn's prompt was sent, for the time beside the word.
+    var startedAt: Date?
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pcodeStripDensity) private var density
@@ -513,6 +459,12 @@ struct StripStopButton: View {
                 if density < .minimal {
                     Text("Stop")
                         .font(.system(size: 10.5, weight: .semibold))
+                    if let startedAt {
+                        LiveClockLabel(
+                            startedAt: startedAt, fontSize: 10.5, weight: .medium,
+                            color: .pcodeError.withAlphaComponent(0.78)
+                        ) { ComposerStatus.liveClock($0) }
+                    }
                 }
             }
             .foregroundStyle(Color.pcodeError)

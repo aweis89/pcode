@@ -6,7 +6,7 @@ import SwiftUI
 /// tool groups, sub-agents, edits, background jobs and collapsed notes.
 ///
 /// A row's disclosure chevron (or status glyph) starts on the prose's left edge (`glyphX`),
-/// so prose, chevrons, spinners and the live phase line share one edge down the page, and
+/// so prose, chevrons, spinners and the live heading share one edge down the page, and
 /// its text follows a step in (`textX`). The view itself starts `hang` points left of the
 /// reading column, only to give the hover highlight room around the glyph. Timed rows reserve the trailing edge for the clock and
 /// controls. Untimed rows hug their content.
@@ -410,7 +410,7 @@ final class RowDisclosureGlyph: NSView {
     let chevronContainer = NSView()
     private let chevronView = NSImageView()
     private let statusView = NSImageView()
-    private let spinnerView = RunningSpinnerView()
+    private let runningDot = RunningDotView()
     private var lastIsExpanded: Bool?
     private var lastStatus: Status = .none
 
@@ -433,8 +433,8 @@ final class RowDisclosureGlyph: NSView {
         statusView.imageScaling = .scaleNone
         statusView.imageAlignment = .alignLeft
         addSubview(statusView)
-        spinnerView.isHidden = true
-        addSubview(spinnerView)
+        runningDot.isHidden = true
+        addSubview(runningDot)
     }
 
     @available(*, unavailable)
@@ -482,7 +482,7 @@ final class RowDisclosureGlyph: NSView {
             width: chevSize, height: chevSize)
         chevronView.frame = chevronContainer.bounds
         statusView.frame = box
-        spinnerView.frame = CGRect(x: 0, y: floor((box.height - 12) * 0.5), width: 12, height: 12)
+        runningDot.frame = CGRect(x: 0, y: floor((box.height - 12) * 0.5), width: 12, height: 12)
         CATransaction.commit()
 
         chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(hovered ? 0.85 : 0.6)
@@ -502,9 +502,9 @@ final class RowDisclosureGlyph: NSView {
             statusView.image = nil
         }
         if status == .running {
-            spinnerView.startAnimating(color: .pcodeRunning)
+            runningDot.startAnimating(color: .pcodeRunning)
         } else if lastStatus == .running {
-            spinnerView.stopAnimating()
+            runningDot.stopAnimating()
         }
         lastStatus = status
 
@@ -512,10 +512,10 @@ final class RowDisclosureGlyph: NSView {
         Motion.runLayerTransaction(animated: fade) {
             chevronContainer.layer?.opacity = chevron ? 1 : 0
             statusView.layer?.opacity = (statusVisible && status != .running) ? 1 : 0
-            spinnerView.layer?.opacity = (statusVisible && status == .running) ? 1 : 0
+            runningDot.layer?.opacity = (statusVisible && status == .running) ? 1 : 0
         }
         chevronContainer.isHidden = !canExpand
-        spinnerView.isHidden = status != .running
+        runningDot.isHidden = status != .running
 
         updateChevronRotation(isExpanded: isExpanded, animated: animated && lastIsExpanded != nil && lastIsExpanded != isExpanded)
         lastIsExpanded = isExpanded
@@ -526,8 +526,8 @@ final class RowDisclosureGlyph: NSView {
         lastStatus = .none
         status = .none
         showsChevron = false
-        spinnerView.stopAnimating()
-        spinnerView.isHidden = true
+        runningDot.stopAnimating()
+        runningDot.isHidden = true
         chevronContainer.layer?.removeAllAnimations()
         chevronContainer.layer?.transform = CATransform3DIdentity
     }

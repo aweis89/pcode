@@ -791,8 +791,7 @@ enum TaperedArcImageCache {
 /// and settles to a steady tint when the window is inactive or hidden.
 struct ShimmerTextRepresentable: NSViewRepresentable {
     let text: String
-    let fontSize: CGFloat
-    let fontWeight: NSFont.Weight
+    let font: NSFont
     let baseColor: NSColor
     let highlightColor: NSColor
     let steadyColor: NSColor
@@ -804,8 +803,7 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
         let view = ShimmerLabelNSView()
         view.update(
             text: text,
-            fontSize: fontSize,
-            fontWeight: fontWeight,
+            font: font,
             baseColor: baseColor,
             highlightColor: highlightColor,
             steadyColor: steadyColor,
@@ -819,8 +817,7 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: ShimmerLabelNSView, context: Context) {
         nsView.update(
             text: text,
-            fontSize: fontSize,
-            fontWeight: fontWeight,
+            font: font,
             baseColor: baseColor,
             highlightColor: highlightColor,
             steadyColor: steadyColor,
@@ -921,8 +918,7 @@ final class ShimmerLabelNSView: NSView {
 
     func update(
         text: String,
-        fontSize: CGFloat,
-        fontWeight: NSFont.Weight,
+        font nextFont: NSFont,
         baseColor: NSColor,
         highlightColor: NSColor,
         steadyColor: NSColor,
@@ -930,7 +926,6 @@ final class ShimmerLabelNSView: NSView {
         shimmerEnabled: Bool,
         environmentOnScreen: Bool
     ) {
-        let nextFont = NSFont.systemFont(ofSize: fontSize, weight: fontWeight)
         let textOrFontChanged = text != currentText || nextFont != currentFont
         self.currentText = text
         self.currentFont = nextFont

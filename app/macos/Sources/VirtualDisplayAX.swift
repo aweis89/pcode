@@ -23,6 +23,10 @@ extension GUIAXNode {
     var isSecure: Bool {
         role == "AXSecureTextField" || subrole == "AXSecureTextField"
     }
+
+    /// Holds one value (an address, a name), so typing into it by ref replaces that value. A
+    /// text area keeps its text: that is a document.
+    var isSingleLineField: Bool { role == "AXTextField" || role == "AXComboBox" }
 }
 
 /// A compact, bounded text tree of the sandboxed apps' windows, with `@gN` refs.
@@ -219,6 +223,13 @@ final class AXElement: GUIAXNode {
     @discardableResult
     func focus() -> Bool {
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    }
+
+    /// Select all of a field's text; false when the app doesn't let that be set.
+    func selectAllText() -> Bool {
+        var range = CFRange(location: 0, length: value.utf16.count)
+        guard let selection = AXValueCreate(.cfRange, &range) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, selection) == .success
     }
 
     /// The element at a global point, if any app's accessibility hierarchy has one there.

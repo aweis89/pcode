@@ -523,6 +523,7 @@ enum ActivitySpinnerStyle: String, CaseIterable {
     }
 
     static let defaultStyle: Self = .glyphs
+    static let defaultsKey = "pcode.activitySpinnerStyle"
 
     /// The style for a stored preference. One that no longer names a style
     /// (the retired `gyro`, `helix` and `shimmer+dot`) gets the default.
@@ -549,12 +550,6 @@ enum ActivitySpinnerStyle: String, CaseIterable {
         case .astrolabe: return AstrolabeSpinner.draw
         case .adaptive, .shimmerArc: return nil
         }
-    }
-
-    func next() -> Self {
-        let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .defaultStyle }
-        return all[(idx + 1) % all.count]
     }
 }
 
@@ -728,114 +723,52 @@ private final class MinimalArcNSView: NSView {
     }
 }
 
-/// Phase label with an optional GPU-composited sweeping highlight shimmer.
+/// The live phase's name, with a sheen passing over it.
 struct PhaseText: View {
     let text: String
-    let primary: Color
-    let shimmer: Bool
+    let font: NSFont
+    let color: Color
     let isLight: Bool
-    var attention: Bool = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
-    private var attentionTextColor: Color {
-        isLight
-            ? Color(.sRGB, red: 0.68, green: 0.35, blue: 0.02, opacity: 1.0)
-            : Color.orange
-    }
-
-    private var attentionNSColor: NSColor {
-        isLight
-            ? NSColor(srgbRed: 0.68, green: 0.35, blue: 0.02, alpha: 1.0)
-            : NSColor.systemOrange
-    }
-
-    private var baseText: some View {
-        Text(text)
-            .font(.system(size: 11.5, weight: .medium))
-            .lineLimit(1)
-            .truncationMode(.tail)
+    /// Something waits on the reader (a retry, a trust prompt): it holds still, in orange.
+    private var attentionColor: Color {
+        isLight ? Color(.sRGB, red: 0.68, green: 0.35, blue: 0.02, opacity: 1.0) : .orange
     }
 
     var body: some View {
-        if shimmer {
-            let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
-            let resolved: (base: NSColor, highlight: NSColor, steady: NSColor) = {
-                var baseNS: NSColor = .labelColor
-                var highlightNS: NSColor = .white
-                var steadyNS: NSColor = .labelColor
-                let work = {
-                    baseNS = attention
-                        ? attentionNSColor.withAlphaComponent(isLight ? 0.80 : 0.70)
-                        : NSColor.labelColor.withAlphaComponent(0.52)
-                    highlightNS = attention
-                        ? (isLight
-                            ? NSColor(srgbRed: 0.48, green: 0.22, blue: 0.0, alpha: 1.0)
-                            : NSColor(srgbRed: 1.0, green: 0.88, blue: 0.56, alpha: 0.98))
-                        : (isLight ? NSColor(primary) : NSColor.white).withAlphaComponent(0.95)
-                    steadyNS = attention
-                        ? attentionNSColor.withAlphaComponent(0.94)
-                        : NSColor.labelColor.withAlphaComponent(0.82)
-                }
-                if let appearance {
-                    appearance.performAsCurrentDrawingAppearance(work)
-                } else {
-                    work()
-                }
-                return (baseNS, highlightNS, steadyNS)
-            }()
-
+        if ActivityState.isAttention(text) {
+            Text(text).font(Font(font)).lineLimit(1).foregroundStyle(attentionColor)
+        } else {
+            let ink = NSColor(color)
             ShimmerTextRepresentable(
                 text: text,
-                fontSize: 11.5,
-                fontWeight: .medium,
-                baseColor: resolved.base,
-                highlightColor: resolved.highlight,
-                steadyColor: resolved.steady,
+                font: font,
+                baseColor: ink.withAlphaComponent(ink.alphaComponent * 0.74),
+                highlightColor: ink.withAlphaComponent(1),
+                steadyColor: ink,
                 isLight: isLight,
                 shimmerEnabled: true,
                 environmentOnScreen: onScreen
             )
             .accessibilityLabel(text)
-        } else {
-            baseText
-                .foregroundStyle(attention ? attentionTextColor.opacity(0.94) : Color.primary.opacity(0.82))
         }
     }
 }
 
-/// Click-to-cycle activity indicator shown in the status strip while the agent is busy.
+/// The activity spinner in the live heading, in the style chosen in Settings > Transcript.
 struct StripActivityIndicator: View {
     let phase: String
     let primary: Color
     let secondary: Color
     let isLight: Bool
     var phaseStabilized: Bool = false
-    /// When the turn's prompt started, for the clock before the phase.
-    var turnStartedAt: Date?
 
-    @AppStorage("pcode.activitySpinnerStyle")
+    @AppStorage(ActivitySpinnerStyle.defaultsKey)
     private var styleRaw: String = ActivitySpinnerStyle.defaultStyle.rawValue
 
     private var style: ActivitySpinnerStyle {
         ActivitySpinnerStyle.resolve(styleRaw)
-    }
-
-    private var activityState: ActivityState {
-        ActivityState.classify(phase)
-    }
-
-    private var isAttention: Bool {
-        ActivityState.isAttention(phase)
-    }
-
-    private var helpText: String {
-        if style.morphs {
-            let label = ActivityState.needsInput(phase) ? "Needs input"
-                : ActivityState.isDelegating(phase) ? "Delegating"
-                : ActivityState.isParallel(phase) ? "Parallel work" : activityState.label
-            return "\(style.label) (\(label)) — click to switch spinner style"
-        }
-        return "\(style.label) — click to switch spinner style"
     }
 
     @ViewBuilder private var spinner: some View {
@@ -867,9 +800,9 @@ struct StripActivityIndicator: View {
     }
 
     /// Fits a canvas style's drawing in the step between a row's glyph edge and its text.
-    static let canvasScale: CGFloat = 0.9
+    static let canvasScale: CGFloat = 0.8
     /// Blank space left of that drawing, once scaled.
-    static let canvasMargin: CGFloat = 2.7
+    static let canvasMargin: CGFloat = 1.5
 
     static func showsParallelOverlay(style: ActivitySpinnerStyle, phase: String) -> Bool {
         style.morphs
@@ -878,39 +811,18 @@ struct StripActivityIndicator: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            spinner.overlay(alignment: .bottomTrailing) {
-                if Self.showsParallelOverlay(style: style, phase: phase) {
-                    HStack(spacing: 1) {
-                        Circle().fill(primary).frame(width: 3, height: 3)
-                        Circle().fill(secondary).frame(width: 3, height: 3)
-                    }
-                    .accessibilityHidden(true)
+        spinner.overlay(alignment: .bottomTrailing) {
+            if Self.showsParallelOverlay(style: style, phase: phase) {
+                HStack(spacing: 1) {
+                    Circle().fill(primary).frame(width: 3, height: 3)
+                    Circle().fill(secondary).frame(width: 3, height: 3)
                 }
             }
-            // Starts on the prose's edge like a tool row's glyph, and leaves the same step
-            // before the text. The canvases keep a margin around their drawing.
-            .scaleEffect(style == .shimmerArc ? 1 : Self.canvasScale, anchor: .leading)
-            .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
-            .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
-            .padding(.leading, ToolRowHeader.glyphX)
-            if let turnStartedAt {
-                LiveClockLabel(startedAt: turnStartedAt) { "\(ComposerStatus.liveClock($0)) · " }
-                    .help("Time since your prompt")
-            }
-            PhaseText(
-                text: phase.isEmpty ? "Working" : phase,
-                primary: primary,
-                shimmer: !isAttention && (!style.morphs || activityState == .waiting),
-                isLight: isLight,
-                attention: style.morphs && isAttention
-            )
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            styleRaw = style.next().rawValue
-        }
-        .accessibilityAddTraits(.isButton)
-        .help(helpText)
+        // Starts on the prose's edge like a tool row's glyph. The canvases keep a margin
+        // around their drawing.
+        .scaleEffect(style == .shimmerArc ? 1 : Self.canvasScale, anchor: .leading)
+        .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
+        .accessibilityHidden(true)
     }
 }

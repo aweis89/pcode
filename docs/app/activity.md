@@ -83,10 +83,10 @@ You do not need to keep Activity open to track a session or inspect past work.
 ![Close-up of the mid-turn composer status strip showing phase spinner, jobs pill, Plan 3/5 meter, Side, and Thinking](../assets/screenshots/app/composer-status-strip-light.png#only-light){ .shot-medium }
 ![Close-up of the mid-turn composer status strip showing phase spinner, jobs pill, Plan 3/5 meter, Side, and Thinking](../assets/screenshots/app/composer-status-strip-dark.png#only-dark){ .shot-medium }
 
-*The status strip above the composer surfaces phase, elapsed time, running jobs, and Plan progress without shifting the transcript.*
+*The status strip above the composer surfaces the turn's time, running jobs, and Plan progress without shifting the transcript.*
 
 - The **Activity** tab header shows an orange `?` while any worker is waiting on an answer, a pulsing dot with the running count while work is active, or an orange dot if the latest turn had a failed worker or non-zero exit.
-- The status strip above the composer tracks the current phase and elapsed timer, a clickable badge when a worker needs your answer, pending steering/queued messages, clickable background job pills, the `Plan n/m` meter, MCP status, `/btw` side threads, and the **Thinking** toggle (see [the composer](composer.md)). Pcode.app replaces the terminal's inline [activity panel](../commands.md#activity-panel) with this strip and the Activity tab, so `/show-activity`, `/show-tasks`, `/autohide-tasks`, and `/show-commands` are terminal-only.
+- The status strip above the composer shows the turn's time in the Stop button, a clickable badge when a worker needs your answer, pending steering/queued messages, clickable background job pills, the `Plan n/m` meter, MCP status, `/btw` side threads, and the **Thinking** toggle (see [the composer](composer.md)). Pcode.app replaces the terminal's inline [activity panel](../commands.md#activity-panel) with this strip and the Activity tab, so `/show-activity`, `/show-tasks`, `/autohide-tasks`, and `/show-commands` are terminal-only.
 - Each session runs in its own background host process, so switching sessions leaves running turns, sub-agents, and background jobs untouched while sidebar rows and the title bar surface live running, waiting, unread, and failure states (see [projects and sessions](sessions.md)).
 - When you reopen a closed or saved session, Activity replays its past sub-agents, reports, and commands from the session journal.
 

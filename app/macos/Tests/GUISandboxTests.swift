@@ -571,6 +571,22 @@ struct GUISandboxLifecycleTests {
         #expect(await sandbox.perform("tree", params: [:], session: session)["code"] as? String == "permission")
     }
 
+    @Test @MainActor func pickingChooseAppsEndsTheWait() async {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = sandbox.session("s", directory: "/tmp")
+        var checks = 0
+        sandbox.isLimitedToChosenApps = { _ in checks += 1; return checks > 2 }
+        session.requestPermission = { _, decide in decide(true) }
+        // The default timeout is minutes, so returning at all means the wait ended early.
+        #expect(await sandbox.perform("tree", params: [:], session: session)["code"] as? String == "permission")
+        #expect(checks == 3)
+    }
+
+    @Test func stepsExplainChosenAppsAndOlderBuilds() {
+        #expect(GUISandboxPermission.accessibility.steps(limited: true).contains("only chosen apps"))
+        #expect(GUISandboxPermission.screenRecording.steps(limited: false).contains(Bundle.main.bundlePath))
+    }
+
     /// Its grant shows only after a relaunch, so waiting would always time out.
     @Test @MainActor func screenRecordingOpensSettingsWithoutWaiting() async {
         let sandbox = sandboxMissing(.screenRecording)
@@ -666,6 +682,12 @@ struct GUISandboxLauncherTests {
         if case .success(let target) = resolve("simulator", simulator: true) { #expect(target.isSimulator) } else { Issue.record("simulator refused") }
         if case .failure(let refusal) = resolve("com.unknown.thing") { #expect(refusal.code == .badArgs) } else { Issue.record("unknown bundle id") }
         if case .failure(let refusal) = resolve("Missing.app") { #expect(refusal.code == .launchFailed) } else { Issue.record("missing app") }
+    }
+
+    @Test func anAppThatNeverRanIsNotLaunched() throws {
+        #expect(throws: GUILauncher.NotRunning.self) { try GUILauncher.checkStarted(pid: -1, exited: false) }
+        #expect(throws: GUILauncher.NotRunning.self) { try GUILauncher.checkStarted(pid: 42, exited: true) }
+        try GUILauncher.checkStarted(pid: 42, exited: false)
     }
 
     @Test func keyNamesAndModifiersParse() {

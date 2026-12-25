@@ -952,15 +952,6 @@ struct SessionResultsTests {
         #expect(shown(Date())?.pr == nil)
     }
 
-    @Test func theLiveLineNamesTheStepInFlight() {
-        func step(_ status: String) -> PlanItem {
-            PlanItem(id: status, content: "Fix it", status: status, activeForm: "Fixing it", size: nil)
-        }
-        #expect(PlanProgress.liveLabel([step("completed"), step("in_progress")]) == "· Fixing it · 1/2")
-        #expect(PlanProgress.liveLabel([step("completed"), step("pending")]) == nil)
-        #expect(PlanProgress.liveLabel([]) == nil)
-    }
-
     @Test func journalTimesParseWithMicroseconds() {
         let date = ConversationTree.journalTime(["time": "2026-12-19T00:42:21.321889+00:00"])
         #expect(date == Date(timeIntervalSince1970: 1_797_640_941))
