@@ -102,30 +102,30 @@ struct UnreadTests {
         #expect(Unread.countDescription(4) == "4 unread sessions")
     }
 
-    @Test func newDividerPositionRoundTripAndFirstNewIndex() {
-        let pos = NewDivider.Position(prompts: 2, complete: true)
+    @Test func unreadBoundaryRoundTripAndFirstNewIndex() {
+        let pos = UnreadBoundary.Position(prompts: 2, complete: true)
         #expect(pos.encoded == "2:1")
-        #expect(NewDivider.Position(encoded: "2:1") == pos)
-        #expect(NewDivider.Position(encoded: "0:0") == NewDivider.Position(prompts: 0, complete: false))
-        #expect(NewDivider.Position(encoded: "bad") == nil)
-        #expect(NewDivider.Position(encoded: "-1:1") == nil)
+        #expect(UnreadBoundary.Position(encoded: "2:1") == pos)
+        #expect(UnreadBoundary.Position(encoded: "0:0") == UnreadBoundary.Position(prompts: 0, complete: false))
+        #expect(UnreadBoundary.Position(encoded: "bad") == nil)
+        #expect(UnreadBoundary.Position(encoded: "-1:1") == nil)
 
         // Rows: [prompt0, resp0, prompt1, resp1, prompt2, resp2]
         let isPrompt = [true, false, true, false, true, false]
         // Seen 2 completed prompts -> next prompt is index 4.
-        #expect(NewDivider.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 2, complete: true)) == 4)
+        #expect(UnreadBoundary.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 2, complete: true)) == 4)
         // Seen 3 completed prompts -> nothing new.
-        #expect(NewDivider.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 3, complete: true)) == nil)
+        #expect(UnreadBoundary.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 3, complete: true)) == nil)
         // Seen 2 prompts mid-turn -> response starts at index 3.
-        #expect(NewDivider.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 2, complete: false)) == 3)
+        #expect(UnreadBoundary.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 2, complete: false)) == 3)
         // Seen 0 prompts -> nil.
-        #expect(NewDivider.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 0, complete: true)) == nil)
+        #expect(UnreadBoundary.firstNewIndex(isPrompt: isPrompt, seen: .init(prompts: 0, complete: true)) == nil)
     }
 
-    @Test func newDividerShouldScrollOnlyWhenNewContentOverflowsViewport() {
-        #expect(!NewDivider.shouldScrollToDivider(dividerY: 800, contentHeight: 1000, viewportHeight: 500))
-        #expect(NewDivider.shouldScrollToDivider(dividerY: 200, contentHeight: 1000, viewportHeight: 500))
-        #expect(!NewDivider.shouldScrollToDivider(dividerY: 0, contentHeight: 1000, viewportHeight: 0))
+    @Test func unreadBoundaryShouldScrollOnlyWhenNewContentOverflowsViewport() {
+        #expect(!UnreadBoundary.shouldScrollToBoundary(boundaryY: 800, contentHeight: 1000, viewportHeight: 500))
+        #expect(UnreadBoundary.shouldScrollToBoundary(boundaryY: 200, contentHeight: 1000, viewportHeight: 500))
+        #expect(!UnreadBoundary.shouldScrollToBoundary(boundaryY: 0, contentHeight: 1000, viewportHeight: 0))
     }
 
     @Test func reconcileTurnCountsSeedsFirstLaunchAndDetectsTurnsAcrossRestarts() {

@@ -4,67 +4,6 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
-/// The transcript's "New" divider: a hairline across the reading column with a small
-/// label at its trailing end, drawn in the gap above the first row the user has not seen.
-final class NewDividerView: NSView {
-    static let height: CGFloat = 14
-    private static let label = "New"
-    private var lineColor: NSColor = .pcodeAccent
-    private var backgroundColor: NSColor = .clear
-
-    override var isFlipped: Bool { true }
-    // Never in the way of selecting or clicking the rows around it.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel("New messages below")
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func apply(theme: TranscriptTheme) {
-        guard lineColor != theme.accent || backgroundColor != theme.background else { return }
-        lineColor = theme.accent
-        backgroundColor = theme.background
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let text = NSAttributedString(string: Self.label, attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: lineColor,
-            .kern: 0.3,
-        ])
-        let textSize = text.size()
-        let midY = (bounds.height / 2).rounded(.down) + 0.5
-        let labelWidth = ceil(textSize.width) + 12
-        let labelRect = CGRect(x: bounds.maxX - labelWidth, y: 0, width: labelWidth, height: bounds.height)
-
-        lineColor.withAlphaComponent(0.55).setStroke()
-        let line = NSBezierPath()
-        line.lineWidth = 1
-        line.move(to: CGPoint(x: bounds.minX, y: midY))
-        line.line(to: CGPoint(x: labelRect.minX, y: midY))
-        line.stroke()
-
-        // The label sits in a small capsule at the line's end, clear of the text beside it.
-        let capsule = NSBezierPath(roundedRect: labelRect, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-        backgroundColor.setFill()
-        capsule.fill()
-        lineColor.withAlphaComponent(0.16).setFill()
-        capsule.fill()
-        text.draw(at: CGPoint(
-            x: labelRect.midX - textSize.width / 2,
-            y: (bounds.height - textSize.height) / 2))
-    }
-}
-
 /// Weak target proxy so `CADisplayLink` never creates a retain cycle with `TranscriptDocumentView`.
 private final class DisplayLinkProxy: NSObject {
     weak var target: TranscriptDocumentView?
@@ -616,10 +555,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// A running command's output is live too, and background jobs outlast their turn.
     private var followsLiveOutput: Bool { liveTurn.isStreaming || !runningToolIDs.isEmpty }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
-    /// The turns, the "New" divider and the jumps still waiting to be made.
+    /// The turns, where unread rows start and the jumps still waiting to be made.
     let places = TranscriptPlaces()
     var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
-    private var newDividerView: NewDividerView?
     /// The guides joining expanded sub-agents to their nested rows (`NestingGuides`),
     /// under the rows. Created with the first guide.
     private var nestingGuideLayer: CAShapeLayer?
@@ -1141,7 +1079,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if pinToBottom {
             scrollToBottomAndPin()
         }
-        revealNewDivider()
+        revealUnread()
     }
 
     private func setItems(
@@ -1252,7 +1190,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         isReloadingHistory = false
         setItems(staging.rawItems, pinToBottom: true)
         scrollToBottomAndPin()
-        revealNewDivider()
+        revealUnread()
     }
 
     /// Apply a burst of live changes (a host's catch-up on connect) with at most one
@@ -1298,7 +1236,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         isReloadingHistory = false
         setItems(rawItems, pinToBottom: true)
         scrollToBottomAndPin()
-        revealNewDivider()
+        revealUnread()
     }
 
     // MARK: - ID-Addressed Upsert & Streaming Pipeline
@@ -3546,7 +3484,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         updateVisibleTurnIfNeeded()
     }
 
-    // MARK: - "New" Divider
+    // MARK: - Unread boundary
 
     /// How many of the conversation's own prompts the transcript holds (side questions
     /// and prompts still waiting to be sent aside), for remembering what was seen.
@@ -3554,24 +3492,24 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         rawItems.reduce(0) { $0 + (TranscriptPlaces.isMainPrompt($1) ? 1 : 0) }
     }
 
-    /// Show the "New" divider above the first row past `position` (nil removes it), and
-    /// with `scroll` bring it near the top when what is new does not fit on screen.
-    /// History loads asynchronously, so the divider resolves again each time one lands
-    /// (`revealNewDivider`); a position this transcript cannot place shows nothing.
-    func showNewDivider(
-        after position: NewDivider.Position?, scroll: Bool,
+    /// Note that what is past `position` is new (nil: nothing is), and with `scroll` bring
+    /// its first row near the top when what is new does not fit on screen.
+    /// History loads asynchronously, so the boundary resolves again each time one lands
+    /// (`revealUnread`); a position this transcript cannot place is ignored.
+    func showUnread(
+        after position: UnreadBoundary.Position?, scroll: Bool,
         preferAnswer: Bool = false, previous: TranscriptPosition? = nil
     ) {
         onReturnToPreviousVisibilityChanged?(false)
         places.opened(seen: position, scroll: scroll, preferAnswer: preferAnswer, previous: previous)
-        revealNewDivider()
+        revealUnread()
     }
 
-    /// Place the divider for the rows now loaded and, once, scroll to it. `rescroll`
+    /// Find the boundary among the rows now loaded and, once, scroll to it. `rescroll`
     /// scrolls again after something else (a host's history redraw) moved to the bottom.
-    func revealNewDivider(rescroll: Bool = false) {
+    func revealUnread(rescroll: Bool = false) {
         places.rowsLoaded(rawItems, rescroll: rescroll)
-        positionNewDivider()
+        positionFooterAndHeading()
         scrollToUnreadContentIfReady()
     }
 
@@ -3586,15 +3524,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                       layoutEngine.entries.indices.contains(answer.index) else { return nil }
                 return answer
             },
-            dividerRow: newDividerRowIndex(), dividerY: newDividerY(),
+            boundaryRow: unreadBoundaryRowIndex(), boundaryY: unreadBoundaryY(),
             contentHeight: layoutEngine.totalHeight, viewportHeight: viewport)
         switch landing {
         case .answer(let messageID, let index):
             placeAnswer((messageID, index), in: scrollView, viewport: viewport)
             let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
             onReturnToPreviousVisibilityChanged?((previousReadingY() ?? top) < top - 14)
-        case .divider:
-            scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
+        case .boundary:
+            scrollToPreviousOrBoundary(in: scrollView, usePrevious: false)
         case nil:
             break
         }
@@ -3605,20 +3543,20 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func previousReadingY() -> CGFloat? {
-        places.previousTop(dividerY: newDividerY(), rowTop: rowTop(at:))
+        places.previousTop(boundaryY: unreadBoundaryY(), rowTop: rowTop(at:))
     }
 
     func returnToPreviousPosition() {
         places.dropNewLanding()
         onReturnToPreviousVisibilityChanged?(false)
-        if let scrollView = enclosingScrollView { scrollToPreviousOrDivider(in: scrollView, usePrevious: true) }
+        if let scrollView = enclosingScrollView { scrollToPreviousOrBoundary(in: scrollView, usePrevious: true) }
     }
 
-    private func scrollToPreviousOrDivider(in scrollView: NSScrollView, usePrevious: Bool) {
+    private func scrollToPreviousOrBoundary(in scrollView: NSScrollView, usePrevious: Bool) {
         unpinFromBottom()
         // Twice: mounting replaces estimated heights above the target with measured ones.
         for _ in 0..<2 {
-            guard let target = usePrevious ? previousReadingY() : newDividerY().map(TranscriptPlaces.top)
+            guard let target = usePrevious ? previousReadingY() : unreadBoundaryY().map(TranscriptPlaces.top)
             else { break }
             scrollClip(toY: target - scrollView.contentInsets.top, in: scrollView)
             mountViews(in: pcodeClipViewportRect)
@@ -3627,8 +3565,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         updateVisibleTurnIfNeeded()
     }
 
-    /// The displayed row the divider sits above: the first new row, or the group/note it folded into.
-    private func newDividerRowIndex() -> Int? {
+    /// The displayed row unread content starts at: the first new row, or the group/note it folded into.
+    func unreadBoundaryRowIndex() -> Int? {
         guard let id = places.firstNewRowID else { return nil }
         let index = itemIndexByID[id]
             ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
@@ -3637,9 +3575,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return index
     }
 
-    /// The divider's line, centred in the gap above its row.
-    private func newDividerY() -> CGFloat? {
-        guard let index = newDividerRowIndex() else { return nil }
+    /// The middle of the gap above the first new row.
+    private func unreadBoundaryY() -> CGFloat? {
+        guard let index = unreadBoundaryRowIndex() else { return nil }
         let row = layoutEngine.entries[index]
         let previous = layoutEngine.entries[index - 1]
         let gap = max(0, row.yOffset - (previous.yOffset + previous.height))
@@ -3719,7 +3657,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let marksAnswer = !foldsFinishedWork && !liveTurn.isStreaming
         if marksAnswer, !answerRuleRow.isKnown { answerRuleRow = (true, answerRuleRowID()) }
         guard marksAnswer, let index = answerRuleRow.id.flatMap({ itemIndexByID[$0] }), index > 0,
-              layoutEngine.entries.indices.contains(index), index != newDividerRowIndex()
+              layoutEngine.entries.indices.contains(index)
         else {
             answerRule?.isHidden = true
             return
@@ -3924,33 +3862,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
     }
 
-    private func positionNewDivider() {
+    private func positionFooterAndHeading() {
         positionResultFooter()
         updateLiveHeading()
-        guard let y = newDividerY() else {
-            newDividerView?.isHidden = true
-            return
-        }
-        let divider: NewDividerView
-        if let existing = newDividerView {
-            divider = existing
-        } else {
-            divider = NewDividerView()
-            newDividerView = divider
-        }
-        // Above the rows, which mount and recycle beneath it.
-        if divider.superview !== self || subviews.last !== divider {
-            addSubview(divider, positioned: .above, relativeTo: nil)
-        }
-        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-        let column = columnMetrics(forAvailableWidth: availableWidth)
-        divider.apply(theme: theme)
-        let height = NewDividerView.height
-        let frame = CGRect(
-            x: column.originX, y: layoutEngine.roundToPixel(y - height / 2),
-            width: column.proseWidth, height: height)
-        if divider.frame != frame { divider.frame = frame }
-        divider.isHidden = false
     }
 
     private func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
@@ -4000,7 +3914,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // A jump lands on rows the settle window would mount without their overscan band.
         finishWidthSettling()
         unpinFromBottom()
-        // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
+        // An explicit jump outranks the one-shot scroll to unread rows still waiting on layout.
         places.dropNewLanding()
 
         let initialY = layoutEngine.entries[idx].yOffset
@@ -4752,8 +4666,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         defer { if pass == 0 { pinTableHeaders() } }
         defer { if pass == 0 { placeAskButton() } }
         let rect = mountingRect(including: requestedRect)
-        // Rows above the divider change height as they mount and stream.
-        defer { if pass == 0 { positionNewDivider() } }
+        // Rows above these change height as they mount and stream.
+        defer { if pass == 0 { positionFooterAndHeading() } }
         // Rows moved or changed depth: redraw the guides beside the nested ones.
         defer { if pass == 0 { updateNestingGuides() } }
         guard !items.isEmpty else {
@@ -5141,7 +5055,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if mountedMoved {
             mountViews(in: pcodeClipViewportRect, pass: 1)
         }
-        positionNewDivider()
+        positionFooterAndHeading()
         updateVisibleTurnIfNeeded()
         return (measuredCount, windowExhausted)
     }

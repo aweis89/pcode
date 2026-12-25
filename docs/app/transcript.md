@@ -34,7 +34,7 @@ Prose and code render directly through native macOS text layout: **Sans + Mono**
 
 Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > Transcript > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down.
 
-When you open an unread session after the turn finishes, the transcript shows the start of the latest answer. Click the up chevron to return to your previous position, or to the **New** divider if only the unread boundary is available.
+When you open an unread session after the turn finishes, the transcript shows the start of the latest answer. Click the up chevron to return to your previous position, or to where the unread part starts if that position is no longer known.
 
 ## Reading a turn
 

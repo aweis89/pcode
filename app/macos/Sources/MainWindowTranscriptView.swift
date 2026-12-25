@@ -146,19 +146,19 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.followTurn(in: nativePane)
         // Opened with a response unread: mark where the new part starts once history lands.
         let openingPane = paneResolver()()
-        let dividerPosition = openingPane?.newDividerPosition
+        let boundary = openingPane?.unreadBoundary
         let completedUnread = openingPane?.unseen == true && openingPane?.activity == .idle
-        // Opened for its result (a review): the end of the transcript, not the unread mark.
+        // Opened for its result (a review): the end of the transcript, not the unread boundary.
         let landsAtResult = openingPane?.takeLandsAtResultOnMount() ?? false
         if landsAtResult {
             DispatchQueue.main.async { [weak doc = scrollView.transcriptDocumentView] in
                 doc?.scrollToBottomAndPin(byReader: true)
             }
         }
-        if dividerPosition != nil || completedUnread || parked != nil {
-            // A parked view may still show a divider from before the pane was read: nil clears it.
-            scrollView.transcriptDocumentView.showNewDivider(
-                after: dividerPosition, scroll: !landsAtResult && (dividerPosition != nil || completedUnread),
+        if boundary != nil || completedUnread || parked != nil {
+            // A parked view may still hold a boundary from before the pane was read: nil clears it.
+            scrollView.transcriptDocumentView.showUnread(
+                after: boundary, scroll: !landsAtResult && (boundary != nil || completedUnread),
                 preferAnswer: completedUnread, previous: openingPane?.previousReadingPosition)
         }
         scrollView.isContentVisible = context.environment.pcodeWindowOnScreen
@@ -182,8 +182,8 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         let sid = sessionID
         let hid = hostID
         // Rows added while it was off screen are already here. Go to the live tail, or to the
-        // answer if the turn ended meanwhile, as a fresh view would, unless the reader had scrolled away or there is an unread mark to show.
-        let followsTail = parked?.isWarm == true && !landsAtResult && dividerPosition == nil && !completedUnread
+        // answer if the turn ended meanwhile, as a fresh view would, unless the reader had scrolled away or there is something unread to show.
+        let followsTail = parked?.isWarm == true && !landsAtResult && boundary == nil && !completedUnread
         DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView, weak pane = paneResolver()()] in
             guard let controller, let doc else { return }
             controller.attach(sessionID: sid, hostID: hid, documentView: doc)

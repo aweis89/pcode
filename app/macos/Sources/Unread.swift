@@ -356,8 +356,9 @@ enum Unread {
     }
 }
 
-/// Where the transcript's "New" divider goes.
-enum NewDivider {
+/// Where the rows the user has not seen start in a transcript. Nothing is drawn there: it
+/// decides where an unread session opens and where "return to previous position" goes.
+enum UnreadBoundary {
     /// How much of a session's transcript the user had seen when they last left it:
     /// how many prompts it held, and whether the last one's turn had finished.
     struct Position: Equatable {
@@ -399,11 +400,11 @@ enum NewDivider {
         return next < isPrompt.count ? next : nil
     }
 
-    /// Whether to scroll to the divider rather than stay at the bottom: only when
+    /// Whether to scroll to the boundary rather than stay at the bottom: only when
     /// what is new does not fit on screen below it.
-    static func shouldScrollToDivider(dividerY: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
+    static func shouldScrollToBoundary(boundaryY: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
         guard viewportHeight > 0 else { return false }
-        return contentHeight - dividerY > viewportHeight - 24
+        return contentHeight - boundaryY > viewportHeight - 24
     }
 }
 
