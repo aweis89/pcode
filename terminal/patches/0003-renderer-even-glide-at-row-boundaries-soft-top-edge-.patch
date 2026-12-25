@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Fri, 25 Dec 2026 12:08:27 -0700
+Subject: [PATCH] renderer: even glide at row boundaries, soft top edge,
+ shorter lag
+
+A glide built from rows further up was held at a row boundary until the
+next update rebuilt its cells, then jumped to catch up. Rebuild before the
+draw that needs it instead.
+
+Rows leaving through the top of a gliding region now fade like the ones
+entering at the bottom, by how fast it is moving. A batch catches up in
+1.5 s instead of 2.5, so a fast stream runs about half as far behind.
+---
+ src/renderer/State.zig             | 14 +++++++-------
+ src/renderer/Thread.zig            |  8 ++++++++
+ src/renderer/generic.zig           | 22 +++++++++++++++++++++-
+ src/renderer/metal/shaders.zig     |  1 +
+ src/renderer/shaders/shaders.metal | 21 ++++++++++++++++++++-
+ 5 files changed, 57 insertions(+), 9 deletions(-)
+
+diff --git a/src/renderer/State.zig b/src/renderer/State.zig
+index 51941c38f..f3cf5bcf3 100644
+--- a/src/renderer/State.zig
++++ b/src/renderer/State.zig
+@@ -301,7 +301,7 @@ test "preedit range shifts left at right edge" {
+ ///                                                         (protocol 8/9): bit 0 =
+ ///                                                         batch glide (up to 128
+ ///                                                         rows, adaptive catch-up),
+-///                                                         bit 1 = soft bottom fade
++///                                                         bit 1 = soft edge fades
+ ///   ESC _ smooth;reveal;ID;top;count;rate[;flags] ESC \   protocol 8/9: animate
+ ///                                                         newly committed rows
+ ///                                                         in region ID (top may
+@@ -370,7 +370,7 @@ pub const Smooth = struct {
+     /// Batch glide pacing bounds and catch-up horizon.
+     pub const batch_min_rate: f32 = 5.0;
+     pub const batch_max_rate: f32 = 30.0;
+-    pub const batch_catch_up_s: f32 = 2.5;
++    pub const batch_catch_up_s: f32 = 1.5;
+     /// Protocol 8 `advance` flags bitmask.
+     pub const advance_flag_batch: u32 = 1;
+     pub const advance_flag_fade: u32 = 2;
+@@ -1560,8 +1560,8 @@ test "smooth: protocol 8 batch glide and soft fade" {
+     try testing.expectApproxEqAbs(@as(f32, 16.0), g.rows, 0.0001);
+     try testing.expect(g.batch);
+     try testing.expect(g.fade);
+-    // 16 / 2.5 = 6.4 rows/s (no tight cushion_hi surge).
+-    try testing.expectApproxEqAbs(@as(f32, 6.4), g.rate, 0.001);
++    // 16 / 1.5 = 10.67 rows/s (no tight cushion_hi surge).
++    try testing.expectApproxEqAbs(@as(f32, 16.0 / 1.5), g.rate, 0.001);
+ 
+     var prev = g.rows;
+     var peak_speed: f32 = 0;
+@@ -1572,9 +1572,9 @@ test "smooth: protocol 8 batch glide and soft fade" {
+         prev = g.rows;
+         try testing.expect(frames < 600);
+     }
+-    // Cruises smoothly around 6.4 rows/s (~2.5s = ~300 frames) without surging.
+-    try testing.expect(peak_speed > 6.0 and peak_speed < 6.8);
+-    try testing.expect(frames > 240 and frames < 420);
++    // Cruises smoothly around 10.67 rows/s (~1.5s = ~180 frames) without surging.
++    try testing.expect(peak_speed > 10.0 and peak_speed < 11.0);
++    try testing.expect(frames > 160 and frames < 300);
+     try testing.expectEqual(@as(f32, 0), g.rows);
+     try testing.expect(!g.batch);
+     try testing.expect(!g.fade);
+diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
+index 19d43f514..a50826dce 100644
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -467,6 +467,14 @@ fn drawFrame(self: *Thread, now: bool) void {
+     // when we're forced to via `now`.
+     if (!now and self.renderer.hasVsync()) return;
+ 
++    // Rebuild before the draw that needs it, so the glide never waits a
++    // frame at a row boundary and then jumps to catch up.
++    if (self.renderer.glideOutrunsMap()) self.renderer.updateFrame(
++        self.state,
++        self.flags.cursor_blink_visible,
++    ) catch |err|
++        log.warn("error rendering err={}", .{err});
++
+     self.renderer.drawFrame(false) catch |err|
+         log.warn("error drawing err={}", .{err});
+ }
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index c37d8a703..33475692e 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -1169,7 +1169,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// timer off this, re-querying after every wake.
+         ///
+         /// Must be called on the render thread.
+-        /// Write per-region soft bottom-edge fade and protocol 8 reveal uniforms
++        /// Write per-region soft edge fades and protocol 8 reveal uniforms
+         /// from the current snapshots (`glide_snap`, `reveal_snap`, `glide_map`).
+         fn syncSmoothEffects(self: *Self) void {
+             const cell_h: f32 = @floatFromInt(self.grid_metrics.cell_height);
+@@ -1187,6 +1187,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                     std.math.clamp(x / 0.6, 0.0, 1.0) * 1.05 * cell_h
+                 else
+                     0;
++                // The top edge holds rows already read, so its fade eases in
++                // and out with the speed instead of dimming them at once.
++                self.uniforms.smooth_fade_top[i] = if (self.glide_snap[i].fade and x > 0)
++                    std.math.clamp(-self.glide_snap[i].vel / 4.0, 0.0, 1.0) * 0.8 * cell_h
++                else
++                    0;
+                 if (self.uniforms.smooth_reveal_region < 0 and self.reveal_snap[i].isActive()) {
+                     const r = self.reveal_snap[i];
+                     const k_off: i32 = if (self.glide_map) |m|
+@@ -1228,6 +1234,20 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             }
+         }
+ 
++        /// Whether a draw now would glide past the rows the cells were built
++        /// from (`glide_map`), so they need rebuilding first. Must be called
++        /// on the render thread.
++        pub fn glideOutrunsMap(self: *const Self) bool {
++            if (!self.glide_active) return false;
++            const m = self.glide_map orelse return false;
++            const clock = self.glide_clock orelse return false;
++            const now: std.Io.Timestamp = .now(global.io(), .awake);
++            var glide = self.glide_snap[m.slot];
++            _ = glide.step(@as(f32, @floatFromInt(@max(clock.durationTo(now).nanoseconds, 0))) /
++                std.time.ns_per_s);
++            return glide.rows < @as(f32, @floatFromInt(m.k)) - 1;
++        }
++
+         /// Advance the smooth region glide and reveal snapshots to the current time
+         /// into the uniforms, using the same step functions as `State.stepGlides`.
+         fn applyGlide(self: *Self) void {
+diff --git a/src/renderer/metal/shaders.zig b/src/renderer/metal/shaders.zig
+index 8c6c29688..84102e006 100644
+--- a/src/renderer/metal/shaders.zig
++++ b/src/renderer/metal/shaders.zig
+@@ -273,6 +273,7 @@ pub const Uniforms = extern struct {
+ 
+     /// Soft bottom-edge dissolve height in pixels per region (0 = crisp).
+     smooth_fade_bottom: [max_smooth_regions]f32 align(4) = @splat(0),
++    smooth_fade_top: [max_smooth_regions]f32 align(4) = @splat(0),
+ 
+     /// Protocol 8/9 native reveal uniforms (ink sweep / vertical curtain).
+     smooth_reveal_region: i32 align(4) = -1,
+diff --git a/src/renderer/shaders/shaders.metal b/src/renderer/shaders/shaders.metal
+index 9f1b83345..6b361f41d 100644
+--- a/src/renderer/shaders/shaders.metal
++++ b/src/renderer/shaders/shaders.metal
+@@ -30,6 +30,7 @@ struct Uniforms {
+   uint smooth_count;
+   uint smooth_no_overscan;
+   float smooth_fade_bottom[8];
++  float smooth_fade_top[8];
+   int smooth_reveal_region;
+   uint smooth_reveal_mode;
+   int smooth_reveal_active_row;
+@@ -522,6 +523,12 @@ fragment float4 cell_bg_fragment(
+       float clip_y = uniforms.grid_padding.x + r_bot * uniforms.cell_size.y;
+       reveal_alpha *= smoothstep(0.0, fade_b, clip_y - in.position.y);
+     }
++    float fade_t = uniforms.smooth_fade_top[region];
++    if (fade_t > 0.0) {
++      float top_y = uniforms.grid_padding.x +
++                    float(uniforms.smooth_rects[region].x) * uniforms.cell_size.y;
++      reveal_alpha *= smoothstep(0.0, fade_t, in.position.y - top_y);
++    }
+     if (region == uniforms.smooth_reveal_region && uniforms.smooth_reveal_mode != 0u) {
+       float f = max(uniforms.smooth_reveal_feather_px, 1.0);
+       if (uniforms.smooth_reveal_mode == 1u) {
+@@ -650,6 +657,7 @@ struct CellTextVertexOut {
+   float2 tex_coord;
+   float4 clip [[flat]];
+   float fade_bottom [[flat]];
++  float fade_top [[flat]];
+   int reveal_kind [[flat]];
+ };
+ 
+@@ -687,6 +695,7 @@ vertex CellTextVertexOut cell_text_vertex(
+   // clip is (top, bottom, left, right) in pixels.
+   out.clip = float4(-1e9, 1e9, -1e9, 1e9);
+   out.fade_bottom = 0.0;
++  out.fade_top = 0.0;
+   out.reveal_kind = 0;
+   int region = smooth_region_at(uniforms, int2(in.grid_pos));
+   if (region >= 0) {
+@@ -706,6 +715,7 @@ vertex CellTextVertexOut cell_text_vertex(
+       uniforms.grid_padding.w + float2(r.z, right) * uniforms.cell_size.x
+     );
+     out.fade_bottom = uniforms.smooth_fade_bottom[region];
++    out.fade_top = uniforms.smooth_fade_top[region];
+     if (region == uniforms.smooth_reveal_region && uniforms.smooth_reveal_mode != 0u) {
+       int gy = int(in.grid_pos.y);
+       if (uniforms.smooth_reveal_mode == 1u) {
+@@ -834,6 +844,9 @@ fragment float4 cell_text_fragment(
+   if (in.fade_bottom > 0.0) {
+     reveal_alpha *= smoothstep(0.0, in.fade_bottom, in.clip.y - in.position.y);
+   }
++  if (in.fade_top > 0.0) {
++    reveal_alpha *= smoothstep(0.0, in.fade_top, in.position.y - in.clip.x);
++  }
+   if (in.reveal_kind == 1) {
+     float f = max(uniforms.smooth_reveal_feather_px, 1.0);
+     reveal_alpha *= 1.0 - smoothstep(
+@@ -961,6 +974,7 @@ struct ImageVertexOut {
+   float2 tex_coord;
+   float4 clip [[flat]];
+   float fade_bottom [[flat]];
++  float fade_top [[flat]];
+ };
+ 
+ vertex ImageVertexOut image_vertex(
+@@ -1005,6 +1019,7 @@ vertex ImageVertexOut image_vertex(
+   // (as cell_text_vertex does), keyed on the image's top-left cell.
+   out.clip = float4(-1e9, 1e9, -1e9, 1e9);
+   out.fade_bottom = 0.0;
++  out.fade_top = 0.0;
+   int region = in.smooth != 0u
+     ? smooth_region_at(uniforms, int2(floor(in.grid_pos)))
+     : -1;
+@@ -1023,6 +1038,7 @@ vertex ImageVertexOut image_vertex(
+       uniforms.grid_padding.w + float2(r.z, right) * uniforms.cell_size.x
+     );
+     out.fade_bottom = uniforms.smooth_fade_bottom[region];
++    out.fade_top = uniforms.smooth_fade_top[region];
+   }
+ 
+   out.position =
+@@ -1043,8 +1059,11 @@ fragment float4 image_fragment(
+   float fade = 1.0;
+   if (in.fade_bottom > 0.0) {
+     fade = smoothstep(0.0, in.fade_bottom, in.clip.y - in.position.y);
+-    if (fade <= 0.001) discard_fragment();
+   }
++  if (in.fade_top > 0.0) {
++    fade *= smoothstep(0.0, in.fade_top, in.position.y - in.clip.x);
++  }
++  if (fade <= 0.001) discard_fragment();
+ 
+   constexpr sampler textureSampler(
+     coord::pixel,
