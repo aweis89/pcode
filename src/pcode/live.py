@@ -1885,9 +1885,9 @@ class AgentRuntime:
             )
             saved.fork_draft = ""
             if not is_continuation:
-                from pcode.notifications import clear_attention
+                from pcode.notifications import message_arrived
 
-                clear_attention(saved.directory.parent, saved.info.id)
+                message_arrived(saved.directory.parent, saved.info.id, source)
             saved.info.status = "running"
             self.record_settings(saved.info)
             saved.save_info()
@@ -2150,7 +2150,14 @@ class AgentRuntime:
 
     def _journal_steering(self, run_id: str, messages: list) -> None:
         if self.session:
+            from pcode.notifications import message_arrived
+
             for text in messages:
+                message_arrived(
+                    self.session.directory.parent,
+                    self.session.info.id,
+                    getattr(text, "source", ""),
+                )
                 # When it was typed, beside the record's own delivery `time`:
                 # the gap is how long the tools ahead of it held it back.
                 sent = {"sent_at": text.sent_at} if hasattr(text, "sent_at") else {}

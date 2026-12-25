@@ -87,7 +87,6 @@ private struct GUISandboxSessionView: View {
                     }
                 }
             }
-            .overlay { LiveStageBorder(held: session.paused && !session.takenOver, agentActive: false) }
         }
     }
 
@@ -104,6 +103,9 @@ private struct GUISandboxSessionView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
+            if let pid = session.apps.last?.pid, let icon = NSRunningApplication(processIdentifier: pid)?.icon {
+                Image(nsImage: icon).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
+            }
             Text(session.apps.map(\.name).joined(separator: ", "))
                 .font(.callout.weight(.medium)).lineLimit(1)
                 .help(session.apps.map { "\($0.name) (\($0.pid))" }.joined(separator: "\n"))

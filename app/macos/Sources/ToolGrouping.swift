@@ -488,6 +488,10 @@ struct ToolGroupPayload: Equatable {
     let turnWork: TurnWork?
     /// Set on the row a section of a turn folds into; it opens the way `turnWork` does.
     let section: WorkSection?
+    /// The row the live heading stands on (`LiveHeading`), which draws its line.
+    var isLiveHeading = false
+    /// A live heading with no work under it yet, so nothing to count.
+    var isBareHeading: Bool { isLiveHeading && entries.isEmpty }
     var sectionTitle: String? {
         if isEditSection { return "Edits" }
         return isCommandSection ? ToolGrouper.commandSectionTitle : nil
@@ -664,6 +668,7 @@ struct ToolGroupPayload: Equatable {
     /// summaries compare at a glance. Work groups omit `+N more` when capped and include
     /// the folded note count (`46 tools · 7 edits · 18 shells · 7 notes`).
     func summaryParts(capped: Bool) -> [SummaryPart] {
+        if isBareHeading { return [] }
         if let sectionTitle {
             return ToolGrouper.sectionHeadingParts(
                 sectionTitle,
@@ -910,6 +915,8 @@ enum ToolGrouper {
             return ("subagent", "sub-agent", "sub-agents")
         case "review_worker", "manage_worker", "task_worktree":
             return ("worker", "worker step", "worker steps")
+        case "ask_user":
+            return ("question", "question", "questions")
         case "search_sessions", "read_session":
             return ("session", "session", "sessions")
         case "web_search":

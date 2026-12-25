@@ -86,6 +86,17 @@ enum GUILauncher {
         return nil
     }
 
+    struct NotRunning: LocalizedError {
+        var errorDescription: String? {
+            "macOS opened it but no process is running. It may be damaged, blocked, or have quit at once."
+        }
+    }
+
+    /// macOS can report success, with a PID of -1, for a damaged app it never started.
+    static func checkStarted(pid: pid_t, exited: Bool) throws {
+        if pid <= 0 || exited { throw NotRunning() }
+    }
+
     @MainActor
     static func launch(_ target: Target, args: [String], directory: String) async throws -> Launched {
         switch target.kind {
@@ -97,6 +108,7 @@ enum GUILauncher {
             config.promptsUserIfNeeded = false
             config.createsNewApplicationInstance = !target.isSimulator
             let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            try checkStarted(pid: app.processIdentifier, exited: app.isTerminated)
             return Launched(pid: app.processIdentifier, name: app.localizedName ?? target.name, process: nil)
         case .executable(let url):
             let process = Process()

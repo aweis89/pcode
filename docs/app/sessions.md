@@ -210,6 +210,21 @@ The first search through saved sessions can take a few seconds. Pcode looks for 
 
 **Saved link** means Pcode found the link locally without running commands in that project. In a trusted folder, Pcode uses the project's `gh` account to check whether the PR is open, a draft, merged or closed. Use the refresh button to check again. If GitHub is unavailable, the link still works. These entries never reopen a task, add to **Needs you** or authorize a merge.
 
+## Answering questions
+
+When an agent needs a decision from you, it asks with a card instead of ending on a question you have to spot. The card lists the answers it has in mind, what each one means and which it recommends, and always leaves room for your own.
+
+The card appears in two places, and they share what you've filled in so far:
+
+- **At the top of the screen, over any app.** A question from any session reaches you wherever you are working. Click an answer and it is sent, without opening Pcode. If several sessions are waiting, page through them with the arrows. It stays until you deal with it, and never takes the keyboard by itself, so typing in another app can't answer it.
+- **Above the message field in the session.** If you're already looking at the session, this is the only card you get. You can also just type a reply as usual.
+
+A single question is sent as soon as you pick. When an agent asks several things at once, or lets you pick more than one answer, you go through them step by step and press **Send Answers** at the end.
+
+After you click in the floating card, `1`–`9` pick an answer, `↑` `↓` move, `←` `→` change question, `Return` continues and `Esc` puts it away. Putting it away doesn't dismiss the question: it stays in the Inbox and the session, and **Remind Me** brings it back in 5, 15 or 60 minutes. The agent doesn't sit waiting in the meantime, so you can answer hours later or after a restart.
+
+To get ordinary cards and macOS alerts instead, turn off **Show questions over any app** in **Settings → Notifications**. With macOS previews set to **Hidden**, the floating card keeps the question covered until you click it.
+
 ## Notifications and one-click replies
 
 Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:
@@ -221,7 +236,7 @@ Pcode.app tracks approvals, failures and completions. Agents can also raise four
 | **Incomplete** | Only part of the request finished, a rule could not be met, or a scheduled run failed | Yes |
 | **Notice** | Heads-up that requires no action | No |
 
-By default, Pcode shows cards while you're working in the app and sends macOS alerts when you switch apps, hide Pcode, or minimize its window. If you're already looking at the session, answer in the transcript instead. The bell keeps a history regardless of where the alert appeared.
+Questions appear [over any app](#answering-questions). For everything else, Pcode by default shows cards while you're working in the app and sends macOS alerts when you switch apps, hide Pcode, or minimize its window. If you're already looking at the session, answer in the transcript instead. The bell keeps a history regardless of where the alert appeared.
 
 If you leave an actionable card unanswered and unread, macOS reminds you once after **60 continuous seconds away**. Returning resets the countdown. Reading the request, closing its card, answering it, or snoozing it stops that reminder. Completions and informational updates never escalate.
 

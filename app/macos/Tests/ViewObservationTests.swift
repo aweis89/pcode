@@ -135,6 +135,7 @@ struct ViewObservationTests {
             observes: [])
         expect(ArchivedSessionsSheet(workspace: workspace), observes: [history, profiles])
         expect(SessionAttentionHost(workspace: workspace, pane: pane), observes: [attention, paneID])
+        expect(SessionQuestionHost(workspace: workspace, pane: pane, maxHeight: 200), observes: [attention, paneID])
         expect(
             ScheduleSheet(
                 workspace: workspace, target: ScheduleEditTarget(projectPath: project, schedule: nil)) {},
@@ -182,13 +183,33 @@ struct ViewObservationTests {
             pane.composer.stop()
         }
         let store = workspace.resources.attention
-        let event = SessionAttention(id: "q", sessionID: id, kind: "question", message: "Which one?")
+        let event = SessionAttention(id: "q", sessionID: id, kind: "blocked", message: "No access")
         let host = SessionAttentionHost(workspace: workspace, pane: pane)
         let size = CGSize(width: 500, height: 160)
         // The control: without a change to what it shows, the picture stays put.
         #expect(try !redraws(host, size: size) { workspace.resources.reviewItems[id] = review(id, project: "/tmp") })
         #expect(try redraws(host, size: size) { store.merge(disk: [id: event], scanGeneration: store.generation) })
         #expect(try redraws(host, size: size) { store.merge(disk: [:], scanGeneration: store.generation) })
+    }
+
+    /// A question belongs above the composer, and only there.
+    @Test func aQuestionShowsItsCardAndNoBanner() throws {
+        let workspace = try makeWorkspace()
+        let id = "question-\(UUID().uuidString.lowercased())"
+        let pane = makePane(id, in: "/tmp/\(id)")
+        defer {
+            workspace.browserRegistry.stop()
+            pane.browserStore.teardown()
+            pane.composer.stop()
+        }
+        let store = workspace.resources.attention
+        let event = SessionAttention(
+            id: "q", sessionID: id, kind: "question", message: "Which one?", options: ["This", "That"])
+        let banner = SessionAttentionHost(workspace: workspace, pane: pane)
+        let card = SessionQuestionHost(workspace: workspace, pane: pane, maxHeight: 200)
+        let size = CGSize(width: 500, height: 260)
+        #expect(try !redraws(banner, size: size) { store.merge(disk: [id: event], scanGeneration: store.generation) })
+        #expect(try redraws(card, size: size) { store.merge(disk: [:], scanGeneration: store.generation) })
     }
 
     @Test func aReviewItemReachesAClosedSessionsStatus() throws {

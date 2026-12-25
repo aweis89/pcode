@@ -386,7 +386,9 @@ struct NativeSessionPaneContent: View {
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
-                    cards(verticalPadding: noticeVerticalPadding)
+                    cards(
+                        verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
+                        showsQuestion: interactive)
                     if workerID == nil, !hideComposer, !session.quotes.isEmpty {
                         ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
                     }
@@ -1033,11 +1035,16 @@ struct NativeSessionPaneContent: View {
             .eraseToAnyPublisher()
     }
 
-    @ViewBuilder private func cards(verticalPadding: CGFloat) -> some View {
+    @ViewBuilder private func cards(verticalPadding: CGFloat, paneHeight: CGFloat, showsQuestion: Bool) -> some View {
         if let approval = session.pendingApproval {
             ApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
                 .id(approval.id)
                 .padding(.vertical, verticalPadding)
+        } else if showsQuestion, let workspace {
+            SessionQuestionHost(
+                workspace: workspace, pane: pane,
+                maxHeight: max(120, min(320, paneHeight * 0.4)),
+                verticalPadding: verticalPadding)
         }
         switch session.connection {
         case .needsTrust(let key, let code):

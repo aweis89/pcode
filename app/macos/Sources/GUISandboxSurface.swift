@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreMedia
 import ScreenCaptureKit
 
@@ -8,28 +9,31 @@ struct GUIStageLayout: Equatable {
     let crop: CGRect
     let view: CGSize
 
-    /// Room for window shadows.
-    static let margin: CGFloat = 16
+    /// Between the picture and the edges of the view, where its outline goes.
+    static let inset: CGFloat = 12
+    /// A macOS window's corners, or a little rounder: the display behind them is black.
+    static let cornerRadius: CGFloat = 12
 
     /// Just the session's windows, so an app fills the view rather than a corner of a desktop.
     static func crop(windows: [CGRect], display: CGRect) -> CGRect? {
         let shown = windows.map { $0.intersection(display) }.filter { !$0.isNull && $0.width > 1 && $0.height > 1 }
         guard let first = shown.first else { return nil }
-        return shown.dropFirst().reduce(first) { $0.union($1) }
-            .insetBy(dx: -margin, dy: -margin).intersection(display).integral
+        return shown.dropFirst().reduce(first) { $0.union($1) }.integral
     }
 
     var scale: CGFloat {
         guard crop.width > 0, crop.height > 0 else { return 0 }
         // Bigger than life only looks blurry.
-        return min(view.width / crop.width, view.height / crop.height, 1)
+        let room = CGSize(width: view.width - 2 * Self.inset, height: view.height - 2 * Self.inset)
+        return max(0, min(room.width / crop.width, room.height / crop.height, 1))
     }
 
-    /// Where the picture goes, centred, in the view's top-left coordinates.
+    /// Where the picture goes, in the view's top-left coordinates: under the toolbar, not
+    /// adrift in the middle of a tall pane.
     var picture: CGRect {
         let size = CGSize(width: crop.width * scale, height: crop.height * scale)
         return CGRect(
-            x: ((view.width - size.width) / 2).rounded(), y: ((view.height - size.height) / 2).rounded(),
+            x: ((view.width - size.width) / 2).rounded(), y: Self.inset,
             width: size.width, height: size.height)
     }
 
@@ -51,6 +55,9 @@ final class GUISandboxSurface: NSView, LiveSurface {
     /// Weak: the session owns this view.
     private weak var session: GUISandboxSession?
     private let picture = CALayer()
+    /// Around the picture: a hairline, or orange while the user holds the apps.
+    private let outline = CALayer()
+    private var held: AnyCancellable?
     private let pointer = LiveBrowserPointer()
     private let stream = GUISandboxStream()
     private var watching: Task<Void, Never>?
@@ -66,13 +73,20 @@ final class GUISandboxSurface: NSView, LiveSurface {
         wantsLayer = true
         layer?.masksToBounds = true
         picture.contentsGravity = .resize
-        picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull()]
+        picture.masksToBounds = true
+        picture.cornerCurve = .continuous
+        outline.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull()]
+        outline.cornerCurve = .continuous
+        outline.isHidden = true
+        layer?.addSublayer(outline)
         layer?.addSublayer(picture)
         layer?.addSublayer(pointer)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("GUI Sandbox apps")
         stream.onFrame = { [weak self] surface in self?.show(surface) }
+        held = session.$paused.removeDuplicates().sink { [weak self] in self?.outline(held: $0) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -86,14 +100,30 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private func show(_ surface: IOSurface) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let stage { picture.frame = stage.picture }
+        place()
         picture.contents = surface
+        outline.isHidden = false
         CATransaction.commit()
+    }
+
+    private func place() {
+        guard let stage else { return }
+        picture.frame = stage.picture
+        picture.cornerRadius = GUIStageLayout.cornerRadius * stage.scale
+        let gap = outline.borderWidth
+        outline.frame = stage.picture.insetBy(dx: -gap, dy: -gap)
+        outline.cornerRadius = picture.cornerRadius + gap
+    }
+
+    private func outline(held: Bool) {
+        outline.borderWidth = held ? 2 : 1
+        outline.borderColor = (held ? NSColor.systemOrange : NSColor.gray.withAlphaComponent(0.35)).cgColor
+        place()
     }
 
     override func layout() {
         super.layout()
-        if let stage { picture.frame = stage.picture }
+        place()
     }
 
     override func viewDidMoveToWindow() {
@@ -122,6 +152,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private func blank() {
         stream.stop()
         picture.contents = nil
+        outline.isHidden = true
     }
 
     private func follow() async {

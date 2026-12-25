@@ -32,6 +32,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
@@ -334,6 +335,7 @@ def _fallback_sessions(
                 "question": attn.question,
                 "options": list(attn.options),
                 "created_at": attn.created_at,
+                "questions": [asdict(question) for question in attn.questions],
             }
         sessions.append(row_data)
     return {

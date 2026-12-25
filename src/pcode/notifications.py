@@ -1,7 +1,7 @@
-"""Agent-to-user notifications and per-session attention flags.
+"""Agent-to-user questions, notifications and per-session attention flags.
 
-`notify_user` writes two small files so every surface sees it with zero polling
-overhead on routine turns:
+`ask_user` and `notify_user` write two small files so every surface sees them with
+zero polling overhead on routine turns:
 
 1. `<session_dir>/<session_id>/attention.json` — persisted flag for kinds that
    need human attention (`question`, `blocked`, `incomplete`), cleared when the
@@ -26,11 +26,75 @@ from uuid import uuid4
 KINDS = ("question", "blocked", "incomplete", "info")
 ATTENTION_KINDS = frozenset({"question", "blocked", "incomplete"})
 ATTENTION_FILE = "attention.json"
+# What starts a turn, or joins one, with no answer in it (`Steer.source`).
+UNATTENDED_SOURCES = frozenset({"job", "schedule", "side"})
 MAX_EVENT_AGE_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_CHARS = 120
 MAX_MESSAGE_CHARS = 300
 MAX_QUESTION_CHARS = 500
+MAX_QUESTIONS = 4
+MAX_HEADER_CHARS = 24
+MAX_DETAIL_CHARS = 200
+
+
+@dataclass(frozen=True)
+class QuestionOption:
+    """One answer the user can pick."""
+
+    label: str
+    description: str = ""
+    recommended: bool = False
+
+
+@dataclass(frozen=True)
+class AskedQuestion:
+    """One question of an `ask_user` call, answered on its own step of the card."""
+
+    question: str
+    header: str = ""
+    options: tuple[QuestionOption, ...] = ()
+    multi_select: bool = False
+
+    @classmethod
+    def clean(cls, raw: object) -> AskedQuestion | None:
+        """Bounded and whitespace-normalized, or None without any question text."""
+        if not isinstance(raw, dict):
+            return None
+        question = _line(raw.get("question"), MAX_QUESTION_CHARS)
+        if not question:
+            return None
+        options: dict[str, QuestionOption] = {}
+        listed = raw.get("options")
+        for item in listed if isinstance(listed, list | tuple) else ():
+            fields = item if isinstance(item, dict) else {"label": item}
+            label = _line(fields.get("label"), MAX_OPTION_CHARS)
+            if not label or label in options:
+                continue
+            options[label] = QuestionOption(
+                label,
+                _line(fields.get("description"), MAX_DETAIL_CHARS),
+                fields.get("recommended") is True,
+            )
+            if len(options) >= MAX_OPTIONS:
+                break
+        return cls(
+            question,
+            _line(raw.get("header"), MAX_HEADER_CHARS),
+            tuple(options.values()),
+            raw.get("multi_select") is True and len(options) > 1,
+        )
+
+
+def _line(value: object, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit].rstrip()
+
+
+def clean_questions(raw: object) -> tuple[AskedQuestion, ...]:
+    if not isinstance(raw, list | tuple):
+        return ()
+    cleaned = (AskedQuestion.clean(item) for item in raw)
+    return tuple(question for question in cleaned if question is not None)[:MAX_QUESTIONS]
 
 
 @dataclass(frozen=True)
@@ -46,11 +110,12 @@ class SessionNotification:
     workspace: str = ""
     title: str = ""
     created_at: str = ""
+    # What `ask_user` asked. A lone question also fills `question` and `options`, for
+    # surfaces with room for one line and a few buttons (the menu bar, macOS alerts).
+    questions: tuple[AskedQuestion, ...] = ()
 
     def to_dict(self) -> dict:
-        data = asdict(self)
-        data["options"] = list(self.options)
-        return data
+        return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict) -> SessionNotification | None:
@@ -79,6 +144,7 @@ class SessionNotification:
             workspace=str(raw.get("workspace") or ""),
             title=str(raw.get("title") or ""),
             created_at=str(raw.get("created_at") or ""),
+            questions=clean_questions(raw.get("questions")),
         )
 
 
@@ -163,6 +229,22 @@ def load_attention(session_dir: Path, session_id: str) -> SessionNotification | 
     return SessionNotification.from_dict(raw)
 
 
+def message_arrived(session_dir: Path, session_id: str, source: str = "") -> None:
+    """A message reached the session, which settles whatever it had asked for.
+
+    A question is the exception for messages nobody wrote: a finished job or a scheduled
+    prompt gets the agent going again without answering anything.
+    """
+    if source in UNATTENDED_SOURCES and has_open_question(session_dir, session_id):
+        return
+    clear_attention(session_dir, session_id)
+
+
+def has_open_question(session_dir: Path, session_id: str) -> bool:
+    flag = load_attention(session_dir, session_id)
+    return flag is not None and flag.kind == "question"
+
+
 def clear_attention(session_dir: Path, session_id: str) -> bool:
     """Remove a session's attention flag. Returns True if a file was removed."""
     path = attention_path(session_dir, session_id)
@@ -226,6 +308,7 @@ def publish(
     workspace: str = "",
     title: str = "",
     event_dir: Path | None = None,
+    questions: tuple[AskedQuestion, ...] = (),
 ) -> SessionNotification:
     """Persist attention state (when actionable) and emit a live notification event."""
     if kind not in KINDS:
@@ -246,6 +329,7 @@ def publish(
         workspace=workspace,
         title=" ".join(title.split())[:120],
         created_at=_utc_now(),
+        questions=questions,
     )
     payload = event.to_dict()
 

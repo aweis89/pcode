@@ -1,10 +1,12 @@
-"""Agent tool for notifying the user when attention is needed.
+"""Agent tools for asking the user something and for getting their attention.
 
-`notify_user` is non-blocking and always available across repos. It writes a
-per-session `attention.json` (for `question`, `blocked`, and `incomplete`) and
-a live event file that Pcode.app surfaces as an in-app clickable toast (when
-focused) or native macOS notification (when in the background). Starting the
-next turn in the session clears any prior attention flag automatically.
+`ask_user` puts one to four questions with pickable answers in front of the user;
+`notify_user` says the agent is blocked or could not finish. Neither blocks: they
+write a per-session `attention.json` and a live event file, which Pcode.app shows
+as a question card (in the session, and floating over any app), an in-app toast or
+a macOS notification. The answer arrives as the user's next message, so it works
+minutes or days later and across restarts. Starting the next turn in the session
+clears the flag.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
+from pydantic import BaseModel, Field
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import ToolFailed
@@ -20,9 +23,14 @@ from pcode import notifications as notif
 from pcode.conversation_ids import base_conversation
 
 DESCRIPTION = (
-    "Notify the user (desktop/in-app toast and Inbox attention flag) when blocked, "
-    "incomplete, or needing a user decision or question."
+    "Notify the user (desktop/in-app toast and Inbox attention flag) when blocked or "
+    "unable to finish."
 )
+
+ASK_INSTRUCTIONS = """\
+When only the user can settle something, ask with `ask_user` instead of leaving the \
+question in prose: it reaches them in any app and they answer in a click. Don't ask \
+what you can find out or safely default."""
 
 INSTRUCTIONS = """\
 Know when to file a Backlog task vs notify the user:
@@ -30,17 +38,28 @@ Know when to file a Backlog task vs notify the user:
 current task: file them with `task_create` (Backlog) and keep going — do not \
 call `notify_user`.
 - When you cannot finish the task asked of you, cannot satisfy a rule in \
-`AGENTS.md` (e.g. could not merge, push, or run required checks), hit a blocker, \
-or need information/a decision from the user to proceed: call `notify_user`:
-  - `kind="question"`: you need a decision, preference, or answer; include the \
-specific `question` and 2-4 concise suggested answers in `options` for one-click \
-selection when clear choices exist.
+`AGENTS.md` (e.g. could not merge, push, or run required checks), or hit a blocker: \
+call `notify_user`:
   - `kind="blocked"`: hit an external wall (missing credentials, permissions, \
 broken environment).
   - `kind="incomplete"`: finished part of the request or could not satisfy a \
 project rule.
   - `kind="info"`: notable heads-up that does not require action.
+- For a decision, preference, or answer, call `ask_user` instead.
 Do not call `notify_user` for routine completed work."""
+
+
+class Option(BaseModel):
+    label: str = Field(description="The answer, 1-6 words")
+    description: str = Field("", description="What picking it means, or its trade-off")
+    recommended: bool = False
+
+
+class Question(BaseModel):
+    question: str
+    header: str = Field("", description="1-2 word topic, shown as the step's name")
+    options: list[Option] = Field([], description="2-4 distinct answers, best first")
+    multi_select: bool = False
 
 
 def _is_side(ctx: RunContext) -> bool:
@@ -65,6 +84,19 @@ def _session_title(session_dir, session_id: str) -> str:
         return ""
 
 
+def _question_text(questions: tuple[notif.AskedQuestion, ...]) -> str:
+    """The questions as a terminal shows them, where the reply is typed."""
+    lines: list[str] = []
+    for asked in questions:
+        several = " (pick any that apply)" if asked.multi_select else ""
+        lines.append(f"Question: {asked.question}{several}")
+        for number, option in enumerate(asked.options, 1):
+            detail = f" — {option.description}" if option.description else ""
+            star = " (recommended)" if option.recommended else ""
+            lines.append(f"  {number}. {option.label}{star}{detail}")
+    return "\n".join(lines)
+
+
 def setup(pcode) -> None:
     if pcode.is_worker:
         return
@@ -72,21 +104,73 @@ def setup(pcode) -> None:
     workspace = str(pcode.workspace)
     session_dir = pcode.session_dir
 
+    async def ask_user(ctx: RunContext, questions: list[Question], context: str = "") -> str:
+        """Ask the user 1-4 questions with answers to pick from.
+
+        They can always type their own answer, so don't add an "Other" option. Returns
+        at once: the answer comes as the user's next message.
+
+        Args:
+            questions: Related questions, asked together.
+            context: One line on why you're asking, for someone not following the session.
+        """
+        if _is_side(ctx):
+            raise ToolFailed("Only the main conversation can ask the user.")
+        if len(questions) > notif.MAX_QUESTIONS:
+            raise ModelRetry(f"Ask at most {notif.MAX_QUESTIONS} questions at once.")
+        asked = notif.clean_questions([question.model_dump() for question in questions])
+        if not asked or len(asked) < len(questions):
+            raise ModelRetry("Every question needs its text in `question`.")
+        session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        # A session has one card. Replacing it would throw away a half-given answer.
+        if await asyncio.to_thread(notif.has_open_question, session_dir, session_id):
+            raise ToolFailed(
+                "Not asked: the user hasn't answered your earlier question, and it is still in "
+                "front of them. Carry on with work that doesn't depend on it, or end your turn."
+            )
+        only = asked[0] if len(asked) == 1 else None
+        topics = ", ".join(item.header or item.question for item in asked)
+
+        def _publish() -> None:
+            notif.publish(
+                session_dir=session_dir,
+                session_id=session_id,
+                kind="question",
+                message=context.strip() or (only.question if only else topics),
+                question=only.question if only else "",
+                # One button can't say which of several picks were meant.
+                options=[o.label for o in only.options] if only and not only.multi_select else None,
+                workspace=workspace,
+                title=_session_title(session_dir, session_id),
+                questions=asked,
+            )
+
+        try:
+            await asyncio.to_thread(_publish)
+        except (OSError, ValueError) as error:
+            raise ModelRetry(f"Could not ask the user: {error}") from None
+        pcode.ui.notify(_question_text(asked), "info")
+        return (
+            "Asked. If other work doesn't depend on the answer, carry on with it. Otherwise "
+            "end your turn now with a sentence or two on where things stand and what you "
+            "asked; the user already sees the options, so don't list them again."
+        )
+
     async def notify_user(
         ctx: RunContext,
         message: str,
-        kind: Literal["question", "blocked", "incomplete", "info"] = "question",
+        kind: Literal["blocked", "incomplete", "info"] = "blocked",
         question: str = "",
         options: list[str] | None = None,
     ) -> str:
-        """Notify the user when you need their input, are blocked, or couldn't finish cleanly.
+        """Notify the user when you are blocked or couldn't finish cleanly.
 
         Non-blocking: records the attention flag, delivers a desktop or in-app
         notification, and lets you wrap up your turn cleanly so the user can reply.
 
         Args:
             message: Concise one-line summary shown in the notification, sidebar, and Inbox.
-            kind: `question` (need a decision or answer), `blocked` (external blocker),
+            kind: `blocked` (external blocker),
                 `incomplete` (could not finish the request or an AGENTS.md rule), or
                 `info` (heads-up only, does not mark the session as needing attention).
             question: Optional specific question or decision needed from the user.
@@ -101,6 +185,14 @@ def setup(pcode) -> None:
                 "Provide a concise one-line `message` explaining why you're notifying the user."
             )
         session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+
+        if kind != "info" and await asyncio.to_thread(
+            notif.has_open_question, session_dir, session_id
+        ):
+            raise ToolFailed(
+                "Not sent: your question is still waiting for the user, which already marks this "
+                "session as needing them. Say this in your reply instead."
+            )
 
         def _publish() -> notif.SessionNotification:
             title = _session_title(session_dir, session_id)
@@ -133,6 +225,14 @@ def setup(pcode) -> None:
             "Wrap up your turn briefly so the user can respond."
         )
 
+    # Always loaded: a model that has to go looking for it asks in prose instead.
+    pcode.add_capability(
+        Capability(
+            id=f"{pcode.id}.ask",
+            tools=[Tool(ask_user, takes_ctx=True)],
+            instructions=ASK_INSTRUCTIONS,
+        )
+    )
     pcode.add_capability(
         Capability(
             id=pcode.id,

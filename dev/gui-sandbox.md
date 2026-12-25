@@ -116,7 +116,7 @@ drawn frames; check real capture in the installed app.
 | `record` | `on: bool` (false collects the recording, even one that already ended) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
-| `type` | `text, ref?, submit: bool` | `message` |
+| `type` | `text, ref?, submit: bool`; a ref to a single-line field replaces its text | `message` |
 | `press` | `key: str, modifiers: [cmd/shift/option/control/fn]` | `message` |
 | `scroll` | `x, y, dx, dy` (agent pixels; positive dy scrolls down) | `message` |
 | `close` | `pid?` (all of the session's apps when absent) | `closed: [int], message`; `path` too if that ended a recording |

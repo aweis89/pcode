@@ -360,6 +360,11 @@ extension TranscriptDocumentView {
             let status = ToolCardView.statusLabel(for: call).lowercased()
             let state = "\(status), \(isExpanded ? "expanded" : "collapsed")"
             return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
+        case .toolGroup(let payload) where payload.isLiveHeading:
+            let phase = liveHeading.spokenPhase?() ?? "Working"
+            guard !payload.entries.isEmpty else { return (.staticText, "Status", phase, false) }
+            let state = payload.isExpanded ? "expanded" : "collapsed"
+            return (.group, "Status", "\(phase), \(payload.fullSummaryText) (\(state))", true)
         case .toolGroup(let payload):
             let state = "\(ToolGroupCardView.statusLabel(for: payload).lowercased()), \(payload.isExpanded ? "expanded" : "collapsed")"
             let roleDesc = payload.sectionTitle

@@ -8,6 +8,7 @@ struct NotificationSettings: Sendable {
 
     static let inAppKey = "PCodeNotificationInApp"
     static let nativeKey = "PCodeNotificationNative"
+    static let questionPanelKey = "PCodeNotificationQuestionPanel"
     static let backgroundOnlyKey = "PCodeNotificationBackgroundOnly"
     static let soundsKey = "PCodeNotificationSounds"
     static let badgeKey = "PCodeNotificationBadge"
@@ -22,6 +23,7 @@ struct NotificationSettings: Sendable {
 
     let inApp: Bool
     let native: Bool
+    let questionPanel: Bool
     let backgroundOnly: Bool
     let sounds: Bool
     let badge: Bool
@@ -40,6 +42,7 @@ struct NotificationSettings: Sendable {
         let legacy = defaults.string(forKey: "PCodeNotificationMode")
         inApp = enabled(Self.inAppKey)
         native = defaults.object(forKey: Self.nativeKey) as? Bool ?? (legacy != "inAppOnly")
+        questionPanel = enabled(Self.questionPanelKey)
         backgroundOnly = defaults.object(forKey: Self.backgroundOnlyKey) as? Bool ?? (legacy != "always")
         sounds = enabled(Self.soundsKey)
         badge = enabled(Self.badgeKey)
@@ -79,6 +82,7 @@ struct NotificationSettingsPane: View {
 
     @AppStorage(Settings.inAppKey) private var inApp = true
     @AppStorage(Settings.nativeKey) private var native = Settings().native
+    @AppStorage(Settings.questionPanelKey) private var questionPanel = true
     @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = Settings().backgroundOnly
     @AppStorage(Settings.soundsKey) private var sounds = true
     @AppStorage(Settings.badgeKey) private var badge = true
@@ -96,6 +100,13 @@ struct NotificationSettingsPane: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Show questions over any app", isOn: $questionPanel)
+                    .disabled(!questions)
+                    .settingsAnchor("notifications.questionPanel")
+            } footer: {
+                Text("A question from any session appears at the top of the screen, where you can answer it without opening Pcode. Turn this off to get cards and macOS alerts instead.")
+            }
             Section {
                 Toggle("Show in-app notifications", isOn: $inApp)
                     .settingsAnchor("notifications.inApp")

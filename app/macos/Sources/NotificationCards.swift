@@ -121,6 +121,8 @@ private struct NotificationCard: View {
     @State private var answer = ""
     @State private var sent = false
     @State private var failed = false
+    @State private var drafting = false
+    @State private var typing = false
     @FocusState private var focused: Bool
 
     private var resolved: Bool { watcher.resolvedIDs.contains(event.id) }
@@ -161,26 +163,38 @@ private struct NotificationCard: View {
             }
             .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
 
-            Button { watcher.open(event) } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(event.question.isEmpty ? event.message : event.question)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(toast ? 4 : nil)
-                    if !event.question.isEmpty && !event.message.isEmpty && event.message != event.question {
-                        Text(event.message).font(.system(size: 12)).foregroundStyle(.secondary)
-                            .lineLimit(toast ? 3 : nil)
+            if event.kind != "question" || resolved || sent {
+                Button { watcher.open(event) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(event.question.isEmpty ? event.message : event.question)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(toast ? 4 : nil)
+                        if !event.question.isEmpty && !event.message.isEmpty && event.message != event.question {
+                            Text(event.message).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .lineLimit(toast ? 3 : nil)
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain).help("Open session")
             }
-            .buttonStyle(.plain).help("Open session")
 
             if sent {
                 Label("Reply sent", systemImage: "checkmark.circle.fill").foregroundStyle(.pcodeSuccess)
             } else if resolved {
                 Label("Resolved", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            } else if event.kind == "question" {
+                if let context = event.questionContext {
+                    Text(verbatim: context).foregroundStyle(.secondary).lineLimit(toast ? 3 : nil)
+                }
+                QuestionForm(
+                    draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
+                    typingChanged: { typing = $0 })
+                    .onReceive(watcher.draft(for: event).$answers) { answers in
+                        drafting = answers.contains { !$0.isEmpty }
+                    }
             } else if event.isPersistentAttention {
                 replyControls.disabled(watcher.replyingIDs.contains(event.id))
             }
@@ -192,7 +206,7 @@ private struct NotificationCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
         .shadow(color: .black.opacity(toast ? 0.15 : 0), radius: 4, y: 2)
         .onHover { hovering = $0 }
-        .onChange(of: !resolved && (focused || !answer.isEmpty)) { _, active in editingChanged(active) }
+        .onChange(of: !resolved && (focused || drafting || typing || !answer.isEmpty)) { _, active in editingChanged(active) }
         .onDisappear { editingChanged(false) }
     }
 

@@ -21,6 +21,10 @@ enum GUISandboxPermission: String {
         }
     }
 
+    /// Since 27.3 the user can allow only chosen apps. macOS then lets Pcode read those apps
+    /// but drops the clicks and keys it posts, so the sandbox can't use it.
+    var isLimitedToChosenApps: Bool { self == .accessibility && !isGranted && AXIsProcessTrusted() }
+
     /// Whether a grant reaches the running app. Screen Recording's reads as missing until relaunch.
     var appliesWithoutRelaunch: Bool { self == .accessibility }
 
@@ -36,12 +40,20 @@ enum GUISandboxPermission: String {
         }
     }
 
+    var steps: String { steps(limited: isLimitedToChosenApps) }
+
     /// What to do in that list.
-    var steps: String {
-        if self == .accessibility, #available(macOS 27.3, *) {
-            return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps)."
+    func steps(limited: Bool) -> String {
+        if limited {
+            return "Pcode is allowed to control only chosen apps, which isn't enough to click and type. Select it, click −, then add it again with + and choose Override System Protections."
         }
-        return "Turn on Pcode in the list" + (appliesWithoutRelaunch ? "." : ", then quit and reopen Pcode.")
+        // An entry can belong to a build signed differently, which macOS doesn't apply to this one.
+        let replace = "it belongs to an older build: remove it with −, then add \(Bundle.main.bundlePath) with +."
+        if self == .accessibility, #available(macOS 27.3, *) {
+            return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps). If Pcode is already listed, \(replace)"
+        }
+        if appliesWithoutRelaunch { return "Turn on Pcode in the list. If it's already on, \(replace)" }
+        return "Turn on Pcode in the list, then quit and reopen Pcode. If it's on and you've already reopened Pcode, \(replace)"
     }
 
     /// Ask macOS, which lists Pcode as wanting it (27.3 shows no prompt of its own for
@@ -61,8 +73,7 @@ enum GUISandboxPermission: String {
         }
     }
 
-    /// Since 27.3 the user can allow only chosen apps, and `AXIsProcessTrusted()` is then
-    /// true although Pcode can't control the agent's app.
+    /// `AXIsProcessTrusted()` alone is also true when only chosen apps are allowed.
     private static func controlsEveryApp(prompt: Bool) -> Bool {
         var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt]
         if #available(macOS 27.3, *) {

@@ -4,8 +4,15 @@ import Testing
 @testable import Pcode
 
 struct NotificationsTests {
+    /// Questions as toasts and alerts; `AskedQuestionTests` covers the floating panel.
+    private static func toastDefaults() -> UserDefaults {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(false, forKey: NotificationSettings.questionPanelKey)
+        return defaults
+    }
+
     @Test @MainActor func inboxCollectsAcrossProjectsAndNavigatesOnlyOnOpen() {
-        let watcher = NotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let watcher = NotificationWatcher(defaults: Self.toastDefaults())
         var opened: [String] = []
         watcher.onOpenSession = { opened.append($0.sessionID) }
         watcher.postNative = { _ in }
@@ -293,7 +300,7 @@ struct NotificationsTests {
     }
 
     @Test @MainActor func watcherDeliversForegroundToastAndSuppressesWhenViewing() {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = Self.toastDefaults()
         defaults.set(true, forKey: NotificationSettings.infoKey)
         let watcher = NotificationWatcher(directory: FileManager.default.temporaryDirectory, defaults: defaults)
         var opened: SessionAttention?
@@ -351,6 +358,7 @@ struct NotificationsTests {
     @Test @MainActor func deliveryModesAndFilters() {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: NotificationSettings.questionPanelKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         let watcher = NotificationWatcher(defaults: defaults)
         let question = SessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
@@ -385,6 +393,7 @@ struct NotificationsTests {
     @Test @MainActor func independentDeliveryToggles() {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: NotificationSettings.questionPanelKey)
         defer { defaults.removePersistentDomain(forName: suite) }
         for inApp in [true, false] {
             for native in [true, false] {
@@ -406,7 +415,7 @@ struct NotificationsTests {
     }
 
     @Test @MainActor func escalationRequiresContinuousAbsenceAndUnacknowledgedAction() async throws {
-        let watcher = NotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!, escalationDelay: 0)
+        let watcher = NotificationWatcher(defaults: Self.toastDefaults(), escalationDelay: 0)
         var foreground = true
         watcher.isForeground = { foreground }
         var posted: [String] = []
@@ -441,7 +450,7 @@ struct NotificationsTests {
     }
 
     @Test @MainActor func historyAndRepliesAreIndependentOfDismissal() async {
-        let watcher = NotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let watcher = NotificationWatcher(defaults: Self.toastDefaults())
         let q = SessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
         let next = SessionAttention(id: "next", sessionID: "s", kind: "blocked", message: "Need access")
         watcher.deliver(q, isAppActive: true)
@@ -466,7 +475,7 @@ struct NotificationsTests {
     }
 
     @Test @MainActor func mutedSessionStillReceivesApprovalsAndFailures() {
-        let watcher = NotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let watcher = NotificationWatcher(defaults: Self.toastDefaults())
         let done = SessionAttention(id: "d", sessionID: "s", kind: "completed", message: "Done")
         watcher.toggleMute(done)
         watcher.deliver(done, isAppActive: true)
@@ -485,7 +494,7 @@ struct NotificationsTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let watcher = NotificationWatcher(directory: directory, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let watcher = NotificationWatcher(directory: directory, defaults: Self.toastDefaults())
         var ids: [String] = []
         var traffic = 0
         watcher.onEvent = { ids.append($0.id) }

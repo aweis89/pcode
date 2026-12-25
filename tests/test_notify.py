@@ -41,14 +41,14 @@ def _make_api(tmp_path, *, is_worker: bool = False):
     return api, ui, session_dir
 
 
-def _tool_fn(api: ExtensionAPI):
+def _tool_fn(api: ExtensionAPI, name: str = "notify_user"):
     for cap in api.capabilities():
         inner = getattr(cap, "wrapped", cap)
         tools = getattr(inner, "tools", ())
         for tool in tools:
-            if getattr(tool, "name", None) == "notify_user":
+            if getattr(tool, "name", None) == name:
                 return tool.function
-    raise AssertionError("notify_user tool not registered")
+    raise AssertionError(f"{name} tool not registered")
 
 
 def test_publish_writes_attention_and_event_and_clears(tmp_path, monkeypatch):
@@ -257,3 +257,124 @@ def test_conductor_fallback_elevates_attention_to_waiting(tmp_path, monkeypatch)
     assert res["count"] == 1
     assert res["sessions"][0]["activity"] == "waiting"
     assert res["sessions"][0]["attention"]["question"] == "A or B?"
+
+
+def _ask(tmp_path, monkeypatch, questions, **kwargs):
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(tmp_path / "notifications"))
+    api, ui, session_dir = _make_api(tmp_path)
+    (session_dir / "sess-ask").mkdir()
+    ctx = SimpleNamespace(conversation_id="sess-ask", agent=None, capabilities={})
+    asked = [notify_ext.Question(**question) for question in questions]
+    result = asyncio.run(_tool_fn(api, "ask_user")(ctx, asked, **kwargs))
+    return result, ui, notif.load_attention(session_dir, "sess-ask")
+
+
+def test_ask_user_records_one_question_for_every_surface(tmp_path, monkeypatch):
+    result, ui, flag = _ask(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                "question": "Which store?",
+                "options": [
+                    {"label": "SQLite", "description": "One file", "recommended": True},
+                    {"label": "Postgres"},
+                ],
+            }
+        ],
+        context="The cache needs a home.",
+    )
+    assert "end your turn" in result
+    assert flag.kind == "question"
+    assert flag.message == "The cache needs a home."
+    # The menu bar and macOS alerts read only these two.
+    assert flag.question == "Which store?"
+    assert flag.options == ("SQLite", "Postgres")
+    assert flag.questions[0].options[0] == notif.QuestionOption("SQLite", "One file", True)
+    text = ui.notices[0][0]
+    assert "1. SQLite (recommended) — One file" in text
+    assert "2. Postgres" in text
+
+
+def test_several_questions_offer_no_flat_options(tmp_path, monkeypatch):
+    _, _, flag = _ask(
+        tmp_path,
+        monkeypatch,
+        [
+            {"question": "Which store?", "header": "Store", "options": [{"label": "SQLite"}]},
+            {
+                "question": "Which checks?",
+                "header": "Checks",
+                "options": [{"label": "Lint"}, {"label": "Tests"}],
+                "multi_select": True,
+            },
+        ],
+    )
+    # One of these buttons would answer only half of what was asked.
+    assert flag.options == ()
+    assert flag.question == ""
+    assert flag.message == "Store, Checks"
+    assert [question.multi_select for question in flag.questions] == [False, True]
+
+
+def test_multi_select_question_offers_no_flat_options(tmp_path, monkeypatch):
+    options = [{"label": "Lint"}, {"label": "Tests"}]
+    _, _, flag = _ask(
+        tmp_path,
+        monkeypatch,
+        [{"question": "Which checks?", "options": options, "multi_select": True}],
+    )
+    assert flag.options == ()
+    assert flag.question == "Which checks?"
+
+
+@pytest.mark.parametrize("questions", [[], [{"question": " "}], [{"question": "Q?"}] * 5])
+def test_ask_user_rejects_unusable_questions(tmp_path, monkeypatch, questions):
+    with pytest.raises(ModelRetry):
+        _ask(tmp_path, monkeypatch, questions)
+
+
+def test_ask_user_refuses_side_questions(tmp_path):
+    api, _, _ = _make_api(tmp_path)
+    ctx = SimpleNamespace(
+        conversation_id="s", agent=None, capabilities={"aside_guard": AsideGuard()}
+    )
+    with pytest.raises(ToolFailed):
+        asyncio.run(_tool_fn(api, "ask_user")(ctx, [notify_ext.Question(question="Why?")]))
+
+
+def test_malformed_saved_questions_are_dropped():
+    raw = {
+        "kind": "question",
+        "message": "Pick",
+        "questions": [None, {"question": ""}, {"question": "Q?", "options": ["A", "A", 3, {}]}],
+    }
+    loaded = notif.SessionNotification.from_dict(raw)
+    assert [question.question for question in loaded.questions] == ["Q?"]
+    assert [option.label for option in loaded.questions[0].options] == ["A", "3"]
+
+
+def test_only_a_real_message_settles_a_question(tmp_path, monkeypatch):
+    _ask(tmp_path, monkeypatch, [{"question": "Which store?"}])
+    session_dir = tmp_path / "sessions"
+    for source in ("job", "schedule", "side"):
+        notif.message_arrived(session_dir, "sess-ask", source)
+        assert notif.has_open_question(session_dir, "sess-ask")
+    notif.message_arrived(session_dir, "sess-ask")
+    assert not notif.has_open_question(session_dir, "sess-ask")
+    # Work moving again does settle a blocker.
+    notif.publish(session_dir=session_dir, session_id="sess-ask", kind="blocked", message="No key")
+    notif.message_arrived(session_dir, "sess-ask", "job")
+    assert notif.load_attention(session_dir, "sess-ask") is None
+
+
+def test_an_open_question_is_not_replaced(tmp_path, monkeypatch):
+    _, _, first = _ask(tmp_path, monkeypatch, [{"question": "Which store?"}])
+    api, _, session_dir = _make_api(tmp_path)
+    ctx = SimpleNamespace(conversation_id="sess-ask", agent=None, capabilities={})
+    with pytest.raises(ToolFailed, match="Not asked"):
+        asyncio.run(_tool_fn(api, "ask_user")(ctx, [notify_ext.Question(question="And now?")]))
+    with pytest.raises(ToolFailed, match="Not sent"):
+        asyncio.run(_tool_fn(api)(ctx, "No access", kind="blocked"))
+    asyncio.run(_tool_fn(api)(ctx, "Halfway there", kind="info"))
+    assert notif.load_attention(session_dir, "sess-ask") == first

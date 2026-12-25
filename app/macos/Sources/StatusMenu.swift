@@ -235,7 +235,11 @@ private struct StatusMenuRow: View {
             if let approval = item.approval {
                 StatusMenuApproval(item: item, approval: approval, store: store).id(approval.id)
             } else if let question = item.question {
-                StatusMenuReply(question: question, store: store).id(question.id)
+                if question.kind == "question", let watcher = store.watcher {
+                    QuestionForm(draft: watcher.draft(for: question), maxAnswersHeight: 260).id(question.id)
+                } else {
+                    StatusMenuReply(question: question, store: store).id(question.id)
+                }
             }
         }
         .padding(.horizontal, 8)

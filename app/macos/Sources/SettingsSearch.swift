@@ -175,6 +175,8 @@ enum SettingsSearch {
         case .transcript:
             var rows: [Entry] = [
                 Entry(.transcript, "transcript.promptStyle", "Prompt style", in: "Layout", ["user message", "bubble"]),
+                Entry(.transcript, "transcript.activitySpinner", "Activity spinner", in: "Layout",
+                      ["animation", "working", "live"]),
                 Entry(.transcript, "transcript.groupTools", "Group tool calls", in: "Layout",
                       ["fold", "collapse", "tool calls"]),
                 Entry(.transcript, "transcript.foldSummaryFade", "Cross-fade the summary as a call folds in",
@@ -336,6 +338,8 @@ enum SettingsSearch {
             return [
                 Entry(.notifications, "notifications.inApp", "Show in-app notifications",
                       ["banners", "alerts", "in-app"]),
+                Entry(.notifications, "notifications.questionPanel", "Show questions over any app",
+                      ["question", "ask", "answer", "popup", "floating", "global"]),
                 Entry(.notifications, "notifications.native", "Send macOS notifications",
                       ["system notifications", "notification center", "alerts"]),
                 Entry(.notifications, "notifications.backgroundOnly", "Only when Pcode is in the background",
