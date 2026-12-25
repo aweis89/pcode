@@ -376,6 +376,8 @@ final class TranscriptScrollView: VirtualizedScrollView {
     private var topContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
     private var lastClipHeight: CGFloat = 0
+    /// Changes to the jump control are ignored with no height to judge them by.
+    private var hadNoClipHeight = false
     /// How far this view's top edge sat below the window's at the last layout.
     private var lastTopEdgeInWindow: CGFloat?
 
@@ -1034,7 +1036,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 transcriptDocumentView.wakeRevealIfVisible()
             }
             transcriptDocumentView.refreshJumpToBottomVisibility()
+        } else if clipHeight > 0, hadNoClipHeight {
+            transcriptDocumentView.refreshJumpToBottomVisibility()
         }
+        hadNoClipHeight = clipHeight <= 0
         lastTopEdgeInWindow = topEdge
         transcriptDocumentView.resolvePendingAnswerReveal()
         let dissolveH: CGFloat = 28

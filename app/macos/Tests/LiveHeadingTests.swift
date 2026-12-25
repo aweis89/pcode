@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -79,5 +80,31 @@ struct LiveHeadingTests {
         guard case .toolGroup(let group) = rows[1].payload else { Issue.record("not a group"); return }
         #expect(group.isLiveHeading)
         #expect(group.plainSummaryText.isEmpty)
+    }
+
+    /// A line wider than its host would be centred in it, pushing the spinner off the left.
+    @Test func aPhaseTooLongForThePaneStaysInIt() async throws {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let model = LiveHeadingModel(style: .init(
+            typography: TypographySnapshot(
+                style: .sansAndMono, size: 60, weight: .regular, codeFamilyAvailable: false, codeFamily: "Menlo"),
+            theme: .make(background: .white, foreground: .black)))
+        model.show(.init(summary: "12 tools · 3 edits", canExpand: true))
+        let phase = LiveHeadingView.phase(of: session) as NSString
+        try #require(phase.size(withAttributes: [.font: model.style.font]).width > 160)
+        let host = LiveHeadingHost(rootView: AnyView(LiveHeadingView(session: session, model: model)))
+        host.sizingOptions = []
+        host.frame = CGRect(x: 0, y: 0, width: 160, height: 80)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.contentView?.addSubview(host)
+        for _ in 0..<40 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.contentWidth > 0)
+        #expect(model.contentWidth <= 160)
     }
 }
