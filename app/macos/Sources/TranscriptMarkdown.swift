@@ -1404,13 +1404,14 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if activeLinkURL != nil {
             return theme.linkColor
         }
-        if inHeading && headingLevel >= 4 {
+        // H5 and H6 are the quiet levels; H4 is no larger than a bold line, so it keeps the ink.
+        if inHeading && headingLevel >= 5 {
             return theme.secondaryForeground
         }
         if blockquoteDepth > 0 {
-            return theme.secondaryForeground
+            return boldDepth > 0 ? theme.prose : theme.secondaryForeground
         }
-        return inHeading ? theme.foreground : theme.prose
+        return inHeading || boldDepth > 0 ? theme.strong : theme.prose
     }
 
     private func paragraphStyle(

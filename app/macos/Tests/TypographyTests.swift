@@ -131,10 +131,42 @@ struct TypographyTests {
     }
 
     @Test func emphasisWeightStepsUpFromBaseWeight() {
-        #expect(Typography.Weight.regular.emphasisWeight == .semibold)
-        #expect(Typography.Weight.medium.emphasisWeight == .bold)
-        #expect(Typography.Weight.semibold.emphasisWeight == .bold)
-        #expect(Typography.Weight.bold.emphasisWeight == .heavy)
+        // The faces Avenir really has, not the weights asked for: it has no semibold.
+        for weight in Typography.Weight.allCases {
+            let typography = TypographySnapshot(
+                style: .sansAndMono, size: 15, weight: weight, codeFamilyAvailable: false, proseFamily: "Avenir")
+            let base = NSFontManager.shared.weight(of: typography.proseNSFont())
+            let bold = NSFontManager.shared.weight(of: typography.proseNSFont(weight: weight.nsEmphasisWeight))
+            #expect(bold >= base + (weight == .bold ? 1 : 4), "\(weight): \(base) -> \(bold)")
+        }
+    }
+
+    @Test(arguments: [(NSColor.black, NSColor.white), (.white, .darkGray)])
+    func boldAndHeadingsStepPastTheProseInk(background: NSColor, foreground: NSColor) throws {
+        let theme = TranscriptTheme.make(background: background, foreground: foreground)
+        let typography = TypographySnapshot(style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false)
+        func ink(_ word: String, in markdown: String, theme: TranscriptTheme) throws -> NSColor {
+            let text = TranscriptMarkdown.attributedString(forProse: markdown, typography: typography, theme: theme)
+            let range = (text.string as NSString).range(of: word)
+            try #require(range.location != NSNotFound)
+            return try #require(text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor)
+        }
+        func contrast(_ color: NSColor) throws -> Double {
+            try #require(ThemeRGB(nsColor: color)).contrast(with: #require(ThemeRGB(nsColor: background)))
+        }
+
+        let prose = try ink("plain", in: "plain **bold**", theme: theme)
+        let bold = try ink("bold", in: "plain **bold**", theme: theme)
+        #expect(try contrast(bold) > contrast(prose) * 1.1)
+        #expect(try contrast(bold) > contrast(theme.foreground) * 1.1)
+        #expect(try ink("Title", in: "#### Title", theme: theme) == bold)
+        #expect(try ink("link", in: "**[link](https://example.com)**", theme: theme) == theme.linkColor)
+        #expect(try ink("plain", in: "> plain **bold**", theme: theme) == theme.secondaryForeground)
+        #expect(try ink("bold", in: "> plain **bold**", theme: theme) == theme.prose)
+
+        // Thinking and notes are dimmed on purpose; bold there must not light up.
+        let muted = ThinkingCardView.mutedTheme(theme)
+        #expect(try ink("bold", in: "plain **bold**", theme: muted) == muted.foreground)
     }
 
     @Test func resetSizePreservesStyleAndWeight() {
