@@ -288,6 +288,29 @@ extension CALayer {
         glide.timingFunction = timing
         add(glide, forKey: "pcode.row.shift")
     }
+
+    /// Slide a row that stepped in or out as the live heading came or went above it.
+    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        guard abs(shift) == TranscriptItem.depthIndent else { return }
+        let step = CABasicAnimation(keyPath: "transform.translation.x")
+        step.fromValue = shift
+        step.toValue = 0
+        step.duration = duration
+        step.timingFunction = timing
+        add(step, forKey: "pcode.row.step")
+    }
+}
+
+extension TranscriptDocumentView {
+    /// How far `item` is stepped in as work under the live heading: as far as the rows of an
+    /// expanded group, so opening the heading doesn't move the calls running below it. Only
+    /// the layout knows; the row's `depth` still says what it belongs to.
+    func liveIndent(for item: TranscriptItem) -> CGFloat {
+        guard let first = firstLiveIndentedID.flatMap(indexOfItem(id:)),
+              let index = indexOfItem(id: item.id), index >= first
+        else { return 0 }
+        return TranscriptItem.depthIndent
+    }
 }
 
 /// The heading's host. Clicks and hovers go to the row it is drawn over.
