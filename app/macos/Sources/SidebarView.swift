@@ -29,7 +29,6 @@ struct SidebarView: View {
             SpaceSwitcher(workspace: workspace,
                                spaces: WorkspaceSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder),
                                compact: false)
-            Divider()
             if browserSidebarActive {
                 BrowserSidebarAddress(browser: workspace.browser, store: workspace.browser.displayedStore)
                 if showsConductor { conductorButton }
@@ -133,7 +132,7 @@ struct SidebarView: View {
                 }
             }
             .modifier(SpaceSwipeOffset(swipe: workspace.activeSpaceSwipe))
-            Divider()
+            Divider().opacity(0.5)
             SpaceBar(workspace: workspace, registry: workspace.browserRegistry,
                           editor: $spaceEditor, showsArchive: browserSidebarActive)
                 .padding(.horizontal, 10)
@@ -322,7 +321,7 @@ private struct SidebarSessionList: View, Equatable {
         SidebarFooterLayout(
             footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
         ) {
-            sessionList
+            sessionList(showsOverflowLine: isToDo && (hasRunningTray || doneCollapsed))
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .topTrailing) {
                     QuickBadge(workspace: workspace, command: .quick(.jump))
@@ -398,7 +397,8 @@ private struct SidebarSessionList: View, Equatable {
         )
     }
 
-    private var sessionList: some View {
+    /// `showsOverflowLine` is for To Do, whose trays sit right below the list.
+    private func sessionList(showsOverflowLine: Bool) -> some View {
         SidebarAgeClock { now in
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
@@ -470,6 +470,7 @@ private struct SidebarSessionList: View, Equatable {
                     .padding(.top, 4)
                     .padding(.bottom, 12)
                 }
+                .sidebarOverflowLine(enabled: showsOverflowLine)
                 // The rebuilt list keeps the old pixel offset, which can leave the selected
                 // row off screen: bring it back into view in the new grouping.
                 .onChange(of: list.groupMode) { _, _ in
@@ -545,7 +546,10 @@ private struct SidebarSessionList: View, Equatable {
         let selectedRunningKey = selectedKey.flatMap { key in
             running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
         }
-        return RunningFooter(count: liveCount, selectedRowKey: selectedRunningKey, workspace: workspace) {
+        return RunningFooter(
+            count: liveCount, selectedRowKey: selectedRunningKey, workspace: workspace,
+            showsOverflowLine: doneCollapsed
+        ) {
             SidebarAgeClock { now in
                 VStack(alignment: .leading, spacing: 2) {
                     flatSections(running, of: allSections, now: now, showsHeaders: false)
@@ -1005,32 +1009,13 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
     }
 
     private func header(_ kind: SidebarFlatSectionKind, count: Int) -> some View {
-        let folded = collapsed(kind)
-        return Button { folded.wrappedValue.toggle() } label: {
-            HStack(spacing: 6) {
-                if kind != .todo {
-                    Image(systemName: folded.wrappedValue ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 10)
-                }
-                Text(kind.title)
-                Text(count, format: .number).monospacedDigit()
-                    .foregroundStyle(kind == .needsYou ? Color.pcodeAttention : Color.secondary)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Color.secondary)
-            .padding(.horizontal, 8)
-            .frame(height: 21)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .allowsHitTesting(kind != .todo)
-        .accessibilityLabel("\(kind.title), \(count) sessions")
-        .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
-        .overlay(alignment: .trailing) {
-            if kind == .running { RunningControls(workspace: workspace).padding(.trailing, 4) }
-        }
+        SidebarSectionHeader(
+            title: kind.title, count: count,
+            countColor: kind == .needsYou ? .pcodeAttention : .secondary.opacity(0.7),
+            collapsed: kind == .todo ? nil : collapsed(kind),
+            runningControls: kind == .running ? workspace : nil,
+            height: 21, leadingInset: 8, trailingInset: 6
+        ) { _ in EmptyView() }
     }
 
     /// No spacing of its own: a fork's connector has to reach the row above.

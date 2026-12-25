@@ -1065,8 +1065,8 @@ private struct SessionSearchRowFill: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 shape.fill(isSelected
-                    ? Color.accentColor.opacity(0.22) : (hovering ? Color.primary.opacity(0.06) : Color.clear)))
-            .overlay { if isPeeked { shape.strokeBorder(PeekStyle.outline, lineWidth: 1) } }
+                    ? Color.accentColor.opacity(0.22) : (hovering || isPeeked ? Color.primary.opacity(0.06) : Color.clear)))
+            .overlay { if isPeeked { shape.strokeBorder(PeekStyle.outline, lineWidth: PeekStyle.outlineWidth) } }
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
     }

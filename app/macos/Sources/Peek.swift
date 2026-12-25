@@ -67,8 +67,23 @@ struct PeekTarget: Equatable {
 /// The preview itself has no coloured edge: the drawer's sidebar-coloured surface sets it apart,
 /// and on the floating card an accent edge made the expand reveal look off.
 enum PeekStyle {
-    static let outline = Color.accentColor.opacity(0.75)
+    static let outline = Color.accentColor.opacity(0.4)
+    static let outlineWidth: CGFloat = 1
     static let drawerCornerRadius: CGFloat = 16
+}
+
+extension View {
+    /// Fades scrolled text out under a Peek card's header. Goes on the text itself, so the plan
+    /// drawer, the find bar and the attention banner stay clear of it.
+    func peekTopFade(_ color: Color, shown: Bool = true) -> some View {
+        overlay(alignment: .top) {
+            if shown {
+                LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 14)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
 }
 
 extension View {
@@ -2295,18 +2310,14 @@ struct PeekOverlay: View {
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
         let drawer = placement.drawerWidth != nil
-        return VStack(spacing: 0) {
-            PeekHeader(
-                workspace: workspace, target: target, pinned: peek.pinned, showsBadge: drawer,
-                cardBackground: cardBackground,
-                onOpen: { onOpen(target) }, onOpenAlongside: { onOpenAlongside(target) },
-                onClose: { peek.dismiss() }, title: title, status: status)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
-
-            Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
-        }
+        return PeekHeader(
+            workspace: workspace, target: target, pinned: peek.pinned, showsBadge: drawer,
+            cardBackground: cardBackground,
+            onOpen: { onOpen(target) }, onOpenAlongside: { onOpenAlongside(target) },
+            onClose: { peek.dismiss() }, title: title, status: status)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
         .background(surfaceColors.background)
         .environment(\.colorScheme, transcriptColorScheme)
     }
@@ -2410,6 +2421,7 @@ private struct ClosedSessionPeekCard<Header: View>: View {
 
             ZStack(alignment: .bottom) {
                 transcriptRegion
+                    .peekTopFade(surfaceColors.background)
 
                 LinearGradient(
                     colors: [
@@ -2656,8 +2668,6 @@ struct PeekIconButton<Icon: View>: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let fillOpacity: Double = hovered ? (isDark ? 0.14 : 0.10) : (isDark ? 0.06 : 0.04)
-        let strokeOpacity: Double = hovered ? (isDark ? 0.24 : 0.18) : (isDark ? 0.13 : 0.10)
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         Button(action: action) {
@@ -2667,11 +2677,12 @@ struct PeekIconButton<Icon: View>: View {
                 .background(
                     ZStack {
                         cardBackground
-                        Color.primary.opacity(fillOpacity)
+                        Color.primary.opacity(isDark ? 0.14 : 0.10)
                     }
                     .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(isDark ? 0.24 : 0.18), lineWidth: 1))
+                    .opacity(hovered ? 1 : 0)
                 )
-                .overlay(shape.strokeBorder(Color.primary.opacity(strokeOpacity), lineWidth: 1))
                 .contentShape(shape)
         }
         .buttonStyle(.plain)

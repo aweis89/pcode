@@ -337,6 +337,7 @@ struct NativeSessionPaneContent: View {
                                 surfaceBackground: surfaceBackground,
                                 showsResultFooter: showsResult)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+                                .peekTopFade(baseBackgroundColor, shown: inPeek && !findBarShown)
                                 .overlay {
                                     planDrawer(
                                         shown: showsPlanDrawer, width: cardWidth, paneWidth: geometry.size.width)
@@ -352,6 +353,7 @@ struct NativeSessionPaneContent: View {
                         PeekResultView(
                             pane: pane, workspace: workspace, theme: theme
                         ) { peekReadsTranscript = true }
+                        .peekTopFade(baseBackgroundColor)
                     }
 
                     // Soft bottom dissolve so scrolled lines melt into the composer tray.
