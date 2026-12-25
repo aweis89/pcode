@@ -569,6 +569,8 @@ final class NotificationWatcher: ObservableObject {
     @MainActor
     func deliver(_ event: SessionAttention, isAppActive: Bool? = nil) {
         guard !history.contains(where: { $0.id == event.id }) else { return }
+        // Over before it got here, and nothing would take it down again.
+        if event.kind == SessionAttention.handover, SessionAttention.load(sessionID: event.sessionID)?.id != event.id { return }
         if event.isPersistentAttention && !event.sessionID.isEmpty {
             // Only one attention.json can be current. Old suggestions must not answer a new question.
             if let old = history.first(where: { $0.sessionID == event.sessionID && $0.isPersistentAttention }) {

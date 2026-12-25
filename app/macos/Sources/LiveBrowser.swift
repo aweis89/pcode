@@ -222,6 +222,9 @@ final class LiveBrowser: ObservableObject {
         answerHandBack()
     }
 
+    /// The agent has the browser again. Not when the view merely closes: it may still wait then.
+    var onHandedBack: (() -> Void)?
+
     /// Calls `done` once the user has handed back, or the browser is gone.
     func whenHandedBack(_ done: @escaping () -> Void) {
         if status == .closed { done() } else { handBackWaiters.append(done) }
@@ -508,7 +511,10 @@ final class LiveBrowser: ObservableObject {
             let held = message["held"] as? Bool ?? false
             if held != self.held {
                 self.held = held
-                if !held { answerHandBack() }
+                if !held {
+                    answerHandBack()
+                    onHandedBack?()
+                }
             }
             let reason = message["reason"] as? String ?? ""
             if reason != self.reason { self.reason = reason }

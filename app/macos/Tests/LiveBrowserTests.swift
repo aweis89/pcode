@@ -35,6 +35,20 @@ import Testing
         #expect(!browser.isAsking)
     }
 
+    @Test func onlyTheAgentTakingOverAgainEndsTheRequest() throws {
+        let browser = try browser()
+        var (answered, handedBack) = (0, 0)
+        browser.onHandedBack = { handedBack += 1 }
+        browser.heardFromHost(state(driver: "user", held: true, reason: "Sign in"))
+        browser.whenHandedBack { answered += 1 }
+        browser.heardFromHost(state())
+        #expect(answered == 1 && handedBack == 1)
+        browser.heardFromHost(state(driver: "user", held: true, reason: "Sign in"))
+        browser.whenHandedBack { answered += 1 }
+        browser.close()  // The agent still waits, and asks again.
+        #expect(answered == 2 && handedBack == 1)
+    }
+
     @Test func captionsNameTheSiteAndTheKeyButNeverText() throws {
         func caption(_ name: String, _ detail: String = "") throws -> String {
             try #require(LiveAgentAction(["name": name, "detail": detail])).caption
@@ -53,7 +67,9 @@ import Testing
         overlay.move(to: CGPoint(x: 40, y: 50), pressed: true)
         #expect(overlay.debugState["shown"] as? Bool == true)
         #expect(overlay.debugState["x"] as? CGFloat == 40)
+        #expect((overlay.sublayers?.count ?? 0) > 3)
         overlay.hide()
+        #expect(overlay.sublayers?.count == 3)  // No ripple plays on over the user's page.
         #expect(overlay.debugState["shown"] as? Bool == false)
     }
 

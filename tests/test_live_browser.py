@@ -834,7 +834,7 @@ async def test_the_live_command_shows_the_browser_and_waits_for_the_user(monkeyp
         assert (action, params["reveal"]) == ("live_request", True)
         assert params["control"] == state.live.control_url
         assert flagged() == ("handover", "Sign in")
-        message_arrived(sessions, "s1", "job")  # Nobody signed in by that.
+        message_arrived(sessions, "s1")  # Nobody signed in by that; the wait settles it.
         async with connect(params["control"]) as viewer:
             assert not waiting.done() and flagged()
             await viewer.send(json.dumps({"type": "release"}))

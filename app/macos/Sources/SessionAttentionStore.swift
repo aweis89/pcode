@@ -109,7 +109,7 @@ final class SessionAttentionStore: ObservableObject {
     /// a fast mid-turn `notify_user` can get here ahead of the host poll.
     func turnStarted(_ sessionID: String, now: Date) {
         guard let current = bySession[sessionID], !receivedRecently(sessionID, now: now) else { return }
-        guard current.kind == "question" else { return settled(current) }
+        guard ["question", SessionAttention.handover].contains(current.kind) else { return settled(current) }
         // A finished job or a scheduled prompt starts turns too, and answers nothing. pcode
         // removes the file when a message does, moments after the host starts working.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in

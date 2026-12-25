@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from pcode.conversation_tree import ConversationTree, TurnNode, side_record
 from pcode.diagnostics import error_report, redact, versions
+from pcode.notifications import forget_hand_over
 from pcode.session_ids import is_session_selector
 
 
@@ -858,6 +859,7 @@ class SavedSession(SessionJournal):
         except Timeout:
             raise SessionBusy("This session is already open in another process.") from None
         try:
+            forget_hand_over(directory)
             if os.stat in os.supports_dir_fd:
                 self._dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             for name in ("steps.sqlite3", "transcript.jsonl", "session.json"):

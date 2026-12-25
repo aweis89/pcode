@@ -113,11 +113,22 @@ def site(url: str) -> str:
         return ""
 
 
+# Keys that type nothing. Any other could spell out a PIN or password pressed key by key.
+_NAMED_KEYS = frozenset(
+    "Enter Escape Tab Backspace Delete Insert Home End PageUp PageDown "
+    "ArrowUp ArrowDown ArrowLeft ArrowRight".split()
+) | {f"F{number}" for number in range(1, 13)}
+_COMMAND_KEYS = frozenset({"Control", "Meta", "ControlOrMeta"})
+_HELD_KEYS = _COMMAND_KEYS | {"Shift", "Alt"}
+
+
 def named_key(key: str) -> str:
-    """The key as shown to someone watching, or nothing when it types a character."""
+    """The key as shown to someone watching, or nothing when it may type a character."""
     *held, last = key.split("+")
-    types = len(last) < 2 and not {"Control", "Meta", "Alt", "ControlOrMeta"} & set(held)
-    return "" if types else key[:24]
+    if not _HELD_KEYS.issuperset(held):
+        return ""
+    shortcut = len(last) == 1 and "Alt" not in held and not _COMMAND_KEYS.isdisjoint(held)
+    return key if last in _NAMED_KEYS or shortcut else ""
 
 
 def changes(read: str, now: str) -> str:

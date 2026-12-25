@@ -175,10 +175,13 @@ def test_a_page_on_its_way_elsewhere_or_frozen_is_not_an_error():
     assert said == browser_reply.EMPTY and took < 1
 
 
-def test_only_named_keys_are_shown():
-    shown = {
-        key: browser_reply.named_key(key) for key in ("Enter", "Control+a", "a", "Shift+P", "7")
-    }
-    assert shown == {"Enter": "Enter", "Control+a": "Control+a", "a": "", "Shift+P": "", "7": ""}
+def test_only_keys_that_type_nothing_are_shown():
+    for key in ("Enter", "Shift+Tab", "Control+a", "ControlOrMeta+Shift+k", "Alt+ArrowLeft", "F5"):
+        assert browser_reply.named_key(key) == key
+    typed = (
+        "a 7 + Shift+P KeyH Shift+KeyH Digit1 Numpad4 Alt+s Control+Alt+q hunter2 pass+Enter Space"
+    )
+    for key in ["", *typed.split()]:
+        assert browser_reply.named_key(key) == ""
     assert browser_reply.site("https://me:pw@example.com/a?t=1") == "example.com"
     assert browser_reply.site("http://[") == ""

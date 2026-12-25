@@ -116,6 +116,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
     }
 
     private func outline(held: Bool) {
+        if held { pointer.hide() }
         outline.borderWidth = held ? 2 : 1
         outline.borderColor = (held ? NSColor.systemOrange : NSColor.gray.withAlphaComponent(0.35)).cgColor
         place()
@@ -154,6 +155,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
         stream.stop()
         picture.contents = nil
         outline.isHidden = true
+        pointer.hide()
     }
 
     private func follow() async {
@@ -279,6 +281,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
         let dx = Int((-event.scrollingDeltaX * unit).rounded()), dy = Int((-event.scrollingDeltaY * unit).rounded())
         guard dx != 0 || dy != 0 else { return }
         session?.userActed()
+        pointer.hide()
         GUIInput.scroll(at: point, pid: pid, dx: dx, dy: dy)
     }
 
@@ -289,7 +292,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
         GUIInput.forward(event, to: pid)
     }
 
-    override func keyDown(with event: NSEvent) { pass(event) }
+    override func keyDown(with event: NSEvent) {
+        pointer.hide()
+        pass(event)
+    }
     override func keyUp(with event: NSEvent) { pass(event) }
     override func flagsChanged(with event: NSEvent) { if session?.userDriving == true { pass(event) } }
 

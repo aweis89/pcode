@@ -60,6 +60,7 @@ final class LiveAgentOverlay: CALayer {
     private let sweep = CAGradientLayer()
     private var hiding: DispatchWorkItem?
     private var caption = ""
+    private var ripples: [CALayer] = []
     /// When the cursor gets to where it is going, by `CACurrentMediaTime`.
     private var arrives: TimeInterval = 0
 
@@ -173,6 +174,9 @@ final class LiveAgentOverlay: CALayer {
         hiding?.cancel()
         highlight.removeAllAnimations()
         sweep.removeAllAnimations()
+        arrow.removeAnimation(forKey: "press")
+        ripples.forEach { $0.removeFromSuperlayer() }
+        ripples = []
         cursor.opacity = 0
     }
 
@@ -197,6 +201,7 @@ final class LiveAgentOverlay: CALayer {
             ring.lineWidth = 1.5
             ring.opacity = 0
             insertSublayer(ring, below: cursor)
+            ripples.append(ring)
             let grow = CABasicAnimation(keyPath: "transform.scale")
             (grow.fromValue, grow.toValue) = (0.15, 1)
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -207,7 +212,10 @@ final class LiveAgentOverlay: CALayer {
             both.beginTime = time + delay
             both.timingFunction = Self.glide
             CATransaction.begin()
-            CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+            CATransaction.setCompletionBlock { [weak self] in
+                ring.removeFromSuperlayer()
+                self?.ripples.removeAll { $0 === ring }
+            }
             ring.add(both, forKey: "ripple")
             CATransaction.commit()
         }
