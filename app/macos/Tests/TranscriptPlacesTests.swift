@@ -27,15 +27,15 @@ struct TranscriptPlacesTests {
     }
 
     private static func land(
-        _ places: Places, answer: Int? = nil, dividerRow: Int? = 3, dividerY: CGFloat? = 300,
+        _ places: Places, answer: Int? = nil, boundaryRow: Int? = 3, boundaryY: CGFloat? = 300,
         contentHeight: CGFloat = 5000
     ) -> String? {
         let landing = places.takeNewLanding(
-            answer: { answer.map { ("m", $0) } }, dividerRow: dividerRow, dividerY: dividerY,
+            answer: { answer.map { ("m", $0) } }, boundaryRow: boundaryRow, boundaryY: boundaryY,
             contentHeight: contentHeight, viewportHeight: 500)
         switch landing {
         case .answer(let id, let index): return "\(id)@\(index)"
-        case .divider: return "divider"
+        case .boundary: return "boundary"
         case nil: return nil
         }
     }
@@ -69,9 +69,9 @@ struct TranscriptPlacesTests {
         #expect(places.show(turn: nil))
     }
 
-    // MARK: The divider
+    // MARK: The boundary
 
-    @Test func theDividerIsAboveTheFirstRowNotSeen() {
+    @Test func theBoundaryIsAboveTheFirstRowNotSeen() {
         let places = Places()
         places.opened(seen: .init(prompts: 1, complete: true), scroll: false, preferAnswer: false, previous: nil)
         places.rowsLoaded(Self.rows, rescroll: false)
@@ -83,30 +83,30 @@ struct TranscriptPlacesTests {
         #expect(!places.isNewLandingPending) // it never asked to scroll
     }
 
-    @Test func openingLandsOnTheDividerOnce() {
+    @Test func openingLandsOnTheBoundaryOnce() {
         let places = Places()
         places.opened(seen: .init(prompts: 1, complete: true), scroll: true, preferAnswer: false, previous: nil)
         // History is still loading.
-        #expect(Self.land(places, dividerRow: nil, dividerY: nil) == nil)
+        #expect(Self.land(places, boundaryRow: nil, boundaryY: nil) == nil)
         #expect(places.isNewLandingPending)
-        #expect(Self.land(places) == "divider")
+        #expect(Self.land(places) == "boundary")
         #expect(Self.land(places) == nil)
         places.rowsLoaded(Self.rows, rescroll: true)
-        #expect(Self.land(places) == "divider")
+        #expect(Self.land(places) == "boundary")
         // The reader going somewhere of their own ends it for good.
         places.dropNewLanding()
         places.rowsLoaded(Self.rows, rescroll: true)
         #expect(Self.land(places) == nil)
     }
 
-    @Test func whatFitsBelowTheDividerNeedsNoScroll() {
+    @Test func whatFitsBelowTheBoundaryNeedsNoScroll() {
         let places = Places()
         places.opened(seen: .init(prompts: 1, complete: true), scroll: true, preferAnswer: false, previous: nil)
         #expect(Self.land(places, contentHeight: 600) == nil)
         #expect(!places.isNewLandingPending)
     }
 
-    @Test func anUnreadAnswerWinsOverTheDivider() {
+    @Test func anUnreadAnswerWinsOverTheBoundary() {
         func places(preferAnswer: Bool = true) -> Places {
             let places = Places()
             places.opened(
@@ -114,22 +114,22 @@ struct TranscriptPlacesTests {
             return places
         }
         #expect(Self.land(places(), answer: 4) == "m@4")
-        #expect(Self.land(places(), answer: 2) == "divider") // read before
-        #expect(Self.land(places(), answer: nil) == "divider") // still being written
-        #expect(Self.land(places(preferAnswer: false), answer: 4) == "divider")
-        #expect(Self.land(places(), answer: 0, dividerRow: nil, dividerY: nil) == "m@0")
+        #expect(Self.land(places(), answer: 2) == "boundary") // read before
+        #expect(Self.land(places(), answer: nil) == "boundary") // still being written
+        #expect(Self.land(places(preferAnswer: false), answer: 4) == "boundary")
+        #expect(Self.land(places(), answer: 0, boundaryRow: nil, boundaryY: nil) == "m@0")
     }
 
-    @Test func goingBackPrefersTheExactSpotToTheDivider() {
+    @Test func goingBackPrefersTheExactSpotToTheBoundary() {
         let places = Self.turns("a", "b")
-        func back(_ previous: TranscriptPosition?, dividerY: CGFloat? = 300) -> CGFloat? {
+        func back(_ previous: TranscriptPosition?, boundaryY: CGFloat? = 300) -> CGFloat? {
             places.opened(seen: nil, scroll: false, preferAnswer: false, previous: previous)
-            return places.previousTop(dividerY: dividerY, rowTop: Self.top)
+            return places.previousTop(boundaryY: boundaryY, rowTop: Self.top)
         }
         #expect(back(.turn("b", offset: 40)) == 1040)
         #expect(back(.turn("gone", offset: 40)) == 286)
         #expect(back(.bottom) == 286)
-        #expect(back(nil, dividerY: nil) == nil)
+        #expect(back(nil, boundaryY: nil) == nil)
     }
 
     // MARK: Jumps waiting for a size

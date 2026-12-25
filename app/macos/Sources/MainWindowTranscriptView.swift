@@ -144,7 +144,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         // So a live peek of this pane scrolls this transcript, not another pane's.
         nativePane?.transcriptScrollView = scrollView
         scrollView.followTurn(in: nativePane)
-        // Opened with a response unread: mark where the new part starts once history lands.
+        // Opened with a response unread: note where the new part starts once history lands.
         let openingPane = paneResolver()()
         let boundary = openingPane?.unreadBoundary
         let completedUnread = openingPane?.unseen == true && openingPane?.activity == .idle

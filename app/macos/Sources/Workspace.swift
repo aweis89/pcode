@@ -4138,7 +4138,7 @@ final class Workspace: ObservableObject {
             leaving.unreadBoundary = nil
         }
         if changing {
-            // Unread as it is opened: the transcript marks where the new part starts.
+            // Unread as it is opened: the transcript opens at the new part.
             pane.unreadBoundary = pane.unseen
                 ? pane.sessionID.flatMap(resources.readState.lastSeenPosition)
                 : nil
