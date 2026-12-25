@@ -540,14 +540,14 @@ final class LiveBrowser: ObservableObject {
         if logins?.saved == true { saveLogins() } else { confirmingSave = true }
     }
 
-    func saveLogins() { changeLogins("save_logins") }
+    func saveLogins() { changeLogins("save_logins") }  // The host refuses an update of none.
     func forgetLogins() { changeLogins("forget_logins") }
 
     private func changeLogins(_ type: String) {
         guard status != .closed, !changingLogins else { return }
         changingLogins = true
         notice = nil
-        control?.send(["type": type])
+        control?.send(["type": type, "update": logins?.saved == true])
     }
 
     private func show(_ notice: Notice) {

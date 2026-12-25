@@ -76,6 +76,10 @@ to open one profile twice, so every live browser starts on a copy.
   closes itself, so what is kept was closed cleanly. It then replaces the old one by rename.
 - Saving first waits 6 s: Chrome writes `localStorage` 5 s late, later still for a page that
   writes constantly, whose newest values can be missed.
+- Forgetting wins over a save under way in another session, which then fails.
+- Quitting mid-way loses nothing: the old profile is only deleted once the new one is in
+  place, and is put back at the next start if a host died between the two. Cancelling waits
+  for the copying thread to stop before its files are deleted.
 - Copies are claimed with an `owner.json` from the start, so a dead host's are swept.
 - The sandbox hides both directories from the agent's commands and file tools.
 

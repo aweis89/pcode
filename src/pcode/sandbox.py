@@ -268,9 +268,6 @@ DEFAULT_DENY_READ = (
     "~/.local/state/pcode/sessions",
     "~/.local/state/pcode/tool-results",
     "~/.local/state/pcode/library.log*",
-    # Saved logins, and the signed-in profiles running on copies of them.
-    "~/.local/state/pcode/live-browser",
-    "~/.local/state/pcode/live-browser-logins",
     "~/.local/state/pcode/resources.sqlite3*",
     "~/.local/state/pcode/conductor/coordination.sqlite3*",
     "~/.local/state/pcode/conductor/profiles/*/coordination.sqlite3*",
@@ -616,8 +613,10 @@ def _private_metadata_paths(base: Sequence[Path]) -> tuple[list[str], list[str]]
             f"{conductor}/coordination.sqlite3*",
             f"{conductor}/profiles/*/coordination.sqlite3*",
         )
-        read_deny.extend([resources_db, f"{state}/jobs/*/registry*"])
-        write_deny.extend([resources_db, str(state / "jobs")])
+        # The live browser's saved logins, and the signed-in profiles running on copies.
+        browsers = [str(state / "live-browser"), str(state / "live-browser-logins")]
+        read_deny.extend([resources_db, f"{state}/jobs/*/registry*", *browsers])
+        write_deny.extend([resources_db, str(state / "jobs"), *browsers])
         if conductor_workspace:
             pointers = (
                 f"{conductor}/current-session.json",

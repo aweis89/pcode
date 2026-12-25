@@ -283,7 +283,7 @@ class LiveBrowser:
             raise RuntimeError("The live browser needs Google Chrome installed.")
         if self.logins is not None and not self.profile.exists():
             self.profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            await asyncio.to_thread(self.logins.copy_to, self.profile)
+            await self.logins.copy_to(self.profile)
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.chrome_url = ""
         agent = await asyncio.to_thread(live_chrome.user_agent, executable)
@@ -441,7 +441,7 @@ class LiveBrowser:
             state["logins"] = {"project": self.logins.project.name, "saved": self.logins.saved}
         return state
 
-    def _change_logins(self, action: str) -> None:
+    def _change_logins(self, action: str, *, update: bool) -> None:
         """Save or forget the project's logins, and tell the app how it went."""
         if self.logins is None or (self._logins_change and not self._logins_change.done()):
             return
@@ -452,7 +452,12 @@ class LiveBrowser:
             error = ""
             try:
                 if action == "forget":
-                    await asyncio.to_thread(logins.forget)
+                    await logins.forget()
+                elif update and not logins.saved:
+                    # The user was told nothing about what a first save means.
+                    error = (
+                        "They were forgotten in another session. Choose Save Logins to start again."
+                    )
                 elif (executable := chrome_executable()) and self.chrome_url:
                     await logins.save(self.profile, self.chrome_url, executable)
                 else:
@@ -509,7 +514,8 @@ class LiveBrowser:
                     self.control.set_waiting(deciding=bool(message.get("on")))
                     self._broadcast()
                 elif message.get("type") in ("save_logins", "forget_logins"):
-                    self._change_logins(message["type"].removesuffix("_logins"))
+                    action = message["type"].removesuffix("_logins")
+                    self._change_logins(action, update=bool(message.get("update")))
         except ConnectionClosed:
             pass  # The app quit or crashed.
         finally:

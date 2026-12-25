@@ -56,7 +56,13 @@ def start(executable: str, profile: Path, agent: str | None) -> subprocess.Popen
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    (profile / "owner.json").write_text(json.dumps({"host": os.getpid(), "chrome": process.pid}))
+    try:
+        owner = {"host": os.getpid(), "chrome": process.pid}
+        (profile / "owner.json").write_text(json.dumps(owner))
+    except BaseException:
+        process.kill()  # Nobody else knows of it yet.
+        process.wait()
+        raise
     return process
 
 
