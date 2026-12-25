@@ -3818,8 +3818,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             width: column.proseWidth,
             height: max(footerHeight, 1))
         if let footer = turnPhaseView {
+            let row = ToolRowHeader.hung(frame)
             let phaseFrame = CGRect(
-                x: frame.minX, y: nextTurnPhaseY(), width: frame.width, height: Self.turnPhaseHeight)
+                x: row.minX, y: nextTurnPhaseY(), width: row.width, height: Self.turnPhaseHeight)
             if footer.frame != phaseFrame { footer.frame = phaseFrame }
         }
         if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }

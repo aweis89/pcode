@@ -2,7 +2,8 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Live phase at the transcript tail. Keep clock ticks local to the elapsed label.
+/// Live phase at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner in
+/// the gutter, text on the prose's edge. Keep clock ticks local to the elapsed label.
 struct TurnPhaseView: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.colorScheme) private var scheme
@@ -14,7 +15,19 @@ struct TurnPhaseView: View {
             StripActivityIndicator(
                 phase: status.phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: scheme == .light, phaseStabilized: true)
-            if let startedAt {
+            if let quietSince = session.quietSince {
+                // Silence outlasts the phase's own clock in interest, so it takes its place.
+                AppKitElapsedLabel(
+                    startedAt: quietSince, minWidth: 0, alignment: .left,
+                    isLightOverride: scheme == .light
+                ) { silent in
+                    ElapsedLabelStyle(
+                        text: "· No updates for \(ComposerStatus.formatElapsed(silent))", fontSize: 11,
+                        weight: .regular, color: .secondaryLabelColor)
+                }
+                .fixedSize()
+                .help("Nothing new has arrived. A long think or a silent command looks the same.")
+            } else if let startedAt {
                 AppKitElapsedLabel(
                     startedAt: startedAt, minWidth: 0, alignment: .left,
                     isLightOverride: scheme == .light

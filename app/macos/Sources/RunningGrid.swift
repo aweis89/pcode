@@ -212,7 +212,8 @@ private struct RunningTile: View {
                 } else {
                     ActivityIndicator(
                         activity: status.activity, failureHelp: status.failureReason,
-                        attention: status.attention, runningCommands: status.runningCommands)
+                        attention: status.attention, runningCommands: status.runningCommands,
+                        quiet: status.isQuiet)
                 }
             }
             .frame(width: 11, height: 11)

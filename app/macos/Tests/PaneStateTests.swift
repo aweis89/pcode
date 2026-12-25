@@ -32,6 +32,10 @@ struct PaneStateTests {
             outcome: "done", turns: 3, unseen: true, updated: 2, waitingForUser: true))
         #expect(parsed?.isWorking == true)
         #expect(parsed?.waitingForUser == true)
+        // Older hosts don't write it, and 0 means updates are arriving.
+        #expect(parsed?.quietSince == nil)
+        #expect(HostStatus.parse(Self.entry(["quiet_since": 0]))?.quietSince == nil)
+        #expect(HostStatus.parse(Self.entry(["quiet_since": 100.5]))?.quietSince == Date(timeIntervalSince1970: 100.5))
     }
 
     @Test func parseToleratesMissingOptionalFields() {

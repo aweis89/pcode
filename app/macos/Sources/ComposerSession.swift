@@ -299,6 +299,8 @@ final class ComposerSession: ObservableObject {
     let draftCommand = ComposerDraftCommand()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
+    /// When the running turn last showed anything new, while its host calls it quiet.
+    @Published private(set) var quietSince: Date?
     /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
     @Published private(set) var stabilizedPhase: String = ""
 
@@ -2197,6 +2199,10 @@ final class ComposerSession: ObservableObject {
         case .attached: return ""
         case .failed: return "Session host failed"
         }
+    }
+
+    func setQuietSince(_ since: Date?) {
+        if quietSince != since { quietSince = since }
     }
 
     private func updatePhaseClock(at now: Date = Date()) {
