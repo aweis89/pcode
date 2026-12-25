@@ -13,6 +13,7 @@
 # granting Pcode's permissions again.
 #
 # Usage: app/scripts/local-identity.sh <keychain>
+# Exits 3 where codesign can't use a keychain off the search list (older macOS).
 set -eu
 
 keychain=$1
@@ -67,4 +68,12 @@ if [ -z "$sha" ]; then
     echo "       (Pcode's privacy permissions then have to be granted again)" >&2
     exit 1
 fi
+probe=$(mktemp "${TMPDIR:-/tmp}/pcode-signing-probe.XXXXXX")
+cp /bin/echo "$probe"
+if ! error=$(codesign --force --keychain "$keychain" --sign "$sha" "$probe" 2>&1); then
+    rm -f "$probe"
+    echo "$error" >&2
+    case "$error" in *"no identity found"*) exit 3 ;; *) exit 1 ;; esac
+fi
+rm -f "$probe"
 echo "$sha"

@@ -431,10 +431,16 @@ fi
 # without a Team ID, library validation would refuse the bundled frameworks.
 if [ -z "${CODESIGN_IDENTITY:-}" ] && [ "$is_ci" = 0 ] && [ "${PCODE_HARDENED_RUNTIME:-0}" != 1 ]; then
     CODESIGN_KEYCHAIN="$HOME/Library/Keychains/pcode-signing.keychain-db"
-    CODESIGN_IDENTITY=$(app/scripts/local-identity.sh "$CODESIGN_KEYCHAIN") || {
+    rc=0
+    CODESIGN_IDENTITY=$(app/scripts/local-identity.sh "$CODESIGN_KEYCHAIN") || rc=$?
+    if [ "$rc" = 3 ]; then
+        echo "note: this macOS can't sign with Pcode's own keychain; signing ad-hoc, so privacy permissions won't last across rebuilds" >&2
+        CODESIGN_IDENTITY=-
+        CODESIGN_KEYCHAIN=""
+    elif [ "$rc" != 0 ]; then
         echo "error: no local signing certificate (CODESIGN_IDENTITY=- signs ad-hoc instead)" >&2
         exit 1
-    }
+    fi
     export CODESIGN_KEYCHAIN CODESIGN_IDENTITY PCODE_HARDENED_RUNTIME=0
 fi
 

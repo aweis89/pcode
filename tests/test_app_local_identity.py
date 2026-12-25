@@ -44,7 +44,11 @@ def requirement(app: Path, version: str, identity: str, keychain: Path) -> str:
 
 def test_two_builds_share_one_signing_requirement(tmp_path, keychain):
     searched = run("security", "list-keychains").stdout
-    identity = run("sh", SCRIPT, keychain).stdout.strip()
+    first_run = subprocess.run(["sh", SCRIPT, keychain], capture_output=True, text=True)
+    if first_run.returncode == 3:
+        pytest.skip("this macOS can't sign with a keychain off the search list")
+    assert first_run.returncode == 0, first_run.stderr
+    identity = first_run.stdout.strip()
     assert run("sh", SCRIPT, keychain).stdout.strip() == identity
     assert run("security", "list-keychains").stdout == searched
 
