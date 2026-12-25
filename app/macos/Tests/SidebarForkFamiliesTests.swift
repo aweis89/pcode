@@ -148,8 +148,10 @@ struct SidebarForkFamiliesTests {
         #expect(recent?.isApart == true && recent?.isSplit == true)
         // Another project's fork isn't nested either.
         let far = Self.row("far", from: "parent", project: "~/else")
-        let across = SidebarForkFamilies([(.todo, [parent, far])], facts: Self.facts()).link(for: far.row)
-        #expect(across?.isApart == true)
+        let across = SidebarForkFamilies([(.todo, [parent, far])], facts: Self.facts())
+        #expect(across.link(for: far.row)?.isApart == true)
+        #expect(across.link(for: parent.row)?.isApart == true)
+        #expect(across.link(for: parent.row)?.forks.map(\.id) == ["far"])
     }
 
     @Test @MainActor func onlyTheRowThatLitTheFamilyPutsItOut() async throws {
@@ -160,6 +162,11 @@ struct SidebarForkFamiliesTests {
         try await Task.sleep(for: .seconds(ForkSpotlight.dwell * 3))
         #expect(spotlight.sessionIDs == ["a"])
         spotlight.hide(from: "b")
+        #expect(spotlight.sessionIDs.isEmpty)
+        // A row that leaves during its dwell must not light anything afterwards.
+        spotlight.show(["b"], from: "a")
+        spotlight.clear()
+        try await Task.sleep(for: .seconds(ForkSpotlight.dwell * 3))
         #expect(spotlight.sessionIDs.isEmpty)
     }
 

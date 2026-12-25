@@ -55,6 +55,9 @@ struct SidebarForkFamilies {
         /// Which of the lists passed in holds it.
         let list: Int
         let kind: SidebarFlatSectionKind?
+
+        /// Relatives in the same one are drawn as a tree. Lists without sections draw none.
+        var place: [String] { kind == nil ? ["\(list)"] : ["\(list)", folderPath] }
     }
 
     private let facts: SidebarRowFacts
@@ -216,18 +219,18 @@ struct SidebarForkFamilies {
     /// Whether two relatives are in one tree: in the same section, and of one project.
     private func drawsTogether(_ first: String, _ second: String) -> Bool {
         guard let a = listed[first], let b = listed[second], a.kind != nil else { return false }
-        return a.list == b.list && a.folderPath == b.folderPath
+        return a.place == b.place
     }
 
     private func buildForksElsewhere() -> [String: [SidebarForkLink.Member]] {
         var result: [String: [SidebarForkLink.Member]] = [:]
         for member in families.values.joined() {
             guard let own = listed[member.id], own.kind != .done else { continue }
-            // Forks in the same section are drawn there. Only the closest relative in each of
-            // the others counts this one, not every ancestor.
-            var counted: Set<Int> = own.kind == nil ? [] : [own.list]
+            // Forks in the same section and project are drawn there. Only the closest relative
+            // in each other place counts this one, not every ancestor.
+            var counted: Set<[String]> = own.kind == nil ? [] : [own.place]
             for ancestor in ancestors(of: member.id) {
-                if let list = listed[ancestor]?.list, counted.insert(list).inserted {
+                if let place = listed[ancestor]?.place, counted.insert(place).inserted {
                     result[ancestor, default: []].append(member)
                 }
             }
@@ -361,9 +364,12 @@ final class ForkSpotlight: ObservableObject {
     }
 
     func hide(from source: String) {
-        guard self.source == source else { return }
+        if self.source == source { clear() }
+    }
+
+    func clear() {
         pending?.cancel()
-        self.source = nil
+        source = nil
         if !sessionIDs.isEmpty { sessionIDs = [] }
     }
 }
@@ -403,7 +409,7 @@ struct PeekForkFamily: View {
                     VStack(spacing: 0) {
                         ForEach(link.family) { member in
                             Row(member: member, isCurrent: member.id == sessionID, spotlight: workspace.forkSpotlight) {
-                                workspace.openForkRelative(member.id)
+                                open(member.id)
                             }
                             .frame(height: Self.rowHeight)
                         }
@@ -420,6 +426,14 @@ struct PeekForkFamily: View {
         }
     }
 
+    private func open(_ id: String) {
+        // Opening one that another window shows only brings that window forward.
+        if let pane = workspace.panes.first(where: { $0.sessionID == id }), workspace.otherOwner(of: pane) != nil {
+            workspace.peek.dismiss(restoreFocus: false)
+        }
+        workspace.openForkRelative(id)
+    }
+
     private struct Row: View {
         let member: SidebarForkLink.Member
         let isCurrent: Bool
@@ -430,43 +444,15 @@ struct PeekForkFamily: View {
         private var source: String { "peek-\(member.id)" }
 
         var body: some View {
-            Button(action: open) {
-                HStack(spacing: 6) {
-                    Group {
-                        if let activity = member.activity, activity != .idle {
-                            ActivityIndicator(activity: activity, compact: true)
-                        } else if member.depth > 0 {
-                            Image(systemName: "arrow.turn.down.right")
-                                .font(.system(size: 8, weight: .medium))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .frame(width: 12, height: 12)
-                    Text(member.title)
-                        .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                        .foregroundStyle(Color.primary.opacity(isCurrent || hovering ? 0.95 : 0.8))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    if let status = member.status {
-                        Text(status)
-                            .font(.system(size: 11))
-                            .foregroundStyle(member.needsUser ? Color.orange : .secondary)
-                            .fixedSize()
-                    }
+            Group {
+                if isCurrent {
+                    label.accessibilityElement(children: .ignore)
+                } else {
+                    Button(action: open) { label }
                 }
-                .padding(.leading, 6 + CGFloat(min(member.depth, 4)) * 14)
-                .padding(.trailing, 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(hovering && !isCurrent ? 0.08 : 0)))
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusable(false)
-            // Not `disabled`, which would grey out the one row to stand out.
-            .allowsHitTesting(!isCurrent)
             .onHover { inside in
                 hovering = inside
                 if inside { spotlight.show([member.id], from: source) } else { spotlight.hide(from: source) }
@@ -474,6 +460,40 @@ struct PeekForkFamily: View {
             .onDisappear { spotlight.hide(from: source) }
             .accessibilityLabel([member.title, member.status].compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        }
+
+        private var label: some View {
+            HStack(spacing: 6) {
+                Group {
+                    if let activity = member.activity, activity != .idle {
+                        ActivityIndicator(activity: activity, compact: true)
+                    } else if member.depth > 0 {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: 12, height: 12)
+                Text(member.title)
+                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(Color.primary.opacity(isCurrent || hovering ? 0.95 : 0.8))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if let status = member.status {
+                    Text(status)
+                        .font(.system(size: 11))
+                        .foregroundStyle(member.needsUser ? Color.orange : .secondary)
+                        .fixedSize()
+                }
+            }
+            .padding(.leading, 6 + CGFloat(min(member.depth, 4)) * 14)
+            .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(hovering && !isCurrent ? 0.08 : 0)))
+            .contentShape(Rectangle())
         }
     }
 }

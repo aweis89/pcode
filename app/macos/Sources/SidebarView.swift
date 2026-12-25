@@ -147,7 +147,10 @@ struct SidebarView: View {
         .onHover {
             workspace.sidebar.hoverChanged($0)
             // A row archived or scrolled away under the pointer never reports its exit.
-            if !$0 { workspace.columnSpotlight.clear(.hovered) }
+            if !$0 {
+                workspace.columnSpotlight.clear(.hovered)
+                workspace.forkSpotlight.clear()
+            }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 4)
@@ -1255,11 +1258,14 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
 
     /// Fork relatives light up wherever they are in the list.
     private func pointOutFamily(_ hovering: Bool) {
-        guard let link = state.forkLink else { return }
-        if hovering {
+        if !hovering {
+            // Whether or not it still has relatives.
+            if let id = state.sessionID { workspace.forkSpotlight.hide(from: id) }
+        } else if let link = state.forkLink {
             workspace.forkSpotlight.show(Set(link.others.map(\.id)), from: link.id)
         } else {
-            workspace.forkSpotlight.hide(from: link.id)
+            // The row that lit them may have gone without reporting its exit.
+            workspace.forkSpotlight.clear()
         }
     }
 

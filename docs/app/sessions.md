@@ -261,9 +261,9 @@ In the sidebar, forks sit directly under the session they came from:
 
 - **Projects** collapses idle forks to keep the list short.
 - **To Do** and **Status** put every session in the section its own status calls for, and nest a fork under its parent when both are in the same one. A branch mark on a row means part of its family is elsewhere, such as a running fork of a pinned session. Its number counts the unfinished forks elsewhere.
-- **Recent** and **Unread Only** stay in time order and use the same mark.
+- **Recent** and **Unread Only** stay in time order and use the same mark. They have no Done section, so its number counts every fork listed.
 
-Hover a session to light up its relatives' rows. If they aren't all in one place, its [Peek card](#peek-and-quick-reply-without-switching-sessions) starts with the whole family as a tree, with what each session is doing. Click one to open it. A session that is already on screen has no Peek card, so point at its mark to read the tree or click the mark to go to a relative.
+Hover a session to light up its relatives' rows. If they aren't all in one place, its [Peek card](#peek-and-quick-reply-without-switching-sessions) starts with the family as a tree, with what each session is doing. The mark and the tree cover the sessions in the current view, so **Unread Only** leaves out running forks you have already read. Click one to open it. A session that is already on screen has no Peek card, so point at its mark to read the tree or click the mark to go to a relative.
 
 A fork starts out with its parent's title, and gets one of its own from the first message you send it.
 

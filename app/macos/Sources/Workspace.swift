@@ -493,7 +493,10 @@ final class Workspace: ObservableObject {
         sidebarList.selectedPane = { [weak self] in self?.selectedPane }
         sidebarList.currentSpace = { [weak self] in self?.activeSpace }
         sidebarList.unreadCount = { [weak self] in self?.unreadCount ?? 0 }
-        sidebarList.rowsWillMove = { [weak self] in self?.peek.clearHoverAndUnpinned() }
+        sidebarList.rowsWillMove = { [weak self] in
+            self?.peek.clearHoverAndUnpinned()
+            MainActor.assumeIsolated { self?.forkSpotlight.clear() }
+        }
         sidebarList.toDoStarted = { [weak self] in
             for workspace in self?.presentations ?? [] { workspace.sidebarList.holdSelectionInToDo() }
         }
