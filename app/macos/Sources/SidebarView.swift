@@ -316,7 +316,7 @@ private struct SidebarSessionList: View, Equatable {
         let isToDo = list.groupMode == .todo && !list.unreadFilterOn
         let todoSections = isToDo ? list.flatSections() : []
         let running = todoSections.filter { $0.kind == .running }
-        let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty || !$0.away.isEmpty } == true
+        let hasRunningTray = isToDo && running.first.map { !$0.entries.isEmpty } == true
         let done = todoSections.filter { $0.kind == .done }
         SidebarFooterLayout(
             footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
@@ -547,7 +547,7 @@ private struct SidebarSessionList: View, Equatable {
             running.contains { $0.entries.contains { $0.row.key == key } } ? key : nil
         }
         return RunningFooter(
-            count: liveCount, away: running.flatMap(\.away), selectedRowKey: selectedRunningKey, workspace: workspace,
+            count: liveCount, selectedRowKey: selectedRunningKey, workspace: workspace,
             showsOverflowLine: doneCollapsed
         ) {
             SidebarAgeClock { now in
@@ -1008,73 +1008,53 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         }
     }
 
-    private func header(_ section: SidebarRowList.FlatSection, count: Int) -> some View {
-        let kind = section.kind
-        return SidebarSectionHeader(
+    private func header(_ kind: SidebarFlatSectionKind, count: Int) -> some View {
+        SidebarSectionHeader(
             title: kind.title, count: count,
             countColor: kind == .needsYou ? .pcodeAttention : .secondary.opacity(0.7),
             collapsed: kind == .todo ? nil : collapsed(kind),
             runningControls: kind == .running ? workspace : nil,
-            away: kind == .idle ? [] : section.away, openAway: workspace.openForkRelative,
             height: 21, leadingInset: 8, trailingInset: 6
         ) { _ in EmptyView() }
     }
 
     /// No spacing of its own: a fork's connector has to reach the row above.
     private func rows(
-        _ entries: [SidebarRowList.FolderRow], in section: SidebarRowList.FlatSection,
+        _ entries: [SidebarRowList.FolderRow], in kind: SidebarFlatSectionKind,
         families: SidebarForkFamilies, selected: UUID?,
         titleDetails: [String: String]
     ) -> some View {
-        let lines = families.lines(
-            entries, in: section, selectedKey: list.selectedRowKey, expandedParents: list.unfoldedForkParents)
+        let nested = families.nested(entries)
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                let topSpacing: CGFloat = index == 0 || line.isNested ? 0
-                    : lines[index - 1].endsFamily ? SidebarForkTree.familyBottomSpacing : 2
-                switch line {
-                case .folded(let toggle):
-                    SidebarQuietForksRow(toggle: toggle) { list.toggleForksUnfolded(toggle.parentSessionID) }
-                        .transition(.identity)
-                case .row(let entry, let nesting):
-                    row(entry, nesting: nesting, in: section, families: families, selected: selected, titleDetails: titleDetails)
-                        .padding(.top, topSpacing)
-                        .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
-                        .transition(.identity)
-                }
+            ForEach(Array(nested.enumerated()), id: \.element.entry.row.id) { index, item in
+                let entry = item.entry
+                let isNested = item.nesting?.isNested == true
+                let endsFamilyAbove = index > 0 && nested[index - 1].nesting?.endsFamily == true
+                SidebarRowView(
+                    workspace: workspace,
+                    props: .make(
+                        row: entry.row,
+                        source: workspace,
+                        isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                        pendingRowKey: pendingSelection.rowKey,
+                        now: now,
+                        folderName: entry.folder,
+                        folderPath: entry.folderPath,
+                        forkEntry: item.nesting,
+                        flatSection: kind,
+                        doneAction: list.doneAction(for: entry.row),
+                        titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
+                        forkLink: families.link(for: entry.row)
+                    ),
+                    menu: rowMenu
+                )
+                .equatable()
+                .padding(.top, index == 0 || isNested ? 0
+                    : endsFamilyAbove ? SidebarForkTree.familyBottomSpacing : 2)
+                .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
+                .transition(.identity)
             }
         }
-    }
-
-    private func row(
-        _ entry: SidebarRowList.FolderRow, nesting: SidebarForkTree.Entry?, in section: SidebarRowList.FlatSection,
-        families: SidebarForkFamilies, selected: UUID?, titleDetails: [String: String]
-    ) -> some View {
-        var toggleForks: (() -> Void)?
-        if let control = nesting?.collapseControl, control != .none, let id = entry.row.sessionID {
-            toggleForks = { list.toggleForksUnfolded(id) }
-        }
-        return SidebarRowView(
-            workspace: workspace,
-            props: .make(
-                row: entry.row,
-                source: workspace,
-                isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
-                pendingRowKey: pendingSelection.rowKey,
-                now: now,
-                folderName: entry.folder,
-                folderPath: entry.folderPath,
-                forkEntry: nesting,
-                flatSection: section.kind,
-                homeSection: section.homes[entry.row.key],
-                doneAction: list.doneAction(for: entry.row),
-                titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] },
-                forkLink: families.link(for: entry.row)
-            ),
-            onToggleForkCollapse: toggleForks,
-            menu: rowMenu
-        )
-        .equatable()
     }
 
     var body: some View {
@@ -1082,8 +1062,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         let selectedKey = list.selectedRowKey
         let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
         let families = list.forkFamilies(allSections)
-        // Not the relatives that came along, which ask for nothing.
-        let requests = rowKeys(in: .needsYou).subtracting(sections.first { $0.kind == .needsYou }?.homes.keys.map { $0 } ?? [])
+        let requests = rowKeys(in: .needsYou)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
@@ -1107,9 +1086,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         selected: { $0.row.key == selectedKey }
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    if showsHeaders && section.kind != .done && (section.kind == .todo || count > 0 || (section.kind != .idle && !section.away.isEmpty)) {
-                        header(section, count: section.liveCount + olderCount)
-                    }
+                    if showsHeaders && section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
                     if section.kind == .todo && section.entries.isEmpty {
                         Text("Nothing to do")
                             .font(.system(size: 12))
@@ -1118,7 +1095,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                             .padding(.vertical, 4)
                     }
                     if !visible.isEmpty {
-                        rows(visible, in: section, families: families, selected: selected, titleDetails: titleDetails)
+                        rows(visible, in: section.kind, families: families, selected: selected, titleDetails: titleDetails)
                             .transition(.identity)
                     }
                     if section.kind == .todo && visible.count < count {
@@ -1276,6 +1253,16 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             open: { workspace.choose(row) }, alongside: { workspace.openAlongside(row) })
     }
 
+    /// Fork relatives light up wherever they are in the list.
+    private func pointOutFamily(_ hovering: Bool) {
+        guard let link = state.forkLink else { return }
+        if hovering {
+            workspace.forkSpotlight.show(Set(link.others.map(\.id)), from: link.id)
+        } else {
+            workspace.forkSpotlight.hide(from: link.id)
+        }
+    }
+
     private var reviewButton: SidebarReviewButton? {
         guard let badge = state.review, let id = state.sessionID else { return nil }
         return SidebarReviewButton(badge: badge, compact: props.forkEntry?.isNested == true) {
@@ -1355,9 +1342,9 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
             titleDetail: state.titleDetail,
-            homeSection: state.homeSection,
             forkLink: state.forkLink,
             onOpenFork: workspace.openForkRelative,
+            forkSpotlight: workspace.forkSpotlight,
             onSelect: clicked,
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
@@ -1368,6 +1355,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in
+                pointOutFamily(hovering)
                 // On screen already, so there is nothing to Peek at: point out its column instead.
                 let inSplit = workspace.hasSessionPlace(pane.id)
                 if !hovering {
@@ -1422,9 +1410,9 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
             titleDetail: state.titleDetail,
-            homeSection: state.homeSection,
             forkLink: state.forkLink,
             onOpenFork: workspace.openForkRelative,
+            forkSpotlight: workspace.forkSpotlight,
             onSelect: onSelect,
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
@@ -1434,6 +1422,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             doneAction: state.doneAction,
             onDone: markDone,
             onHoverChange: { hovering in
+                pointOutFamily(hovering)
                 if hovering { workspace.columnSpotlight.clear(.hovered) }
                 workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
             }

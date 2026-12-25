@@ -260,15 +260,14 @@ In a git repository with commits, the fork automatically starts in a new git wor
 In the sidebar, forks sit directly under the session they came from:
 
 - **Projects** collapses idle forks to keep the list short.
-- **To Do** and **Status** keep a family together in the most pressing section any of its sessions is in. A running fork of a session in **To Do** stands under it there, and a finished parent comes back above its running fork.
-    - Sessions that are only there with their family have a faded title, but keep their status icon. Two or more faded forks fold into one line that says how many are running. Click it to show them.
-    - A section's heading says when some of its sessions are with their family elsewhere, such as **Running 4 +1 in To Do**. Click that to go to them.
-    - A fork you mark done moves to **Done** even while its parent stays.
-- **Recent** and **Unread Only** stay in time order. A fork's row names its parent there, and the parent shows how many unfinished forks it has. Click either to jump to the other. Forks in another project link the same way in every view.
+- **To Do** and **Status** put every session in the section its own status calls for, and nest a fork under its parent when both are in the same one. A branch mark on a row means part of its family is elsewhere, such as a running fork of a pinned session. Its number counts the unfinished forks elsewhere.
+- **Recent** and **Unread Only** stay in time order and use the same mark.
+
+Hover a session to light up its relatives' rows. If they aren't all in one place, its [Peek card](#peek-and-quick-reply-without-switching-sessions) starts with the whole family as a tree, with what each session is doing. Click one to open it. A session that is already on screen has no Peek card, so point at its mark to read the tree or click the mark to go to a relative.
 
 A fork starts out with its parent's title, and gets one of its own from the first message you send it.
 
-Links related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
+Marks related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
 
 For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
 

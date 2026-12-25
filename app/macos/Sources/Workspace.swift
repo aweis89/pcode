@@ -84,6 +84,7 @@ final class Workspace: ObservableObject {
     @Published var runningGrid: RunningGrid?
     @MainActor lazy var everyoneMessage = EveryoneMessage()
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
+    @MainActor lazy var forkSpotlight = ForkSpotlight()
     /// The saved sessions a split is waiting on while their old hosts exit.
     var pendingSplit = Set<String>()
 

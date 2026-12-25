@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// Where a row's fork relatives are when they aren't nested with it, and the family its menu
-/// lists. Compared as part of the row's props.
+/// and Peek card list. Compared as part of the row's props.
 struct SidebarForkLink: Equatable {
     struct Member: Equatable, Identifiable {
         let id: String
@@ -11,6 +11,7 @@ struct SidebarForkLink: Equatable {
         var depth = 0
         /// What it is doing, or else the section it is in.
         var status: String?
+        var activity: SessionPane.Activity?
         var needsUser = false
 
         /// Its line in the row's menu, indented as a tree.
@@ -19,22 +20,32 @@ struct SidebarForkLink: Equatable {
         }
     }
 
+    /// This row's session.
+    let id: String
     /// The session this row was forked from.
     var parent: Member?
     /// Unfinished forks listed in another section.
     var forks: [Member] = []
     /// Everyone in the family, this row included, parents first.
     var family: [Member] = []
+    /// Its parent isn't drawn above it, or forks of it still to finish aren't below it. A mark
+    /// on the row says so.
+    var isApart = false
+    /// Part of the family, done or not, isn't drawn with this row.
+    var isSplit = false
     /// The selected session is another member of this family.
     var isRelatedToSelection = false
+
+    var others: [Member] { family.filter { $0.id != id } }
+    /// The family as an indented tree, for a tooltip.
+    var outline: String { family.map(\.menuTitle).joined(separator: "\n") }
 }
 
 /// Fork relationships across the rows of the lists that cross folders.
 ///
-/// A family stands together, forks under their parent, in the most pressing section any member
-/// is in. Members of other sections are only along for company and drawn as such, since a
-/// section says what state a session is in. Relatives that can't be drawn together (in another
-/// project, or in lists sorted by time) link to each other instead.
+/// A family travels together inside a section: forks go directly under their parent, and the
+/// family stands where its first member would. It isn't pulled across sections, which say what
+/// state a session is in, so relatives in different sections link to each other instead.
 struct SidebarForkFamilies {
     typealias Row = SidebarRowList.FolderRow
 
@@ -43,7 +54,6 @@ struct SidebarForkFamilies {
         let folderPath: String
         /// Which of the lists passed in holds it.
         let list: Int
-        /// The section its own status puts it in.
         let kind: SidebarFlatSectionKind?
     }
 
@@ -57,11 +67,10 @@ struct SidebarForkFamilies {
     private var forksElsewhere: [String: [SidebarForkLink.Member]] = [:]
 
     /// `lists` are the view's sections, or its one unsectioned list with a nil kind. Without
-    /// `links`, only the layout can be asked, which spares resolving every relative's status.
-    /// `homes` are the sections of rows that a relative brought into another.
+    /// `links`, only `nested` can be asked, which spares resolving every relative's status.
     init(
         _ lists: [(kind: SidebarFlatSectionKind?, entries: [Row])], facts: SidebarRowFacts, selectedKey: String? = nil,
-        homes: [String: SidebarFlatSectionKind] = [:], links: Bool = true
+        links: Bool = true
     ) {
         self.facts = facts
         var selected: String?
@@ -69,8 +78,7 @@ struct SidebarForkFamilies {
             for entry in list.entries {
                 guard let id = Self.sessionID(entry.row), listed[id] == nil else { continue }
                 if entry.row.key == selectedKey { selected = id }
-                listed[id] = Listed(
-                    row: entry.row, folderPath: entry.folderPath, list: index, kind: homes[entry.row.key] ?? list.kind)
+                listed[id] = Listed(row: entry.row, folderPath: entry.folderPath, list: index, kind: list.kind)
                 order.append(id)
                 if let parent = facts.forkedFrom(for: entry.row), !parent.isEmpty, parent != id { parents[id] = parent }
             }
@@ -136,155 +144,10 @@ struct SidebarForkFamilies {
 
     // MARK: Travelling together
 
-    /// How soon a section wants the user: a family stands where its first member by this is.
-    private static func rank(_ kind: SidebarFlatSectionKind, isRequest: Bool) -> Int {
-        switch kind {
-        case .needsYou: return 0
-        case .pinned: return 1
-        case .todo: return isRequest ? 0 : 2
-        case .unread: return 2
-        case .running: return 3
-        case .idle: return 4
-        case .done: return 5
-        }
-    }
-
-    /// Brings each family together in one of `sections`, which are the lists this was made of.
-    /// Done is where sessions are put away, so one there only comes back above a fork that
-    /// isn't. `requestCounts` are the sections' leading rows that need the user, and `held` is
-    /// the selected row kept out of the section of its live status, where it already counts.
-    func gather(
-        _ sections: inout [SidebarRowList.FlatSection], requestCounts: [Int],
-        held: (key: String, live: SidebarFlatSectionKind)? = nil
-    ) {
-        guard !parents.isEmpty else { return }
-        struct Place { let section: Int, entry: Row, rank: Int }
-        var members: [String: [(id: String, place: Place)]] = [:]
-        for (index, section) in sections.enumerated() {
-            for (offset, entry) in section.entries.enumerated() {
-                guard let id = Self.sessionID(entry.row), let own = listed[id], own.row.key == entry.row.key else { continue }
-                // The topmost relative it can be drawn under.
-                let top = ancestors(of: id).last { listed[$0]?.folderPath == own.folderPath } ?? id
-                members[top, default: []].append((id, Place(
-                    section: index, entry: entry,
-                    rank: Self.rank(section.kind, isRequest: offset < requestCounts[index]))))
-            }
-        }
-        var targets: [String: Int] = [:]
-        for family in members.values where family.count > 1 {
-            guard let target = family.min(by: { $0.place.rank < $1.place.rank })?.place.section,
-                  family.contains(where: { $0.place.section != target }) else { continue }
-            let above = Set(family.filter { sections[$0.place.section].kind != .done }.flatMap { ancestors(of: $0.id) })
-            for (id, place) in family
-            where place.section != target && (sections[place.section].kind != .done || above.contains(id)) {
-                targets[place.entry.row.key] = target
-            }
-        }
-        guard !targets.isEmpty else { return }
-        var arrivals: [(target: Int, home: SidebarFlatSectionKind, entry: Row)] = []
-        for index in sections.indices {
-            let home = sections[index].kind
-            let leaving = sections[index].entries.filter { targets[$0.row.key] != nil }
-            guard !leaving.isEmpty else { continue }
-            sections[index].entries.removeAll { targets[$0.row.key] != nil }
-            for entry in leaving {
-                guard let target = targets[entry.row.key], let id = entry.row.sessionID else { continue }
-                if let held, held.key == entry.row.key {
-                    arrivals.append((target, held.live, entry))
-                    continue
-                }
-                arrivals.append((target, home, entry))
-                sections[index].liveCount -= 1
-                sections[index].away.append(.init(
-                    id: id, title: facts.displayTitle(for: entry.row), status: sections[target].kind.title))
-            }
-        }
-        // Last, so a family keeps the place its own members give it there.
-        for arrival in arrivals {
-            sections[arrival.target].entries.append(arrival.entry)
-            if arrival.home != sections[arrival.target].kind {
-                sections[arrival.target].homes[arrival.entry.row.key] = arrival.home
-            }
-        }
-        sections.removeAll { $0.entries.isEmpty && $0.away.isEmpty && ($0.kind == .pinned || $0.kind == .unread) }
-    }
-
-    /// One line of a section: a row, or the line its folded forks leave.
-    enum Line: Identifiable {
-        case row(Row, nesting: SidebarForkTree.Entry?)
-        case folded(SidebarForkTree.QuietToggle)
-
-        var id: String {
-            switch self {
-            case .row(let entry, _): return entry.row.id
-            case .folded(let toggle): return "folded-forks-\(toggle.parentSessionID)"
-            }
-        }
-
-        var isNested: Bool {
-            switch self {
-            case .row(_, let nesting): return nesting?.isNested == true
-            case .folded: return true
-            }
-        }
-
-        var endsFamily: Bool {
-            switch self {
-            case .row(_, let nesting): return nesting?.endsFamily == true
-            case .folded(let toggle): return toggle.endsFamily
-            }
-        }
-    }
-
-    /// `entries` of `section` as drawn: two or more forks of one parent that are only along for
-    /// company fold into a line, unless `expandedParents` has the parent.
-    func lines(
-        _ entries: [Row], in section: SidebarRowList.FlatSection, selectedKey: String?, expandedParents: Set<String>
-    ) -> [Line] {
-        guard !parents.isEmpty else { return entries.map { .row($0, nesting: nil) } }
-        return SidebarForkTree.layoutNodes(
-            items: items(entries) { entry, item in
-                let home = section.homes[entry.row.key]
-                item.isActive = home?.foldsAwayFromHome != true || entry.row.key == selectedKey
-                item.isRunning = home == .running
-            },
-            expandedActiveParents: expandedParents, foldQuietBranches: true, minimumFold: 2, foldsInline: true
-        ).map { node in
-            switch node {
-            case .item(let laidOut):
-                let entry = entries[laidOut.id]
-                return .row(entry, nesting: nesting(laidOut, for: entry, collapseControl: laidOut.collapseControl))
-            case .quietToggle(let toggle): return .folded(toggle)
-            }
-        }
-    }
-
     /// `entries` with each family gathered and its forks under their parents. `nesting` is nil
     /// for a row that isn't nested and has nothing nested under it.
     func nested(_ entries: [Row]) -> [(entry: Row, nesting: SidebarForkTree.Entry?)] {
         guard !parents.isEmpty else { return entries.map { ($0, nil) } }
-        return SidebarForkTree.layout(items: items(entries)).map { laidOut in
-            let entry = entries[laidOut.id]
-            return (entry, nesting(laidOut, for: entry, collapseControl: .none))
-        }
-    }
-
-    private func nesting(
-        _ node: SidebarForkTree.LaidOut<Int>, for entry: Row, collapseControl: SidebarForkTree.CollapseControl
-    ) -> SidebarForkTree.Entry? {
-        guard node.isNested || node.directChildCount > 0 else { return nil }
-        return SidebarForkTree.Entry(
-            row: entry.row, depth: node.depth, isFork: node.isFork,
-            isFirstSibling: node.isFirstSibling, isLastSibling: node.isLastSibling,
-            ancestorHasMoreSiblings: node.ancestorHasMoreSiblings,
-            directChildCount: node.directChildCount, totalDescendantCount: node.totalDescendantCount,
-            isCollapsed: false, collapseControl: collapseControl, parentTitle: nil)
-    }
-
-    /// `entries` to lay out, by index, with each family side by side.
-    private func items(
-        _ entries: [Row], configure: (Row, inout SidebarForkTree.Item<Int>) -> Void = { _, _ in }
-    ) -> [SidebarForkTree.Item<Int>] {
         var indexByID: [String: Int] = [:]
         for (index, entry) in entries.enumerated() {
             if let id = Self.sessionID(entry.row), indexByID[id] == nil { indexByID[id] = index }
@@ -305,7 +168,7 @@ struct SidebarForkFamilies {
                 clusters.append([index])
             }
         }
-        return clusters.joined().map { index in
+        let items = clusters.joined().map { index in
             let entry = entries[index]
             let id = Self.sessionID(entry.row)
             // Skips an ancestor that is in another section. A nested row doesn't name its
@@ -315,9 +178,18 @@ struct SidebarForkFamilies {
                     indexByID[ancestor].map { entries[$0].folderPath == entry.folderPath } == true
                 }
             }
-            var item = SidebarForkTree.Item(id: index, sessionID: id, forkedFrom: above, tier: 0, title: "")
-            configure(entry, &item)
-            return item
+            return SidebarForkTree.Item(id: index, sessionID: id, forkedFrom: above, tier: 0, title: "")
+        }
+        return SidebarForkTree.layout(items: items).map { node in
+            let entry = entries[node.id]
+            guard node.isNested || node.directChildCount > 0 else { return (entry, nil) }
+            return (entry, SidebarForkTree.Entry(
+                row: entry.row, depth: node.depth, isFork: node.isFork,
+                isFirstSibling: node.isFirstSibling, isLastSibling: node.isLastSibling,
+                ancestorHasMoreSiblings: node.ancestorHasMoreSiblings,
+                directChildCount: node.directChildCount, totalDescendantCount: node.totalDescendantCount,
+                // Done is how a worklist puts forks away, so there is nothing to fold here.
+                isCollapsed: false, collapseControl: SidebarForkTree.CollapseControl.none, parentTitle: nil))
         }
     }
 
@@ -325,14 +197,26 @@ struct SidebarForkFamilies {
 
     /// What `row` shows of relatives that aren't drawn with it; nil outside a family.
     func link(for row: SidebarRow) -> SidebarForkLink? {
-        guard !families.isEmpty, let id = Self.sessionID(row), listed[id] != nil,
-              let family = families[root(of: id)] else { return nil }
+        Self.sessionID(row).flatMap(link(forSession:))
+    }
+
+    func link(forSession id: String) -> SidebarForkLink? {
+        guard !families.isEmpty, listed[id] != nil, let family = families[root(of: id)] else { return nil }
+        let parent = parents[id].flatMap { parent in family.first { $0.id == parent } }
+        let forks = forksElsewhere[id] ?? []
         return SidebarForkLink(
-            parent: parents[id].flatMap { parent in family.first { $0.id == parent } },
-            forks: forksElsewhere[id] ?? [], family: family,
+            id: id, parent: parent, forks: forks, family: family,
+            isApart: !forks.isEmpty || parent.map { !drawsTogether($0.id, id) } == true,
+            isSplit: family.contains { $0.id != id && !drawsTogether($0.id, id) },
             isRelatedToSelection: selectedID.map { selected in
                 selected != id && family.contains { $0.id == selected }
             } ?? false)
+    }
+
+    /// Whether two relatives are in one tree: in the same section, and of one project.
+    private func drawsTogether(_ first: String, _ second: String) -> Bool {
+        guard let a = listed[first], let b = listed[second], a.kind != nil else { return false }
+        return a.list == b.list && a.folderPath == b.folderPath
     }
 
     private func buildForksElsewhere() -> [String: [SidebarForkLink.Member]] {
@@ -394,65 +278,34 @@ struct SidebarForkFamilies {
         case .idle: listed.kind?.title
         }
         return .init(
-            id: id, title: facts.displayTitle(for: listed.row), depth: depth, status: status,
+            id: id, title: facts.displayTitle(for: listed.row), depth: depth, status: status, activity: activity,
             needsUser: activity == .waiting || activity == .failed)
     }
 }
 
 // MARK: - Views
 
-/// Names the session a fork came from, in the row's metadata line. Click to open it.
-struct SidebarForkParentButton: View {
-    let parent: SidebarForkLink.Member
-    let isRelatedToSelection: Bool
-    let open: (String) -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button { open(parent.id) } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 8.5, weight: .medium))
-                Text(parent.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .underline(hovering)
-            }
-            .foregroundStyle(
-                isRelatedToSelection ? Color.accentColor : hovering ? Color.primary.opacity(0.9) : Color.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .onHover { hovering = $0 }
-        .help("Forked from \(parent.title)\nClick to open it")
-        .accessibilityLabel("Forked from \(parent.title)")
-    }
-}
-
-/// Counts a row's unfinished forks in other sections. One opens on click; more are offered in a
-/// menu, mounted only under the pointer (`hoverControlsMounted`).
-struct SidebarForksElsewhereButton: View {
+/// Marks a row whose fork relatives are elsewhere in the list, with how many unfinished forks
+/// that is. Click opens the relative, or offers them all in a menu, mounted only under the
+/// pointer (`hoverControlsMounted`).
+struct SidebarForkMark: View {
     let link: SidebarForkLink
     let compact: Bool
     let mountsMenu: Bool
     let open: (String) -> Void
 
-    private var help: String {
-        let forks = link.forks.map { [$0.title, $0.status].compactMap { $0 }.joined(separator: " · ") }
-        return (link.forks.count == 1 ? "Open fork: " : "Forks:\n") + forks.joined(separator: "\n")
-    }
+    private var help: String { "Fork family\n\(link.outline)" }
 
     var body: some View {
         Group {
-            if link.forks.count == 1, let fork = link.forks.first {
-                Button { open(fork.id) } label: { label }
+            if link.others.count == 1, let other = link.others.first {
+                Button { open(other.id) } label: { label }
                     .buttonStyle(.plain)
             } else if !mountsMenu {
                 label
             } else {
                 Menu {
-                    SidebarForkMenuItems(members: link.forks, currentID: nil, open: open)
+                    SidebarForkMenuItems(members: link.family, currentID: link.id, open: open)
                 } label: { label }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -471,15 +324,156 @@ struct SidebarForksElsewhereButton: View {
         return HStack(spacing: 2) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: compact ? 7.5 : 8, weight: .medium))
-            Text("\(link.forks.count)")
-                .font(.system(size: compact ? 9 : 9.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
+            if !link.forks.isEmpty {
+                Text("\(link.forks.count)")
+                    .font(.system(size: compact ? 9 : 9.5, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+            }
         }
         .foregroundStyle(color)
         .padding(.horizontal, compact ? 3.5 : 4)
         .frame(height: compact ? 13 : 15)
         .background(Capsule().fill(color.opacity(0.13)))
         .contentShape(Capsule())
+    }
+}
+
+/// The sessions whose rows are pointed out because the pointer is on a fork relative. Its own
+/// object, so moving the pointer never republishes the list.
+@MainActor
+final class ForkSpotlight: ObservableObject {
+    /// Long enough that sweeping the pointer down the sidebar doesn't flash the rows.
+    static let dwell: TimeInterval = 0.15
+
+    @Published private(set) var sessionIDs: Set<String> = []
+    private var source: String?
+    private var pending: DispatchWorkItem?
+
+    /// `source` is what the pointer is on, and the only one that can `hide` this again: one
+    /// row's exit can arrive after the next row's enter.
+    func show(_ ids: Set<String>, from source: String) {
+        pending?.cancel()
+        self.source = source
+        if !sessionIDs.isEmpty { sessionIDs = [] }
+        let work = DispatchWorkItem { [weak self] in self?.sessionIDs = ids }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dwell, execute: work)
+    }
+
+    func hide(from source: String) {
+        guard self.source == source else { return }
+        pending?.cancel()
+        self.source = nil
+        if !sessionIDs.isEmpty { sessionIDs = [] }
+    }
+}
+
+/// Washes a row while a fork relative of it is pointed at.
+struct ForkSpotlightWash: View {
+    @ObservedObject var spotlight: ForkSpotlight
+    let sessionID: String
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isLit = spotlight.sessionIDs.contains(sessionID)
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color.accentColor.opacity(isLit ? 0.16 : 0))
+            .animation(Motion.micro(reduceMotion: reduceMotion), value: isLit)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The peeked session's fork family at the top of its card, when the list can't show it as
+/// one tree. Click another session to open it.
+struct PeekForkFamily: View {
+    let sessionID: String
+    let workspace: Workspace
+    @ObservedObject var list: SidebarStore
+    /// Activity and titles come from these.
+    @ObservedObject var resources: Workspace.Resources
+
+    private static let rowHeight: CGFloat = 24
+    private static let maxRows = 6
+
+    var body: some View {
+        if let link = list.forkLink(forSession: sessionID), link.isSplit {
+            VStack(spacing: 0) {
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        ForEach(link.family) { member in
+                            Row(member: member, isCurrent: member.id == sessionID, spotlight: workspace.forkSpotlight) {
+                                workspace.openForkRelative(member.id)
+                            }
+                            .frame(height: Self.rowHeight)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: CGFloat(min(link.family.count, Self.maxRows)) * Self.rowHeight)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                Divider()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Fork family")
+        }
+    }
+
+    private struct Row: View {
+        let member: SidebarForkLink.Member
+        let isCurrent: Bool
+        let spotlight: ForkSpotlight
+        let open: () -> Void
+        @State private var hovering = false
+
+        private var source: String { "peek-\(member.id)" }
+
+        var body: some View {
+            Button(action: open) {
+                HStack(spacing: 6) {
+                    Group {
+                        if let activity = member.activity, activity != .idle {
+                            ActivityIndicator(activity: activity, compact: true)
+                        } else if member.depth > 0 {
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.system(size: 8, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .frame(width: 12, height: 12)
+                    Text(member.title)
+                        .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(Color.primary.opacity(isCurrent || hovering ? 0.95 : 0.8))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let status = member.status {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(member.needsUser ? Color.orange : .secondary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.leading, 6 + CGFloat(min(member.depth, 4)) * 14)
+                .padding(.trailing, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(hovering && !isCurrent ? 0.08 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .disabled(isCurrent)
+            .onHover { inside in
+                hovering = inside
+                if inside { spotlight.show([member.id], from: source) } else { spotlight.hide(from: source) }
+            }
+            .onDisappear { spotlight.hide(from: source) }
+            .accessibilityLabel([member.title, member.status].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        }
     }
 }
 

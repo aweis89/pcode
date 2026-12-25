@@ -146,9 +146,6 @@ struct SidebarSectionHeader<Icon: View>: View {
     var collapsed: Binding<Bool>?
     /// Set for Running, which offers its controls beside the arrow.
     var runningControls: Workspace?
-    /// Sessions of this section that stand with a fork relative in another.
-    var away: [SidebarForkLink.Member] = []
-    var openAway: (String) -> Void = { _ in }
     var height: CGFloat = 28
     /// Less inside the list, whose own margins make up the difference.
     var leadingInset: CGFloat = 14
@@ -166,14 +163,8 @@ struct SidebarSectionHeader<Icon: View>: View {
                 icon(hovering)
                 Text(title)
                     .foregroundStyle(hovering && collapsed != nil ? Color.primary.opacity(0.9) : Color.secondary)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                if count > 0 || away.isEmpty {
-                    Text(count, format: .number).monospacedDigit()
-                        .foregroundStyle(countColor)
-                        .layoutPriority(1)
-                }
-                if !away.isEmpty { SidebarAwayButton(sessions: away, adds: count > 0, open: openAway) }
+                Text(count, format: .number).monospacedDigit()
+                    .foregroundStyle(countColor)
                 Spacer(minLength: 0)
                 if runningControls != nil {
                     Color.clear.frame(width: RunningControls.width, height: 1)
@@ -192,15 +183,10 @@ struct SidebarSectionHeader<Icon: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .allowsHitTesting(collapsed != nil || !away.isEmpty)
+        .allowsHitTesting(collapsed != nil)
         .onHover { hovering = $0 }
         .help(collapsed == nil ? "" : "\(isCollapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
         .accessibilityLabel("\(title), \(count) sessions")
-        .accessibilityActions {
-            ForEach(away) { session in
-                Button("Open \(session.title) in \(session.status ?? "")") { openAway(session.id) }
-            }
-        }
         .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
         .overlay(alignment: .trailing) {
             if let runningControls {
@@ -209,46 +195,6 @@ struct SidebarSectionHeader<Icon: View>: View {
                     .padding(.trailing, trailingInset + Self.arrowWidth + Self.controlsGap)
             }
         }
-    }
-}
-
-/// Says where a section's other sessions are, and opens them there.
-private struct SidebarAwayButton: View {
-    let sessions: [SidebarForkLink.Member]
-    /// Whether these come on top of a count.
-    let adds: Bool
-    let open: (String) -> Void
-    @State private var hovering = false
-
-    private var label: some View {
-        let places = Set(sessions.compactMap(\.status))
-        let count = "\(adds ? "+" : "")\(sessions.count)"
-        return ViewThatFits(in: .horizontal) {
-            Text("\(count) \(places.count == 1 ? "in \(places.first ?? "")" : "elsewhere")").fixedSize()
-            Text(count).fixedSize()
-        }
-        .monospacedDigit()
-        .font(.system(size: 11))
-        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : .secondary.opacity(0.7))
-        .contentShape(Rectangle())
-    }
-
-    var body: some View {
-        Group {
-            if sessions.count == 1, let session = sessions.first {
-                Button { open(session.id) } label: { label }.buttonStyle(.plain)
-            } else {
-                Menu { SidebarForkMenuItems(members: sessions, currentID: nil, open: open) } label: { label }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-            }
-        }
-        .focusable(false)
-        .onHover { hovering = $0 }
-        .help("Shown with the session it is forked from or to:\n"
-            + sessions.map(\.menuTitle).joined(separator: "\n"))
-        .accessibilityHidden(true)
     }
 }
 
@@ -283,8 +229,6 @@ private struct SidebarOverflowLine: ViewModifier {
 /// The To Do view's Running section, anchored to the bottom right above Done.
 struct RunningFooter<Content: View>: View {
     let count: Int
-    /// Running sessions that stand with a fork relative in another section.
-    let away: [SidebarForkLink.Member]
     /// The selected row's key when it lives inside Running, else `nil`.
     let selectedRowKey: String?
     let workspace: Workspace
@@ -303,8 +247,7 @@ struct RunningFooter<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             SidebarSectionHeader(
-                title: "Running", count: count, collapsed: $collapsed, runningControls: workspace,
-                away: away, openAway: workspace.openForkRelative
+                title: "Running", count: count, collapsed: $collapsed, runningControls: workspace
             ) { _ in
                 if collapsed {
                     RunningDot().frame(width: 11, height: 11)

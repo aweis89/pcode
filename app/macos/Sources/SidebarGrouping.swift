@@ -72,18 +72,6 @@ enum SidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     /// Whether this section ends in the saved sessions the sidebar loads a page at a time.
     var pagesHistory: Bool { self == .idle || self == .done }
 
-    /// Whether a session of this section gives way in another one, where it only stands beside
-    /// a fork relative. One with something to do is there on its own account anywhere.
-    var fadesAwayFromHome: Bool {
-        switch self {
-        case .running, .pinned, .idle, .done: return true
-        case .needsYou, .unread, .todo: return false
-        }
-    }
-
-    /// The same, for folding it away: a pin is kept in sight.
-    var foldsAwayFromHome: Bool { fadesAwayFromHome && self != .pinned }
-
     var title: String {
         switch self {
         case .needsYou: return "Needs You"
@@ -769,16 +757,6 @@ enum SidebarGrouping {
         let kind: SidebarFlatSectionKind
         let ids: [ID]
         var countAdjustment = 0
-        /// How many of To Do's `ids`, first in order, need the user now.
-        var requestCount = 0
-        /// The selected row while it is kept here, and the section its live status puts it in.
-        var held: Held?
-
-        struct Held: Equatable {
-            let id: ID
-            let live: SidebarFlatSectionKind
-        }
-
         var liveCount: Int { ids.count + countAdjustment }
     }
 
@@ -859,7 +837,6 @@ enum SidebarGrouping {
            let live = flatSections([row]).first?.kind,
            let shown = result.firstIndex(where: { $0.ids.contains(row.id) }), result[shown].kind != live {
             result[shown].countAdjustment = -1
-            result[shown].held = .init(id: row.id, live: live)
             if let target = result.firstIndex(where: { $0.kind == live }) { result[target].countAdjustment = 1 }
         }
         return result
@@ -878,13 +855,6 @@ enum SidebarGrouping {
             return candidate
         }
         let queues = flatSections(open, sticky: sticky?.reason == .unread ? nil : sticky)
-            .map { queue in
-                var queue = queue
-                if let held = queue.held, held.live == .needsYou || held.live == .idle {
-                    queue.held = .init(id: held.id, live: .todo)
-                }
-                return queue
-            }
         let todo = queues.filter { $0.kind == .needsYou || $0.kind == .idle }
         var done: [(offset: Int, date: Date, id: ID)] = []
         for (offset, candidate) in candidates.enumerated() {
@@ -894,9 +864,7 @@ enum SidebarGrouping {
 
         var result = queues.filter { $0.kind == .pinned }
         result.append(FlatSection(
-            kind: .todo, ids: todo.flatMap(\.ids), countAdjustment: todo.reduce(0) { $0 + $1.countAdjustment },
-            requestCount: todo.first { $0.kind == .needsYou }?.ids.count ?? 0,
-            held: todo.lazy.compactMap(\.held).first))
+            kind: .todo, ids: todo.flatMap(\.ids), countAdjustment: todo.reduce(0) { $0 + $1.countAdjustment }))
         result += queues.filter { $0.kind == .running }
         if !done.isEmpty { result.append(FlatSection(kind: .done, ids: done.map(\.id))) }
         return result

@@ -312,9 +312,7 @@ extension Workspace {
     /// Next/previous session works through what is left to do, not what is folded into Done.
     private var steppedRows: [SidebarRow] {
         guard sidebarList.groupMode == .todo else { return sidebarList.rows }
-        return sidebarList.flatSections().filter { $0.kind != .done }.flatMap { section in
-            section.entries.map(\.row).filter { section.homes[$0.key] != .done }
-        }
+        return sidebarList.flatSections().filter { $0.kind != .done }.flatMap { $0.entries.map(\.row) }
     }
 
     private func stepSession(_ offset: Int) {

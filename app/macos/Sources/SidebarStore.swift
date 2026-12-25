@@ -305,8 +305,6 @@ final class SidebarStore: ObservableObject {
     /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
     /// family is in an active status section (`Inbox` / `Running`).
     @Published var expandedActiveForkParents: Set<String> = []
-    /// Parent session IDs whose folded forks are shown in To Do and Status.
-    @Published private(set) var unfoldedForkParents: Set<String> = []
     let folderHeights = FolderHeights()
 
     func toggleCollapsed(_ path: String) {
@@ -350,12 +348,6 @@ final class SidebarStore: ObservableObject {
         } else {
             expandedActiveForkParents.insert(sessionID)
         }
-    }
-
-    /// Show or fold the forks that stand with `sessionID` in To Do and Status only for company.
-    func toggleForksUnfolded(_ sessionID: String) {
-        rowsWillMove()
-        unfoldedForkParents.formSymmetricDifference([sessionID])
     }
 
     /// Expand `sessionID` and its fork ancestors inside active status sections (used when
@@ -554,15 +546,29 @@ final class SidebarStore: ObservableObject {
     /// Every session with a turn running, first started first: the Running section, whatever
     /// the sidebar is grouped by.
     var runningRows: [SidebarRow] {
-        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil, gathersFamilies: false)
+        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil)
             .first { $0.kind == .running }?.entries.map(\.row) ?? []
+    }
+
+    /// A listed session's fork family. Nil in Projects, whose folders draw it as one tree.
+    func forkLink(forSession id: String) -> SidebarForkLink? {
+        let families: SidebarForkFamilies
+        if unreadFilterOn {
+            families = SidebarForkFamilies([(nil, unreadFilterRows)], facts: rowFacts())
+        } else {
+            switch groupMode {
+            case .project: return nil
+            case .none: families = SidebarForkFamilies([(nil, ungroupedRows)], facts: rowFacts())
+            case .status, .todo: families = forkFamilies(flatSections())
+            }
+        }
+        return families.link(forSession: id)
     }
 
     /// How the forks in `sections`, all of this view's, relate.
     func forkFamilies(_ sections: [SidebarRowList.FlatSection]) -> SidebarForkFamilies {
         SidebarForkFamilies(
-            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey,
-            homes: sections.reduce(into: [:]) { $0.merge($1.homes) { first, _ in first } })
+            sections.map { ($0.kind, $0.entries) }, facts: rowFacts(), selectedKey: selectedRowKey)
     }
 
     /// Visual display items for `group` as this window lays it out. `collapsedParents`

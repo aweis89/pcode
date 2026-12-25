@@ -289,9 +289,9 @@ struct PaneRow<Actions: View>: View {
     var forkEntry: SidebarForkTree.Entry? = nil
     var flatSection: SidebarFlatSectionKind? = nil
     var titleDetail: String? = nil
-    var homeSection: SidebarFlatSectionKind? = nil
     var forkLink: SidebarForkLink? = nil
     var onOpenFork: ((String) -> Void)? = nil
+    var forkSpotlight: ForkSpotlight? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -346,9 +346,9 @@ struct PaneRow<Actions: View>: View {
                 forkEntry: forkEntry,
                 flatSection: flatSection,
                 titleDetail: titleDetail,
-                homeSection: homeSection,
                 forkLink: forkLink,
                 onOpenFork: onOpenFork,
+                forkSpotlight: forkSpotlight,
                 browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
@@ -454,11 +454,10 @@ struct SessionRow<Actions: View>: View {
     /// Short id telling apart an untitled row or one whose title another row shares
     /// (`SidebarTitleDetail`): after the project in Status/Recent, else after the title.
     var titleDetail: String? = nil
-    /// The section this row would be in alone, when a fork relative brought it into this one.
-    var homeSection: SidebarFlatSectionKind? = nil
-    /// Fork relatives in other sections: the parent is named, forks are counted.
+    /// The row's fork family, marked when part of it is elsewhere in the list.
     var forkLink: SidebarForkLink? = nil
     var onOpenFork: ((String) -> Void)? = nil
+    var forkSpotlight: ForkSpotlight? = nil
     var browserPane: SessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -525,15 +524,6 @@ struct SessionRow<Actions: View>: View {
         forkLink?.parent.map { "Forked from \($0.title)" }
     }
 
-    /// Here for a fork relative only: the text gives way, the status keeps its strength.
-    private var isFaded: Bool {
-        homeSection?.fadesAwayFromHome == true && !isSelected && !unread && !isPeeked
-    }
-
-    private var homeNote: String? {
-        homeSection.map { "\($0.title), shown here with its fork family" }
-    }
-
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
             return "Forked from \(parent)"
@@ -564,7 +554,7 @@ struct SessionRow<Actions: View>: View {
             case .activeQuiet(let count, let isExpanded):
                 Button(
                     isExpanded
-                        ? "Hide other forks"
+                        ? "Hide idle forks"
                         : "Show \(count) idle fork\(count == 1 ? "" : "s")",
                     action: onToggleForkCollapse
                 )
@@ -674,7 +664,6 @@ struct SessionRow<Actions: View>: View {
         let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if isFaded { return Color.primary.opacity(0.48) }
             if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
             // Idle titles stay a step below active ones but readable at a glance.
             if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.8) }
@@ -728,16 +717,9 @@ struct SessionRow<Actions: View>: View {
                                                 .lineLimit(1)
                                                 .fixedSize()
                                         }
-                                        if let forkLink, let parent = forkLink.parent, let onOpenFork {
-                                            SidebarForkParentButton(
-                                                parent: parent,
-                                                isRelatedToSelection: forkLink.isRelatedToSelection,
-                                                open: onOpenFork)
-                                        }
                                     }
                                     .font(.system(size: 11))
                                     .foregroundStyle(Color.secondary)
-                                    .opacity(isFaded ? 0.7 : 1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     if !hovering {
                                         restingTrailingControls(compact: false)
@@ -767,7 +749,7 @@ struct SessionRow<Actions: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Peek already names the session, and a tooltip would cover its card.
                     .help(isPeeked ? "" : [
-                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin, homeNote,
+                        Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName), forkOrigin,
                     ].compactMap { $0 }.joined(separator: "\n"))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
@@ -830,6 +812,10 @@ struct SessionRow<Actions: View>: View {
                     .animation(nil, value: isSelected)
                     .animation(nil, value: hovering)
                     .animation(nil, value: showsPeekOutline)
+                if let forkLink, let forkSpotlight {
+                    ForkSpotlightWash(
+                        spotlight: forkSpotlight, sessionID: forkLink.id, cornerRadius: isNested ? 5 : 7)
+                }
                 // A leading accent tick makes the selection findable at a glance
                 // without the saturated fill the calm palette avoids.
                 if isSelected {
@@ -861,7 +847,7 @@ struct SessionRow<Actions: View>: View {
         .focusable(false)
         .accessibilityLabel(Self.accessibilityTitle(
             title: title, titleDetail: titleDetail,
-            subtitle: [subtitleText, forkOrigin ?? "", homeNote ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
+            subtitle: [subtitleText, forkOrigin ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
@@ -973,7 +959,7 @@ struct SessionRow<Actions: View>: View {
 
     /// At rest these sit beside a folder row's title, or below it for Status and Recent.
     @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
-        forksElsewhere(compact: compact, mountsMenu: false)
+        forkMark(compact: compact, mountsMenu: false)
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .manual(let count, true):
@@ -1033,7 +1019,7 @@ struct SessionRow<Actions: View>: View {
     /// compact pin toggle, and the … session menu.
     @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
         HStack(spacing: compact ? 2 : 3) {
-            forksElsewhere(compact: compact, mountsMenu: true)
+            forkMark(compact: compact, mountsMenu: true)
             if let entry = forkEntry, let onToggleForkCollapse {
                 switch entry.collapseControl {
                 case .none:
@@ -1054,7 +1040,7 @@ struct SessionRow<Actions: View>: View {
                         isCollapsed: !isExpanded,
                         compact: compact,
                         helpText: isExpanded
-                            ? "Hide other forks"
+                            ? "Hide idle forks"
                             : "Show \(count) idle fork\(count == 1 ? "" : "s")",
                         action: onToggleForkCollapse
                     )
@@ -1147,9 +1133,9 @@ struct SessionRow<Actions: View>: View {
         }
     }
 
-    @ViewBuilder private func forksElsewhere(compact: Bool, mountsMenu: Bool) -> some View {
-        if let forkLink, !forkLink.forks.isEmpty, let onOpenFork {
-            SidebarForksElsewhereButton(
+    @ViewBuilder private func forkMark(compact: Bool, mountsMenu: Bool) -> some View {
+        if let forkLink, forkLink.isApart, let onOpenFork {
+            SidebarForkMark(
                 link: forkLink, compact: compact, mountsMenu: mountsMenu, open: onOpenFork)
         }
     }
@@ -1193,14 +1179,18 @@ struct SidebarQuietForksRow: View {
     let onExpand: () -> Void
     @State private var hovering = false
 
+    private var label: String {
+        let count = toggle.hiddenTotalCount
+        return count == 1 ? "1 idle fork" : "\(count) idle forks"
+    }
+
     var body: some View {
         let pillLeadingX = SidebarForkTree.pillLeadingX(forDepth: toggle.depth)
         Button(action: onExpand) {
             HStack(spacing: 3.5) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 7.5, weight: .semibold))
-                if toggle.hiddenRunningCount > 0 { RunningDot().frame(width: 9, height: 9) }
-                Text(toggle.label)
+                Text(label)
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -1230,8 +1220,8 @@ struct SidebarQuietForksRow: View {
                 isHovered: hovering
             )
         }
-        .help("Show \(toggle.label)")
-        .accessibilityLabel("Show \(toggle.label)")
+        .help("Show \(label)")
+        .accessibilityLabel("Show \(label)")
     }
 }
 

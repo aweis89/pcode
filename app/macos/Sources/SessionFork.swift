@@ -232,8 +232,6 @@ enum SidebarForkTree {
         let title: String
         /// Whether this row is active/urgent or selected (always stays visible when folding quiet forks).
         var isActive: Bool = false
-        /// Counted on the line that stands for this row while it is folded.
-        var isRunning: Bool = false
     }
 
     /// Inline tree-connected disclosure button shown after a parent's active children when some
@@ -246,18 +244,9 @@ enum SidebarForkTree {
         let isFirstSibling: Bool
         let isLastSibling: Bool
         let ancestorHasMoreSiblings: [Bool]
-        /// How many of the hidden forks are running.
-        var hiddenRunningCount = 0
 
         var endsFamily: Bool {
             isLastSibling && !ancestorHasMoreSiblings.contains(true)
-        }
-
-        var label: String {
-            let forks = hiddenTotalCount == 1 ? "fork" : "forks"
-            if hiddenRunningCount == 0 { return "\(hiddenTotalCount) idle \(forks)" }
-            if hiddenRunningCount == hiddenTotalCount { return "\(hiddenTotalCount) running \(forks)" }
-            return "\(hiddenTotalCount) \(forks) · \(hiddenRunningCount) running"
         }
     }
 
@@ -353,15 +342,11 @@ enum SidebarForkTree {
     }
 
     /// Pure generic layout returning both laid-out rows and any inline quiet-forks toggles.
-    /// Fewer than `minimumFold` quiet forks of one parent are not folded. `foldsInline` gives
-    /// the folded ones a line of their own even with no active sibling to stand under.
     static func layoutNodes<ID: Hashable>(
         items: [Item<ID>],
         collapsedParents: Set<String> = [],
         expandedActiveParents: Set<String> = [],
         foldQuietBranches: Bool = false,
-        minimumFold: Int = 1,
-        foldsInline: Bool = false,
         externalParentTitles: [String: String] = [:],
         preserveRootOrder: Bool = false,
         anchorAtParent: Bool = false
@@ -429,7 +414,6 @@ enum SidebarForkTree {
         var effectiveTier = items.map(\.tier)
         var earliestOffset = Array(items.indices)
         var hasActiveInSubtree = items.map(\.isActive)
-        var runningCounts = items.map { $0.isRunning ? 1 : 0 }
 
         func analyze(_ idx: Int) {
             let direct = children[idx] ?? []
@@ -440,7 +424,6 @@ enum SidebarForkTree {
             for child in direct {
                 analyze(child)
                 total += 1 + descendantCounts[child]
-                runningCounts[idx] += runningCounts[child]
                 if effectiveTier[child] < bestTier { bestTier = effectiveTier[child] }
                 // Stable order inherits pins but a new fork must not bump its parent's family.
                 if !anchorAtParent && earliestOffset[child] < firstOffset { firstOffset = earliestOffset[child] }
@@ -511,7 +494,7 @@ enum SidebarForkTree {
             let childrenToVisit: [(index: Int, childActiveFolding: Bool)]
             let collapseControl: CollapseControl
             let isCollapsed: Bool
-            var trailingQuietToggle: (sid: String, directCount: Int, totalCount: Int, runningCount: Int)? = nil
+            var trailingQuietToggle: (sid: String, directCount: Int, totalCount: Int)? = nil
 
             if direct.isEmpty {
                 childrenToVisit = []
@@ -520,14 +503,14 @@ enum SidebarForkTree {
             } else if activeFolding {
                 let activeChildren = direct.filter { hasActiveInSubtree[$0] }
                 let quietChildren = direct.filter { !hasActiveInSubtree[$0] }
-                let quietTotal = quietChildren.reduce(0) { $0 + 1 + descendantCounts[$1] }
-                if quietTotal < max(1, minimumFold) {
-                    childrenToVisit = direct.map { ($0, true) }
+                if quietChildren.isEmpty {
+                    childrenToVisit = activeChildren.map { ($0, true) }
                     collapseControl = .none
                     isCollapsed = false
                 } else {
+                    let quietTotal = quietChildren.reduce(0) { $0 + 1 + descendantCounts[$1] }
                     let expandedQuiet = sid.map(expandedActiveParents.contains) ?? false
-                    if activeChildren.isEmpty, !foldsInline {
+                    if activeChildren.isEmpty {
                         collapseControl = .activeQuiet(count: quietTotal, isExpanded: expandedQuiet)
                         isCollapsed = !expandedQuiet
                         childrenToVisit = expandedQuiet ? direct.map { ($0, false) } : []
@@ -542,9 +525,7 @@ enum SidebarForkTree {
                         isCollapsed = false
                         childrenToVisit = activeChildren.map { ($0, true) }
                         if let sid, !sid.isEmpty {
-                            trailingQuietToggle = (
-                                sid, quietChildren.count, quietTotal,
-                                quietChildren.reduce(0) { $0 + runningCounts[$1] })
+                            trailingQuietToggle = (sid, quietChildren.count, quietTotal)
                         }
                     }
                 }
@@ -613,8 +594,7 @@ enum SidebarForkTree {
                     depth: toggleVisualDepth,
                     isFirstSibling: false,
                     isLastSibling: !toggleClampedAncestorHasMore,
-                    ancestorHasMoreSiblings: toggleRails,
-                    hiddenRunningCount: toggle.runningCount
+                    ancestorHasMoreSiblings: toggleRails
                 )))
             }
         }
