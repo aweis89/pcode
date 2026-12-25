@@ -179,10 +179,10 @@ When a task needs a password, token or key, the agent asks for it with a masked 
 
 - **For commands:** a command gets the value as an environment variable only when it names the secret. Other commands don't have it.
 - **For named hosts:** pcode sends the HTTP request itself, only to the hosts shown in the prompt and only over HTTPS (or to localhost). No command can read the value, so prefer this for keys that matter.
-- **Hidden in output:** pcode replaces the value, and common encodings of it such as base64, with `[secret:STRIPE_KEY]` in tool results, live output and everything it sends to the model. Values under 8 characters can't be shared, because they can't be hidden reliably.
+- **Hidden in output:** pcode replaces the value, and common encodings of it such as base64, with `[secret:STRIPE_KEY]` in tool results, live output and everything it sends to the model. Values must be 8 to 8,192 characters: shorter ones can't be hidden reliably.
 - **Kept in memory:** a shared secret lasts until the session's pcode process ends. Tick **Save to this profile** to keep it with your [profile variables](configuration.md#profile-variables-and-secrets); the next session that needs it still asks, and you pick **Use Saved Value**.
 
-This protects against accidents, not against a command that sets out to leak the value. A command you share a secret with can write it to a file, transform it or send it somewhere. Its log holds the raw output while it runs, and is cleaned when it finishes. `antigravity:` and `grok:` models run commands with their own tools, which can't be given a shared secret.
+This protects against accidents, not against a command that sets out to leak the value. A command you share a secret with can write it to a file, transform it or send it somewhere. Its log holds the raw output while it runs, and is cleaned when it finishes. The log of a command that wasn't given the secret isn't cleaned, so `cat .env` leaves the value in that log on your disk, though the model still sees it hidden. `antigravity:` and `grok:` models run commands with their own tools, which can't be given a shared secret.
 
 ## Web search
 

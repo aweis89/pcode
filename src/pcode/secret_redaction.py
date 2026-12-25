@@ -7,11 +7,12 @@ that never was a tool result (a `!command`, a message the user typed).
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import fields, is_dataclass, replace
 from typing import Any
 
 from pydantic import BaseModel
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -89,9 +90,42 @@ REQUEST_KINDS = frozenset(
 )
 
 
+def redact_error(error: BaseException) -> None:
+    """Clean an exception in place, with its causes: its type and identity are what
+    decides how the run goes on, so it can't be swapped for another."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        pending += [current.__cause__, current.__context__]
+        if isinstance(current, BaseExceptionGroup):
+            pending += current.exceptions
+        current.args = tuple(redact_value(arg) for arg in current.args)
+        # `ModelRetry.message`, `ToolRetryError.tool_retry` and the like.
+        for name, value in list(vars(current).items()):
+            if (clean := redact_value(value)) is not value:
+                with suppress(AttributeError, TypeError):
+                    setattr(current, name, clean)
+
+
 class SecretRedaction(AbstractCapability):
-    """Belongs after `ToolOutputLimits` in a list: result hooks run last to first, and
-    a long result must be clean before the limits write it to disk."""
+    """Innermost: it sees a tool's result or error before anything can record it (step
+    persistence) or write it to disk (`ToolOutputLimits`), and a request after every other
+    hook has added to it."""
+
+    def get_ordering(self) -> CapabilityOrdering | None:
+        return CapabilityOrdering(position="innermost")
+
+    async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        try:
+            return await handler(args)
+        except Exception as error:
+            if STORE.active:
+                redact_error(error)
+            raise
 
     async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
         return redact_value(result) if STORE.active else result
@@ -99,7 +133,13 @@ class SecretRedaction(AbstractCapability):
     async def before_model_request(self, ctx, request_context):
         if not STORE.active:
             return request_context
+        changed: dict[str, Any] = {}
         messages = redact_messages(request_context.messages)
-        if messages is request_context.messages:
-            return request_context
-        return replace(request_context, messages=messages)
+        if messages is not request_context.messages:
+            changed["messages"] = messages
+        # What is sent as instructions; `ModelRequest.instructions` is only its record.
+        parameters = request_context.model_request_parameters
+        parts = redact_value(parameters.instruction_parts)
+        if parts is not parameters.instruction_parts:
+            changed["model_request_parameters"] = replace(parameters, instruction_parts=parts)
+        return replace(request_context, **changed) if changed else request_context

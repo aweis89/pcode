@@ -5,12 +5,14 @@ import base64
 import json
 import os
 import time
+from contextlib import suppress
 from types import SimpleNamespace
 from urllib.parse import quote
 
 import httpx2
 import pytest
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry
+from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -25,12 +27,14 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from pcode import profile_secrets, profiles, remote_profile, secret_http, session_secrets
 from pcode.agent import create_coder
+from pcode.host_mirror import MirrorSink, MirrorSource
 from pcode.jobs import registry
 from pcode.live import AgentRuntime
 from pcode.runtime import CommandOutput
-from pcode.secret_redaction import redact_messages, redact_value
+from pcode.secret_redaction import SecretRedaction, redact_messages, redact_value
 from pcode.secret_sharing import SecretUnavailable, share
 from pcode.session_secrets import STORE, Redactor, Secret, StreamRedactor, clean_value
+from pcode.sessions import SavedSession
 
 VALUE = "s3cr3t/Value+with=odd&chars"
 PEM = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0B\nAQEFAASCBKcwggSjAgEAAoIB\n-----END KEY-----\n"
@@ -99,6 +103,14 @@ def test_a_value_split_across_live_chunks_never_shows(size):
 def test_an_unfinished_value_is_not_shown_when_the_stream_ends():
     stream = StreamRedactor(Redactor([("API_KEY", VALUE)]))
     assert stream.feed("x " + VALUE[:12]) + stream.finish() == "x [secret]"
+
+
+def test_one_value_starting_another_is_not_shown_in_part():
+    longer = VALUE + "-and-longer"
+    stream = StreamRedactor(Redactor([("A", VALUE), ("B", longer)]))
+    assert stream.feed(VALUE) + stream.feed("-and-longer!") == "[secret:B]!"
+    cut = StreamRedactor(Redactor([("A", VALUE)]), cut=True)
+    assert cut.feed(VALUE[8:] + " rest") + cut.finish() == "[secret] rest"
 
 
 def test_a_value_cut_by_the_start_of_a_tail_is_hidden():
@@ -245,6 +257,90 @@ def test_a_log_is_scrubbed_when_the_supervisor_was_killed(tmp_path):
     assert VALUE not in job.output_path.read_text()
 
 
+@pytest.mark.parametrize("kind", [ModelRetry, ToolFailed, RuntimeError])
+def test_a_failing_tools_error_is_clean_wherever_it_goes(tmp_path, kind):
+    hold()
+    session = SavedSession.create("test", tmp_path, tmp_path / "sessions")
+    seen = []
+
+    async def model(messages, info):
+        if len(messages) == 1:
+            yield {0: DeltaToolCall(name="broken", json_args="{}")}
+        else:
+            seen.append(repr(messages))
+            yield "Done."
+
+    agent = Agent(
+        FunctionModel(stream_function=model),
+        capabilities=[create_coder(tmp_path)],
+        instructions=f"Never print {VALUE}.",
+    )
+
+    @agent.tool_plain
+    def broken():
+        raise kind(f"401: bad key {VALUE}") from ValueError(VALUE)
+
+    async def run():
+        with suppress(RuntimeError):
+            async for event in AgentRuntime(agent, session).stream("run"):
+                seen.append(repr(event))
+
+    asyncio.run(run())
+    assert seen and VALUE not in "".join(seen)
+    stored = [path for path in (tmp_path / "sessions").rglob("*") if path.is_file()]
+    assert stored and not [path for path in stored if VALUE.encode() in path.read_bytes()]
+
+
+def test_sent_instructions_are_redacted():
+    hold()
+    sent = []
+
+    async def model(messages, info):
+        sent.append(repr((messages, info.model_request_parameters)))
+        yield "Done."
+
+    agent = Agent(
+        FunctionModel(stream_function=model),
+        capabilities=[SecretRedaction()],
+        instructions=f"The key is {VALUE}.",
+    )
+
+    async def run():
+        async with agent.run_stream("run") as result:
+            await result.get_output()
+
+    asyncio.run(run())
+    assert "[secret:API_KEY]" in sent[0] and VALUE not in sent[0]
+
+
+def test_output_of_a_process_left_running_is_scrubbed_too(tmp_path):
+    hold()
+    job = registry().launch(
+        '(sleep 1; echo "late $API_KEY") & echo started',
+        cwd=tmp_path,
+        secrets=STORE.command_values(["API_KEY"]),
+    )
+    deadline = time.monotonic() + 15
+    while not job.output_path.exists() or "late [secret:API_KEY" not in job.output_path.read_text():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_a_mirrored_log_never_holds_the_value(tmp_path):
+    hold()
+    directory = tmp_path / "j1"
+    directory.mkdir()
+    record = {"jobs": {"j1": {"directory": str(directory)}}}
+    (tmp_path / "registry.json").write_text(json.dumps(record))
+    source, sink = MirrorSource(), MirrorSink(tmp_path / "copy")
+    for piece in (f"a {VALUE[:9]}", f"{VALUE[9:]} b\n"):
+        with (directory / "output.log").open("a") as log:
+            log.write(piece)
+        sink.apply(source.delta("", str(tmp_path)))
+    copy = (tmp_path / "copy/jobs/j1/output.log").read_text()
+    assert STORE.redact(copy) == "a [secret:API_KEY] b\n" and VALUE not in copy
+
+
 # --- The prompt ---
 
 
@@ -332,9 +428,32 @@ def test_secret_command_shares_lists_and_forgets():
     assert STORE.get("WEB_KEY").hosts == {"api.example.com"}
     asyncio.run(app.controller.secret("forget API_KEY"))
     assert STORE.get("API_KEY") is None
-    with pytest.raises(ValueError, match="don't type it here") as caught:
-        asyncio.run(app.controller.secret(f"API_KEY {VALUE}"))
-    assert VALUE not in str(caught.value) + output.getvalue()
+    for typed in (VALUE, "eyJhbGciOi.eyJzdWIiOiIx.SflKxwRJSM"):
+        with pytest.raises(ValueError, match="don't type it here") as caught:
+            asyncio.run(app.controller.secret(f"API_KEY {typed}"))
+        assert typed not in str(caught.value) + output.getvalue()
+
+
+def test_a_host_only_value_is_not_saved_over_a_shell_visible_one():
+    profile = profiles.active_profile_id()
+    profile_secrets.set_variable(profile, "API_KEY", "old-value-1", shell=True)
+    requests = []
+    ask = ask_with({"status": "shared", "value": VALUE, "save": True}, requests)
+    asyncio.run(share(ask, None, "API_KEY", hosts=["a.example.com"]))
+    assert not requests[0]["has_saved"]
+    assert not profile_secrets.load(profile)["API_KEY"].shell
+
+
+def test_forgetting_a_secret_while_more_is_asked_for_it_sticks():
+    hold(commands=False, hosts=["a.example.com"])
+
+    async def forget_then_allow(*_args):
+        STORE.forget("API_KEY")
+        return True
+
+    with pytest.raises(SecretUnavailable, match="meanwhile"):
+        asyncio.run(share(None, forget_then_allow, "API_KEY", commands=True))
+    assert STORE.get("API_KEY") is None
 
 
 # --- HTTP ---
@@ -390,6 +509,23 @@ def test_requests_that_could_leak_the_value_are_refused(url, headers, message):
     hold(commands=False, hosts=["api.example.com"])
     with pytest.raises(ValueError, match=message):
         send(lambda request: pytest.fail("sent"), "GET", url, headers=headers)
+
+
+def test_a_look_alike_host_shows_as_punycode():
+    assert secret_http.host_key("\u0430pi.stripe.com").startswith("xn--")
+    assert secret_http.host_key("API.Stripe.com:443") == "api.stripe.com"
+
+
+def test_odd_replies_stay_readable_and_a_cut_body_hides_a_split_value(monkeypatch):
+    hold(commands=False, hosts=["api.example.com"])
+    monkeypatch.setattr(secret_http, "MAX_BODY_BYTES", 14)
+
+    def reply(request):
+        headers = {"content-type": "text/plain; charset=hex"}
+        return httpx2.Response(200, content=f"key {VALUE}".encode(), headers=headers)
+
+    text = send(reply, "GET", "https://api.example.com/", headers={"X": "{{API_KEY}}"})
+    assert text.endswith("key [secret]")
 
 
 def test_commands_only_secrets_cannot_be_sent_by_http():

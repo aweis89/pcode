@@ -435,6 +435,8 @@ final class ComposerSession: ObservableObject {
     var secretAlert: NSAlert?
     /// Names the open prompt when it is a `share_secret` one, so the host can dismiss it.
     var secretToken: String?
+    /// Where it was opened. A sheet waiting behind another has no `sheetParent` yet.
+    weak var secretWindow: NSWindow?
     /// The pane's `/btw` drawer (`ComposerSession+Btw.swift`, `NativeBtwDrawer`).
     lazy var btwDrawer = Drawer(onFocusInput: { [weak self] in self?.focus() })
     /// The side chat's own composer: its draft, history and model pick.
@@ -629,7 +631,7 @@ final class ComposerSession: ObservableObject {
         filePicker?.cancel()
         stopped = true
         // A secret prompt for this pane must not outlive it: cancelling answers the host nil.
-        if let alert = secretAlert, let parent = alert.window.sheetParent {
+        if let alert = secretAlert, let parent = alert.window.sheetParent ?? secretWindow {
             parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
         }
         popoverRefocuses = false

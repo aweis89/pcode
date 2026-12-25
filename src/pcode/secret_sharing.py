@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import secrets
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import replace
@@ -27,6 +28,10 @@ Confirm = Callable[..., Awaitable[bool]]
 UNAVAILABLE = (
     "Nobody can be asked for a secret: no Pcode.app window or terminal is attached to this "
     "session, or it is controlled remotely."
+)
+# Strict enough that a token typed by mistake (a JWT has dots too) isn't taken for a host.
+_HOST = re.compile(
+    r"(?:localhost|(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,23}|\d+(?:\.\d+){3})(?::\d{1,5})?"
 )
 # Two prompts at once would leave the second unanswered (a pane shows one at a time).
 _locks: dict[int, asyncio.Lock] = {}
@@ -85,6 +90,8 @@ async def _widen(confirm, held: Secret, reason: str, commands: bool, hosts) -> S
             f"The user didn't allow {held.name} for {extra.uses()}. It still works for "
             f"{held.uses()}."
         )
+    if STORE.get(held.name) is not held:
+        raise SecretUnavailable(f"{held.name} was changed or forgotten meanwhile.")
     STORE.put(wider)
     return wider
 
@@ -96,6 +103,8 @@ async def _ask_value(ask, name: str, reason: str, commands: bool, hosts) -> tupl
         raise SecretUnavailable(UNAVAILABLE)
     profile = active_profile_id()
     stored = profile_secrets.load(profile).get(name)
+    if stored is not None and stored.shell and not commands:
+        stored = None  # Every command can read that one, so it can't be kept to some hosts.
     draft = Secret(name, "", commands=commands, hosts=frozenset(hosts))
     answer = await ask(
         {
@@ -116,7 +125,9 @@ async def _ask_value(ask, name: str, reason: str, commands: bool, hosts) -> tupl
         value = clean_value(answer["value"])
         if answer.get("save") is True:
             try:
-                profile_secrets.set_variable(profile, name, value)
+                # One kept from commands must not take over an entry they can all read.
+                shell = None if commands else False
+                profile_secrets.set_variable(profile, name, value, shell=shell)
                 note = "Saved to this profile."
             except (OSError, ValueError) as error:
                 note = f"It could not be saved to the profile: {error}"
@@ -178,7 +189,7 @@ async def run_command(view, argument: str) -> None:
             return
         case [name, *hosts]:
             # A value typed here would be in the prompt history: never echo it back.
-            if any("." not in host and "localhost" not in host for host in hosts):
+            if not all(_HOST.fullmatch(host) for host in hosts):
                 raise ValueError(
                     "Usage: /secret NAME [HOST ...]. The value is asked for next; "
                     "don't type it here."

@@ -118,12 +118,21 @@ extension HostRequests {
         // Host requests arrive on the main queue (`HostRPCClient`).
         let pane = session.paneLabel
         let prompt = MainActor.assumeIsolated { SecretPrompt(request: request, pane: pane) }
+        present(prompt, on: window, session: session, completion: completion)
+    }
+
+    static func present(
+        _ prompt: SecretPrompt, on window: NSWindow, session: ComposerSession,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
         session.secretAlert = prompt.alert
         session.secretToken = prompt.token
+        session.secretWindow = window
         // The closure keeps the prompt alive for as long as the sheet is up.
         prompt.alert.beginSheetModal(for: window) { [weak session] response in
             session?.secretAlert = nil
             session?.secretToken = nil
+            session?.secretWindow = nil
             completion(prompt.reply(for: response))
         }
     }
@@ -131,7 +140,7 @@ extension HostRequests {
     /// The turn that asked is gone. A late dismissal must not close a newer prompt.
     static func dismissSecret(token: String, session: ComposerSession) {
         guard !token.isEmpty, session.secretToken == token,
-              let alert = session.secretAlert, let parent = alert.window.sheetParent else { return }
+              let alert = session.secretAlert, let parent = alert.window.sheetParent ?? session.secretWindow else { return }
         parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
     }
 }

@@ -475,7 +475,9 @@ class _OutputStream:
         self.matchable = ""
         self.truncated = False
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.redactor = StreamRedactor(STORE.redactor) if STORE.active else None
+        self.redactor = (
+            StreamRedactor(STORE.redactor, cut=self.start_offset > 0) if STORE.active else None
+        )
 
     @staticmethod
     def _tail_offset(job: Job) -> int:

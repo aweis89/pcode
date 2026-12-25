@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable
 from urllib.parse import quote_plus
 
-from pcode.session_secrets import STORE, SecretStore
+from pcode.session_secrets import STORE, Redactor, SecretStore, StreamRedactor
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
 MAX_BODY_BYTES = 1_000_000
@@ -44,7 +44,9 @@ def _parse(url: str):
 
 
 def _key(parsed) -> str:
-    host = f"[{parsed.host}]" if ":" in parsed.host else parsed.host
+    # As sent (punycode), so a look-alike letter shows for what it is in the prompt.
+    host = parsed.raw_host.decode("ascii").lower()
+    host = f"[{host}]" if ":" in host else host
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     return host if port == 443 else f"{host}:{port}"
 
@@ -134,21 +136,27 @@ async def send(
             transport=transport,
         ) as client:
             async with client.stream(method, parsed, headers=filled, content=content) as reply:
-                return store.redact(await _render(reply))
+                return await _render(reply, store.redactor)
     except (httpx2.HTTPError, UnicodeError) as error:
         detail = store.redact(str(error)) or type(error).__name__
         raise ValueError(f"The request to {host} failed: {detail}") from None
 
 
-async def _render(reply) -> str:
+async def _render(reply, redactor: Redactor) -> str:
     data = bytearray()
     async for chunk in reply.aiter_bytes():
         data += chunk
         if len(data) > MAX_BODY_BYTES:
             break
-    text = bytes(data[:MAX_BODY_BYTES]).decode(reply.encoding or "utf-8", errors="replace")
+    try:
+        text = data[:MAX_BODY_BYTES].decode(reply.encoding or "utf-8", errors="replace")
+    except LookupError:  # The server named an encoding there isn't one for.
+        text = data[:MAX_BODY_BYTES].decode("utf-8", errors="replace")
+    # As a stream, so a value split by the cut doesn't show its first half.
+    stream = StreamRedactor(redactor)
+    text = stream.feed(text) + stream.finish()
     lines = [f"HTTP {reply.status_code} {reply.reason_phrase}".rstrip()]
     lines += [f"{name}: {reply.headers[name]}" for name in _SHOWN_HEADERS if name in reply.headers]
     if len(data) > MAX_BODY_BYTES:
         lines.append(f"(body cut at {MAX_BODY_BYTES:,} bytes)")
-    return "\n".join([*lines, "", text])
+    return "\n".join([redactor.redact("\n".join(lines)), "", text])

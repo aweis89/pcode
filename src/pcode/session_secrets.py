@@ -21,17 +21,23 @@ import base64
 import json
 import mmap
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
 # Shorter values would match ordinary text everywhere.
 MIN_LENGTH = 8
+# Every request is searched for every value; this fits any key or certificate.
+MAX_LENGTH = 8_192
 # A multi-line value's lines are matched one by one too, when long enough to be distinctive.
 _MIN_LINE = 16
 # A piece of a value at the edge of a cut-off read shorter than this is left alone.
 _MIN_FRAGMENT = 4
+# Texts of at least this length are remembered as clean, this many at a time.
+_REMEMBER = 200
+_REMEMBERED = 4_096
 _PADDED = re.compile(r"\[secret:([A-Za-z_][A-Za-z0-9_]*)\*+\]")
 
 
@@ -65,6 +71,8 @@ def clean_value(value: str) -> str:
             f"Values shorter than {MIN_LENGTH} characters can't be hidden reliably, "
             "so they can't be shared."
         )
+    if len(value) > MAX_LENGTH:
+        raise ValueError(f"Values longer than {MAX_LENGTH:,} characters can't be shared.")
     return value + "\n" if "\n" in value else value
 
 
@@ -113,11 +121,21 @@ class Redactor:
         # Longest first, so a value containing another is replaced whole.
         self.patterns = sorted(self.names, key=len, reverse=True)
         self._regex = re.compile("|".join(map(re.escape, self.patterns)) or r"(?!)")
+        # Long texts already found clean: the same history is checked on every request.
+        self._clean: set[str] = set()
 
     def redact(self, text: str, *, cut: bool = False) -> str:
         """`text` without the values; `cut` when its start was cut off, perhaps mid-value."""
-        if not self.patterns:
+        if not self.patterns or text in self._clean:
             return text
+        found = self._redact(text, cut)
+        if not cut and found == text and len(text) >= _REMEMBER:
+            if len(self._clean) >= _REMEMBERED:
+                self._clean.clear()
+            self._clean.add(text)
+        return found
+
+    def _redact(self, text: str, cut: bool) -> str:
         if cut and (size := self._leading_fragment(text)):
             text = "[secret]" + text[size:]
         text = self._regex.sub(lambda match: f"[secret:{self.names[match[0]]}]", text)
@@ -140,6 +158,29 @@ class Redactor:
                     break
         return longest
 
+    def split(self, text: str) -> int:
+        """Where `text` can be cut so that no value, whole or begun, crosses the cut."""
+        cut = len(text) - self.trailing_fragment(text)
+        for match in self._regex.finditer(text):
+            if match.start() < cut < match.end():
+                return match.start()
+        return cut
+
+    def mask(self, data: bytes) -> bytes:
+        """`data` with the values overwritten, every other byte where it was."""
+        return self._bytes_regex.sub(
+            lambda match: _mask(self._byte_names[match[0]], len(match[0])), data
+        )
+
+    @cached_property
+    def _byte_names(self) -> dict[bytes, str]:
+        return {pattern.encode(): name for pattern, name in self.names.items()}
+
+    @cached_property
+    def _bytes_regex(self) -> re.Pattern[bytes]:
+        ordered = sorted(self._byte_names, key=len, reverse=True)
+        return re.compile(b"|".join(map(re.escape, ordered)) or rb"(?!)")
+
     def scrub_file(self, path: Path) -> None:
         """Overwrite the values in a file, keeping every byte offset.
 
@@ -148,15 +189,12 @@ class Redactor:
         """
         if not self.patterns:
             return
-        names = {pattern.encode(): name for pattern, name in self.names.items()}
-        ordered = sorted(names, key=len, reverse=True)
-        regex = re.compile(b"|".join(map(re.escape, ordered)))
         with path.open("r+b") as file:
             if not file.seek(0, 2):
                 return
             with mmap.mmap(file.fileno(), 0) as data:
-                for start, end in [match.span() for match in regex.finditer(data)]:
-                    data[start:end] = _mask(names[data[start:end]], end - start)
+                for start, end in [match.span() for match in self._bytes_regex.finditer(data)]:
+                    data[start:end] = self.mask(data[start:end])
 
 
 def _mask(name: str, length: int) -> bytes:
@@ -168,20 +206,25 @@ def _mask(name: str, length: int) -> bytes:
 class StreamRedactor:
     """Redacts text that arrives in pieces, holding back what may be half a value."""
 
-    def __init__(self, redactor: Redactor) -> None:
+    def __init__(self, redactor: Redactor, *, cut: bool = False) -> None:
         self._redactor = redactor
         self._held = ""
+        # Whether the first piece may start partway through a value.
+        self._cut = cut
 
     def feed(self, text: str) -> str:
-        text = self._redactor.redact(self._held + text)
-        size = self._redactor.trailing_fragment(text)
-        self._held = text[len(text) - size :]
-        return text[: len(text) - size]
+        text = self._held + text
+        size = self._redactor.split(text)
+        self._held = text[size:]
+        shown = self._redactor.redact(text[:size], cut=self._cut)
+        self._cut = self._cut and not size
+        return shown
 
     def finish(self) -> str:
         """What was held back, unless it is long enough to give part of a value away."""
-        held, self._held = self._held, ""
-        return held if len(held) < _MIN_FRAGMENT else "[secret]"
+        held, self._held = self._redactor.redact(self._held, cut=self._cut), ""
+        size = self._redactor.trailing_fragment(held)
+        return held if size < _MIN_FRAGMENT else held[: len(held) - size] + "[secret]"
 
 
 class SecretStore:
@@ -246,6 +289,11 @@ class SecretStore:
 STORE = SecretStore()
 
 
-def scrub_log(path: Path, names: Iterable[str], env: Mapping[str, str]) -> None:
-    """For the job supervisor: clean a finished job's log of the values it was given."""
-    Redactor((name, env[name]) for name in names if env.get(name)).scrub_file(path)
+def scrub_log(path: Path, names: Iterable[str], env: Mapping[str, str]) -> Callable[[], None]:
+    """For the job supervisor: clean its log of the values it was given.
+
+    Returns what does it again, for processes that outlive the command.
+    """
+    redactor = Redactor([(name, env[name]) for name in names if env.get(name)])
+    redactor.scrub_file(path)
+    return lambda: redactor.scrub_file(path)

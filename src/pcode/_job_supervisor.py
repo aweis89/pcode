@@ -30,6 +30,7 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
     got_term = False
     snapshot: dict = {"pid": None, "started_at": None}
     resources_mod = None
+    rescrub = None
 
     def importable() -> None:
         # The script may run with -I: import from this installation, not
@@ -218,7 +219,7 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
                     importable()
                     from pcode.session_secrets import scrub_log
 
-                    scrub_log(directory / "output.log", options["secrets"], os.environ)
+                    rescrub = scrub_log(directory / "output.log", options["secrets"], os.environ)
                 except Exception as exc:
                     output.write(
                         f"Job supervisor: log not scrubbed: {type(exc).__name__}\n".encode()
@@ -231,6 +232,13 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
                 try:
                     if cleaned:
                         publish(code)
+                    if rescrub is not None:
+                        # What the command left running may still print what it was given.
+                        with contextlib.suppress(OSError, ValueError):
+                            while not cancelled() and children():
+                                time.sleep(1)
+                                rescrub()
+                            rescrub()
                 finally:
                     if os.name != "nt" and stopped and snapshot["pid"] and cleaned:
                         # Only sweep our own pgrp after verified cleanup, lease

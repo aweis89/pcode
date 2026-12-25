@@ -67,6 +67,9 @@ def redact(text: str) -> str:
     Not for the screen: the model has already seen what pcode displays, and
     keyword matching rewrites ordinary code.
     """
+    from pcode.session_secrets import STORE
+
+    text = STORE.redact(text)
     for name, value in os.environ.items():
         if len(value) >= 8 and re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|ACCESS_KEY", name):
             text = text.replace(value, "[redacted]")

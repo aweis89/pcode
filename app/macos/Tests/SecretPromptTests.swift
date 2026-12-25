@@ -52,4 +52,58 @@ import Testing
         HostRequests.shareSecret(["name": "KEY"], session: session) { status = $0["status"] as? String }
         #expect(status == "unavailable")
     }
+
+    private func session() -> ComposerSession {
+        ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PromptHistory(drafts: nil))
+    }
+
+    private func window() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        return window
+    }
+
+    private func until(_ done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    @Test func typingAndPressingShareAnswersTheHost() async throws {
+        let session = session(), window = window(), prompt = prompt()
+        defer { session.stop(); window.close() }
+        var reply: [String: Any]?
+        HostRequests.present(prompt, on: window, session: session) { reply = $0 }
+        try await until { prompt.field.window != nil && window.attachedSheet != nil }
+        prompt.alert.window.makeFirstResponder(prompt.field)
+        let editor = try #require(prompt.field.currentEditor() as? NSTextView)
+        editor.insertText("typed-value-1", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(prompt.alert.buttons[0].isEnabled)
+        prompt.alert.buttons[0].performClick(nil)
+        try await until { reply != nil }
+        #expect(reply?["value"] as? String == "typed-value-1")
+        #expect(session.secretAlert == nil && session.secretToken == nil)
+    }
+
+    @Test(arguments: [false, true]) func dismissingClosesOnlyTheMatchingPrompt(queued: Bool) async throws {
+        let session = session(), window = window(), prompt = prompt()
+        defer { session.stop(); window.close() }
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        if queued { window.beginSheet(other) { _ in } }
+        var replies: [String] = []
+        HostRequests.present(prompt, on: window, session: session) {
+            replies.append($0["status"] as? String ?? "")
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        HostRequests.dismissSecret(token: "older", session: session)
+        #expect(replies.isEmpty)
+        HostRequests.dismissSecret(token: "t1", session: session)
+        if queued { window.endSheet(other) }
+        try await until { !replies.isEmpty }
+        #expect(replies == ["declined"])
+    }
 }
