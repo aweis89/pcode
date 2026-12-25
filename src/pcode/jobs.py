@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pcode import change_events, session_prs
+from pcode.session_secrets import STORE
 
 # Logs of finished jobs are kept so the model can re-read output it already
 # summarized, but not forever: each job owns a directory, and a long session
@@ -137,6 +138,8 @@ class Job:
     receipt: change_events.CommitReceipt | None = field(default=None, repr=False)
     # The session directory to save a pull request to, for a command that could create one.
     pulls: Path | None = None
+    # Names of the shared secrets it was given (`pcode.session_secrets`), never values.
+    secrets: tuple[str, ...] = ()
 
     @property
     def queued(self) -> bool:
@@ -269,8 +272,12 @@ class JobRegistry:
         resource: str = "",
         owner_pid: int | None = None,
         pulls: Path | None = None,
+        secrets: Mapping[str, str] | None = None,
     ) -> Job:
-        """Launch a detached job, or bind its lifetime to this process for operations."""
+        """Launch a detached job, or bind its lifetime to this process for operations.
+
+        `secrets` joins this command's environment only, and its log is scrubbed of them.
+        """
         if owner_pid is not None and owner_pid != os.getpid():
             raise ValueError("Job owner must be the launching process")
         if resource and (not resource.strip() or not resource.isprintable()):
@@ -283,6 +290,8 @@ class JobRegistry:
             path = env.get("PATH", os.defpath)
             if "/usr/sbin" not in path.split(os.pathsep):
                 env["PATH"] = path + os.pathsep + "/usr/sbin"
+        if secrets:
+            env = {**(os.environ if env is None else env), **secrets}
         self._counter += 1
         home = self._directory()
         if home is None:
@@ -314,10 +323,13 @@ class JobRegistry:
                             "prefix": prefix,
                             "state": str(_state_home().absolute()),
                             "profile": os.environ.get("PCODE_PROFILE_ID", ""),
+                            "secrets": sorted(secrets or ()),
                         }
                     )
                 )
             else:
+                if secrets:
+                    argv.append(json.dumps({"secrets": sorted(secrets)}))
                 argv = [*prefix, *argv]
             submitted = time.time()
             process = subprocess.Popen(
@@ -347,6 +359,7 @@ class JobRegistry:
             purpose=purpose,
             session=self.session,
             pulls=pulls,
+            secrets=tuple(sorted(secrets or ())),
         )
         self.jobs[job.id] = job
         self._save()
@@ -571,6 +584,10 @@ class JobRegistry:
                 status = self._read_status(job) or {}
                 if status.get("exit_code") is None:
                     status["exit_code"] = -signal.SIGKILL
+                    if job.secrets:
+                        # Killed before its supervisor could clean the log.
+                        with contextlib.suppress(OSError, ValueError):
+                            STORE.redactor.scrub_file(job.output_path)
             if status is None:
                 continue
             if job.resource and not job.ticket and status.get("ticket"):
@@ -666,7 +683,8 @@ class JobRegistry:
                 data = source.read(max_bytes)
         except OSError:
             return "", False
-        return data.decode("utf-8", errors="replace"), size > len(data)
+        truncated = size > len(data)
+        return STORE.redact(data.decode("utf-8", errors="replace"), cut=truncated), truncated
 
     def stop(self, job: Job) -> bool:
         """Stop the job's whole process group. Returns whether it was running.

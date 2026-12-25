@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from pcode import agent_policy, claude_notices, stale_retry
+from pcode import agent_policy, claude_notices, secret_sharing, stale_retry
 from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
@@ -380,6 +380,9 @@ class SessionView(Protocol):
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
     async def read_asides(self, thread: str | None = None): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
+    # A secret for the agent to use by name; the dicts are described in `pcode.secret_sharing`.
+    async def share_secret(self, request: dict) -> dict | None: ...
+    def dismiss_secret(self, token: str) -> None: ...
     async def mcp_confirm(self, server: str, message: str, token: str = "") -> str: ...
     def mcp_dismiss(self, token: str) -> None: ...
 
@@ -933,6 +936,14 @@ class SessionController:
                 free_arguments=True,
                 argument_provider=self.profile_env_arguments,
                 group="Model",
+            ),
+            Command(
+                "/secret",
+                "Share a secret the agent can use but not see: NAME [HOST ...] / forget NAME",
+                self.secret,
+                free_arguments=True,
+                argument_provider=secret_sharing.command_arguments,
+                group="Session",
             ),
             Command(
                 "/jobs",
@@ -2472,12 +2483,8 @@ class SessionController:
         self.set_cancel_policy("detach")
         await self.session_model.adopt_failover(generation)
         # Not a `$MODEL` turn, which would go on with the conversation's own model.
-        retrying = (
-            failure is not None
-            and chosen is None
-            and not provider_wake
-            and stale_retry.retry_elsewhere(self, failure)
-        )
+        may_retry = failure is not None and chosen is None and not provider_wake
+        retrying = may_retry and stale_retry.retry_elsewhere(self, failure)
         # Moving to another process, it reads as any turn a restart stops does.
         outcome = "cancelled" if cancelled or retrying else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
@@ -2997,6 +3004,9 @@ class SessionController:
         # environment was fixed when the session started.
         profile_secrets.apply(profile_id)
         self.view.note(f"{done}. Shell commands see the change from the next session.")
+
+    async def secret(self, argument: str) -> None:
+        await secret_sharing.run_command(self.view, argument)
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
@@ -3547,6 +3557,7 @@ class SessionController:
             browser_action=getattr(self.view, "browser_action", None),
             gui_action=getattr(self.view, "gui_action", None),
             confirm=getattr(self.view, "confirm", None),
+            share_secret=getattr(self.view, "share_secret", None),
             workspace_action=(
                 getattr(self.view, "workspace_action", None) if self.conductor_mode else None
             ),

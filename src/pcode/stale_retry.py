@@ -69,3 +69,12 @@ def may_restart(host) -> bool:
         or host._host_asides
         or host.view.viewers
     )
+
+
+def restart(host) -> bool:
+    """Restart `host` for a turn its old code broke; False if it may not."""
+    host.push_state()  # A first turn that failed at once has yet to name its session.
+    if not may_restart(host) or "id" not in host.restart(interrupt=True):
+        return False
+    host.retrying = True
+    return True

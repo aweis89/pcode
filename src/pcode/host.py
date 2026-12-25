@@ -900,7 +900,7 @@ class HostView:
         self._host.emit("turn_started", (text,), kwargs)
 
     def restart_to_retry(self) -> bool:
-        return self._host.restart_to_retry()
+        return stale_retry.restart(self._host)
 
     async def after_turn(self) -> None:
         self._host.turn_finished()
@@ -1083,6 +1083,17 @@ class HostView:
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
         with self._host.awaiting_user():
             return await self._ask("read_secret", title, prompt, detail)
+
+    async def share_secret(self, request: dict) -> dict | None:
+        from pcode.secret_sharing import ask_client
+
+        client = self._host.running_command
+        if client is None or client.headless:
+            client = self._host.latest_client()
+        if remote_profile.active() is not None or client is None:
+            return {"status": "unavailable"}
+        with self._host.awaiting_user():
+            return await ask_client(client.peer, request)
 
     async def mcp_confirm(self, server: str, message: str) -> str:
         from pcode.rpc import RemoteError
@@ -1318,7 +1329,7 @@ class SessionHost:
         self.carry: dict | None = None
         self.carried: dict | None = None
         self._handing_over: asyncio.Task | None = None
-        # Started by `restart_to_retry`, and no turn has worked since.
+        # Started by `stale_retry.restart`, and no turn has worked since.
         self.retrying = False
         # Open connections, counted from hello on: a terminal mid-handshake is not
         # a client yet, and must not find the host gone.
@@ -2503,14 +2514,6 @@ class SessionHost:
         else:
             self.stop()
         return {"id": self.successor}
-
-    def restart_to_retry(self) -> bool:
-        """Restart for a turn that code changed since this host started broke."""
-        self.push_state()  # A first turn that failed at once has yet to name its session.
-        if not stale_retry.may_restart(self) or "id" not in self.restart(interrupt=True):
-            return False
-        self.retrying = True
-        return True
 
     async def hand_over(self) -> None:
         """Stop mid-turn for a restart, leaving the successor what it needs to carry on."""
