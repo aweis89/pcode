@@ -12,6 +12,7 @@ distributions; Python's module has no recover API.
 """
 
 import fcntl
+import json
 import logging
 import os
 import shutil
@@ -191,26 +192,27 @@ def _drop_incomplete_snapshots(conn: sqlite3.Connection) -> int:
     A message row is shared by every snapshot that includes it, so one lost
     row can empty a whole run of its snapshots, not just its newest.
     """
-    incomplete = [
-        seq
-        for (seq,) in conn.execute(
-            """
-            SELECT s.seq FROM snapshots s
-            WHERE NOT json_valid(s.messages)
-            OR (
-                json_type(s.messages, '$.stored_messages') = 'integer'
-                AND json_extract(s.messages, '$.stored_messages') != (
-                    SELECT count(*) FROM snapshot_message_refs r
-                    JOIN snapshot_messages m ON m.sha256 = r.sha256
-                    WHERE r.snapshot_seq = s.seq AND json_valid(m.message)
-                )
-            )
-            """
-        )
-    ]
+    from pcode.sessions import snapshot_messages
+
+    checked: set[str] = set()  # Snapshots share most of their messages.
+
+    def complete(seq: int) -> bool:
+        try:
+            for message in snapshot_messages(conn, seq):
+                if message not in checked:
+                    json.loads(message)
+                    checked.add(message)
+        except ValueError:
+            return False
+        return True
+
+    seqs = [seq for (seq,) in conn.execute("SELECT seq FROM snapshots")]
+    incomplete = [seq for seq in seqs if not complete(seq)]
     for seq in incomplete:
-        conn.execute("DELETE FROM snapshot_message_refs WHERE snapshot_seq = ?", (seq,))
+        # The row first: Harness's trigger then hands an older snapshot the messages it
+        # shared with this one.
         conn.execute("DELETE FROM snapshots WHERE seq = ?", (seq,))
+        conn.execute("DELETE FROM snapshot_message_refs WHERE snapshot_seq = ?", (seq,))
     return len(incomplete)
 
 

@@ -533,30 +533,43 @@ def resolve_session(selector: str, root: Path | None = None, workspace: Path | N
     return root / matches[0].id
 
 
-def snapshot_messages_json(connection: sqlite3.Connection, seq: int, text: str) -> str:
-    """Snapshot row `seq`'s messages as a JSON list.
-
-    For read-only tools that query `snapshots` directly; the store's own reads
-    already do this. Raises ValueError for a row missing a stored message.
-    """
-    if not text.lstrip().startswith("{"):
-        return text  # An empty history, which Harness stores as it is.
-    expected = json.loads(text).get("stored_messages")
-    if not isinstance(expected, int):
-        raise ValueError("snapshot row holds neither messages nor references")
-    found = [
-        message
-        for (message,) in connection.execute(
-            "SELECT m.message FROM snapshot_message_refs r"
-            " LEFT JOIN snapshot_messages m ON m.sha256 = r.sha256"
-            " WHERE r.snapshot_seq = ? ORDER BY r.position",
+def _stored_messages(connection: sqlite3.Connection, seq: int) -> dict[int, str]:
+    """The messages the store still holds for snapshot `seq`, by position in its history."""
+    found = dict(
+        connection.execute(
+            "SELECT r.position, m.message FROM snapshot_message_refs r"
+            " JOIN snapshot_messages m ON m.sha256 = r.sha256 WHERE r.snapshot_seq = ?",
             (seq,),
         )
-        if message is not None
-    ]
+    )
+    # Harness keeps an older snapshot as what differs from a newer one of its run, its
+    # base, which holds the first `prefix_len` messages for both.
+    row = connection.execute(
+        "SELECT base_seq, prefix_len FROM snapshots WHERE seq = ?", (seq,)
+    ).fetchone()
+    if row and row[0] is not None and row[1] and 0 not in found:
+        base = _stored_messages(connection, row[0])
+        found |= {position: text for position, text in base.items() if position < row[1]}
+    return found
+
+
+def snapshot_messages(connection: sqlite3.Connection, seq: int) -> list[str]:
+    """Each message of snapshot `seq` as JSON, for code that reads `snapshots` directly.
+
+    The store's own reads already do this. Raises ValueError for a snapshot missing a
+    stored message.
+    """
+    (text,) = connection.execute("SELECT messages FROM snapshots WHERE seq = ?", (seq,)).fetchone()
+    row = json.loads(text)
+    if isinstance(row, list):  # An older release's row, holding its history whole.
+        return [json.dumps(message) for message in row]
+    expected = row.get("stored_messages") if isinstance(row, dict) else None
+    if not isinstance(expected, int):
+        raise ValueError("snapshot row holds neither messages nor references")
+    found = _stored_messages(connection, seq)
     if len(found) != expected:
         raise ValueError(f"snapshot is missing {expected - len(found)} stored messages")
-    return "[" + ",".join(found) + "]"
+    return [found[position] for position in sorted(found)]
 
 
 def _snapshot_count(database: Path) -> int:
