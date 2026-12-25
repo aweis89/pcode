@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from pcode import agent_policy, claude_notices
+from pcode import agent_policy, claude_notices, stale_retry
 from pcode.activity import BusySource
 from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
@@ -74,7 +74,7 @@ from pcode.preferences import (
 )
 from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
-from pcode.running_turn import RunningTurn, Stop, Turns
+from pcode.running_turn import RunningTurn, Stop, Turns, interrupted_turn
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
 from pcode.session_effort import SessionEffort
 from pcode.session_model import SessionModel
@@ -341,6 +341,9 @@ class SessionView(Protocol):
     def turn_event(self, event) -> None: ...
     def turn_retry(self, text: str) -> None: ...
     def turn_ended(self) -> None: ...
+    # A turn failed on code changed since this process started: True if a new
+    # process is about to take the session over and try it again.
+    def restart_to_retry(self) -> bool: ...
     def finish_text(self) -> None: ...
     def show_output(self, event) -> None: ...
     def drop_output(self, call_id: str) -> None: ...
@@ -431,16 +434,6 @@ def delivered_job(event) -> str | None:
     ):
         return event.detail.partition(" ")[0]
     return None
-
-
-def interrupted_turn(runtime) -> bool:
-    """Whether the conversation's last turn stopped short of completing (cancelled, or cut off)."""
-    tree = getattr(runtime, "tree", None)
-    nodes = getattr(tree, "nodes", None)
-    if not isinstance(nodes, dict) or not tree.active:
-        return False
-    node = nodes.get(tree.active)
-    return node is not None and node.kind == "turn" and node.status in ("cancelled", "interrupted")
 
 
 class SessionController:
@@ -1889,7 +1882,9 @@ class SessionController:
         to release with `resume_here`, also after an error here.
         """
         self.hold_for_move()
-        self.turns.to_continue = False
+        # A turn that failed for `restart_to_retry` has nothing left to stop.
+        failed = self.turns.current if self.turns.current and self.turns.current.retry else None
+        self.turns.to_continue = failed is not None
         if self.compact_task is not None and not self.compact_task.done():
             self.view.note("Waiting for compaction to finish before moving.")
             await asyncio.wait({self.compact_task})
@@ -1916,7 +1911,7 @@ class SessionController:
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
         await self.turns.settled()
         if self.turns.to_continue:
-            self.turns.to_continue = self._continues(turn)
+            self.turns.to_continue = self._continues(turn or failed)
         self.side_questions.cancel()  # Summaries too.
         work = [
             task for task in (self.mcp_servers.task, self.logins.task) if task and not task.done()
@@ -1956,13 +1951,14 @@ class SessionController:
         self.mcp_servers.start_waiting_defaults()
         self.refresh_busy()
 
-    def continue_interrupted(self) -> bool:
+    def continue_interrupted(self, *, failed: bool = False) -> bool:
         """`/continue` the turn a move or restart stopped, ahead of anything queued.
 
         Only a turn that did stop short: one that completed meanwhile is left
-        alone, where `/continue` would answer it a second time.
+        alone, where `/continue` would answer it a second time. `failed` is for
+        one whose failure the restart was for (`restart_to_retry`).
         """
-        if not interrupted_turn(self.runtime):
+        if not interrupted_turn(self.runtime, failed=failed):
             return False
         try:
             self.continue_turn("", before_queue=True)
@@ -2479,7 +2475,15 @@ class SessionController:
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
         await self.session_model.adopt_failover(generation)
-        outcome = "cancelled" if cancelled else "failed" if failure else "done"
+        # Not a `$MODEL` turn, which would go on with the conversation's own model.
+        retrying = (
+            failure is not None
+            and chosen is None
+            and not provider_wake
+            and stale_retry.retry_elsewhere(self, failure)
+        )
+        # Moving to another process, it reads as any turn a restart stops does.
+        outcome = "cancelled" if cancelled or retrying else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
         if failure is not None:
@@ -2502,6 +2506,8 @@ class SessionController:
                     + ", ".join(f"[{job.id}] {job.label()}" for job in running[:3])
                     + ". Use /jobs to list or stop them."
                 )
+        elif retrying:
+            self.view.warning(stale_retry.NOTICE)
         elif failure:
             from pcode.diagnostics import stale_install
 
@@ -2510,7 +2516,7 @@ class SessionController:
             )
             if hint := stale_install():
                 self.view.warning(hint)
-        if (cancelled or failure) and runtime.session:
+        if (cancelled or failure) and not retrying and runtime.session:
             # A cancel is something the user asked for, so it has nothing worth
             # pointing at. Name the traceback file rather than the directory it
             # sits in: the frames are the point of looking.

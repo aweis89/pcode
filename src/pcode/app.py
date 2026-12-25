@@ -602,6 +602,9 @@ class PreviewApp:
         self.activity.command_outputs.pop(call_id, None)
         self.redraw()
 
+    def restart_to_retry(self) -> bool:
+        return False  # Running here, only the user can restart it.
+
     async def after_turn(self) -> None:
         await self.output.flush()
         if not self.running:

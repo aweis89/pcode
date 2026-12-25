@@ -48,6 +48,8 @@ class RunningTurn:
         self.node: str | None = None
         self.task: asyncio.Task | None = None
         self.stop: Stop | None = None
+        # It failed on code a restart replaces: the next process tries it again.
+        self.retry = False
         self.ended = False
 
 
@@ -139,3 +141,17 @@ class Turns:
 
     async def compacted(self) -> None:
         await self._compacted.wait()
+
+
+def interrupted_turn(runtime, *, failed: bool = False) -> bool:
+    """Whether the conversation's last turn stopped short of completing (cancelled, or cut off).
+
+    `failed` counts one that failed too.
+    """
+    tree = getattr(runtime, "tree", None)
+    nodes = getattr(tree, "nodes", None)
+    if not isinstance(nodes, dict) or not tree.active:
+        return False
+    node = nodes.get(tree.active)
+    statuses = ("cancelled", "interrupted", *(["failed"] if failed else []))
+    return node is not None and node.kind == "turn" and node.status in statuses

@@ -250,6 +250,7 @@ class Script:
     def __init__(self):
         self.gates: dict[str, asyncio.Event] = {}
         self.requests: list[list] = []
+        self.old_code = False
 
     def gate(self, name: str) -> asyncio.Event:
         return self.gates.setdefault(name, asyncio.Event())
@@ -269,6 +270,8 @@ class Script:
             yield "Steering received."
         elif prompt == "fail at once":
             raise RuntimeError("provider down")
+        elif prompt == "meet new code" and self.old_code:
+            raise ImportError("cannot import name 'new'", name="pcode.sessions")
         elif prompt == "make a plan":
             if isinstance(messages[-1].parts[-1], ToolReturnPart):
                 yield "Planned."
@@ -3277,6 +3280,92 @@ def test_a_successor_starts_from_the_host_with_its_session_and_profile(monkeypat
     successor = {"identity": "bbbb2222", "model": "m", "resume": "session-1", "profile": None}
     host_module.start_successor(successor)
     assert spawned == [successor]
+
+
+def test_a_turn_broken_by_an_update_is_tried_again_by_a_successor_once(
+    tmp_path, host_dir, monkeypatch
+):
+    """New source under old modules: the host restarts itself, and only the once."""
+    import pcode
+
+    monkeypatch.setattr(pcode, "STARTED", 0.0)
+
+    async def run():
+        script = Script()
+        script.old_code = True
+        host = await start_host("aaaa1111", tmp_path, script)
+        successors = []
+
+        async def succeed(old, script):
+            await asyncio.wait_for(old.stopped.wait(), 10)
+            await old.close()
+            old.controller.runtime.close()
+            saved = SavedSession.open(old.entry.session_id, tmp_path / "sessions")
+            carry = json.loads(json.dumps(old.carry))
+            successors.append(await start_host(old.successor, tmp_path, script, saved, carry))
+            return successors[-1]
+
+        try:
+            host.controller.submit("meet new code", "queue")
+            host.controller.submit("queued after", "queue")
+            await asyncio.wait_for(host.stopped.wait(), 10)
+            assert host.carry == {
+                "continue": True,
+                "messages": [("queued after", "queue")],
+                "commands": [],
+                "retrying": True,
+            }
+            shown = [name for name, _, _ in host.buffer]
+            assert "warning" in shown and "error" not in shown
+
+            # It fails the same way there: said this time, not restarted again.
+            still_old = Script()
+            still_old.old_code = True
+            second = await succeed(host, still_old)
+            await until(lambda: "error" in [name for name, _, _ in second.buffer])
+            await until(lambda: not second.busy)
+            assert asked(still_old) == ["meet new code"]
+            assert second.successor is None and second.retrying
+
+            # A turn that works makes a later update worth restarting for again.
+            second.controller.submit("hello", "queue")
+            await until(lambda: asked(still_old)[-1] == "hello" and not second.busy)
+            assert not second.retrying
+            second.controller.submit("meet new code", "queue")
+            fixed = Script()
+            third = await succeed(second, fixed)
+            await until(lambda: asked(fixed) == ["meet new code"] and not third.busy)
+            assert third.successor is None and not third.retrying
+        finally:
+            await stop_host(host)
+            for successor in successors:
+                await stop_host(successor)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("why", ["current source", "a terminal is attached", "another error"])
+def test_a_failed_turn_restarts_nothing_when(tmp_path, host_dir, monkeypatch, why):
+    import pcode
+
+    monkeypatch.setattr(pcode, "STARTED", float("inf") if why == "current source" else 0.0)
+
+    async def run():
+        script = Script()
+        script.old_code = True
+        host = await start_host("aaaa1111", tmp_path, script)
+        try:
+            if why == "a terminal is attached":
+                await attach(host)
+            prompt = "fail at once" if why == "another error" else "meet new code"
+            host.controller.submit(prompt, "queue")
+            await until(lambda: "error" in [name for name, _, _ in host.buffer])
+            await until(lambda: not host.busy)
+            assert host.successor is None and host.entry.outcome == "failed"
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
 
 
 def test_restart_entry_reports_a_successor_that_never_started(tmp_path, host_dir):
