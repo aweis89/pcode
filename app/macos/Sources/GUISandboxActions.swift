@@ -194,7 +194,7 @@ struct GUIActionTarget {
             }
             if let refusal = GUIGuards.typingRefusal(node) { return refusal.reply }
             (node as? AXElement)?.focus()
-            if node.isSingleLineField, !node.value.isEmpty { replacing = node as? AXElement }
+            if node.isSingleLineField { replacing = node as? AXElement }
             pid = node.pid
         } else {
             guard let last = session.lastPID ?? session.apps.last?.pid else {
@@ -210,8 +210,16 @@ struct GUIActionTarget {
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
         }
-        if let replacing, !replacing.selectAllText(), let a = GUIInput.keyCode("a") {
-            GUIInput.press(a, flags: .maskCommand, pid: pid)
+        if let replacing {
+            if !replacing.selectAllText(), !replacing.value.isEmpty {
+                // Keys go to whatever has focus: ⌘A there could select a whole document instead.
+                guard let focused, focused.isSingleLineField || CFEqual(focused.element, replacing.element),
+                      let a = GUIInput.keyCode("a") else {
+                    return GUISandbox.failure(.badArgs, "Couldn't select that field's old text to replace it; click the field first, then type without a ref.")
+                }
+                GUIInput.press(a, flags: .maskCommand, pid: pid)
+            }
+            if text.isEmpty, let delete = GUIInput.keyCode("delete") { GUIInput.press(delete, pid: pid) }
         }
         GUIInput.type(text, pid: pid)
         session.recorder?.mark(.typed(text, submit: params["submit"] as? Bool == true))

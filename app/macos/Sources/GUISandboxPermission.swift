@@ -47,12 +47,13 @@ enum GUISandboxPermission: String {
         if limited {
             return "Pcode is allowed to control only chosen apps, which isn't enough to click and type. Select it, click −, then add it again with + and choose Override System Protections."
         }
+        // An entry can belong to a build signed differently, which macOS doesn't apply to this one.
+        let replace = "it belongs to an older build: remove it with −, then add \(Bundle.main.bundlePath) with +."
         if self == .accessibility, #available(macOS 27.3, *) {
-            return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps)."
+            return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps). If Pcode is already listed, \(replace)"
         }
-        // A switch can belong to a build signed differently, which macOS doesn't apply to this one.
-        return "Turn on Pcode in the list" + (appliesWithoutRelaunch ? "." : ", then quit and reopen Pcode.")
-            + " If it's already on, that's an older build: remove it with −, then add \(Bundle.main.bundlePath) with +."
+        if appliesWithoutRelaunch { return "Turn on Pcode in the list. If it's already on, \(replace)" }
+        return "Turn on Pcode in the list, then quit and reopen Pcode. If it's on and you've already reopened Pcode, \(replace)"
     }
 
     /// Ask macOS, which lists Pcode as wanting it (27.3 shows no prompt of its own for
