@@ -12,15 +12,15 @@ Rows leaving through the top of a gliding region now fade like the ones
 entering at the bottom, by how fast it is moving. A batch catches up in
 1.5 s instead of 2.5, so a fast stream runs about half as far behind.
 ---
- src/renderer/State.zig             | 14 +++++++-------
+ src/renderer/State.zig             | 16 ++++++++--------
  src/renderer/Thread.zig            |  8 ++++++++
  src/renderer/generic.zig           | 22 +++++++++++++++++++++-
  src/renderer/metal/shaders.zig     |  1 +
  src/renderer/shaders/shaders.metal | 21 ++++++++++++++++++++-
- 5 files changed, 57 insertions(+), 9 deletions(-)
+ 5 files changed, 58 insertions(+), 10 deletions(-)
 
 diff --git a/src/renderer/State.zig b/src/renderer/State.zig
-index 51941c38f..f3cf5bcf3 100644
+index 51941c38f..5d59a7d04 100644
 --- a/src/renderer/State.zig
 +++ b/src/renderer/State.zig
 @@ -301,7 +301,7 @@ test "preedit range shifts left at right edge" {
@@ -41,6 +41,15 @@ index 51941c38f..f3cf5bcf3 100644
      /// Protocol 8 `advance` flags bitmask.
      pub const advance_flag_batch: u32 = 1;
      pub const advance_flag_fade: u32 = 2;
+@@ -411,7 +411,7 @@ pub const Smooth = struct {
+         /// adaptive cruise speed, no tight cushion surge).
+         batch: bool = false,
+         /// True when the renderer should dissolve newly emerging rows softly
+-        /// at the region's bottom clip edge while gliding.
++        /// at the region's bottom clip edge, and leaving ones at its top.
+         fade: bool = false,
+ 
+         pub fn isActive(self: Glide) bool {
 @@ -1560,8 +1560,8 @@ test "smooth: protocol 8 batch glide and soft fade" {
      try testing.expectApproxEqAbs(@as(f32, 16.0), g.rows, 0.0001);
      try testing.expect(g.batch);
