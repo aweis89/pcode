@@ -1510,7 +1510,7 @@ struct SidebarBacklogSection: View {
                             // Same peeked-row outline as the sidebar.
                             .overlay {
                                 RoundedRectangle(cornerRadius: 5)
-                                    .strokeBorder(PeekStyle.outline, lineWidth: 1.5)
+                                    .strokeBorder(PeekStyle.outline, lineWidth: PeekStyle.outlineWidth)
                                     .opacity(isPeeked ? 1 : 0)
                                     .animation(Motion.micro(reduceMotion: reduceMotion), value: isPeeked)
                                     .allowsHitTesting(false)

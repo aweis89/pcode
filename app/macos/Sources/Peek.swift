@@ -67,7 +67,10 @@ struct PeekTarget: Equatable {
 /// The preview itself has no coloured edge: the drawer's sidebar-coloured surface sets it apart,
 /// and on the floating card an accent edge made the expand reveal look off.
 enum PeekStyle {
-    static let outline = Color.accentColor.opacity(0.75)
+    static let outline = Color.accentColor.opacity(0.4)
+    static let outlineWidth: CGFloat = 1
+    /// How far the transcript fades out below the header.
+    static let headerFadeHeight: CGFloat = 14
     static let drawerCornerRadius: CGFloat = 16
 }
 
@@ -2304,10 +2307,18 @@ struct PeekOverlay: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.primary.opacity(drawer ? 0 : (isDark ? 0.04 : 0.025)))
-
-            Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
         .background(surfaceColors.background)
+        .overlay(alignment: .bottom) {
+            LinearGradient(
+                colors: [surfaceColors.background, surfaceColors.background.opacity(0)],
+                startPoint: .top, endPoint: .bottom)
+                .frame(height: PeekStyle.headerFadeHeight)
+                .offset(y: PeekStyle.headerFadeHeight)
+                .allowsHitTesting(false)
+        }
+        // The fade hangs over the transcript, which comes later in the stack.
+        .zIndex(1)
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
@@ -2656,8 +2667,6 @@ struct PeekIconButton<Icon: View>: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let fillOpacity: Double = hovered ? (isDark ? 0.14 : 0.10) : (isDark ? 0.06 : 0.04)
-        let strokeOpacity: Double = hovered ? (isDark ? 0.24 : 0.18) : (isDark ? 0.13 : 0.10)
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         Button(action: action) {
@@ -2667,11 +2676,12 @@ struct PeekIconButton<Icon: View>: View {
                 .background(
                     ZStack {
                         cardBackground
-                        Color.primary.opacity(fillOpacity)
+                        Color.primary.opacity(isDark ? 0.14 : 0.10)
                     }
                     .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(isDark ? 0.24 : 0.18), lineWidth: 1))
+                    .opacity(hovered ? 1 : 0)
                 )
-                .overlay(shape.strokeBorder(Color.primary.opacity(strokeOpacity), lineWidth: 1))
                 .contentShape(shape)
         }
         .buttonStyle(.plain)

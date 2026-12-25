@@ -826,7 +826,7 @@ struct SessionRow<Actions: View>: View {
                         .accessibilityHidden(true)
                 }
                 pill
-                    .strokeBorder(PeekStyle.outline, lineWidth: 1.5)
+                    .strokeBorder(PeekStyle.outline, lineWidth: PeekStyle.outlineWidth)
                     .opacity(showsPeekOutline ? 1 : 0)
                     .animation(
                         isSelected ? nil : Motion.micro(reduceMotion: reduceMotion),

@@ -136,15 +136,106 @@ struct SidebarFooterLayout: Layout {
     }
 }
 
+/// The title line of every sidebar section, in the list and in the bottom trays alike, so they
+/// all fold with the same arrow in the same place.
+struct SidebarSectionHeader<Icon: View>: View {
+    let title: String
+    let count: Int
+    var countColor = Color.secondary.opacity(0.7)
+    /// Nil for a section that doesn't fold.
+    var collapsed: Binding<Bool>?
+    /// Set for Running, which offers its controls beside the arrow.
+    var runningControls: Workspace?
+    var height: CGFloat = 28
+    /// Less inside the list, whose own margins make up the difference.
+    var leadingInset: CGFloat = 14
+    var trailingInset: CGFloat = 14
+    @ViewBuilder var icon: (_ hovering: Bool) -> Icon
+    @State private var hovering = false
+
+    private static var arrowWidth: CGFloat { 10 }
+    private static var controlsGap: CGFloat { 8 }
+
+    var body: some View {
+        let isCollapsed = collapsed?.wrappedValue ?? false
+        Button { collapsed?.wrappedValue.toggle() } label: {
+            HStack(spacing: 6) {
+                icon(hovering)
+                Text(title)
+                    .foregroundStyle(hovering && collapsed != nil ? Color.primary.opacity(0.9) : Color.secondary)
+                Text(count, format: .number).monospacedDigit()
+                    .foregroundStyle(countColor)
+                Spacer(minLength: 0)
+                if runningControls != nil {
+                    Color.clear.frame(width: RunningControls.width, height: 1)
+                }
+                if collapsed != nil {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                        .frame(width: Self.arrowWidth)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.leading, leadingInset)
+            .padding(.trailing, trailingInset)
+            .frame(height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(collapsed != nil)
+        .onHover { hovering = $0 }
+        .help(collapsed == nil ? "" : "\(isCollapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
+        .accessibilityLabel("\(title), \(count) sessions")
+        .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+        .overlay(alignment: .trailing) {
+            if let runningControls {
+                // Left of the arrow, in the room the label leaves for it.
+                RunningControls(workspace: runningControls)
+                    .padding(.trailing, trailingInset + Self.arrowWidth + Self.controlsGap)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Draws a line along the bottom of a scroll view while rows continue below it. With
+    /// everything in view, the space above the next section separates them well enough.
+    func sidebarOverflowLine(enabled: Bool) -> some View {
+        modifier(SidebarOverflowLine(enabled: enabled))
+    }
+}
+
+/// Keeps the scroll state to itself, so scrolling never redraws the rows.
+private struct SidebarOverflowLine: ViewModifier {
+    let enabled: Bool
+    @State private var overflows = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY > 1
+            } action: { _, below in
+                overflows = below
+            }
+            .overlay(alignment: .bottom) {
+                if enabled && overflows {
+                    Divider().allowsHitTesting(false)
+                }
+            }
+    }
+}
+
 /// The To Do view's Running section, anchored to the bottom right above Done.
 struct RunningFooter<Content: View>: View {
     let count: Int
     /// The selected row's key when it lives inside Running, else `nil`.
     let selectedRowKey: String?
     let workspace: Workspace
+    /// False when the section below draws its own top edge.
+    let showsOverflowLine: Bool
     @ViewBuilder var content: () -> Content
     @AppStorage("PCodeSidebarRunningCollapsed") private var collapsed = false
-    @State private var hovering = false
 
     private func revealSelected(in proxy: ScrollViewProxy) {
         guard selectedRowKey != nil else { return }
@@ -155,38 +246,17 @@ struct RunningFooter<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
-            Button { collapsed.toggle() } label: {
-                HStack(spacing: 6) {
-                    if collapsed {
-                        RunningDot()
-                            .frame(width: 11, height: 11)
-                    }
-                    Text("Running")
-                    Text(count, format: .number).monospacedDigit()
-                    Spacer(minLength: 0)
-                    Color.clear.frame(width: RunningControls.width, height: 1)
-                    Image(systemName: collapsed ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+            SidebarSectionHeader(
+                title: "Running", count: count, collapsed: $collapsed, runningControls: workspace
+            ) { _ in
+                if collapsed {
+                    RunningDot().frame(width: 11, height: 11)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-                .padding(.horizontal, 14)
-                .frame(height: 28)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .help(collapsed ? "Show running sessions" : "Hide running sessions")
-            .accessibilityLabel("Running, \(count) sessions")
-            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            .overlay(alignment: .trailing) {
-                // Left of the disclosure arrow, in the room the label leaves for it.
-                RunningControls(workspace: workspace).padding(.trailing, 32)
             }
             if !collapsed {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) { content() }
+                        .sidebarOverflowLine(enabled: showsOverflowLine)
                         .onAppear { revealSelected(in: proxy) }
                         .onChange(of: selectedRowKey) { _, key in
                             if key != nil { revealSelected(in: proxy) }
@@ -247,7 +317,6 @@ struct DoneFooter<Content: View>: View {
     let containerHeight: CGFloat
     let onResizeStateChange: (Bool) -> Void
     @ViewBuilder var content: () -> Content
-    @State private var hovering = false
     @State private var resizeHovered = false
     @State private var dragStartHeight: CGFloat?
     @State private var renderedHeight: CGFloat = 0
@@ -299,37 +368,23 @@ struct DoneFooter<Content: View>: View {
 
     var body: some View {
         let resizeActive = canResize && (resizeHovered || dragStartHeight != nil)
-        let badgeOpacity = hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    // Fixed 1pt layout height so hovering the resize handle never shifts content.
+                    // Marks the edge that resizes an open drawer. Always 1pt tall, so neither
+                    // opening it nor hovering the handle shifts the header.
                     Rectangle()
-                        .fill(Color(nsColor: .separatorColor))
+                        .fill(collapsed ? Color.clear : Color(nsColor: .separatorColor))
                         .frame(height: 1)
-                    Button { collapsed.toggle() } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(Color.green.opacity(badgeOpacity))
-                            Text("Done")
-                            Text(count, format: .number).monospacedDigit()
-                            Spacer(minLength: 0)
-                            Image(systemName: collapsed ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .contentShape(Rectangle())
+                    SidebarSectionHeader(
+                        title: "Done", count: count, collapsed: $collapsed, height: 30
+                    ) { hovering in
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Color.green.opacity(
+                                hovering ? 0.95 : (colorScheme == .dark ? 0.78 : 0.85)))
                     }
-                    .buttonStyle(.plain)
-                    .onHover { hovering = $0 }
-                    .help(collapsed ? "Show done sessions" : "Hide done sessions")
-                    .accessibilityLabel("Done, \(count) sessions")
-                    .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
                 }
 
                 if resizeActive {
