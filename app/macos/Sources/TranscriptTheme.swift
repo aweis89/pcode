@@ -55,9 +55,10 @@ struct TranscriptTheme: Equatable {
         let codeBg = background.blended(
             withFraction: isLight ? 0.06 : 0.28,
             of: .black) ?? .textBackgroundColor
+        // Only just there: the font already says it is code, and an answer can have a dozen.
         let inlineFill = isLight
-            ? NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.085)
-            : NSColor(srgbRed: 0.48, green: 0.60, blue: 0.84, alpha: 0.15)
+            ? NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.05)
+            : NSColor(srgbRed: 0.48, green: 0.60, blue: 0.84, alpha: 0.09)
         let inlineFg: NSColor = isLight
             ? primaryForeground
             : (primaryForeground.blended(

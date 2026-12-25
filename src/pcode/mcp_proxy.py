@@ -6,8 +6,9 @@ Providers without wire-level tool deferral (`claude:`, `google:`, `google-cloud:
 Routing deferred MCP servers through two permanent tools whose schemas never
 change eliminates both cache busts and schema bloat:
 
-- `mcp_search`: returns matching tool names, descriptions, and JSON input schemas
-  in the tool result (appended to history, leaving the cached prefix untouched).
+- `mcp_search`: returns the best matches' descriptions and JSON input schemas, and
+  names the rest, in the tool result (appended to history, leaving the cached
+  prefix untouched).
 - `mcp_call`: validates arguments against the cached schema, lazily connects the
   target server for the current turn, and invokes the tool.
 
@@ -48,6 +49,9 @@ CATALOG_VERSION = 1
 CATALOG_TTL_SECONDS = 24 * 3600
 DEFAULT_SEARCH_LIMIT = 10
 MAX_SEARCH_LIMIT = 25
+SEARCH_BUDGET_CHARS = 8_000
+"""How much of a search's reply is schemas; real ones run to 30,000 characters each."""
+SUMMARY_CHARS = 160
 
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -388,7 +392,11 @@ def search_catalogs(
     limit: int = DEFAULT_SEARCH_LIMIT,
     unavailable: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Search across `catalogs` and return matches with full JSON input schemas."""
+    """Search across `catalogs`: the best matches with their schemas, the rest named.
+
+    The first match is always whole, however long, so searching for a tool's exact
+    name gets its schema. Others are while they fit in `SEARCH_BUDGET_CHARS`.
+    """
     clamped = max(1, min(MAX_SEARCH_LIMIT, int(limit)))
     cleaned = query.strip()
 
@@ -400,17 +408,20 @@ def search_catalogs(
         ]
     else:
         tokens = set(_tokenize(cleaned))
-        if not tokens:
+        exact = any(cleaned == tool.name for c in catalogs.values() for tool in c.tools)
+        if not tokens and not exact:
             ordered = [
                 (server, tool)
                 for server in sorted(catalogs)
                 for tool in sorted(catalogs[server].tools, key=lambda t: t.name)
             ]
         else:
-            scored: list[tuple[int, str, str, CachedTool]] = []
+            scored: list[tuple[float, str, str, CachedTool]] = []
             for server, catalog in catalogs.items():
                 for tool in catalog.tools:
-                    score = _score_tool(cleaned, tokens, server, tool)
+                    # The way to the schema of a tool that was only summarized.
+                    named = cleaned == tool.name
+                    score = math.inf if named else _score_tool(cleaned, tokens, server, tool)
                     if score > 0:
                         scored.append((score, server, tool.name, tool))
             scored.sort(key=lambda item: (-item[0], item[1], item[2]))
@@ -418,9 +429,10 @@ def search_catalogs(
 
     shown = ordered[:clamped]
     result_tools: list[dict[str, Any]] = []
-    matched_servers: set[str] = set()
+    instructions: dict[str, str] = {}
+    spent = 0
+    summarized = 0
     for server, tool in shown:
-        matched_servers.add(server)
         entry: dict[str, Any] = {
             "server": server,
             "tool": tool.name,
@@ -428,6 +440,18 @@ def search_catalogs(
         }
         if tool.description:
             entry["description"] = tool.description
+        guide = "" if server in instructions else catalogs[server].instructions or ""
+        cost = len(json.dumps(entry, default=str)) + len(guide)
+        if not result_tools or spent + cost <= SEARCH_BUDGET_CHARS:
+            spent += cost
+            if guide:
+                instructions[server] = guide
+        else:
+            summarized += 1
+            entry = {"server": server, "tool": tool.name}
+            if summary := " ".join((tool.description or "").split()):
+                cut = len(summary) > SUMMARY_CHARS
+                entry["summary"] = summary[: SUMMARY_CHARS - 3] + "..." if cut else summary
         result_tools.append(entry)
 
     payload: dict[str, Any] = {
@@ -436,11 +460,6 @@ def search_catalogs(
         "total_matches": len(ordered),
     }
 
-    instructions = {
-        server: catalogs[server].instructions
-        for server in sorted(matched_servers)
-        if catalogs[server].instructions
-    }
     if instructions:
         payload["server_instructions"] = instructions
     if unavailable:
@@ -457,11 +476,20 @@ def search_catalogs(
             payload["note"] = "Could not connect to the requested MCP server(s)."
         else:
             payload["note"] = "No tools available."
-    elif len(ordered) > clamped:
-        payload["note"] = (
-            f"Showing {clamped} of {len(ordered)} matching tools. "
-            "Pass a more specific query or server name to narrow results."
-        )
+    else:
+        notes = []
+        if len(ordered) > clamped:
+            notes.append(
+                f"Showing {clamped} of {len(ordered)} matching tools. "
+                "Pass a more specific query or server name to narrow results."
+            )
+        if summarized:
+            notes.append(
+                f"{summarized} have only a summary. To use one, search for its exact name "
+                "on its server to get its input schema."
+            )
+        if notes:
+            payload["note"] = " ".join(notes)
     return payload
 
 

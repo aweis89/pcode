@@ -12,7 +12,7 @@
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `notify_user` for surfacing questions, blockers, and notices in Pcode.app | `/extensions off notify` |
 | `browser` | On (idle until enabled) | Share tabs in the [built-in browser](app/browser.md) or use Chrome from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
-| `gui_sandbox` | On (macOS; idle until enabled in Pcode.app, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
+| `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Loaded, enforcement off by default | Write policy, OS shell sandbox, `/allow-writes`, and `run_unsandboxed` | `/sandbox on\|off` (or `/sandbox default on\|off`, `--sandbox`) |
@@ -208,12 +208,15 @@ Browser tools are off until enabled per conversation. Changes take effect after 
 | `/browser …` | Does |
 | --- | --- |
 | `pane` | Use the built-in browser when the terminal session is also attached to a Pcode.app window |
+| `live` | Experimental, Pcode.app only: share a hidden Chrome with the agent, shown in the Inspector's **Live** tab |
 | `launch` | Open pcode's own Chrome window with a persistent profile (`~/.local/state/pcode/chrome`; falls back to Playwright Chromium if Chrome is absent) |
 | `attach` | Join Chrome, Chromium, or Edge you already have open, including all existing logins |
 | `off` | Close the browser (or pcode's tab when attached) and remove the browser tools |
 | `status` | Show active browser mode and state |
 
 `launch` and `attach` expose Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context. Because `launch` drives your real Chrome binary (`PCODE_BROWSER_CHROME` to override), standard sign-in pages accept it and logins persist across sessions.
+
+With `/browser live`, you and the agent use the same page and take turns. Click or type in it to take over for a moment, or press **Take Over** to keep the agent off until you press **Hand Back**. If the agent needs you to sign in, it asks above the page and waits. Its profile starts empty and is deleted when the browser closes. On a Chrome your employer manages, installed extensions may still sign that profile in to work accounts; set `PCODE_BROWSER_CHROME` to another Chromium browser to avoid that.
 
 With `/browser attach`, the model works in its own tab and can list open tabs via `browser_tabs()`. The first run opens `chrome://inspect/#remote-debugging` (in Edge, enable `edge://inspect/#remote-debugging` first); override discovery with `PCODE_BROWSER_CDP_URL` or `PCODE_BROWSER_PORT_FILE`. **Attach is the higher-risk mode: the model can act as every account signed in to that browser**, and any page the model reads can try to steer its actions.
 

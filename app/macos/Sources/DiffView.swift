@@ -492,6 +492,7 @@ struct DiffViewer: View {
             if lacksBaseBranch { return "Working tree is clean" }
             return state.uncommittedOnly ? "Everything is committed" : "No branch changes"
         case .singleEdit: return "Edit diff unavailable"
+        case .commit: return "No changes in this commit"
         }
     }
 
@@ -509,6 +510,7 @@ struct DiffViewer: View {
                 ? "Uncommitted changes and untracked files will appear here."
                 : "Commits ahead of the merge base and uncommitted edits appear here."
         case .singleEdit: return "Go back to This Session to see all of its edits."
+        case .commit: return "It changed no files."
         }
     }
 

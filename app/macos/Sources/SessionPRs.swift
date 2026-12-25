@@ -76,13 +76,17 @@ struct CreatedPullRequest: Hashable, Identifiable, Sendable {
     private let run: BranchPRs.Run
     private let trusted: @Sendable (String) -> Bool
     private var entries: [Key: Entry] = [:]
-    private var asking = Set<Key>()
+    /// The request under way for each, so whoever else wants the answer can wait for it.
+    private var asking: [Key: Task<Void, Never>] = [:]
 
     init(run: @escaping BranchPRs.Run = { NativeCommands.runPcode($0, directory: $1, timeout: 30) },
          trusted: @escaping @Sendable (String) -> Bool = { FolderTrust.shared.isTrusted($0) }) {
         self.run = run
         self.trusted = trusted
     }
+
+    /// Whether GitHub may be asked with this project's account.
+    func canAsk(from project: String) -> Bool { trusted(project) }
 
     /// `created` with what is known of each. One that GitHub says is older than the command
     /// was only found by it, and is left out. An unconfirmed one waits for that answer, unless
@@ -102,25 +106,34 @@ struct CreatedPullRequest: Hashable, Identifiable, Sendable {
         }
     }
 
+    /// Returns once what was due is answered, including by a request someone else began.
     func refreshIfDue(
         _ created: [CreatedPullRequest], project: String, now: Date = Date(), prompted: Bool = false
     ) async {
         guard !created.isEmpty, trusted(project) else { return }
         let due = created.filter { pr in
             let key = Key(project: project, id: pr.id)
-            guard !asking.contains(key) else { return false }
+            guard asking[key] == nil else { return false }
             guard let entry = entries[key] else { return true }
             let wait = BranchPRs.wait(for: entry.status?.state, prompted: prompted)
             return now.timeIntervalSince(entry.attemptedAt) >= wait
         }
-        let keys = due.map { Key(project: project, id: $0.id) }
-        asking.formUnion(keys)
-        defer { asking.subtract(keys) }
-        for (repo, prs) in Dictionary(grouping: due, by: { $0.repo.lowercased() }) {
-            for start in stride(from: 0, to: prs.count, by: 50) {
-                await ask(repo, Array(prs[start...].prefix(50)), project: project)
+        let underway = created.compactMap { asking[Key(project: project, id: $0.id)] }
+        if !due.isEmpty {
+            let keys = due.map { Key(project: project, id: $0.id) }
+            // Its own task: a caller that goes away must not lose the answer for the others.
+            let request = Task {
+                for (repo, prs) in Dictionary(grouping: due, by: { $0.repo.lowercased() }) {
+                    for start in stride(from: 0, to: prs.count, by: 50) {
+                        await ask(repo, Array(prs[start...].prefix(50)), project: project)
+                    }
+                }
+                for key in keys { asking[key] = nil }
             }
+            for key in keys { asking[key] = request }
+            await request.value
         }
+        for request in underway { await request.value }
     }
 
     private func ask(_ repo: String, _ prs: [CreatedPullRequest], project: String) async {

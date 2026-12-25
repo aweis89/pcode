@@ -18,6 +18,12 @@ protocol TranscriptRowHosting: NSView {
     func selectionOffset(at point: CGPoint) -> Int?
     /// The allowed link URL strictly under `point` (this row's coordinates).
     func linkURL(at point: CGPoint) -> URL?
+    /// The text of the link under `point` (both in this row's coordinates), if it can be told.
+    func linkRect(at point: CGPoint) -> CGRect?
+    /// The paths, task IDs and hashes marked in an answer's text (`ReferenceLink`).
+    var referenceMarkers: Set<URL> { get }
+    /// Underline those of `referenceMarkers` that are in `confirmed`.
+    func showReferences(_ confirmed: Set<URL>)
     /// Update hover state (managed centrally by the document view's single `NSTrackingArea`).
     func setHovered(_ hovered: Bool)
     /// Whether `point` (this row's coordinates) hovers the row. Collapsible rows count only
@@ -53,6 +59,15 @@ extension TranscriptRowHosting {
         guard let textView = primaryTextView else { return nil }
         return textView.linkURL(at: textView.convert(point, from: self))
     }
+
+    func linkRect(at point: CGPoint) -> CGRect? {
+        guard let textView = primaryTextView else { return nil }
+        return textView.linkRect(at: textView.convert(point, from: self)).map { convert($0, from: textView) }
+    }
+
+    var referenceMarkers: Set<URL> { [] }
+
+    func showReferences(_ confirmed: Set<URL>) {}
 
     func resetForTranscriptReuse() {
         setHovered(false)

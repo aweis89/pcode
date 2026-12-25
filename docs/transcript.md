@@ -151,6 +151,16 @@ In Pcode.app, `typed` doesn't wait for the block to finish: paragraphs and lists
 
 Opening a popup, resizing, redrawing, or exiting flushes any remaining text immediately. Pacing affects only presentation, not what is written or retained.
 
+## Links in answers (Pcode.app)
+
+File paths, commit hashes and backlog task IDs in an answer get a faint underline when they are real, so you can tell what opens something:
+
+- **A file** (`src/app.py:42`) opens at that line. Rest the pointer on it to see the code there, or what the session changed in the file when no line is given.
+- **A commit** opens its diff in the inspector. Hovering shows its subject, author and files.
+- **A pull request link** shows its title, state and checks on hover, in a project you have trusted.
+
+A long table keeps its header in view while you scroll through it. Right-click a table to copy it as Markdown or CSV.
+
 ## Regenerating the terminal transcript
 
 `/redraw` rebuilds the retained transcript at the current terminal width with active display settings. Toggling `/show-commands` (Ctrl+G), `/show-edits` (Ctrl+Z), `/show-thinking`, `/group-tools` (Ctrl+]), `/theme`, or `/syntax` triggers the same rebuild without re-running tools, altering history, or losing your draft.

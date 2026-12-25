@@ -340,13 +340,15 @@ struct BoardView: View {
             boardHeaderIdentity(runningCount: runningCount, needsYouCount: needsYouCount)
             boardHeaderControls
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+        .onGeometryChange(for: CGFloat.self) { $0.size.width + 32 } action: { width in
             if abs(headerWidth - width) > 0.5 {
                 headerWidth = width
             }
         }
+        .paneControlsCorner(workspace, .board)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .paneHandleBackground(workspace, .board)
     }
 
     private func boardHeaderIdentity(runningCount: Int, needsYouCount: Int) -> some View {
@@ -366,6 +368,7 @@ struct BoardView: View {
                 }
                 .fixedSize()
                 .layoutPriority(2)
+                .allowsHitTesting(false) // The header's pane handle takes them.
 
                 if !projectChoices.isEmpty {
                     Menu {

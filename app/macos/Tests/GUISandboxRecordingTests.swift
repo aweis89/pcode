@@ -147,7 +147,7 @@ struct GUISandboxRecordingTests {
     @MainActor private static func recording(pid: pid_t = getpid()) throws -> (GUISandbox, GUISandboxSession, URL) {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: NoDisplay()), defaults: suite)
-        sandbox.enabled = true
+        sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         session.admit(pid, name: "App", simulator: true)  // Never quit by the sandbox.
         let file = file()
@@ -174,7 +174,7 @@ struct GUISandboxRecordingTests {
     @Test @MainActor func turningTheSandboxOffKeepsTheRecordingForItsSession() async throws {
         let (sandbox, session, file) = try Self.recording()
         defer { try? FileManager.default.removeItem(at: file) }
-        sandbox.enabled = false
+        sandbox.access = .off
         #expect(session.recorder?.isRecording == false)
         let next = sandbox.session("s", directory: "/tmp")
         #expect(next !== session)

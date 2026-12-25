@@ -590,7 +590,7 @@ struct InspectorFileListView: View {
                 set: { selectSegment($0) }),
             accessibilityLabel: "File list",
             onReselect: { segment in
-                if segment == .session && state.diffScope.isSingleEdit {
+                if segment == .session && state.diffScope.isOpenedFromTranscript {
                     onSelectScope(.session)
                 }
             })
@@ -605,7 +605,7 @@ struct InspectorFileListView: View {
             state.fileListFilter = .changed
             onSelectScope(.branch)
         case .all:
-            if state.diffScope.isSingleEdit {
+            if state.diffScope.isOpenedFromTranscript {
                 onSelectScope(.session)
             }
             state.fileListFilter = .all
@@ -721,10 +721,11 @@ struct InspectorFileListView: View {
             .help("Compared with the merge base of \(baseBranchName)")
     }
 
-    /// Over the list while showing one edit clicked from the transcript: dismiss back to Session.
-    private var singleEditBar: some View {
+    /// Over the list while showing one edit or commit clicked in the transcript: dismiss back
+    /// to Session.
+    private var openedFromTranscriptBar: some View {
         HStack(spacing: 6) {
-            Text("Single edit")
+            Text(state.diffScope.isSingleEdit ? "Single edit" : state.diffScope.displayTitle)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -755,8 +756,8 @@ struct InspectorFileListView: View {
         if state.diffScope == .branch {
             branchBar
             Divider().opacity(0.4)
-        } else if state.diffScope.isSingleEdit {
-            singleEditBar
+        } else if state.diffScope.isOpenedFromTranscript {
+            openedFromTranscriptBar
             Divider().opacity(0.4)
         }
         if rows.isEmpty {
@@ -817,6 +818,8 @@ struct InspectorFileListView: View {
                 action: sessionFileCount > 0 ? ("Show session changes", { selectSegment(.session) }) : nil)
         case .singleEdit:
             listEmptyState(title: "Edit unavailable", detail: nil)
+        case .commit:
+            listEmptyState(title: "No changes in this commit", detail: nil)
         }
     }
 

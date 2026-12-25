@@ -45,11 +45,34 @@ final class SessionPane: ObservableObject, Identifiable {
     /// relaunched pane starts with a clean allowlist.
     var guiSandboxKey: String { id.uuidString }
 
+    /// The hidden Chrome this session shares with its agent (`/browser live`).
+    @Published private(set) var liveBrowser: LiveBrowser?
+
+    /// The host's browser to show. The same one again (a reconnect) keeps the page as it is.
+    @MainActor
+    func openLiveBrowser(_ params: [String: Any]) -> [String: Any] {
+        guard let chrome = (params["chrome"] as? String).flatMap(URL.init(string:)),
+              let control = (params["control"] as? String).flatMap(URL.init(string:)),
+              [chrome, control].allSatisfy({ $0.scheme == "ws" && $0.host() == "127.0.0.1" }) else {
+            return ["ok": false, "error": "Not a live browser on this Mac."]
+        }
+        if liveBrowser?.matches(chrome: chrome, control: control) != true {
+            liveBrowser?.close()
+            let browser = LiveBrowser(chrome: chrome, control: control)
+            browser.onPicked = { [weak self] draft in self?.composer.insert(draft) }
+            liveBrowser = browser
+            browser.open()
+        }
+        if params["reveal"] as? Bool == true { inspectorState.selectTab(.live) }
+        return ["ok": true]
+    }
+
     /// The pane is going away: stop answering its host's browser and GUI requests, and
     /// quit (or rescue) the apps it launched on the GUI Sandbox.
     func detachAgentHandlers() {
         composer.onBrowserAction = nil
         composer.onGUIAction = nil
+        MainActor.assumeIsolated { liveBrowser?.close() }
         let key = guiSandboxKey
         MainActor.assumeIsolated { GUISandbox.shared.endSession(key) }
     }
@@ -648,6 +671,15 @@ final class SessionPane: ObservableObject, Identifiable {
                     completion(["ok": false, "error": "Session closed"])
                     return
                 }
+                if action == "live_open" || action == "live_request" {
+                    let result = self.openLiveBrowser(params)
+                    guard action == "live_request", result["ok"] as? Bool == true, let browser = self.liveBrowser else {
+                        completion(result)
+                        return
+                    }
+                    browser.whenHandedBack { completion(["ok": true]) }
+                    return
+                }
                 if action != "open" && action != "cancel_handoff",
                    self.composer.state.browserPaneEnabled != true
                 {
@@ -669,21 +701,25 @@ final class SessionPane: ObservableObject, Identifiable {
                     return
                 }
                 let sandbox = GUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
-                sandbox.requestActivation = { [weak composer] decide in
+                sandbox.requestActivation = { [weak composer, weak sandbox] decide in
                     // Never replace another prompt (a tool confirm): no answer, ask again later.
                     guard let composer, composer.pendingApproval == nil else { return decide(nil) }
-                    composer.pendingApproval = PendingApproval(
+                    let approval = PendingApproval(
                         title: "Let the agent use the GUI Sandbox?",
                         message: "It can launch apps on Pcode's hidden virtual display and click, type, take screenshots and record video in the apps it launches. It can't see or touch anything else.",
                         detail: "",
                         allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
-                        settingsEntry: "agents.guiSandbox.enabled"
+                        settingsEntry: "agents.guiSandbox.access"
                     ) { choice in
                         switch choice {
                         case .accept: decide(true)
                         case .decline: decide(false)
                         case .cancel: decide(nil)  // Dismissed or replaced, not refused.
                         }
+                    }
+                    composer.pendingApproval = approval
+                    sandbox?.settlePrompt = { [weak composer] answer in
+                        composer?.resolveApproval(answer.map { $0 ? .accept : .decline } ?? .cancel, id: approval.id)
                     }
                 }
                 completion(await GUISandbox.shared.perform(action, params: params, session: sandbox))

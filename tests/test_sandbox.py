@@ -1170,3 +1170,67 @@ sys.exit(7)
         COMMAND_SANDBOX.reset(token)
         persistent.reset()
         ephemeral.reset()
+
+
+@pytest.fixture
+def read_only(monkeypatch):
+    monkeypatch.setattr(sandbox, "READ_ONLY", True)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+
+
+def test_a_comparison_session_cannot_change_the_project(repo, tmp_path, monkeypatch, read_only):
+    # Not even with the sandbox off, a grant, or an opt-out for the shell.
+    monkeypatch.setattr(sandbox, "SESSION_ENABLED", False)
+    monkeypatch.setattr(sandbox, "SESSION_GRANTS", [repo])
+    assert sandbox.is_enabled()
+    assert sandbox.shell_sandboxed({"shell_sandbox": False})
+    with pytest.raises(PermissionError, match="fork the session"):
+        sandbox.set_session_enabled(False)
+    # `repo` is under the temp directory, which stays writable around it.
+    rules = sandbox.Policy.build([repo], {"write": [str(repo)]}, grants=[repo])
+    assert not rules.can_write(repo / "src" / "x.py")
+    assert rules.can_write(sandbox.real(tmp_path) / "notes.txt")
+
+    api = load(repo, monkeypatch)
+    results = run(
+        repo,
+        api.capabilities(),
+        [
+            ("write_file", {"path": "src/no.py", "content": "x = 1\n"}),
+            ("run_unsandboxed", {"command": "touch no", "reason": "try"}),
+        ],
+    )
+    assert all("can't change files" in result for result in results)
+    assert not (repo / "src" / "no.py").exists()
+    with pytest.raises(ValueError, match="fork the session"):
+        api.commands[0].handler(str(repo))
+
+
+@pytest.mark.skipif(sandbox.backend() != "seatbelt", reason="needs macOS sandbox-exec")
+def test_a_comparison_sessions_shell_cannot_change_the_project(repo, tmp_path, read_only):
+    prefix = sandbox.command_prefix(sandbox.Policy.build([repo], {}), tmp_path)
+    script = f"touch {repo}/no; touch {tmp_path}/yes; ls {repo}"
+    done = subprocess.run([*prefix, "/bin/sh", "-c", script], capture_output=True, text=True)
+    assert "src" in done.stdout
+    assert not (repo / "no").exists() and (tmp_path / "yes").exists()
+
+
+def test_a_comparison_session_allows_only_known_tools(read_only):
+    # A tool nobody listed is refused: it may write from this process, past the sandbox.
+    for tool in ("send_to_host", "mcp_call", "work_type_propose", "gui_launch", "brand_new"):
+        assert "can't change files" in sandbox.read_only_refusal(tool)
+    for tool in ("read_file", "shell", "delegate_task"):
+        assert sandbox.read_only_refusal(tool) is None
+
+
+def test_a_comparison_sessions_workers_get_no_worktree(read_only, monkeypatch):
+    from pcode import isolated_delegation
+
+    monkeypatch.setattr(
+        isolated_delegation,
+        "load_preferences",
+        lambda: {"worktree": "on", "worker_isolation": "on"},
+    )
+    assert not isolated_delegation.isolation_enabled()
+    monkeypatch.setattr(sandbox, "READ_ONLY", False)
+    assert isolated_delegation.isolation_enabled()

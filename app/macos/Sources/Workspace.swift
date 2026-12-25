@@ -67,7 +67,7 @@ final class Workspace: ObservableObject {
     @Published var selected: UUID? {
         didSet {
             if selected != oldValue {
-                pendingSplit = nil
+                pendingSplit = []
                 sessionSplit.select(selected)
                 sidebarList.holdSelectionInToDo()
             }
@@ -80,9 +80,11 @@ final class Workspace: ObservableObject {
             MainActor.assumeIsolated { fitInspectorsToSplit(from: oldValue) }
         }
     }
+    /// Every running session at once, over the split, while it is open (`RunningGrid`).
+    @Published var runningGrid: RunningGrid?
     @MainActor lazy var columnSpotlight = ColumnSpotlight()
-    /// The saved session a split is waiting on while its old host exits.
-    var pendingSplit: String?
+    /// The saved sessions a split is waiting on while their old hosts exit.
+    var pendingSplit = Set<String>()
 
     /// Only the main pane hosts the overview. Promote an interactive secondary pane
     /// through normal selection, but never switch sessions for a background request.
@@ -114,15 +116,21 @@ final class Workspace: ObservableObject {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }
             hideDrawerForTerminalSpace()
+            // Maximizing a session hides its neighbours of both kinds, so they return together.
+            if !oldValue.isSplit, spaceLayout.isSplit, sessionSplit.zoomed { sessionSplit.toggleZoom() }
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
             if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
-                if !spaceLayout.visible.contains(.browser), !browser.presentation.isPoppedOut {
-                    MainActor.assumeIsolated { browser.clearSplit() }
-                }
                 browser.notifyVisibilityChanged()
+            }
+            if !browser.presentation.isPoppedOut {
+                MainActor.assumeIsolated {
+                    browser.layoutChanged(
+                        isOpen: spaceLayout.contains(.browser), wasShown: oldValue.visible.contains(.browser),
+                        isShown: spaceLayout.visible.contains(.browser))
+                }
             }
             if oldValue.visible.contains(.terminal) != spaceLayout.visible.contains(.terminal)
                 || oldValue.visible.contains(.sessions) != spaceLayout.visible.contains(.sessions) {
@@ -716,7 +724,7 @@ final class Workspace: ObservableObject {
     private func hibernateIdlePanes(now: Date) {
         guard !restarting, hasRestored else { return }
         let after = Self.hibernateMinutes * 60
-        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
+        let mounted = Set(presentations.flatMap { $0.sessionSplit.paneIDs + ($0.runningGrid?.heldPaneIDs ?? []) + [$0.selected, $0.peek.target?.paneID].compactMap { $0 } })
         for pane in panes {
             if mounted.contains(pane.id) || otherOwner(of: pane) != nil {
                 pane.lastShownAt = now
@@ -758,7 +766,7 @@ final class Workspace: ObservableObject {
             // Still out of sight, still quiet, and still this session: nothing
             // changed while the request was out.
             let stillIdle = !self.restarting && pane.id != self.selected && pane.id != self.peek.target?.paneID
-                && !self.sessionSplit.contains(pane.id) && self.otherOwner(of: pane) == nil
+                && !self.holdsSession(pane.id) && self.otherOwner(of: pane) == nil
                 && Date().timeIntervalSince(pane.lastShownAt) >= after
                 && pane.work?.isQuiet == true && pane.sessionID == sessionID
             guard stillIdle, let index = self.panes.firstIndex(where: { $0 === pane }) else {
@@ -975,6 +983,8 @@ final class Workspace: ObservableObject {
     }
 
     @MainActor private func commitNavigation(_ direction: NavigationHistory.Direction) {
+        // Before the place being left is noted, so coming forward again finds the split.
+        closeRunningGrid()
         navigator.move(direction, from: navigationLocation()) { canRestore($0) && restoreNavigation($0) }
     }
 
@@ -990,7 +1000,7 @@ final class Workspace: ObservableObject {
             if pane !== selectedPane || showingBoard || showingGlobalBrowser {
                 select(pane)
             }
-            pendingSplit = nil
+            pendingSplit = []
             if var split = location.split, split.contains(pane.id) {
                 split.select(pane.id)
                 split.retain { id in
@@ -1786,6 +1796,48 @@ final class Workspace: ObservableObject {
         return pane
     }
 
+    /// Ask the models `draft` names the same `prompt`: a read-only session each, side by
+    /// side, in place of the draft. False leaves the draft as it was.
+    @MainActor func startComparison(from draft: SessionPane, prompt: String) -> Bool {
+        let source = draft.composer
+        let models = ModelComparison.models(lead: source.state.model, added: source.comparedModels)
+        guard source.state.team == nil, ModelComparison.canCompare(source.state.model), models.count > 1 else {
+            source.showToast("Comparing needs two different models that can run read-only.")
+            return false
+        }
+        let id = UUID().uuidString.lowercased()
+        let members = models.compactMap { model in
+            makePane(
+                directory: draft.directory, projectPath: projectPath(for: draft), sessionID: nil,
+                allowHomeFallback: false, model: model, comparisonID: id)
+        }
+        guard members.count == models.count, let first = members.first else {
+            members.forEach { $0.composer.stop() }
+            return false
+        }
+        if source.state.effort != first.composer.state.effort { first.composer.setEffort(source.state.effort) }
+        members.reversed().forEach { member in
+            adopt(member)
+            panes.insert(member, at: 0)
+        }
+        var split = SessionSplit()
+        split.select(first.id)
+        members.dropFirst().forEach { split.open($0.id) }
+        // First, so nothing else is selected (or recorded for Back) as the draft goes.
+        select(first)
+        replaceSplit(with: split)
+        syncWatchedTaskProjects()
+        saveOpen()
+        members.forEach { $0.composer.submitPrompt(prompt) }
+        source.comparedModels = []
+        // Its composer is still handling this send.
+        DispatchQueue.main.async { [weak self, weak draft] in
+            guard let self, let draft, draft.isBlank, !draft.hasDraft else { return }
+            self.close(draft)
+        }
+        return true
+    }
+
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
@@ -2189,7 +2241,17 @@ final class Workspace: ObservableObject {
     }
 
     @MainActor
-    func openAlongside(_ target: PeekTarget) {
+    func openAlongside(_ target: PeekTarget) { openAlongside([target]) }
+
+    /// Several at once: each keeps its place while another's old host is still exiting.
+    @MainActor
+    func openAlongside(_ targets: [PeekTarget]) {
+        pendingSplit = []
+        targets.forEach(openOneAlongside)
+    }
+
+    @MainActor
+    private func openOneAlongside(_ target: PeekTarget) {
         let project = target.paneID.flatMap { id in panes.first { $0.id == id } }.map { projectPath(for: $0) }
             ?? target.info?.normalizedProjectPath
         // A session from another Space can't join this one's split; opening it goes there.
@@ -2198,7 +2260,7 @@ final class Workspace: ObservableObject {
         if sessionSearch.isActive { endSessionSearch(openedID: target.sessionID) }
         peek.dismiss(restoreFocus: false)
         spaceLayout.activate(.sessions)
-        pendingSplit = target.sessionID
+        if let sessionID = target.sessionID { pendingSplit.insert(sessionID) }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             addSessionColumn(pane)
         } else {
@@ -2234,7 +2296,7 @@ final class Workspace: ObservableObject {
 
     func cancelPendingSelection() {
         pendingSelection.settle()
-        pendingSplit = nil
+        pendingSplit = []
         pendingWakes.removeAll()
     }
 
@@ -2267,7 +2329,7 @@ final class Workspace: ObservableObject {
                 let key = Unread.key(sessionID: sessionID, paneID: nil)
                 let clicked = workspace.pendingSelection.rowKey == key
                 defer { workspace.pendingSelection.settle(key) }
-                let wanted = forSplit ? workspace.pendingSplit == sessionID : workspace.peek.target?.sessionID == sessionID
+                let wanted = forSplit ? workspace.pendingSplit.contains(sessionID) : workspace.peek.target?.sessionID == sessionID
                 guard clicked || wanted else { return }
                 let latest = workspace.resources.sessionHistory.historyByID[sessionID] ?? info
                 guard let pane = workspace.open(latest, select: clicked) else { return }
@@ -2314,14 +2376,14 @@ final class Workspace: ObservableObject {
             peek.dismiss(restoreFocus: false)
             let target = owner ?? revealProject(projectPath(for: pane))
             if owner != nil { WorkspaceController.focus(target) }
-            if !target.sessionSplit.contains(pane.id) {
+            if !target.hasSessionPlace(pane.id) {
                 target.select(pane)
             } else if target.spaceLayout.focused != .sessions || !target.isShowingColumn(pane.id) {
                 target.select(pane)
             }
             return target
         }
-        guard sessionSplit.contains(pane.id) else {
+        guard hasSessionPlace(pane.id) else {
             peek.promoteToLive(peekTarget(for: pane))
             return self
         }
@@ -3441,7 +3503,7 @@ final class Workspace: ObservableObject {
             }
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
                 guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
-                if self.selectedPane !== pane, self.sessionSplit.contains(pane.id) {
+                if self.selectedPane !== pane, self.hasSessionPlace(pane.id) {
                     // Navigating in an unfocused column focuses it. Selection records the split for Back.
                     self.select(pane)
                     return
@@ -3824,7 +3886,7 @@ final class Workspace: ObservableObject {
     func choose(_ row: SidebarRow) {
         HangWatchdog.shared.record(.sidebarClick)
         navigator.supersede()
-        pendingSplit = nil
+        pendingSplit = []
         if case .pane(let pane) = row, pane.id == selected { return select(pane) }
         let key = row.key
         pendingSelection.choose(key) { [weak self] in
@@ -3841,6 +3903,16 @@ final class Workspace: ObservableObject {
             // Selecting settles it. Still pending, the session didn't open, unless it is
             // a dormant one waiting for its old host to go (`wake` settles that).
             if row.sessionID.flatMap({ self.pendingWakes[$0] }) == nil { self.pendingSelection.settle(key) }
+        }
+    }
+
+    /// Go from a sidebar row to the session it was forked from, or to one of its forks.
+    func openForkRelative(_ sessionID: String) {
+        sidebarList.revealWhenSelected(sessionID)
+        if let row = sidebarList.rows.first(where: { $0.sessionID == sessionID }) {
+            choose(row)
+        } else {
+            openSessionByID(sessionID)
         }
     }
 
@@ -3974,7 +4046,7 @@ final class Workspace: ObservableObject {
 
     @MainActor
     private func peekTarget(preferringLive pane: SessionPane) -> PeekTarget? {
-        if !sessionSplit.contains(pane.id), otherOwner(of: pane) == nil { return peekTarget(for: pane) }
+        if !hasSessionPlace(pane.id), otherOwner(of: pane) == nil { return peekTarget(for: pane) }
         return info(for: pane).map { peekTarget(for: $0) }
     }
 
@@ -4039,6 +4111,10 @@ final class Workspace: ObservableObject {
                 return target.select(pane, recordHistory: recordHistory)
             }
         }
+        // Choosing a session the grid doesn't show leaves it, for the split underneath.
+        if let runningGrid, !runningGrid.contains(pane.id) {
+            MainActor.assumeIsolated { closeRunningGrid() }
+        }
         waitingForSceneRestore = false
         HangWatchdog.shared.record(selected == pane.id ? .reselectBegin : .selectBegin)
         defer { HangWatchdog.shared.record(.selectEnd) }
@@ -4079,6 +4155,7 @@ final class Workspace: ObservableObject {
         }
         selected = pane.id
         pendingSelection.settle()
+        sidebarList.didSelect(pane.sessionID)
         conductor.previousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).
@@ -4090,6 +4167,7 @@ final class Workspace: ObservableObject {
         // Selection has already moved, so `close` leaves it alone; and a pane `close`
         // removed first is no longer `selectedPane` when it selects the next one.
         if let previous, previous !== pane, !sessionSplit.contains(previous.id),
+           runningGrid?.returnSplit.contains(previous.id) != true,
            BlankPane.shouldDiscardOnDeselect(
                isBlank: previous.isBlank,
                hasDraft: previous.hasDraft,
@@ -4165,7 +4243,8 @@ final class Workspace: ObservableObject {
             return owner.close(pane, stopHost: stopHost, preserveLayout: preserveLayout)
         }
         // In a split, closing the focused session moves on to the column beside it.
-        let neighbourID = sessionSplit.remove(pane.id)
+        let neighbourID = MainActor.assumeIsolated { runningGrid == nil ? nil : closeGridSession(pane) }
+            ?? sessionSplit.remove(pane.id)
         peek.clearHover(paneID: pane.id)
         resources.taskBoard.forgetTakenTasks(paneID: pane.id)
         sidebarList.releasePosition(of: Unread.key(sessionID: pane.sessionID, paneID: pane.id))
@@ -4222,61 +4301,11 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func toggleInspector() {
-        guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-            return
-        }
-        guard let pane = selectedPane else { return }
-        MainActor.assumeIsolated {
-            if conductor.isDockedVisible {
-                dismissConductor()
-                // If Inspector was already open (just suppressed by docked Conductor),
-                // dismissing Conductor reveals it without toggling it back off.
-                if !pane.inspectorState.isOpen {
-                    pane.inspectorState.toggle()
-                }
-                return
-            }
-            // Likewise an open inspector hidden behind `/btw`: ⌘I brings it back.
-            if pane.inspectorState.isOpen, pane.composer.btwDrawer.isOpen == true {
-                pane.inspectorState.reveal()
-                return
-            }
-            pane.inspectorState.toggle()
-        }
-    }
-
-    func selectInspectorTab(_ tab: InspectorTab) {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-        }
-        MainActor.assumeIsolated {
-            dismissDockedConductorIfNeeded()
-            pane.inspectorState.selectTab(tab)
-        }
-    }
-
     /// The conversation tree popup (`/tree`, ⌥⌘T) for the selected session.
     func showConversationTree() {
         guard !showingDirectoryPicker, !browser.isFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             ConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
-        }
-    }
-
-    func toggleInspectorExpanded() {
-        guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !browser.presentation.isPoppedOut {
-            MainActor.assumeIsolated { browser.dismiss() }
-            return
-        }
-        guard let pane = selectedPane else { return }
-        MainActor.assumeIsolated {
-            dismissDockedConductorIfNeeded()
-            pane.inspectorState.toggleExpanded()
         }
     }
 
@@ -4302,7 +4331,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -4336,7 +4366,8 @@ final class Workspace: ObservableObject {
             model: model,
             effort: effort,
             initialInfo: initialInfo,
-            draftSource: resolvedDir == directory ? draftSource : nil
+            draftSource: resolvedDir == directory ? draftSource : nil,
+            comparisonID: comparisonID
         )
     }
 
@@ -4352,7 +4383,8 @@ final class Workspace: ObservableObject {
         model: String = "",
         effort: String = "",
         initialInfo: SessionInfo? = nil,
-        draftSource: ComposerSession? = nil
+        draftSource: ComposerSession? = nil,
+        comparisonID: String? = nil
     ) -> SessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let savedInfo = initialInfo
@@ -4394,7 +4426,9 @@ final class Workspace: ObservableObject {
         let session = ComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
             existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath,
-            seed: seed)
+            seed: seed,
+            // A fork leaves the comparison: it is where work on an answer starts.
+            comparisonID: comparisonID ?? (fork == nil ? savedInfo?.comparison : nil))
         let pane = SessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
@@ -4403,6 +4437,10 @@ final class Workspace: ObservableObject {
         session.onSessionReported = { [weak owner = serviceOwner, weak pane] sessionID, hostID in
             guard let owner, let pane else { return }
             owner.presentation(for: pane).sessionReported(pane, sessionID: sessionID, hostID: hostID)
+        }
+        session.onCompare = { [weak owner = serviceOwner, weak pane] prompt in
+            guard let owner, let pane else { return false }
+            return MainActor.assumeIsolated { owner.presentation(for: pane).startComparison(from: pane, prompt: prompt) }
         }
         session.onCloseRequested = { [weak owner = serviceOwner, weak pane] in
             guard let owner, let pane else { return }

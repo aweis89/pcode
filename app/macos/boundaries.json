@@ -33,6 +33,7 @@
       "Motion",
       "NativeCommands",
       "NavigationHistory",
+      "PaneControlButton",
       "PastedImage",
       "Paths",
       "PeekController",

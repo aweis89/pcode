@@ -85,7 +85,7 @@ private final class DisplayLinkProxy: NSObject {
 /// Flipped, virtualized AppKit document view supporting responsive scrolling (`prepareContent(in:)`),
 /// bare TextKit 2 rendering, rich Markdown blocks, model-owned cross-item selection, and
 /// frame-coalesced streaming.
-final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLinkResolving, TaskLinkResolving, VirtualizedDocumentView {
+final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLinkResolving, TaskLinkResolving, CommitLinkResolving, VirtualizedDocumentView {
     static let horizontalPadding: CGFloat = 24
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
     static let wideCodeColumns: CGFloat = 106
@@ -380,6 +380,19 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// board; with none, task IDs stay plain text.
     var taskLinkExists: ((_ taskID: String) -> Bool)?
     func hasTaskLink(id: String) -> Bool { taskLinkExists?(id) ?? false }
+    /// Opens the diff of a commit whose hash was clicked; with none, hashes stay plain text.
+    var onOpenCommit: ((_ hash: String) -> Void)?
+    func hasCommitLink(hash: String) -> Bool {
+        guard onOpenCommit != nil, let directory = pathLinkBaseDirectories.first else { return false }
+        return CommitLookup.shared.isKnown(hash, in: directory)
+    }
+    /// What hovering a link in an answer can show (`LinkPeek.swift`).
+    var linkPeekSources = LinkPeekSources()
+    /// The link the pointer rests on, or whose card is showing.
+    var linkPeekTarget: LinkPeekTarget?
+    var linkPeekTask: Task<Void, Never>?
+    /// Which references in the answers on screen name something real.
+    let references = TranscriptReferences()
     /// Opens a backlog task's detail sheet for a clicked task ID.
     var onOpenTask: ((_ taskID: String) -> Void)?
     var onOpenEvent: ((_ source: String, _ target: String) -> Void)?
@@ -496,7 +509,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var theme: TranscriptTheme
     var highlighter: any SyntaxHighlighter
 
-    private var mountedViews: [String: any TranscriptRowHosting] = [:] {
+    private(set) var mountedViews: [String: any TranscriptRowHosting] = [:] {
         didSet { lastMountedState = nil }
     }
     private var appliedStates: [String: AppliedRowState] = [:] {
@@ -622,6 +635,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private weak var activityMonitor: WindowActivityMonitor?
     private var activityToken: UUID?
     private var windowActivity: WindowActivityState = .active
+    /// One of several transcripts streaming at once that the reader only glances at. Each
+    /// tick commits the whole window, so these take fewer of them.
+    var isGlanced = false {
+        didSet {
+            guard isGlanced != oldValue else { return }
+            displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity, glanced: isGlanced)
+        }
+    }
     private var trackingArea: NSTrackingArea?
 
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
@@ -752,7 +773,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             activityToken = monitor.addObserver(owner: self) { [weak self] state in
                 guard let self else { return }
                 self.windowActivity = state
-                self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state)
+                self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state, glanced: self.isGlanced)
                 if state.isVisible { self.flushThinkingLayout() }
             }
             layoutEngine.backingScale = window.backingScaleFactor
@@ -837,7 +858,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     override func mouseMoved(with event: NSEvent) {
         // Resting on a scrollable peek keeps it (and its row's hover) open.
         if isPointerOverRowPeek(event.locationInWindow) {
-            updateRowPeekHover()
+            updateRowPeekHover(at: convert(event.locationInWindow, from: nil))
             NSCursor.arrow.set()
             return
         }
@@ -867,7 +888,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func updateHover(at point: CGPoint) {
-        defer { updateRowPeekHover() }
+        defer { updateRowPeekHover(at: point) }
         guard let idx = layoutEngine.itemIndex(atY: point.y),
               items.indices.contains(idx)
         else {
@@ -905,9 +926,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         NSCursor.arrow.set()
     }
 
-    /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
-    /// to peek, and never while a mouse button is down (drag-selecting).
-    private func updateRowPeekHover() {
+    /// Tell the peek scheduler what the pointer rests on: a link with something to show, or a
+    /// collapsed row with something to peek, and never while a mouse button is down
+    /// (drag-selecting).
+    private func updateRowPeekHover(at point: CGPoint) {
         guard !textSelection.isDragging, NSEvent.pressedMouseButtons == 0 else {
             rowPeek.hoverChanged(to: nil)
             return
@@ -917,6 +939,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
            isPointerOverRowPeek(location)
         {
             rowPeek.hoverChanged(to: shown)
+            return
+        }
+        if let target = linkPeekTarget(at: point) {
+            // A shown card keeps its own target until it closes.
+            if target.id != rowPeek.shownItemID { linkPeekTarget = target }
+            rowPeek.hoverChanged(to: target.id)
             return
         }
         guard let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
@@ -4552,6 +4580,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             finishWidthSettling()
         }
         mountViewsUnlessCovered(in: pcodeClipViewportRect)
+        pinTableHeaders()
         updateVisibleTurnIfNeeded()
         if reveals.isActive, window != nil {
             ensureDisplayLinkRunning()
@@ -4683,6 +4712,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         defer { if pass == 0 { recordMountedState(for: requestedRect) } }
         // Rows may have moved or been re-configured: a peek must not outlive its row's look.
         defer { if pass == 0 { validateRowPeek() } }
+        defer { if pass == 0 { pinTableHeaders() } }
         let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
         defer { if pass == 0 { positionNewDivider() } }
@@ -4769,6 +4799,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     width: effectiveWidth,
                     bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil)
                 appliedStates[item.id] = targetState
+                checkReferences(in: rowView)
 
                 let pinned = following.followsBottom || following.isSettlingAtBottom
                 let before = layoutEngine.entries[idx]
@@ -5790,15 +5821,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         lastDisplayLinkTargetTimestamp = nil
         let proxy = DisplayLinkProxy(target: self)
         let link = displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity)
+        link.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity, glanced: isGlanced)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
     /// Full ProMotion rate for the window being looked at; a background window still
     /// streams smoothly at 60 Hz, and a hidden one only needs to keep the reveal moving.
-    static func displayLinkFrameRate(for state: WindowActivityState) -> CAFrameRateRange {
-        switch state {
+    static func displayLinkFrameRate(for state: WindowActivityState, glanced: Bool = false) -> CAFrameRateRange {
+        switch glanced ? .hidden : state {
         case .active: return CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         case .inactiveVisible: return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         // Not below 20 Hz: a tick's `dt` is capped at 0.05 s, so slower ticks would
@@ -6233,13 +6264,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         click.toolGroup = mountedViews.values.compactMap({ $0 as? ToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(point) })
         click.quote = quoteCopyText(at: point)
+        if let index = rowIndex(under: point), case .table(let table) = items[index].payload { click.table = table }
         click.answerMarkdown = answerMarkdown(at: point)
         click.turn = rowIndex(under: point).flatMap { TranscriptRowTurn.owning(itemAt: $0, in: items) }
         return menus.contextMenu(for: click, textResponder: self)
     }
 
     /// The row at `docPoint`. `itemIndex(atY:)` clamps to the nearest row; the point must be on it.
-    private func rowIndex(under docPoint: CGPoint) -> Int? {
+    func rowIndex(under docPoint: CGPoint) -> Int? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx),
               layoutEngine.entries.indices.contains(idx),
@@ -6361,6 +6393,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func openLink(_ url: URL, disposition: LinkDisposition? = nil) {
         if let taskID = TaskLink.taskID(from: url) {
             onOpenTask?(taskID)
+        } else if let hash = CommitLink.hash(from: url) {
+            onOpenCommit?(hash)
         } else if url.scheme?.lowercased() == "file" {
             if let onInspectFile,
                let target = ExternalEditor.inspectorFileTarget(for: url),

@@ -12,7 +12,9 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
 
     async def respond(messages, info):
         instructions = info.instructions
-        assert "terminal with Markdown rendering and syntax highlighting" in instructions
+        assert "a terminal or a desktop app, both with Markdown rendering" in instructions
+        assert "Link pages, issues and pull requests with descriptive text" in instructions
+        assert "`path/to/file.py:42`" in instructions
         assert "fenced code blocks with a language tag" in instructions
         assert "inline backticks for identifiers and short commands" in instructions
         assert "Close all code fences." in instructions

@@ -156,6 +156,13 @@ final class ComposerSession: ObservableObject {
         return false
     }()
 
+    /// The comparison this session was started for or belongs to (`ModelComparison`).
+    let comparisonID: String?
+    /// Models a new session's first message also goes to, besides its own.
+    @Published var comparedModels: [String] = []
+    /// Start a comparison with the first message; returns whether it was taken.
+    var onCompare: ((String) -> Bool)?
+
     @Published private var checkoutChoice: WorktreeChoice = .automatic
     @Published private var checkoutLocked = false
     var canChooseWorktree: Bool {
@@ -511,12 +518,14 @@ final class ComposerSession: ObservableObject {
         history: PromptHistory? = nil,
         isConductor: Bool = false,
         conductorProfileID: UUID? = nil,
+        comparisonID: String? = nil,
         loadDiskTeams: (() -> [ModelTeamInfo]?)? = nil
     ) {
         self.directory = directory
         self.projectPath = projectPath
         self.isConductor = isConductor
         self.conductorProfileID = conductorProfileID
+        self.comparisonID = comparisonID
         self.loadDiskTeams = loadDiskTeams ?? { ModelTeamInfo.loadTeamsFromDiskIfPresent() }
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
@@ -746,40 +755,6 @@ final class ComposerSession: ObservableObject {
             pid: Int32((obj["pid"] as? Int) ?? 0), existing: (obj["existing"] as? Bool) ?? false)
     }
 
-    /// The `pcode` arguments for spawning this pane's host.
-    static func spawnArguments(
-        resume: String?,
-        trust: String?,
-        fork: ForkSpawnOptions? = nil,
-        taskID: String? = nil,
-        isConductor: Bool = false,
-        worktreeChoice: WorktreeChoice = .automatic
-    ) -> [String] {
-        var args = ["--host", trust.map { "--spawn-only=\($0)" } ?? "--spawn-only"]
-        if isConductor {
-            args.append("--conductor")
-        }
-        if let fork {
-            args += ["-c", fork.sourceSessionID, "--fork"]
-            if fork.worktree { args.append("--worktree") }
-            if let turnID = fork.turnID, !turnID.isEmpty {
-                args += ["--fork-turn", turnID]
-            }
-            if fork.keepsRunningTurn { args.append("--fork-keep-turn") }
-        } else if let resume {
-            args += ["-c", resume]
-        } else if let taskID, !taskID.isEmpty {
-            args += ["--task", taskID]
-        } else if !isConductor {
-            switch worktreeChoice {
-            case .automatic: break
-            case .new: args.append("--worktree")
-            case .main: args.append("--no-worktree")
-            }
-        }
-        return args
-    }
-
     private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
         hostClosingOnRequest = nil
         connection = .starting
@@ -790,7 +765,8 @@ final class ComposerSession: ObservableObject {
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
-            isConductor: isConductor, worktreeChoice: worktreeChoice
+            isConductor: isConductor, worktreeChoice: worktreeChoice,
+            comparison: comparisonID.map { ($0, state.model) }
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         // The profile follows the pane's own path, or Conductor's explicit profile ID.
@@ -1602,6 +1578,10 @@ final class ComposerSession: ObservableObject {
         if pendingPromptAfterReset != nil {
             showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
             return false
+        }
+        if ModelComparison.isPrompt(text, catalog: completion.catalog) {
+            if isComparing, let onCompare { return onCompare(text) }
+            comparedModels = []
         }
         pendingPromptAfterReset = nil
         noteUserSubmit(

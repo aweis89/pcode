@@ -282,6 +282,8 @@ struct GlobalBrowserView: View {
     @ObservedObject var store: InspectorBrowserStore
     /// Swiping over the inline tab list switches Spaces (or surfaces with a single Space).
     let swipe: SwipeMarker
+    /// The pane's own controls while Browser shares the window; nil when it is alone.
+    var paneControls: AnyView?
 
     private var colorScheme: ColorScheme {
         NSColor(surfaceColors.background).isLightColor ? .light : .dark
@@ -302,7 +304,10 @@ struct GlobalBrowserView: View {
             }
             // Unsplit, the toolbar lives in the window's title bar (`BrowserTitleBarChrome`);
             // these controls serve the split header.
-            GlobalBrowserContent(browser: browser, store: store, toolbarInTitleBar: !browser.layout.isSplit) {
+            GlobalBrowserContent(
+                browser: browser, store: store, toolbarInTitleBar: !browser.layout.isSplit,
+                paneControls: paneControls
+            ) {
                 HStack(spacing: 4) {
                     Button {
                         browser.popOut()
@@ -317,18 +322,13 @@ struct GlobalBrowserView: View {
                     .help("Pop out into separate window")
                     .accessibilityLabel("Pop out Browser")
 
-                    Button {
-                        browser.dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
+                    if let paneControls {
+                        paneControls
+                    } else {
+                        PaneControlButton(symbol: "xmark", label: "Close Browser", help: "Close Browser (Esc)") {
+                            browser.dismiss()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help("Close Browser (Esc)")
-                    .accessibilityLabel("Close Browser")
                 }
             }
         }

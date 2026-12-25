@@ -43,23 +43,57 @@ The buttons on a Peek card show what will happen before you click. The filled co
 
 To find a session that's already on screen, hover it in the sidebar and a thin outline appears around its conversation. With only one session on screen there is nothing to find, so nothing is outlined.
 
-Each session's name and status sit in the title bar, right above it. When the columns are too narrow for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
+Each session's name and status sit in the title bar, right above it. When space gets tight, the focused session's icons (access, thinking, side thread, MCP) fold into a **⋯** button. Rest the pointer on it and they slide out in a row underneath; click it to keep the row open. In columns too narrow even for that, the names move to a row of their own. Click a session to focus it. The highlighted name shows which one your typing, model and effort shortcuts, and inspector apply to. Choosing another session in the sidebar replaces only the focused one.
 
 | To | Do this |
 | --- | --- |
 | Focus the session to the left or right | `⌃⌘[` / `⌃⌘]` |
-| Swap sides | Drag a session's name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
+| Move a session | Drag its name onto another, or press `⌃⌥⌘[` / `⌃⌥⌘]` |
 | Rotate every session one place right | `⌃⌥⌘R` |
-| Zoom one session, then restore the split | `⌃⌥⌘\` |
-| Take a session out of the split | `⌘W`, or the `×` beside its name. It keeps running. |
+| Maximize one session, then restore the split | `⌃⌥⌘\`, the diagonal arrows above it, or double-click its name |
+| Take a session out of the split | `⌘W`, or the `×` above it. It keeps running. |
 
 Sessions in a split are always the same width. Three show when each has room for a comfortable line of text at your text size. In a narrower window one waits, marked `+1`, and returns when you widen the window. The focused session and the one you just opened always show. If a column is too narrow for its session's inspector, the inspector closes and comes back when the session leaves the split. The split itself comes back when you reopen Pcode.
 
+### Watch every running session
+
+Click the grid button on the sidebar's **Running** line to see up to six running sessions at once. They sit side by side while there's room, then in two rows. Each tile follows its session live. Click one to give it the message editor.
+
+| To | Do this |
+| --- | --- |
+| Open a session from the grid | Double-click its name, or click the arrows beside it |
+| Focus the next or previous tile | `⌃⌘]` / `⌃⌘[` |
+| Take a tile out | `⌘W`, or the `×` beside its name. The session keeps running. |
+| Go back to the sessions you had open | `Esc`, or the grid button again |
+
+A session that finishes keeps its tile, marked with a check, so you don't miss its answer. A session that starts later gets a free place, or that of a finished one you've read. `+2` on the last tile means two more don't have room. Choosing a session that isn't in the grid closes it.
+
+## Compare models on the same question
+
+Ask two or three models the same thing and read each answer yourself, instead of trusting one of them to sum up the rest. It suits questions where a second opinion matters: a design choice, a stubborn bug, a review.
+
+In a new session, click **Compare** beside the project, pick another model, and send your message. Each model gets its own session, side by side. They answer independently, so no model is swayed by another's answer. To take a model out before you send, open **Compare** and pick it again.
+
+Each column has its own editor, so you can follow up with one model as usual. The bar above the columns acts on all of them:
+
+| Button | What it does |
+| --- | --- |
+| **Ask All** | Sends the message you've typed in the focused column to every model, once. |
+| **Discuss** | Runs one round: each model reads the others' latest answers, checks their claims, and says what it would change. Click again for another round. |
+| **Build on This** | Copies the focused session into its own worktree, where the model can start on the work. The comparison stays as it was. |
+| **Show Side by Side** | Brings back the comparison's other sessions when they aren't all on screen. |
+
+**Compared sessions are read-only.** They share your checkout, so none of them can change its files, even with the sandbox off. They can read, search and run commands, and write only to temp and cache directories. They can't use MCP servers or start or message other sessions, and `/new` is off: open a new session instead. Commands can still reach the network. For changes, use **Build on This**.
+
+Antigravity, Grok and model teams can't be compared: Antigravity and Grok bring their own file tools, which Pcode can't hold to read-only. Each model's usage counts separately, and a discussion round sends every answer to every other model.
+
+For a quick second opinion in the middle of a conversation, use a [side thread](../side-questions.md) instead. It already knows the conversation so far.
+
 ## Work side by side
 
-Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
+Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. To put another surface alongside the current one, right-click its icon and choose **Open in Split**, Option-click it, or drag it to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
-**Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
+**Use the same terminal below, beside, or instead of Sessions.** Press `⌘J` for the bottom drawer under Sessions. Press `⌃⌥⌘4` to move the live terminal beside Sessions, or `⌃⌘4` to give it the whole workspace. Use the maximize button in its corner if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below Sessions. Moving the terminal preserves running commands and scrollback.
 
 **Open more terminal tabs with the `+` in the header.** Terminals belong to the Space, not to an individual session, so switching sessions keeps your active terminal right where you left it and closing a session leaves its terminals running. A new tab starts in the current tab's directory (or the active session's directory for the first tab); when your selected session is in a different worktree or folder, click its directory chip in the terminal header to open a new tab straight into it. Open terminal tabs are also searchable in `⌘K`. Closing the last tab hides the terminal.
 
@@ -73,7 +107,13 @@ hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
 end)
 ```
 
-Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. When links open in Pcode Browser, clicking a web link in a session opens Browser beside it in a wide window and full width in a smaller one (see [open links from a session](browser.md#open-links-from-a-session)).
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths.
+
+Every pane has the same two buttons in its top right corner. The diagonal arrows maximize it, and restore the split when you click them again. The `×` closes the pane and nothing else: sessions and shells keep running, and Browser tabs stay open. `⌘W` closes the focused pane the same way (in Terminal, it closes the current tab first). It ends a session only when that session is alone in the window.
+
+The top of a pane is its handle. Drag it to the other side, double-click it to maximize, or right-click it for the rest. In Browser, use the grip beside the buttons. The layout menu next to the notification bell goes back to a single pane, picks what sits side by side, and swaps or evens out the two sides.
+
+Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. When links open in Pcode Browser, clicking a web link in a session opens Browser beside it in a wide window and full width in a smaller one (see [open links from a session](browser.md#open-links-from-a-session)).
 
 Conductor and `/btw` side threads resize too: drag the card's left edge to give it half the pane or more.
 
@@ -196,7 +236,15 @@ Press `⇧⌘B` (or pick **Fork Session…** from a row's menu) to branch a conv
 
 In a git repository with commits, the fork automatically starts in a new git worktree branched from the current commit, leaving uncommitted changes behind. In a non-git folder, the fork shares the directory.
 
-Forks nest under their source session in the sidebar and collapse cleanly when idle. For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
+In the sidebar, forks sit directly under the session they came from:
+
+- **Projects** collapses idle forks to keep the list short.
+- **To Do** and **Status** keep forks with their parent while both are in the same section. When they aren't, for example because the fork is still running, the fork's row names its parent and the parent shows how many unfinished forks are elsewhere. Click either to jump to the other.
+- **Recent** and **Unread Only** stay in time order and show the same links.
+
+Links related to the session you're viewing are tinted. Right-click any of these rows and choose **Fork Family** to see every related session and what it's doing.
+
+For coordinating multiple parallel agents, see [working with many agents](agents.md) and [forking a session on purpose](../sessions.md#forking-a-session-on-purpose).
 
 ## Background processes and restart survival
 

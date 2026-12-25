@@ -8,6 +8,15 @@ final class ProseRowView: NSView, TranscriptRowHosting {
     /// Horizontal inset of the text view in the row (quote bars of split code cards match it).
     static let textInsetX: CGFloat = 4
     static let textInsetY: CGFloat = 2
+
+    var referenceMarkers: Set<URL> {
+        textView.textContentStorage.attributedString.map { ReferenceLink.markers(in: $0) } ?? []
+    }
+
+    func showReferences(_ confirmed: Set<URL>) {
+        textView.confirmedReferences = confirmed
+    }
+
     private static let idleButtonWidth: CGFloat = 24
     private static let buttonHeight: CGFloat = 20
     private static let buttonGap: CGFloat = 2

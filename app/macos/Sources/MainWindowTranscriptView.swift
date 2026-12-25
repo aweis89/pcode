@@ -14,7 +14,17 @@ private struct DetailCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct TranscriptGlancedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// The transcripts below stream at a lower frame rate (`TranscriptDocumentView.isGlanced`).
+    var pcodeTranscriptGlanced: Bool {
+        get { self[TranscriptGlancedKey.self] }
+        set { self[TranscriptGlancedKey.self] = newValue }
+    }
+
     /// How live transcripts below decide they are paused (`TranscriptPausePolicy`).
     var pcodeTranscriptPausePolicy: TranscriptPausePolicy {
         get { self[TranscriptPausePolicyKey.self] }
@@ -153,6 +163,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         }
         scrollView.isContentVisible = context.environment.pcodeWindowOnScreen
         scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        scrollView.transcriptDocumentView.isGlanced = context.environment.pcodeTranscriptGlanced
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
         if let parked {
@@ -192,6 +203,7 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
         nsView.isContentVisible = context.environment.pcodeWindowOnScreen
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        nsView.transcriptDocumentView.isGlanced = context.environment.pcodeTranscriptGlanced
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
         syncResultFooter(nsView.transcriptDocumentView)
@@ -317,6 +329,23 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
             guard let pane = paneFor() else { return [] }
             return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }
         }
+        scrollView.transcriptDocumentView.onOpenCommit = { hash in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                pane.changesStore.setDefersHunkParsing(false)
+                pane.filesStore.willNavigate?(.commit(hash))
+                if let workspace = pane.commandWorkspace, workspace.selectedPane === pane {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
+                pane.inspectorState.openCommit(hash)
+            }
+        }
+        scrollView.transcriptDocumentView.linkPeekSources = LinkPeekSources(
+            sessionDiff: { path in
+                guard let store = paneFor()?.changesStore else { return nil }
+                return store.files(for: .session).first { $0.absolutePath == path }
+            },
+            project: { paneFor().flatMap { $0.commandWorkspace?.projectPath(for: $0) } })
         // Backlog task IDs in prose (`Backlog task filed (3552b884)`) open the task's detail sheet.
         func boardTask(_ id: String) -> (projectPath: String, task: BoardTask)? {
             guard let pane = paneFor() else { return nil }

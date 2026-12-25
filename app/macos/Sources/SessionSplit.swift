@@ -25,6 +25,7 @@ struct SessionSplit: Equatable {
 
     var isSplit: Bool { columns.count > 1 }
     var paneIDs: [UUID] { columns.map(\.paneID) }
+    var focusedPaneID: UUID? { focusedIndex.map { columns[$0].paneID } }
     private var focusedIndex: Int? { columns.firstIndex { $0.id == focusedID } }
 
     func contains(_ paneID: UUID) -> Bool { columns.contains { $0.paneID == paneID } }

@@ -437,7 +437,8 @@ extension Workspace {
         case .toggleBoard, .showBoard, .splitBoard, .quickAddTask: return TaskBoardVisibility.shared.enabled
         case .navigateBack: return canNavigateBack
         case .navigateForward: return canNavigateForward
-        case .rotateSplits, .zoomSplit:
+        case .zoomSplit: return isSplit(focusedPane)
+        case .rotateSplits:
             return sessionSplit.isSplit && spaceLayout.visible.contains(.sessions)
         case .moveSplitLeft:
             return sessionSplit.neighbour(-1) != nil && spaceLayout.visible.contains(.sessions)
@@ -510,7 +511,8 @@ extension Workspace {
         case .splitTerminal: toggleTerminalSplit()
         case .toggleSpaceSplit: toggleSpaceSplit()
         case .focusLeftSpace: focusPane(-1)
-        case .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit:
+        case .zoomSplit: toggleMaximize(focusedPane)
+        case .rotateSplits, .moveSplitLeft, .moveSplitRight:
             if canPerform(action) { arrangeSessionColumns(action) }
         case .focusRightSpace: focusPane(1)
         case .toggleBoard: toggleBoard()

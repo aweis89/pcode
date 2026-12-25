@@ -23,11 +23,22 @@ struct SessionColumns: View {
     var body: some View {
         let shown = workspace.sessionColumns(in: width)
         let columnWidth = SessionSplit.columnWidth(count: shown.count, in: width, gap: Self.gap)
+        VStack(spacing: 0) {
+            if let pane = workspace.selectedPane, pane.composer.comparisonID != nil {
+                let members = workspace.comparisonMembers(of: pane)
+                ComparisonBar(workspace: workspace, pane: pane, members: members)
+                    .id(members.map(\.id))
+            }
+            columns(shown, columnWidth: columnWidth)
+        }
+    }
+
+    private func columns(_ shown: [SessionSplit.Column], columnWidth: CGFloat) -> some View {
         HStack(spacing: Self.gap) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, column in
                 if let pane = workspace.panes.first(where: { $0.id == column.paneID }) {
                     VStack(spacing: 0) {
-                        if workspace.sessionSplit.isSplit, !titlesInTitleBar {
+                        if workspace.namesPanes, !titlesInTitleBar {
                             SessionColumnTitle(
                                 workspace: workspace, pane: pane, columnID: column.id, width: columnWidth,
                                 hiddenCount: index == shown.count - 1
@@ -177,6 +188,9 @@ extension Workspace {
         sessionSplit.paneIDs.compactMap { id in panes.first { $0.id == id } }
     }
 
+    /// Whether each session on screen has its name above it, with its pane's controls.
+    var namesPanes: Bool { sessionSplit.isSplit || spaceLayout.isSplit }
+
     /// The columns the Sessions space shows when it is `width` wide.
     func sessionColumns(in width: CGFloat) -> [SessionSplit.Column] {
         columns(of: sessionSplit, in: width, besideSurface: spaceLayout.isSplit)
@@ -244,7 +258,13 @@ extension Workspace {
 
     /// Show `pane` in a new column, leaving focus where it is.
     @MainActor func addSessionColumn(_ pane: SessionPane) {
-        pendingSplit = nil
+        // The rest of the same request may still be waiting; anything else is out of date.
+        if let sessionID = pane.sessionID, pendingSplit.contains(sessionID) {
+            pendingSplit.remove(sessionID)
+        } else {
+            pendingSplit = []
+        }
+        closeRunningGrid()
         guard includesProject(projectPath(for: pane)) else { return }
         if let owner = otherOwner(of: pane) { return WorkspaceController.focus(owner) }
         if sessionSplit.contains(pane.id) { return focusSessionColumn(pane) }
@@ -304,10 +324,6 @@ extension Workspace {
         close(pane)
     }
 
-    @MainActor func closeFocusedColumn() {
-        if let pane = selectedPane { closeSessionColumn(pane) }
-    }
-
     @MainActor func moveSessionColumn(_ id: UUID, onto target: UUID) {
         sessionSplit.move(id, onto: target)
         sessionColumnsChanged()
@@ -318,7 +334,6 @@ extension Workspace {
         case .rotateSplits: sessionSplit.rotate()
         case .moveSplitLeft: sessionSplit.moveFocused(-1)
         case .moveSplitRight: sessionSplit.moveFocused(1)
-        case .zoomSplit: sessionSplit.toggleZoom()
         default: return
         }
         sessionColumnsChanged()
@@ -326,7 +341,7 @@ extension Workspace {
 
     /// ⌃⌘[ and ⌃⌘]: the next session column that way, then the next surface.
     @MainActor func focusPane(_ offset: Int) {
-        if spaceLayout.focused == .sessions, let id = sessionSplit.neighbour(offset),
+        if spaceLayout.focused == .sessions, let id = sessionNeighbour(offset),
            let pane = panes.first(where: { $0.id == id }) {
             focusSessionColumn(pane)
         } else if spaceLayout.isSplit, let right = spaceLayout.right {
@@ -359,7 +374,7 @@ extension Workspace {
         }
     }
 
-    private func sessionColumnsChanged() {
+    func sessionColumnsChanged() {
         syncOcclusion()
         saveSpacePresentation()
     }

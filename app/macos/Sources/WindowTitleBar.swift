@@ -60,10 +60,10 @@ enum WindowTitleBarMetrics {
     static func trailingClearance(
         sessionVisible: Bool,
         showingBrowserToolbar: Bool,
-        hasSplit: Bool = false,
+        restoresSplit: Bool = false,
         hasQuickKeys: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (hasSplit ? 1 : 0)) * toggleWidth
+        let toggles = CGFloat(2 + (hasQuickKeys ? 1 : 0) + (sessionVisible ? 2 : 0) + (restoresSplit ? 1 : 0)) * toggleWidth
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
@@ -79,6 +79,11 @@ enum WindowTitleBarMetrics {
     /// model and effort pair.
     static func minControlsWidth(modelInTitleBar: Bool) -> CGFloat {
         4 * toggleWidth + 6 + (modelInTitleBar ? 116 : 0)
+    }
+
+    /// The same with the icons folded into one button beside the usage gauge.
+    static func foldedControlsWidth(modelInTitleBar: Bool) -> CGFloat {
+        2 * toggleWidth + 6 + (modelInTitleBar ? 116 + 6 : 0)
     }
 }
 
@@ -101,8 +106,7 @@ struct WindowTitleBar: View {
     @AppStorage(NotificationSettings.badgeKey) private var showBadge = true
     @AppStorage(WorkspaceSurface.orderKey) private var surfaceOrder = ""
     @State private var titleBarWidth: CGFloat = 0
-    /// Width of the focused session's controls while `titles` is set.
-    @State private var controlsWidth: CGFloat = 0
+    @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
 
     private var spaces: [WorkspaceSurface] {
         WorkspaceSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder)
@@ -145,13 +149,19 @@ struct WindowTitleBar: View {
         WindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar,
-            hasSplit: workspace.spaceLayout.right != nil,
+            restoresSplit: restoresSplit,
             hasQuickKeys: quickKeys.showsHints
         )
     }
 
     private var showingGlobalBrowserTitle: Bool {
         !workspace.spaceLayout.isSplit && workspace.spaceLayout.focused == .browser
+    }
+
+    /// A maximized pane keeps its own Restore button, unless this bar is its only header.
+    private var restoresSplit: Bool {
+        workspace.spaceLayout.maximized
+            && (showingBrowserToolbar || (workspace.spaceLayout.focused == .sessions && !workspace.sessionSplit.isSplit))
     }
 
     private var showingBrowserToolbar: Bool {
@@ -205,18 +215,21 @@ struct WindowTitleBar: View {
                 } else if sessionVisible, let pane = workspace.selectedPane {
                     if let titles, let titleSpan {
                         SessionTitleStrip(
-                            workspace: workspace, titles: titles, span: titleSpan, controlsWidth: controlsWidth)
+                            workspace: workspace, titles: titles, span: titleSpan,
+                            minControlsWidth: WindowTitleBarMetrics.foldedControlsWidth(
+                                modelInTitleBar: modelPlacement == .titleBar)
+                        ) {
+                            ActiveSessionTitleContent(
+                                pane: pane, workspace: workspace, usageStore: workspace.usageStore,
+                                leadingClearance: 0, trailingClearance: 0, controlsOnly: true)
+                                .id(pane.id)
+                        }
+                    } else {
+                        ActiveSessionTitleContent(
+                            pane: pane, workspace: workspace, usageStore: workspace.usageStore,
+                            leadingClearance: leading, trailingClearance: trailing)
+                            .id(pane.id)
                     }
-                    ActiveSessionTitleContent(
-                        pane: pane,
-                        workspace: workspace,
-                        usageStore: workspace.usageStore,
-                        leadingClearance: leading,
-                        trailingClearance: trailing,
-                        maxControlsWidth: titleSpan.flatMap { titles?.maxControlsWidth(in: $0) },
-                        controlsWidth: $controlsWidth
-                    )
-                    .id(pane.id)
                 } else {
                     EmptyTitleContent(
                         workspace: workspace,
@@ -268,12 +281,10 @@ struct WindowTitleBar: View {
                         trailingToggles(workspace.isTerminalDrawerMounted, false)
                     }
                 }
-                let layout = workspace.spaceLayout
-                if layout.right != nil {
+                if restoresSplit {
                     titleBarToggle(
-                        layout.maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                        help: layout.maximized ? "Restore Split" : "Maximize \(layout.focused.rawValue.capitalized)"
-                    ) { workspace.toggleSpaceMaximize() }
+                        "arrow.down.right.and.arrow.up.left", help: ShortcutAction.zoomSplit.help("Restore split")
+                    ) { workspace.toggleMaximize(workspace.focusedPane) }
                 }
                 if quickKeys.showsHints { QuickKeysButton(workspace: workspace) }
                 SpaceLayoutMenu(workspace: workspace, spaces: spaces)
@@ -450,17 +461,25 @@ struct SpaceSwitcher: View {
         .accessibilityValue(focused ? "Focused" : visible ? "Visible" : "Hidden")
         .accessibilityAddTraits(focused ? .isSelected : [])
         .help(focused ? name : "\(name) · Option-click or drag to split; drag along the tabs to reorder")
+        .contextMenu { menu(space) }
         .onDrop(of: [WorkspaceSurface.dragType], delegate: SpaceReorderDrop(
             target: space, switcherID: switcherID, order: $order, animated: !reduceMotion))
-        .onDrag {
-            SpaceReorderDrop.active = (space, switcherID)
-            let provider = NSItemProvider()
-            let data = Data(space.rawValue.utf8)
-            provider.registerDataRepresentation(forTypeIdentifier: WorkspaceSurface.dragType, visibility: .ownProcess) { completion in
-                completion(data, nil)
-                return nil
-            }
-            return provider
+        .onDrag { space.dragProvider(from: switcherID) }
+    }
+
+    @ViewBuilder private func menu(_ space: WorkspaceSurface) -> some View {
+        let layout = workspace.spaceLayout
+        Button("Open") { workspace.activateSurface(space) }.disabled(layout.focused == space)
+        if layout.right != nil, layout.visible.contains(space) {
+            Divider()
+            PaneMenuItems(workspace: workspace, pane: .surface(space))
+        } else {
+            Button("Open in Split") { workspace.splitWith(space) }.disabled(layout.focused == space)
+        }
+        if space == .browser {
+            Divider()
+            Button("Open in Separate Window") { workspace.browser.popOut() }
+                .disabled(workspace.browser.presentation.isPoppedOut)
         }
     }
 }
@@ -469,7 +488,7 @@ struct SpaceSwitcher: View {
 /// its source here when it starts, and drag sessions never overlap, so a stale value is
 /// always replaced before the next tab drag arrives: a drag from another window's switcher
 /// (or one that ended in a split or was cancelled) never reorders this switcher.
-private struct SpaceReorderDrop: DropDelegate {
+struct SpaceReorderDrop: DropDelegate {
     @MainActor static var active: (space: WorkspaceSurface, switcher: UUID)?
 
     let target: WorkspaceSurface
@@ -504,26 +523,15 @@ private struct SpaceLayoutMenu: View {
     @ObservedObject var workspace: Workspace
     let spaces: [WorkspaceSurface]
 
-    private func command(_ action: ShortcutAction) -> some View {
-        Button(ShortcutStore.shared.help(action.title, action)) { workspace.performShortcut(action) }
-            .disabled(!workspace.canPerform(action))
-    }
-
     var body: some View {
         let layout = workspace.spaceLayout
         return Menu {
-            if workspace.sessionSplit.isSplit {
-                Section("Sessions") {
-                    command(.rotateSplits)
-                    command(.moveSplitLeft)
-                    command(.moveSplitRight)
-                    command(.zoomSplit)
-                    Button("Remove Focused Session from Split") { workspace.closeFocusedColumn() }
+            Button("Single Pane") { workspace.closeOtherPanes() }
+                .disabled(!workspace.isSplit(workspace.focusedPane))
+            Menu("Side by Side With") {
+                ForEach(spaces.filter { !layout.visible.contains($0) }, id: \.rawValue) { space in
+                    Button(space.rawValue.capitalized) { workspace.splitWith(space) }
                 }
-                Divider()
-            }
-            ForEach(spaces.filter { $0 != layout.focused }, id: \.rawValue) { space in
-                Button("Split with \(space.rawValue.capitalized)") { workspace.splitWith(space) }
             }
             Divider()
             Group {
@@ -531,20 +539,6 @@ private struct SpaceLayoutMenu: View {
                 Button("Equal Widths") { workspace.equalizeSpaces() }
             }
             .disabled(!layout.isSplit)
-            Button(layout.maximized ? "Restore Split" : "Maximize Focused Pane") {
-                workspace.toggleSpaceMaximize()
-            }
-            .disabled(!layout.isSplit && !layout.maximized)
-            if layout.isSplit {
-                Button("Close \(layout.focused.rawValue.capitalized) Pane") {
-                    workspace.spaceLayout.remove(layout.focused)
-                }
-            }
-            Button("Close Other Pane") { workspace.closeOtherSpace() }
-                .disabled(!layout.isSplit && !layout.maximized)
-            Divider()
-            Button("Pop Out Browser") { workspace.browser.popOut() }
-                .disabled(workspace.browser.presentation.isPoppedOut)
         } label: {
             Image(systemName: "rectangle.split.2x1")
                 .font(ChromeStyle.titleBarIconFont)
@@ -1068,9 +1062,15 @@ private struct SessionTitleControls: View {
     @ObservedObject var drawer: Drawer
     @State private var sandboxShown = false
     @State private var mcpShown = false
+    /// The row under the folded button.
+    private enum Row { case closed, hovering, pinned }
+    @State private var row = Row.closed
+    @State private var hoverOpen: Task<Void, Never>?
+    /// When the row, or a card hanging from the same button, last closed.
+    @State private var rowClosedAt = Date.distantPast
     @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
 
-    private var access: String { session.sandboxState.enabled ? "Sandbox" : "Full access" }
+    private var access: String { session.sandboxState.label }
     private var shield: String {
         if session.sandboxState.locked { return "lock.shield.fill" }
         return session.sandboxState.enabled ? "checkmark.shield" : "shield.slash"
@@ -1079,44 +1079,74 @@ private struct SessionTitleControls: View {
     private var side: String { drawer.isOpen ? "Hide side thread" : "Open side thread" }
     private var mcp: MCPState { session.mcpState }
 
-    private var buttons: some View {
+    private var accessButton: some View {
+        Button { sandboxShown.toggle() } label: {
+            TitleBarPillLabel(symbol: shield, title: access)
+        }
+            .buttonStyle(TitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
+            .help("\(access) — change session access (/sandbox)")
+            .accessibilityLabel("Access")
+            .accessibilityValue(access)
+    }
+
+    private var thinkingButton: some View {
+        Button { session.toggleThinking() } label: {
+            TitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking")
+        }
+            .buttonStyle(TitleBarButtonStyle(active: pane.showsThinking))
+            .help("\(thinking) (/show-thinking)")
+            .accessibilityLabel(thinking)
+    }
+
+    private var sideButton: some View {
         let status = session.composerStatus
         let sideStatus = BtwStripPill.label(
             running: status.btwRunning, ready: status.btwReady, threadCount: session.btwThreadCount)
-        return HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
-            Button { sandboxShown.toggle() } label: {
-                TitleBarPillLabel(symbol: shield, title: access)
-            }
-                .buttonStyle(TitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
-                .help("\(access) — change session access (/sandbox)")
-                .accessibilityLabel("Access")
-                .accessibilityValue(access)
+        return Button {
+            row = .closed
+            session.toggleBtw()
+        } label: {
+            TitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side")
+        }
+            .buttonStyle(TitleBarButtonStyle(active: drawer.isOpen, accented: sideNeedsNotice, tint: .pcodeSideThread))
+            .help("\(side) (⌃Q) · \(sideStatus)")
+            .accessibilityLabel(side)
+            .accessibilityValue(sideStatus)
+    }
+
+    private var mcpButton: some View {
+        Button { mcpShown.toggle() } label: {
+            TitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel)
+        }
+            .buttonStyle(TitleBarButtonStyle(
+                active: mcpShown, accented: mcpAlert != nil, tint: mcpAlert ?? .accentColor))
+            .help(mcp.tooltipText)
+            .accessibilityLabel(mcp.accessibilityLabel)
+    }
+
+    private var sideNeedsNotice: Bool {
+        session.composerStatus.btwRunning > 0 || session.composerStatus.btwReady > 0
+    }
+
+    private var mcpAlert: Color? {
+        guard mcp.shouldShowIndicator else { return nil }
+        return switch mcp.tone {
+        case .error: .red
+        case .warning: .orange
+        default: nil
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
+            accessButton
                 .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
                     SandboxPopover(session: session)
                 }
-            Button { session.toggleThinking() } label: {
-                TitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking")
-            }
-                .buttonStyle(TitleBarButtonStyle(active: pane.showsThinking))
-                .help("\(thinking) (/show-thinking)")
-                .accessibilityLabel(thinking)
-            Button { session.toggleBtw() } label: {
-                TitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side")
-            }
-                .buttonStyle(TitleBarButtonStyle(
-                    active: drawer.isOpen, accented: status.btwRunning > 0 || status.btwReady > 0, tint: .pcodeSideThread))
-                .help("\(side) (⌃Q) · \(sideStatus)")
-                .accessibilityLabel(side)
-                .accessibilityValue(sideStatus)
+            thinkingButton
+            sideButton
             if mcp.shouldShowIndicator {
-                Button { mcpShown.toggle() } label: {
-                    TitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel)
-                }
-                    .buttonStyle(TitleBarButtonStyle(
-                        active: mcpShown, accented: mcp.tone == .warning || mcp.tone == .error,
-                        tint: mcp.tone == .error ? .red : mcp.tone == .warning ? .orange : .accentColor))
-                    .help(mcp.tooltipText)
-                    .accessibilityLabel(mcp.accessibilityLabel)
+                mcpButton
                     .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
                         MCPPopover(session: session)
                     }
@@ -1124,25 +1154,55 @@ private struct SessionTitleControls: View {
         }
     }
 
+    /// One button for all of them. Resting on it slides them out, named, in a row just below;
+    /// a click keeps the row open. It takes the color of whatever inside wants attention.
     private var overflow: some View {
-        Menu {
-            Button(access, systemImage: shield) { sandboxShown = true }
-            Button(thinking) { session.toggleThinking() }
-            Button(side) { session.toggleBtw() }
-            if mcp.shouldShowIndicator {
-                Button(mcp.pillLabel) { mcpShown = true }
-            }
-        } label: {
-            Image(systemName: "ellipsis.circle")
+        let alert = mcpAlert ?? (sideNeedsNotice ? .pcodeSideThread : nil)
+        return Button { row = row == .pinned ? .closed : .pinned } label: {
+            Image(systemName: "ellipsis")
                 .font(ChromeStyle.titleBarIconFont)
                 .frame(width: ChromeStyle.titleBarIconWidth, height: ChromeStyle.titleBarControlHeight)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: ChromeStyle.titleBarIconWidth, height: ChromeStyle.titleBarControlHeight)
+        .buttonStyle(TitleBarButtonStyle(
+            active: row != .closed, accented: alert != nil, tint: alert ?? .accentColor))
         .accessibilityLabel("Session controls")
-        .help("Session controls")
+        .accessibilityHint("Shows access, thinking, side thread and MCP")
+        .onHover { hovering in
+            hoverOpen?.cancel()
+            // A closing card uncovers the button, which reads as the pointer arriving on it.
+            guard hovering, row == .closed, Date().timeIntervalSince(rowClosedAt) > 0.4 else { return }
+            hoverOpen = Task { @MainActor in
+                // Not for a pointer on its way past, and never over a card already open.
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, row == .closed, !FloatingCardController.isAnyOpen else { return }
+                row = .hovering
+            }
+        }
+        .onDisappear {
+            hoverOpen?.cancel()
+            row = .closed
+        }
+        .floatingCard(
+            isPresented: Binding(get: { row != .closed }, set: { if !$0 { row = .closed } }),
+            edge: .below, alignment: .trailing, hover: row == .hovering, onPin: { row = .pinned }
+        ) {
+            HStack(spacing: TitleBarPillLabel.rowSpacing(showsLabels: true)) {
+                accessButton
+                thinkingButton
+                sideButton
+                if mcp.shouldShowIndicator { mcpButton }
+            }
+            .environment(\.pcodeTitleBarShowsLabels, true)
+            .padding(FloatingCard.listPadding + 1)
+        }
+        .onChange(of: sandboxShown || mcpShown) { _, shown in
+            // Their cards hang from the same button.
+            if shown { row = .closed } else { rowClosedAt = Date() }
+        }
+        .onChange(of: row) { _, row in
+            if row == .closed { rowClosedAt = Date() }
+        }
     }
 
     var body: some View {
@@ -1178,10 +1238,9 @@ private struct ActiveSessionTitleContent: View {
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
-    /// Set when the sessions' names sit above their columns: only the controls draw here, up
-    /// to this wide, and `controlsWidth` reports what they took.
-    let maxControlsWidth: CGFloat?
-    @Binding var controlsWidth: CGFloat
+    /// Set when the sessions' names sit above their columns (`SessionTitleStrip`): only the
+    /// controls draw here.
+    var controlsOnly = false
 
     @AppStorage(ModelPlacement.key) private var placement = ModelPlacement.aboveEditor
     @State private var wasRunning = false
@@ -1236,7 +1295,7 @@ private struct ActiveSessionTitleContent: View {
                 .frame(minWidth: 0, alignment: .leading)
                 .clipped()
             // A split's names carry their own, each above its column.
-            if !workspace.sessionSplit.isSplit {
+            if !workspace.namesPanes {
                 SteadyIdealWidth(minIdeal: 170) {
                     WorkTitleStatus(pane: pane, workspace: workspace)
                 }
@@ -1292,18 +1351,15 @@ private struct ActiveSessionTitleContent: View {
                 usageButton
                 Color.clear.frame(width: 0, height: 0)
             }
+            // The icons can fold, so they give way before the gauge disappears.
+            .layoutPriority(2)
         }
     }
 
     @ViewBuilder private var zones: some View {
         let controls = WindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
-        if let maxControlsWidth {
-            Group {
-                if controls { sessionControls } else { trailingCluster }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
-            .frame(maxWidth: maxControlsWidth, alignment: .trailing)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+        if controlsOnly {
+            if controls { sessionControls } else { trailingCluster }
         } else {
             LabellingTitleBar(
                 leadingInset: leadingClearance,
@@ -1315,8 +1371,8 @@ private struct ActiveSessionTitleContent: View {
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
                     .clipped()
                 Group {
-                    // The rows above a session split's columns name them, each with its status.
-                    if workspace.sessionSplit.isSplit {
+                    // In a split, the row above each session names it, with its status.
+                    if workspace.namesPanes {
                         Color.clear.frame(width: 0, height: 0)
                     } else {
                         titleCluster

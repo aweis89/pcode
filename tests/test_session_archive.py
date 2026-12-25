@@ -14,6 +14,7 @@ from pcode.sessions import (
     read_info,
     resolve_session,
     unarchive_session,
+    write_info,
 )
 from pcode.tasks import TaskStore
 
@@ -196,6 +197,18 @@ def test_fork_of_an_archived_session_is_not_archived(tmp_path):
     finally:
         copy.close()
     assert read_info(root / copy.info.id).archived_at is None
+
+
+def test_forking_a_compared_session_leaves_the_comparison(tmp_path):
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+    info = read_info(root / identity)
+    info.comparison = "abc"
+    write_info(root / identity, info)
+    copy = SavedSession.open(identity, root, fork=True)
+    copy.close()
+    assert read_info(root / copy.info.id).comparison is None
+    assert read_info(root / identity).comparison == "abc"
 
 
 def test_cli_archives_lists_restores_and_deletes(tmp_path, monkeypatch, capsys):

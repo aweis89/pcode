@@ -251,6 +251,18 @@ struct BrowserSplitTab {
 
 @MainActor
 extension WindowBrowser {
+    /// The workspace's surfaces changed. Two pages side by side last until Browser leaves the
+    /// layout; behind a maximized pane they are only out of sight.
+    func layoutChanged(isOpen: Bool, wasShown: Bool, isShown: Bool) {
+        if !isOpen {
+            if presentation.split.isActive || !presentation.splitTabIDs.isEmpty { clearSplit() }
+        } else if wasShown, !isShown {
+            clearSplit(owner: presentation.split.owner)
+        } else if !wasShown, isShown {
+            reconcileSplit()
+        }
+    }
+
     /// Resolve live membership, not the asynchronous registry index (which also includes
     /// other Spaces and retired stores waiting for an agent action to finish).
     func splitTab(_ id: UUID?) -> BrowserSplitTab? {
@@ -287,6 +299,23 @@ extension WindowBrowser {
                   let window = webView.window else { return }
             window.makeFirstResponder(webView)
         }
+    }
+
+    /// Take one page out of the split, keeping its tab open and the other page on screen.
+    func closeSplitPage(_ side: BrowserSplit.Side) {
+        let split = presentation.split
+        guard split.isActive else { return }
+        split.focus(side.other)
+        guard let kept = split.end() else { return }
+        keepSplitTab(kept)
+        clearSplit(owner: split.owner)
+    }
+
+    /// False when Browser shows a single page.
+    func closeFocusedSplitPage() -> Bool {
+        guard presentation.split.isActive else { return false }
+        closeSplitPage(presentation.split.focused)
+        return true
     }
 
     func syncSplit() {

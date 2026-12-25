@@ -55,6 +55,8 @@ struct SpaceLayout: Equatable {
     private(set) var maximized = false
     private var previous: (WorkspaceSurface, WorkspaceSurface)?
     var isSplit: Bool { right != nil && !maximized }
+    /// Open in either place, on screen or behind a maximized pane.
+    func contains(_ space: WorkspaceSurface) -> Bool { space == left || space == right }
     var visible: [WorkspaceSurface] { if let right, !maximized { [left, right] } else { [focused] } }
 
     static func == (a: Self, b: Self) -> Bool {
@@ -113,8 +115,11 @@ struct SpaceLayout: Equatable {
 
     /// Same panes in the same places, whichever one has focus.
     func sameArrangement(as other: Self) -> Bool {
-        left == other.left && right == other.right && maximized == other.maximized
+        sameSurfaces(as: other) && maximized == other.maximized
     }
+
+    /// Same panes in the same places, even with one of them maximized.
+    func sameSurfaces(as other: Self) -> Bool { left == other.left && right == other.right }
 
     mutating func swapSides() {
         guard let right else { return }
@@ -223,10 +228,9 @@ extension Workspace {
 
     func swapSpaces() { spaceLayout.swapSides() }
     func equalizeSpaces() { spaceFraction = 0.5 }
-    func toggleSpaceMaximize() { spaceLayout.maximize() }
     func closeOtherSpace() { spaceLayout.keep(spaceLayout.focused) }
     @MainActor func toggleSpaceSplit() {
-        if spaceLayout.maximized { toggleSpaceMaximize() }
+        if spaceLayout.maximized { spaceLayout.maximize() }
         else if spaceLayout.isSplit { closeOtherSpace() }
         else {
             let partner = spaceLayout.reopen(boardEnabled: TaskBoardVisibility.shared.enabled)

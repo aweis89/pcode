@@ -27,6 +27,10 @@ from pcode.shell import REDUCED_SHELL_OUTPUT, split_envelope
 # search_sessions' limit) are all that bound them.
 SELF_PAGING_TOOLS = ("search_sessions", "read_session")
 
+# mcp_search keeps its reply short itself, but never cuts the best match's schema.
+# Real ones reach 30,000 characters, so only an absurd one is reduced.
+MCP_SEARCH_THRESHOLD = 60_000
+
 # Tools whose result is a command's output above a job's control envelope.
 # Jobs already cut it to the last `jobs.OUTPUT_TAIL_BYTES` of the log, so an
 # oversized one is a few thousand characters over: its preview fills the limit
@@ -149,6 +153,9 @@ def create_tool_output_limits() -> ToolOutputLimits:
     preview = int(value("preview_chars"))
     action = Spill(preview_chars=preview, then=truncate) if mode == "spill" else truncate
     per_tool: dict[str, list[Band]] = {name: [] for name in SELF_PAGING_TOOLS}
+    if mode != "off":
+        over = max(threshold, MCP_SEARCH_THRESHOLD)
+        per_tool["mcp_search"] = [Band(over=over, action=action)]
     # A preview size the user chose holds for every tool.
     if mode == "spill" and "tool_output_preview_chars" not in preferences:
         job_preview = max(preview, threshold - SPILL_NOTICE_CHARS)

@@ -259,14 +259,13 @@ struct WorkspaceView: View {
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
 
-    /// Room for the focused session's controls beside the names, with MCP and usage showing.
+    /// Room for the focused session's controls beside the names, folded.
     private var titleControlsAllowance: CGFloat {
-        WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
-            + WindowTitleBarMetrics.toggleWidth + 6
+        WindowTitleBarMetrics.foldedControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
     }
 
     private func titleSpan(windowWidth: CGFloat, detailMinX: CGFloat) -> SessionTitles.Span? {
-        guard workspace.sessionSplit.isSplit || workspace.spaceLayout.isSplit else { return nil }
+        guard workspace.namesPanes else { return nil }
         return .init(
             detailMinX: detailMinX,
             detailWidth: windowWidth - detailMinX - ChromeStyle.panelOuterInset,
@@ -274,7 +273,7 @@ struct WorkspaceView: View {
                 windowInset: WindowTitleBar.windowInset(for: workspace),
                 sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled),
             trailing: windowWidth - WindowTitleBarMetrics.trailingClearance(
-                sessionVisible: true, showingBrowserToolbar: false, hasSplit: workspace.spaceLayout.right != nil,
+                sessionVisible: true, showingBrowserToolbar: false,
                 hasQuickKeys: quickKeys.showsHints))
     }
 
@@ -591,7 +590,9 @@ struct WorkspaceView: View {
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             case .browser:
                 GlobalBrowserView(browser: workspace.browser, sidebar: sidebar, store: workspace.browser.displayedStore,
-                                       swipe: .workspace(workspace))
+                                       swipe: .workspace(workspace),
+                                       paneControls: workspace.spaceLayout.right == nil
+                                           ? nil : AnyView(BrowserPaneControls(workspace: workspace)))
                     .pcodeInsetPanel(background: surfaceColors.background,
                                      isDark: !NSColor(surfaceColors.background).isLightColor)
             }
@@ -604,7 +605,7 @@ struct WorkspaceView: View {
             joinsSidebar: sidebar.visible
                 && (!workspace.spaceLayout.isSplit || workspace.spaceLayout.left == .sessions),
             resolveLivePane: { paneID in
-                guard !workspace.sessionSplit.contains(paneID) else { return nil }
+                guard !workspace.hasSessionPlace(paneID) else { return nil }
                 return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
             },
             onForkFromTurn: { target, turnID, turnNumber, excerpt in
@@ -639,8 +640,23 @@ struct WorkspaceView: View {
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
+                        if workspace.runningGrid != nil, workspace.spaceLayout.isSplit, !titlesInTitleBar {
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                PaneControls(workspace: workspace, pane: .surface(.sessions))
+                            }
+                            .padding(.trailing, 4)
+                            .frame(height: 28)
+                            .paneHandleBackground(workspace, .sessions)
+                        }
                         ZStack {
-                            if workspace.selectedPane != nil {
+                            if let grid = workspace.runningGrid, workspace.selectedPane != nil {
+                                RunningGridView(
+                                    workspace: workspace, grid: grid,
+                                    covered: conductorIsOverlay || workspace.showingDirectoryPicker
+                                        || workspace.showingQuickAddTask)
+                                if !workspace.sessionSearch.isActive { peekOverlay() }
+                            } else if workspace.selectedPane != nil {
                                 SessionColumns(
                                     workspace: workspace,
                                     width: totalWidth - (conductorIsSplit
@@ -657,6 +673,12 @@ struct WorkspaceView: View {
                                         background: surfaceColors.background,
                                         isDark: panelIsDark
                                     )
+                                    .overlay(alignment: .topTrailing) {
+                                        // No session, so no name above to hold them.
+                                        if workspace.spaceLayout.isSplit {
+                                            PaneControls(workspace: workspace, pane: .surface(.sessions)).padding(8)
+                                        }
+                                    }
                                 if !workspace.sessionSearch.isActive { peekOverlay() }
                             }
                         }
@@ -861,13 +883,17 @@ private struct TerminalSpaceHeader: View {
             Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
                 .help("Move terminal below sessions")
                 .accessibilityLabel("Move terminal below sessions")
-            let closeLabel = workspace.spaceLayout.isSplit ? "Close terminal split" : "Close terminal"
-            Button { workspace.closeTerminalSpace() } label: { Image(systemName: "xmark") }
-                .help(closeLabel)
-                .accessibilityLabel(closeLabel)
+            if workspace.spaceLayout.right != nil {
+                PaneControls(workspace: workspace, pane: .surface(.terminal))
+            } else {
+                PaneControlButton(symbol: "xmark", label: "Close terminal", help: "Close terminal") {
+                    workspace.closeTerminalSpace()
+                }
+            }
         }
         .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
-        .padding(.horizontal, 10).frame(height: 28)
+        .padding(.leading, 10).padding(.trailing, 8).frame(height: 28)
+        .paneHandleBackground(workspace, .terminal)
     }
 }
 

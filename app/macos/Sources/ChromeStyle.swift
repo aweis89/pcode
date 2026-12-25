@@ -273,3 +273,24 @@ extension View {
         )
     }
 }
+
+/// One small button of a pane's header: maximize or close.
+struct PaneControlButton: View {
+    static let width: CGFloat = 22
+    let symbol: String
+    let label: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .frame(width: Self.width, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TitleBarButtonStyle())
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}

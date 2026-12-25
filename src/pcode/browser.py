@@ -488,6 +488,13 @@ def _scrub(text: str, secrets: list[str]) -> str:
     return text
 
 
+_USER_CUT_IN = (
+    "The user took over the browser while this ran, so it may not have finished. The next "
+    "browser tool waits until they hand it back; take a fresh snapshot then."
+)
+_USER_DROVE = "[The user drove the browser since your last action; earlier page state is stale.]"
+
+
 def _toolset_class():
     """Harness's toolset, adjusted where its defaults lose data or mislead the model.
 
@@ -528,6 +535,60 @@ def _toolset_class():
             reach the browser some other way.
             """
 
+            live = STATE.live if self._session is STATE.session else None
+            if live is not None:
+                return await self._in_live_operation(live, action, timeout_ms, body, **kwargs)
+            return await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
+
+        async def _in_live_operation(self, live, action, timeout_ms, body, **kwargs):
+            """Wait out the user, then act; say so when they drove or cut in."""
+            async with live.turn:
+                drove = await live.wait_for_agent_turn()
+
+                async def act():
+                    await live.begin_action()
+                    result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
+                    await self.show_live_target(live)
+                    return result
+
+                work = asyncio.create_task(act())
+                try:
+                    result = await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    live.abandon(work)
+                    raise
+                finally:
+                    cut_in = work.done() and await live.end_action()
+            if cut_in:
+                # Even a complete-looking read: the check for typed passwords may have
+                # been refused along with everything else.
+                return _USER_CUT_IN
+            text = result.return_value if isinstance(result, ToolReturn) else result
+            if drove and isinstance(text, str):
+                text = f"{_USER_DROVE}\n{text}"
+                if isinstance(result, ToolReturn):
+                    result.return_value = text
+                else:
+                    result = text
+            return result
+
+        async def show_live_target(self, live) -> None:
+            """Tell the app which tab the agent is on."""
+            page = self._session.page
+            if page is None or page is self.__dict__.get("_pcode_shown"):
+                return
+            try:
+                cdp = await page.context.new_cdp_session(page)
+                try:
+                    info = await cdp.send("Target.getTargetInfo")
+                finally:
+                    await cdp.detach()
+            except PlaywrightError:
+                return  # The tab closed; the next action reports the one that replaced it.
+            self.__dict__["_pcode_shown"] = page
+            await live.set_target(info["targetInfo"]["targetId"])
+
+        async def _in_guarded_operation(self, action, timeout_ms, body, **kwargs):
             secrets_in = self._pcode_secrets
 
             async def guarded(page, deadlines):
@@ -545,7 +606,9 @@ def _toolset_class():
                         result.content = _scrub(result.content, secrets)
                 return result
 
-            return await super()._in_operation(action, timeout_ms, guarded, **kwargs)
+            return await PlaywrightBrowserToolset._in_operation(
+                self, action, timeout_ms, guarded, **kwargs
+            )
 
         async def _pcode_secrets(self, page) -> list[str]:
             # What the agent typed itself (a test login it was given) is not a secret
@@ -825,6 +888,7 @@ class BrowserState:
         self.enabled = False
         self.attach = False
         self.pane = False
+        self.live: Any = None  # The `LiveBrowser` of `/browser live`.
         self.session: Any = None
         self.toolset: Any = None
         self.cdp_url: str | None = None
@@ -855,6 +919,8 @@ class BrowserState:
                         "edge://inspect/#remote-debugging in Edge), "
                         "or set PCODE_BROWSER_CDP_URL."
                     )
+            elif self.live is not None:
+                self.cdp_url = self.live.agent_url
             elif chrome_executable():
                 # The port is chosen now so the session can be built before the
                 # browser exists; Chrome starts on the first tool call.
@@ -888,6 +954,13 @@ class BrowserState:
         Returns a line describing what happened, for a notice. Nothing to do
         when attaching to a foreign endpoint or falling back to Chromium.
         """
+        if self.live is not None:
+            if not await self.live.ensure():
+                return ""
+            if self.session is not None:  # After a crash, its tabs went with the old Chrome.
+                self.session.page = None
+                self.session.pages = []
+            return "Started the live browser."
         if self.cdp_url is None or self.attached:
             return ""
         if self._launch_lock is None:
@@ -946,6 +1019,7 @@ class BrowserState:
         session, self.session, self.toolset = self.session, None, None
         armed, self._armed = self._armed, False
         process, self.process = self.process, None
+        live, self.live = self.live, None
         self.cdp_url = None
         self.attach = False
         self.pane = False
@@ -953,6 +1027,8 @@ class BrowserState:
             if session is not None and armed:
                 await session.__aexit__(None, None, None)
         finally:
+            if live is not None:
+                await live.close()
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -976,6 +1052,9 @@ class BrowserState:
             return "off"
         if self.pane:
             return "on, Pcode.app side-pane browser"
+        if self.live is not None:
+            page = self.session.page if self.launched else None
+            return "on, live in Pcode.app" + (f", at {page.url}" if page is not None else "")
         if self.cdp_url is None:
             how = "Playwright's Chromium (no Chrome found; Google sign-in will refuse it)"
         elif self.attached:

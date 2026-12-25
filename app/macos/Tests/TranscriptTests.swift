@@ -3607,9 +3607,10 @@ struct TranscriptTests {
         let lightFg = light.foreground.usingColorSpace(.sRGB)!
         #expect(lightFg.redComponent < 0.05)
 
-        // Inline code pill in dark mode has a cool slate tint (blue > red).
+        // Inline code pill in dark mode has a cool slate tint (blue > red), visible but quieter
+        // than the words around it.
         let pillFill = dark.inlineCodeFill.usingColorSpace(.sRGB)!
-        #expect(pillFill.alphaComponent >= 0.12)
+        #expect(pillFill.alphaComponent >= 0.06 && pillFill.alphaComponent <= 0.12)
         #expect(pillFill.blueComponent > pillFill.redComponent)
 
         let inlineFg = dark.inlineCodeForeground.usingColorSpace(.sRGB)!
@@ -5274,6 +5275,7 @@ struct TranscriptTests {
         #expect(active.preferred == 120)
         #expect(background.maximum == 60)
         #expect(hidden.maximum == 30)
+        #expect(TranscriptDocumentView.displayLinkFrameRate(for: .active, glanced: true).maximum == 30)
     }
 
     @Test func hostLogTailSkipsServingBannerAndReturnsErrorTail() throws {

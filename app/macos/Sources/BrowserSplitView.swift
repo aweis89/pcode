@@ -24,6 +24,8 @@ struct GlobalBrowserContent<WindowControls: View>: View {
     @ViewBuilder let windowControls: () -> WindowControls
     /// The main window's title bar carries the unsplit toolbar (`BrowserTitleBarChrome`).
     let toolbarInTitleBar: Bool
+    /// The workspace pane's own controls, at the end of a toolbar that sits inside the pane.
+    let paneControls: AnyView?
     @ObservedObject private var split: BrowserSplit
     @AppStorage(BrowserAssistantLayout.storageKey) private var savedAssistantWidth = Double(BrowserAssistantLayout.defaultWidth)
     @State private var assistantDragWidth: CGFloat?
@@ -33,6 +35,7 @@ struct GlobalBrowserContent<WindowControls: View>: View {
         browser: WindowBrowser,
         store: InspectorBrowserStore,
         toolbarInTitleBar: Bool = false,
+        paneControls: AnyView? = nil,
         @ViewBuilder windowControls: @escaping () -> WindowControls
     ) {
         self.browser = browser
@@ -40,6 +43,7 @@ struct GlobalBrowserContent<WindowControls: View>: View {
         self.registry = browser.registry
         self.split = browser.presentation.split
         self.toolbarInTitleBar = toolbarInTitleBar
+        self.paneControls = paneControls
         self.windowControls = windowControls
     }
 
@@ -177,7 +181,7 @@ struct GlobalBrowserContent<WindowControls: View>: View {
             // In a split workspace the title bar is shared. Move the controls above the page
             // without remounting the page as the layout changes.
             VStack(spacing: 0) {
-                if !toolbarInTitleBar { inlineChrome(store: store) }
+                if !toolbarInTitleBar { inlineChrome(store: store) { paneControls } }
                 InspectorBrowserView(store: store, scopeMode: scope, toolbarInTitleBar: true) { EmptyView() }
                     .id(store.storeID)
             }
@@ -195,20 +199,30 @@ struct GlobalBrowserContent<WindowControls: View>: View {
     }
 
     @ViewBuilder
-    private func inlineChrome(
-        store: InspectorBrowserStore, pane: BrowserTitleBarChrome.Pane? = nil
+    private func inlineChrome<Controls: View>(
+        store: InspectorBrowserStore, pane: BrowserTitleBarChrome.Pane? = nil,
+        @ViewBuilder controls: () -> Controls
     ) -> some View {
-        BrowserToolbarWidthBox {
-            BrowserTitleBarChrome(
-                browser: browser, store: store, leadingClearance: 8, trailingClearance: 8, pane: pane)
-                .frame(height: ChromeStyle.titleBarControlHeight + 12)
+        HStack(spacing: 0) {
+            BrowserToolbarWidthBox {
+                BrowserTitleBarChrome(
+                    browser: browser, store: store, leadingClearance: 8, trailingClearance: 8, pane: pane)
+                    .frame(height: ChromeStyle.titleBarControlHeight + 12)
+            }
+            controls().padding(.trailing, 8)
         }
         Divider()
     }
 
     private func pane(_ located: BrowserSplitTab, side: BrowserSplit.Side) -> some View {
         VStack(spacing: 0) {
-            inlineChrome(store: located.store, pane: .init(tab: located.tab) { show(nil, on: side) })
+            inlineChrome(store: located.store, pane: .init(tab: located.tab) { show(nil, on: side) }) {
+                PaneControlButton(symbol: "xmark", label: "Close page", help: "Take this page out of the split; its tab stays open") {
+                    guard browser.presentation.split === split else { return }
+                    browser.closeSplitPage(side)
+                }
+                .opacity(split.focused == side ? 1 : 0.5)
+            }
             InspectorBrowserView(
                 store: located.store, tab: located.tab, scopeMode: scope, toolbarInTitleBar: true
             ) { EmptyView() }
