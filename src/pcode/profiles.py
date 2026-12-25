@@ -721,7 +721,7 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         if code == 0:
             from pcode.provider_setup import ensure_default_model
 
-            ensure_default_model(args[1])
+            ensure_default_model(resolved, args[1])
         return code
     if action == "logout" and len(args) == 2 and args[1] in AUTH_PROVIDERS:
         return _run_profile_logout(args[1], resolved.profile.is_default)

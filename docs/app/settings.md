@@ -13,7 +13,7 @@ The first time you open Pcode.app without a default model, it asks you to connec
 **Settings > Providers** has the same controls any time after that, for each [profile](#profiles-isolated-logins-secrets-mcp-and-browser-per-folder):
 
 - **Connected** lists what this profile can use, and its **⋯** menu signs in again, replaces a key, or disconnects.
-- **Default model** is what new sessions start on. Connecting your first provider picks one for you.
+- **Default model** is what new sessions start on. If none is set, connecting a provider picks one for you.
 - **Use a plan you already have** signs in to Claude, ChatGPT, Antigravity, or Grok Build. **Install…** opens the guide for a provider whose command-line tool is missing.
 - **API keys, cloud and local models** covers the rest, from Anthropic and OpenRouter to Bedrock and Ollama. Where the provider supports it, Pcode checks a key before saving it.
 

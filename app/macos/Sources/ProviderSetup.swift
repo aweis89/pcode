@@ -107,6 +107,12 @@ struct ProviderSetupView: View {
         heading(
             "Welcome to Pcode",
             "Connect an AI provider to get started. You can add more, or change this, any time in Settings.")
+        if let loadError = store.loadErrors[profileID] {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(loadError).foregroundStyle(.red).textSelection(.enabled)
+                Button("Try Again") { store.refresh(profileID) }
+            }
+        }
         if let snapshot {
             card("Use a plan you already have", snapshot.providers.filter { $0.kind == .subscription })
             let keyed = snapshot.providers.filter { $0.kind != .subscription }
@@ -120,12 +126,7 @@ struct ProviderSetupView: View {
                 Button("Show all \(keyed.count) providers, including cloud and local") { showsAll = true }
                     .buttonStyle(.link)
             }
-        } else if let loadError = store.loadErrors[profileID] {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(loadError).foregroundStyle(.red).textSelection(.enabled)
-                Button("Try Again") { store.refresh(profileID) }
-            }
-        } else {
+        } else if store.loadErrors[profileID] == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Looking for providers you already use…").foregroundStyle(.secondary)
@@ -169,6 +170,10 @@ struct ProviderSetupView: View {
                 DefaultModelField(store: store, profileID: profileID, alignment: .leading)
                 Spacer(minLength: 0)
             }
+            if let provider = snapshot?.disconnectedDefault {
+                Text("\(provider.label) isn't connected. Pick a model from a provider that is.")
+                    .settingsFooter(color: .orange)
+            }
             Text(snapshot?.defaultModel == nil
                 ? "Add the name of the model to use after the provider, then save it."
                 : "You can switch any session with \(ShortcutAction.modelPicker.help("the model picker")).")
@@ -185,7 +190,7 @@ struct ProviderSetupView: View {
                 detail: "Pick a folder and start your first session.",
                 action: setup.finish)
         }
-        .disabled(snapshot?.defaultModel == nil)
+        .disabled(snapshot?.defaultModel == nil || snapshot?.disconnectedDefault != nil)
     }
 
     private func nextStep(
@@ -261,7 +266,8 @@ struct ProviderSetupView: View {
     /// Pcode was installed still needs one.
     private func advance() {
         error = nil
-        guard let snapshot, snapshot.defaultModel == nil,
+        // Setup's own earlier pick is no use once its provider was disconnected again.
+        guard let snapshot, snapshot.defaultModel == nil || snapshot.disconnectedDefault != nil,
               let model = snapshot.connected.compactMap(\.starterModel).first
         else {
             ready = true

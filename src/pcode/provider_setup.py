@@ -101,6 +101,10 @@ KEY_CHECKS = {
     "zai": "https://api.z.ai/api/paas/v4/models",
 }
 KEY_CHECK_TIMEOUT = 8.0
+# Variables that send a provider's requests elsewhere, when not `<PREFIX>_BASE_URL`.
+BASE_URL_VARS = {"google": "GOOGLE_GEMINI_BASE_URL"}
+# General AWS settings other tools use too: they can enable Bedrock, but aren't ours to remove.
+SHARED_VARS = frozenset({"AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_REGION"})
 
 
 @dataclass(frozen=True)
@@ -182,21 +186,44 @@ def _named_accounts(provider: str) -> list[str]:
 
 
 def _key_status(provider: str, sources: Mapping[str, str]) -> dict:
-    found = [_field_source(field, sources) for field in fields(provider) if field.required]
+    required = [field for field in fields(provider) if field.required]
+    found = [_field_source(field, sources) for field in required]
     if all(found):
+        used = {next(name for name in field.names if name in sources) for field in required}
+        if used & SHARED_VARS:
+            # Often set for other work, so it says nothing about access to any one model.
+            return {
+                "signed_in": True,
+                "detail": "Uses your AWS credentials",
+                "can_sign_out": False,
+                "starter": None,
+            }
         shell = "environment" in found
         return {
             "signed_in": True,
             "detail": "Set in your shell environment" if shell else "Connected",
             "can_sign_out": not shell,
         }
-    if accounts := _named_accounts(provider):
-        return {
-            "signed_in": True,
-            "detail": f"Named accounts: {', '.join(accounts)}",
-            "can_sign_out": False,
-        }
-    return {"signed_in": False, "detail": "Not connected", "can_sign_out": False}
+    return _named_status(provider) or {
+        "signed_in": False,
+        "detail": "Not connected",
+        "can_sign_out": False,
+    }
+
+
+def _named_status(provider: str) -> dict | None:
+    """The status of a provider that only has `/login PROVIDER@NAME` accounts."""
+    accounts = _named_accounts(provider)
+    if not accounts:
+        return None
+    # A bare `provider:model` looks only for the default login, so the model names the account.
+    head, _, model = (starter_model(provider) or "").partition(":")
+    return {
+        "signed_in": True,
+        "detail": f"Named accounts: {', '.join(accounts)}",
+        "can_sign_out": False,
+        "starter": f"{head}@{accounts[0]}:{model}" if model else None,
+    }
 
 
 def _google_cloud_status(sources: Mapping[str, str]) -> dict:
@@ -241,7 +268,8 @@ def _status(provider: str, is_default: bool, sources: Mapping[str, str]) -> dict
         case "claude":
             return profiles._claude_status()
         case "openai-codex":
-            return profiles._codex_status(is_default)
+            status = profiles._codex_status(is_default)
+            return status if status["signed_in"] else _named_status(provider) or status
         case "antigravity":
             status = profiles._antigravity_status(is_default)
             return status | {"missing_cli": status["detail"].endswith("not installed")}
@@ -282,7 +310,7 @@ def _row(provider: str, status: dict, sources: Mapping[str, str]) -> dict:
         "sign_in": status.get("sign_in", subscription) and not status.get("missing_cli", False),
         "install_url": INSTALL_URLS.get(provider) if status.get("missing_cli") else None,
         "key_url": KEY_URLS.get(provider),
-        "starter_model": starter_model(provider) if status["signed_in"] else None,
+        "starter_model": _starter(provider, status),
         "fields": [
             {
                 "name": field.name,
@@ -295,6 +323,12 @@ def _row(provider: str, status: dict, sources: Mapping[str, str]) -> dict:
             for field in fields(provider)
         ],
     }
+
+
+def _starter(provider: str, status: Mapping) -> str | None:
+    if not status["signed_in"]:
+        return None
+    return status["starter"] if "starter" in status else starter_model(provider)
 
 
 # --- Connecting ---
@@ -310,7 +344,8 @@ def check_key(provider: str, key: str) -> bool | None:
 
     url = KEY_CHECKS.get(provider)
     prefix = fields(provider)[0].name.removesuffix("_API_KEY")
-    if url is None or os.environ.get(f"{prefix}_BASE_URL", "").strip():
+    base_url = BASE_URL_VARS.get(provider, f"{prefix}_BASE_URL")
+    if url is None or os.environ.get(base_url, "").strip():
         return None
     match provider:
         case "anthropic":
@@ -324,7 +359,8 @@ def check_key(provider: str, key: str) -> bool | None:
     except httpx2.HTTPError, httpx2.InvalidURL, UnicodeEncodeError:
         return None
     if reply.status_code == 401:
-        return False
+        # A valid OpenAI key with data residency gets this; see `pcode.openai_region`.
+        return None if "incorrect_hostname" in reply.text else False
     # Google and xAI answer 400 and name the key.
     if reply.status_code == 400 and "api key" in reply.text.lower():
         return False
@@ -366,7 +402,8 @@ def connect(resolved: ResolvedProfile, provider: str, values: Mapping[str, str])
             raise ValueError(f"{label(provider)} rejected this key. Check it and try again.")
     for name, value in given.items():
         profile_secrets.set_variable(resolved.profile.id, name, value)
-    return {"verified": verified, "default_model": ensure_default_model(provider)}
+    profile_secrets.apply(resolved.profile.id)
+    return {"verified": verified, "default_model": ensure_default_model(resolved, provider)}
 
 
 def disconnect(resolved: ResolvedProfile, provider: str) -> None:
@@ -376,6 +413,7 @@ def disconnect(resolved: ResolvedProfile, provider: str) -> None:
         profile_secrets.unset_variable(resolved.profile.id, name)
         for field in fields(provider)
         for name in field.names
+        if name not in SHARED_VARS
     ]
     if not any(removed):
         raise ValueError(f"{label(provider)} has nothing saved in this profile.")
@@ -394,13 +432,17 @@ def starter_model(provider: str) -> str | None:
     return next(iter(latest_models(model_catalog({provider}))), None)
 
 
-def ensure_default_model(provider: str) -> str | None:
-    """Give new sessions a model if none is saved: without one they run the offline preview."""
+def ensure_default_model(resolved: ResolvedProfile, provider: str) -> str | None:
+    """Give new sessions a model if none is saved: without one they run the offline preview.
+
+    Only once `provider` is fully connected: a Google Cloud project still needs its sign-in.
+    """
     from pcode.preferences import default_startup_model, save_preferences
 
     if current := default_startup_model():
         return current
-    if model := starter_model(provider):
+    status = _status(provider, resolved.profile.is_default, _sources(resolved.profile.id))
+    if model := _starter(provider, status):
         save_preferences(model=model)
     return model
 
@@ -409,8 +451,11 @@ def set_default_model(model: str) -> None:
     """Start new sessions on `model`, replacing a saved team or Auto as `/model --save` does."""
     from pcode.models import has_provider
     from pcode.preferences import load_preferences, save_preferences
+    from pcode.teams import is_team_spec
 
     model = model.strip()
+    if is_team_spec(model):
+        raise ValueError("Choose a single model here. Set a team with `/model team:NAME --save`.")
     if not has_provider(model) or not model.partition(":")[2]:
         raise ValueError("Use the form provider:model, such as openrouter:openai/gpt-oss-120b.")
     updates: dict[str, str | None] = {"model": model}

@@ -11,7 +11,9 @@ import pytest
 from pcode import profile_secrets, profiles, provider_setup
 from pcode.models import ENV_PROVIDERS
 from pcode.preferences import load_preferences, save_preferences
-from pcode.profiles import DEFAULT_PROFILE_ID, run_profile_auth_cli
+from pcode.profiles import DEFAULT_PROFILE_ID, ResolvedProfile, run_profile_auth_cli
+
+DEFAULT = ResolvedProfile(profile=profiles.default_profile(), source="default")
 
 
 @pytest.fixture(autouse=True)
@@ -123,6 +125,32 @@ def test_offline_and_custom_base_url_skip_the_check(monkeypatch):
     monkeypatch.setattr(httpx2, "get", lambda *a, **k: pytest.fail("sent the key elsewhere"))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example")
     assert provider_setup.check_key("openai", "sk") is None
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://proxy.example")
+    assert provider_setup.check_key("google", "sk") is None
+
+
+def test_a_data_residency_key_is_not_called_bad(reply):
+    reply(401, '{"error": {"code": "incorrect_hostname"}}')
+    assert provider_setup.check_key("openai", "sk") is None
+
+
+def test_shared_aws_settings_are_left_alone(monkeypatch, capsys):
+    for name in ("AWS_PROFILE", "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK"):
+        profile_secrets.set_variable(DEFAULT_PROFILE_ID, name, "x")
+    assert cli(monkeypatch, "provider-disconnect", "bedrock") == 0
+    assert set(profile_secrets.load(DEFAULT_PROFILE_ID)) == {"AWS_PROFILE", "AWS_REGION"}
+    row = listed(monkeypatch, capsys)["by_id"]["bedrock"]
+    assert row["connected"] and not row["can_disconnect"]
+    assert row["starter_model"] is None
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai-codex"])
+def test_a_named_account_is_connected_and_named_by_its_first_model(monkeypatch, capsys, provider):
+    named = {provider: ["work"]}
+    monkeypatch.setattr(provider_setup, "_named_accounts", lambda name: named.get(name, []))
+    row = listed(monkeypatch, capsys)["by_id"][provider]
+    assert row["connected"]
+    assert row["starter_model"].startswith(f"{provider}@work:")
 
 
 def test_bad_input_is_refused(monkeypatch, capsys):
@@ -150,14 +178,15 @@ def test_the_shell_environment_wins_and_is_not_ours_to_remove(monkeypatch, capsy
 
 def test_first_model_never_replaces_a_saved_choice(monkeypatch):
     save_preferences(model="claude:claude-opus-5-5")
-    assert provider_setup.ensure_default_model("openai") == "claude:claude-opus-5-5"
+    assert provider_setup.ensure_default_model(DEFAULT, "openai") == "claude:claude-opus-5-5"
     assert load_preferences()["model"] == "claude:claude-opus-5-5"
 
 
 def test_a_provider_without_a_catalogue_leaves_the_model_to_the_user(monkeypatch, capsys):
-    assert provider_setup.ensure_default_model("openrouter") is None
+    assert provider_setup.ensure_default_model(DEFAULT, "openrouter") is None
     assert cli(monkeypatch, "provider-default", "openrouter") == 1
     assert "provider:model" in capsys.readouterr().err
+    assert cli(monkeypatch, "provider-default", "team:duo") == 1
     save_preferences(auto_model="on")
     assert cli(monkeypatch, "provider-default", "openrouter:z-ai/glm-5.3") == 0
     assert load_preferences()["model"] == "openrouter:z-ai/glm-5.3"
@@ -170,6 +199,7 @@ def test_google_cloud_needs_a_project_and_a_sign_in(monkeypatch, capsys):
     assert not listed(monkeypatch, capsys)["by_id"]["google-cloud"]["sign_in"]
     values = {"GOOGLE_CLOUD_PROJECT": "demo"}
     assert cli(monkeypatch, "provider-connect", "google-cloud", values=values) == 0
+    assert load_preferences().get("model") is None, "not usable until the sign-in"
     row = listed(monkeypatch, capsys)["by_id"]["google-cloud"]
     assert row["sign_in"] and not row["connected"]
     monkeypatch.setattr("pcode.google_cloud_login.adc_file_stamp", lambda: (1, 1))
@@ -186,5 +216,7 @@ def test_signing_in_sets_the_first_model(monkeypatch):
         return 0
 
     monkeypatch.setattr(profiles, "_run_profile_login", login)
+    signed_in = {"signed_in": True, "detail": "Signed in", "can_sign_out": True}
+    monkeypatch.setattr(profiles, "_codex_status", lambda _default: signed_in)
     assert run_profile_auth_cli(["login", "openai-codex"]) == 0
     assert load_preferences()["model"].startswith("openai-codex:")
