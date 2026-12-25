@@ -1271,14 +1271,14 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
     private var reviewButton: SidebarReviewButton? {
         guard let badge = state.review, let id = state.sessionID else { return nil }
         return SidebarReviewButton(badge: badge, compact: props.forkEntry?.isNested == true) {
-            workspace.showReview(sessionID: id)
+            if badge.isWarning { workspace.dismissWarning(row: row) } else { workspace.showReview(sessionID: id) }
         }
     }
 
     @ViewBuilder private var rowActions: some View {
         if let id = state.sessionID, !id.isEmpty {
-            if let reviewButton {
-                Button("Open Review…", action: reviewButton.action)
+            if state.canOpenReview {
+                Button("Open Review…") { workspace.showReview(sessionID: id) }
             }
             Picker("Session Review", selection: Binding(
                 get: { state.reviewOverride },
@@ -1332,6 +1332,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             runningCommands: state.resolution.runningCommands,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
+            onDismissAttention: { workspace.dismissAttention(row: row) },
             traffic: state.traffic,
             reviewButton: reviewButton,
             now: now,
@@ -1399,6 +1400,7 @@ struct SidebarRowView<RowMenu: View>: View, Equatable {
             runningCommands: state.resolution.runningCommands,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
+            onDismissAttention: { workspace.dismissAttention(row: row) },
             traffic: state.traffic,
             reviewButton: reviewButton,
             unread: state.unread,
