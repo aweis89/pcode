@@ -34,6 +34,13 @@ enum LiveHeading {
         return rowID
     }
 
+    /// The first of the rows that step in under the heading at `headingID`; all after it do too.
+    /// An expanded heading's own rows are nested in it already, so they come before.
+    static func firstIndentedID(under headingID: String?, in rows: [TranscriptItem]) -> String? {
+        guard let headingID, let heading = rows.lastIndex(where: { $0.id == headingID }) else { return nil }
+        return rows[(heading + 1)...].first { $0.depth == 0 }?.id
+    }
+
     /// Whether a call of the work in progress shows a running clock.
     static func hasRunningCall(in rows: [TranscriptItem]) -> Bool {
         rows.reversed().prefix { isWork($0) }.contains {

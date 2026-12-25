@@ -718,6 +718,42 @@ extension TranscriptTests {
         #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
     }
 
+    @Test @MainActor func workStepsInUnderTheLiveHeading() throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.setItems([Self.prose("intro", "Starting."), Self.shellRow("old", running: false)], pinToBottom: true)
+        doc.upsertItem(Self.prose("text", "Now the work."))
+        doc.layoutSubtreeIfNeeded()
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        let edge = column.originX - min(ToolRowHeader.hang, column.originX)
+        func frame(_ id: String) throws -> CGRect { try #require(doc.mountedRow(forItemID: id)).frame }
+
+        Self.goLive(doc)
+        for id in ["call-a", "call-b", "call-c"] { doc.upsertItem(Self.shellRow(id, running: true)) }
+        doc.layoutSubtreeIfNeeded()
+        let stepped = edge + TranscriptItem.depthIndent
+        for id in ["call-a", "call-b", "call-c"] { #expect(try frame(id).minX == stepped) }
+        // Their clocks stay on the column's right edge, and earlier work stays where it was.
+        #expect(try frame("call-a").maxX == column.originX + column.proseWidth)
+        #expect(try frame("old").minX == edge)
+
+        // Opening the heading nests its rows as deep, so what runs below doesn't move.
+        doc.upsertItem(Self.shellRow("call-a", running: false))
+        doc.upsertItem(Self.shellRow("call-b", running: false))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == "tool-group-call-a")
+        #expect(try frame("call-c").minX == stepped)
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
+        doc.layoutSubtreeIfNeeded()
+        #expect(try frame("call-a").minX == stepped)
+        #expect(try frame("call-c").minX == stepped)
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
+
+        doc.setTurnLive(false) { _ in NSView() }
+        doc.layoutSubtreeIfNeeded()
+        #expect(try frame("call-c").minX == edge)
+    }
+
     @Test @MainActor func streamingTextStandsInForTheLiveHeading() throws {
         let (scroll, doc) = Self.liveDoc()
         defer { withExtendedLifetime(scroll) {} }

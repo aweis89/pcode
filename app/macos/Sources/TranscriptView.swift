@@ -190,7 +190,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
-        let indent = item.leadingIndent(typography: typography)
+        let indent = item.leadingIndent(typography: typography) + liveIndent(for: item)
         guard item.usesWideMeasure else {
             return (column.originX + indent, max(1, column.proseWidth - indent))
         }
@@ -2736,6 +2736,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             let dy = oldY + originShift - view.frame.minY
             view.layer?.glideRow(from: dy, limit: maxShift, duration: Self.collapseAnimationDuration, timing: timing)
+            // A row steps in or out as the live heading comes and goes above it.
+            if let known = previousRowFrames[id], abs(known.minX - view.frame.minX) == TranscriptItem.depthIndent {
+                let step = CABasicAnimation(keyPath: "transform.translation.x")
+                step.fromValue = known.minX - view.frame.minX
+                step.toValue = 0
+                step.duration = Self.collapseAnimationDuration
+                step.timingFunction = timing
+                view.layer?.add(step, forKey: "pcode.row.step")
+            }
         }
     }
 
@@ -3834,6 +3843,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The row the heading stands on.
     private(set) var liveHeadingID: String?
+    /// The first row stepped in under the heading (`LiveHeading.firstIndentedID`).
+    private var firstLiveIndentedID: String?
     private(set) lazy var liveHeading: LiveHeadingModel = {
         let model = LiveHeadingModel(style: .init(typography: typography, theme: theme))
         // The row's highlight follows the line's width.
@@ -3879,6 +3890,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func placeLiveHeading(in rows: inout [TranscriptItem]) {
         liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
+        firstLiveIndentedID = LiveHeading.firstIndentedID(under: liveHeadingID, in: rows)
+    }
+
+    /// How far `item` is stepped in as work under the live heading: as far as the rows of an
+    /// expanded group, so opening the heading doesn't move the calls running below it. Only
+    /// the layout knows; the row's `depth` still says what it belongs to.
+    func liveIndent(for item: TranscriptItem) -> CGFloat {
+        guard let first = firstLiveIndentedID.flatMap({ itemIndexByID[$0] }),
+              let index = itemIndexByID[item.id], index >= first
+        else { return 0 }
+        return TranscriptItem.depthIndent
     }
 
     /// Bring the heading's view in line with the row it stands on.
