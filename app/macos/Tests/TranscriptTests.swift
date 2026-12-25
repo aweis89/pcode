@@ -4038,6 +4038,35 @@ struct TranscriptTests {
         #expect(RowDisclosureGlyph.statusSymbol(.none) == nil)
     }
 
+    @Test func backgroundJobExitsStayQuietAndAStoppedJobShowsNoExitCode() {
+        func job(_ outcome: String, exitCode: Int, failed: Bool = false) -> PeekToolCall {
+            PeekToolCall(
+                id: 1, name: "shell", detail: "make app-test → j7 · \(outcome)", failed: failed,
+                elapsedSeconds: 70, command: "make app-test", output: "out\n[j7 · \(outcome) · 1m10s]",
+                isBackgroundJob: true, exitCode: exitCode, purpose: "running the Swift tests")
+        }
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let snap = Typography.shared.snapshot
+
+        let stopped = job("stopped", exitCode: -15)
+        #expect(ToolCardView.collapsedHeadline(for: stopped) == "running the Swift tests → stopped")
+        #expect(ToolCardView.glyphStatus(for: stopped) == .stopped)
+        #expect(ToolCardView.statusLabel(for: stopped) == "Stopped")
+        #expect(ToolCardView.restingMetaText(for: stopped, isExpanded: false) == nil)
+        #expect(ToolCardView.trailingMetaText(for: stopped, isExpanded: false) == "j7 · 1 line")
+        let expanded = ToolCardView.attributedText(for: stopped, isExpanded: true, typography: snap, theme: theme)
+        #expect(!expanded.string.contains("exit -15"))
+
+        // Killed by something else: the code is the news, in plain metadata colours.
+        let killed = job("exit -15", exitCode: -15)
+        #expect(!killed.wasStopped)
+        #expect(ToolCardView.glyphStatus(for: killed) == .attention)
+        #expect(ToolCardView.restingMetaText(for: killed, isExpanded: false) == "exit -15")
+
+        // A command that could not run still reads as a failure.
+        #expect(ToolCardView.glyphStatus(for: job("exit 127", exitCode: 127, failed: true)) == .failed)
+    }
+
     @Test func rowGlyphShowsStatusAtRestAndTheChevronOnHoverOrExpanded() {
         typealias G = RowDisclosureGlyph
         // A plain row that can expand always shows its chevron.

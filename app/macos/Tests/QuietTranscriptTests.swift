@@ -551,7 +551,7 @@ extension TranscriptTests {
         #expect(!settledBg.isRunning)
         #expect(settledBg.exitCode == 1)
         #expect(settledBg.exitedNonZero)
-        #expect(ToolCardView.glyphStatus(for: settledBg) == .failed)
+        #expect(ToolCardView.glyphStatus(for: settledBg) == .attention)
         #expect(abs(doc.layoutEngine.entries[2].height - bgHeightBefore) < 0.5)
         #expect(abs(doc.layoutEngine.entries[3].yOffset - answerYBefore) < 0.5)
 

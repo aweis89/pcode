@@ -350,6 +350,12 @@ struct PeekToolCall: Identifiable, Equatable {
     /// settled, but neither a success nor a failure to run.
     var exitedNonZero: Bool { !failed && (exitCode ?? 0) != 0 }
 
+    /// A job someone chose to stop. Its exit code is only the stop signal (the host reports
+    /// -15 even when it never read one), so the row says "stopped" and leaves the code out.
+    var wasStopped: Bool {
+        exitedNonZero && !isRunning && isShellLike && collapsedShellSubject.hasSuffix(" → stopped")
+    }
+
     /// An `exit_code` field as decoded JSON: an integral number, never a bool
     /// (`NSNumber` bridging would otherwise read `true` as 1).
     static func exitCode(from value: Any?) -> Int? {
