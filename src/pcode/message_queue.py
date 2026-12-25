@@ -402,9 +402,9 @@ class MessageQueue:
     def take_typed(self) -> list[tuple[str, str]]:
         """The messages and slash commands the user left waiting, in the order they
         were sent, for the host this session moves into: `(text, mode)`, with
-        `COMMAND_MODE` for a command. Job wake-ups and continues stay behind:
-        the host makes its own. The panel is left alone: by then it shows the
-        host's queue."""
+        `COMMAND_MODE` for a command. A `/continue` yet to start is the command
+        again. Job wake-ups stay behind: the host makes its own. The panel is
+        left alone: by then it shows the host's queue."""
         commands, self._commands = self._commands, []
         messages, self._messages = self.waiting, []
         for command in commands:
@@ -417,7 +417,9 @@ class MessageQueue:
         for message in messages:
             if isinstance(message.owner, GuardedMessageOwner):
                 message.owner.dropped()
-            elif message.mode not in ("wake", "continue", "provider_wake"):
+            elif message.mode == "continue":
+                typed.append((message.sent_at, "/continue", COMMAND_MODE))
+            elif message.mode not in ("wake", "provider_wake"):
                 typed.append((message.sent_at, message.text, message.mode))
         # Stable: commands and messages each keep their own order.
         typed.sort(key=lambda item: datetime.fromisoformat(item[0]))
