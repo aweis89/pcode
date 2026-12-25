@@ -324,7 +324,7 @@ private struct SidebarSessionList: View, Equatable {
         SidebarFooterLayout(
             footerCustomHeight: isToDo && !doneCollapsed && doneCustomHeight > 0 ? CGFloat(doneCustomHeight) : nil
         ) {
-            sessionList(showsOverflowLine: isToDo && (hasRunningTray || doneCollapsed))
+            sessionList(showsOverflowLine: isToDo && !hasRunningTray && doneCollapsed)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .topTrailing) {
                     QuickBadge(workspace: workspace, command: .quick(.jump))
@@ -400,7 +400,8 @@ private struct SidebarSessionList: View, Equatable {
         )
     }
 
-    /// `showsOverflowLine` is for To Do, whose trays sit right below the list.
+    /// `showsOverflowLine` is for To Do, whose Done bar can sit right below the list. Running
+    /// draws its own top edge.
     private func sessionList(showsOverflowLine: Bool) -> some View {
         SidebarAgeClock { now in
             ScrollViewReader { proxy in
@@ -536,7 +537,9 @@ private struct SidebarSessionList: View, Equatable {
         let excluded: Set<SidebarFlatSectionKind> = list.groupMode == .todo ? [.running, .done] : [.done]
         let sections = list.flatSections()
         flatSections(
-            sections.filter { !excluded.contains($0.kind) }, of: sections, now: now)
+            sections.filter { !excluded.contains($0.kind) }, of: sections, now: now,
+            // Pins mark themselves, and the rest of the list is what there is to do.
+            showsHeaders: list.groupMode != .todo)
     }
 
     /// To Do's running sessions, anchored above Done so active work stays distinct from To Do.
@@ -1015,7 +1018,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         SidebarSectionHeader(
             title: kind.title, count: count,
             countColor: kind == .needsYou ? .pcodeAttention : .secondary.opacity(0.7),
-            collapsed: kind == .todo ? nil : collapsed(kind),
+            collapsed: collapsed(kind),
             runningControls: kind == .running ? workspace : nil,
             height: 21, leadingInset: 8, trailingInset: 6
         ) { _ in EmptyView() }
@@ -1071,7 +1074,7 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread), rowKeys(in: .todo)]
         let titleDetails = SidebarTitleDetail.details(
             sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: showsHeaders ? 10 : 6) {
             ForEach(sections, id: \.kind) { section in
                 let folded = showsHeaders ? collapsed(section.kind).wrappedValue : false
                 let olderCount = section.kind.pagesHistory ? list.olderCount : 0
@@ -1088,6 +1091,9 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         },
                         selected: { $0.row.key == selectedKey }
                     )
+                if section.kind == .todo && sections.first?.kind == .pinned {
+                    Divider().padding(.horizontal, 8)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     if showsHeaders && section.kind != .done { header(section.kind, count: section.liveCount + olderCount) }
                     if section.kind == .todo && section.entries.isEmpty {
@@ -1118,6 +1124,9 @@ private struct FlatSidebarSectionsView<RowMenu: View>: View {
                         }
                     }
                 }
+                // VoiceOver still hears which section it is in without a header to read.
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(section.kind.title)
             }
         }
         .padding(.top, 2)

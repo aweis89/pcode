@@ -142,8 +142,7 @@ struct SidebarSectionHeader<Icon: View>: View {
     let title: String
     let count: Int
     var countColor = Color.secondary.opacity(0.7)
-    /// Nil for a section that doesn't fold.
-    var collapsed: Binding<Bool>?
+    @Binding var collapsed: Bool
     /// Set for Running, which offers its controls beside the arrow.
     var runningControls: Workspace?
     var height: CGFloat = 28
@@ -157,24 +156,21 @@ struct SidebarSectionHeader<Icon: View>: View {
     private static var controlsGap: CGFloat { 8 }
 
     var body: some View {
-        let isCollapsed = collapsed?.wrappedValue ?? false
-        Button { collapsed?.wrappedValue.toggle() } label: {
+        Button { collapsed.toggle() } label: {
             HStack(spacing: 6) {
                 icon(hovering)
                 Text(title)
-                    .foregroundStyle(hovering && collapsed != nil ? Color.primary.opacity(0.9) : Color.secondary)
+                    .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
                 Text(count, format: .number).monospacedDigit()
                     .foregroundStyle(countColor)
                 Spacer(minLength: 0)
                 if runningControls != nil {
                     Color.clear.frame(width: RunningControls.width, height: 1)
                 }
-                if collapsed != nil {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
-                        .frame(width: Self.arrowWidth)
-                }
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                    .frame(width: Self.arrowWidth)
             }
             .font(.system(size: 12, weight: .medium))
             .padding(.leading, leadingInset)
@@ -183,11 +179,10 @@ struct SidebarSectionHeader<Icon: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .allowsHitTesting(collapsed != nil)
         .onHover { hovering = $0 }
-        .help(collapsed == nil ? "" : "\(isCollapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
+        .help("\(collapsed ? "Show" : "Hide") \(title.lowercased()) sessions")
         .accessibilityLabel("\(title), \(count) sessions")
-        .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         .overlay(alignment: .trailing) {
             if let runningControls {
                 // Left of the arrow, in the room the label leaves for it.
@@ -226,6 +221,57 @@ private struct SidebarOverflowLine: ViewModifier {
     }
 }
 
+/// The top edge of To Do's Running tray: a line with the group's actions and fold arrow at its
+/// end. The rows' spinners say what they are, so it only names them while they are folded away.
+private struct RunningEdge: View {
+    let count: Int
+    @Binding var collapsed: Bool
+    let workspace: Workspace
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { collapsed.toggle() } label: {
+                HStack(spacing: 6) {
+                    if collapsed {
+                        RunningDot().frame(width: 11, height: 11)
+                        Text("\(count) running")
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                            .fixedSize()
+                    }
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(height: 1)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(collapsed ? "Show running sessions" : "Hide running sessions")
+            .accessibilityLabel("Running, \(count) sessions")
+            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+            RunningControls(workspace: workspace)
+            Button { collapsed.toggle() } label: {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
+                    .frame(width: 10)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(collapsed ? "Show running sessions" : "Hide running sessions")
+            // The line beside it is the same control.
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: collapsed ? 28 : 22)
+        .onHover { hovering = $0 }
+    }
+}
+
 /// The To Do view's Running section, anchored to the bottom right above Done.
 struct RunningFooter<Content: View>: View {
     let count: Int
@@ -246,13 +292,7 @@ struct RunningFooter<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarSectionHeader(
-                title: "Running", count: count, collapsed: $collapsed, runningControls: workspace
-            ) { _ in
-                if collapsed {
-                    RunningDot().frame(width: 11, height: 11)
-                }
-            }
+            RunningEdge(count: count, collapsed: $collapsed, workspace: workspace)
             if !collapsed {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) { content() }

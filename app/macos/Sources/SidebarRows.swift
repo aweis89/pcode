@@ -410,10 +410,11 @@ struct HoverOverlayWidthKey: PreferenceKey {
 /// Status and Recent stack project and timing below the title. Folder rows stay single-line.
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
-/// failed dot, a `notify_user` kind's glyph, or the accent unread dot (`SidebarRowLayout.showsUnreadDot`). An
+/// failed dot, a `notify_user` kind's glyph, the pin of a pinned session (in the accent
+/// colour while unread), or the accent unread dot (`SidebarRowLayout.showsUnreadDot`). An
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
-/// reaches as far right as possible next to compact trailing metadata (pin indicator and
-/// age). On hover, action buttons overlay the trailing edge while the title smoothly fades
+/// reaches as far right as possible next to compact trailing metadata (age, and the pin
+/// while activity has the leading slot). On hover, action buttons overlay the trailing edge while the title smoothly fades
 /// underneath them without reflowing.
 struct SessionRow<Actions: View>: View {
     var title: String
@@ -517,6 +518,11 @@ struct SessionRow<Actions: View>: View {
             showsPin: onTogglePin != nil,
             showsArchive: onArchive != nil
         )
+    }
+
+    private var pinLeads: Bool {
+        onTogglePin != nil && SidebarRowLayout.pinLeads(
+            isPinned: isPinned, activity: activity, runningCommands: runningCommands)
     }
 
     /// Said of nested rows too: a fork can sit under a grandparent while its parent is elsewhere.
@@ -659,7 +665,7 @@ struct SessionRow<Actions: View>: View {
         let showsUnreadDot = SidebarRowLayout.showsUnreadDot(
             activity: activity, unread: unread, runningCommands: runningCommands)
         let isActive = (activity != nil && activity != .idle) || runningCommands > 0
-        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive || pinLeads)
         let hasOrphanForkBadge = !isFlat && !isNested && forkEntry?.isFork == true
         let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
@@ -704,6 +710,8 @@ struct SessionRow<Actions: View>: View {
                                     .foregroundStyle(titleColor)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
+                                    // Fits a few more letters before giving up the end.
+                                    .allowsTightening(true)
                                 HStack(spacing: 5) {
                                     // Fits the row's 15pt metadata line, so no taller row.
                                     HStack(spacing: 4) {
@@ -735,6 +743,7 @@ struct SessionRow<Actions: View>: View {
                                     .foregroundStyle(titleColor)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
+                                    .allowsTightening(true)
                                 // The title truncates first so the detail always shows.
                                 if let titleDetail {
                                     Text(titleDetail)
@@ -919,17 +928,20 @@ struct SessionRow<Actions: View>: View {
                 .font(.system(size: compact ? 15 : 19, weight: .regular))
                 .symbolRenderingMode(isGreenCheck ? .hierarchical : .monochrome)
                 .foregroundStyle(glyphColor)
-                .frame(width: 30, height: compact ? 21 : 32)
+                .frame(width: 24, height: compact ? 21 : 32)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.primary.opacity(doneHovered ? 0.1 : 0))
                 )
+                // A wider hit area than the glyph, without taking width from the title.
+                .padding(.horizontal, 3)
                 .contentShape(Rectangle())
+                .padding(.horizontal, -3)
         }
         .buttonStyle(.plain)
         .focusable(false)
         // Uses the row's trailing padding, so the title gives up less room.
-        .padding(.trailing, -5)
+        .padding(.trailing, -7)
         .onHover { doneHovered = $0 }
         .help(doneAction.title)
         .accessibilityLabel(doneAction.title)
@@ -943,6 +955,12 @@ struct SessionRow<Actions: View>: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: compact ? 9 : 10, weight: .medium))
                     .foregroundStyle(.secondary)
+            } else if pinLeads {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: compact ? 9 : 11.5, weight: .medium))
+                    .foregroundStyle(unread ? Color.accentColor : Color.primary.opacity(0.6))
+                    .help(unread ? "Pinned, unread response" : "Pinned")
+                    .accessibilityHidden(true)
             } else if showsUnreadDot {
                 UnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
@@ -997,7 +1015,7 @@ struct SessionRow<Actions: View>: View {
                 .help("Scheduled: \(scheduleTitle)")
                 .accessibilityHidden(true)
         }
-        if isPinned, onTogglePin != nil {
+        if isPinned, !pinLeads, onTogglePin != nil {
             Image(systemName: "pin.fill")
                 .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
                 .foregroundStyle(isSelected ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))

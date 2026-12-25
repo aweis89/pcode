@@ -1646,6 +1646,16 @@ struct SidebarTests {
         #expect(WorkGlance.compactCount(9_950_000) == "10m")
     }
 
+    @Test func pinTakesTheStatusSlotUnlessActivityNeedsIt() {
+        #expect(SidebarRowLayout.pinLeads(isPinned: true, activity: .idle))
+        #expect(SidebarRowLayout.pinLeads(isPinned: true, activity: nil))
+        #expect(!SidebarRowLayout.pinLeads(isPinned: false, activity: .idle))
+        #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .running))
+        #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .waiting))
+        #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .failed))
+        #expect(!SidebarRowLayout.pinLeads(isPinned: true, activity: .idle, runningCommands: 1))
+    }
+
     @Test func unreadDotYieldsTheStatusSlotToActivity() {
         #expect(SidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
         #expect(SidebarRowLayout.showsUnreadDot(activity: nil, unread: true))
