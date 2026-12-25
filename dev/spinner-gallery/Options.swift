@@ -96,7 +96,7 @@ let spinnerOptions: [SpinnerOption] = [
         id: "glyphs",
         name: "Glyphs",
         blurb: "Three pen strokes that redraw themselves into an icon you can read.",
-        forms: ["typing dots", "asterisk", ">_ prompt", "written lines"],
+        forms: ["typing dots", "figure of eight", ">_ prompt", "written lines"],
         kind: .custom(GlyphsSpinner.draw)
     ),
     SpinnerOption(

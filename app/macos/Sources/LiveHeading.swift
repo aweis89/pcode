@@ -72,6 +72,13 @@ enum LiveHeading {
     }
 }
 
+/// Whether the reader can see the pane's live heading, for what stands in for it elsewhere.
+final class LiveHeadingSight: ObservableObject {
+    @Published private(set) var isInView = false
+
+    @MainActor func update(_ inView: Bool) { if isInView != inView { isInView = inView } }
+}
+
 /// What the document tells the heading about the row it stands on.
 @MainActor
 final class LiveHeadingModel: ObservableObject {
@@ -112,6 +119,8 @@ final class LiveHeadingModel: ObservableObject {
         didSet { if abs(contentWidth - oldValue) > 0.5 { onContentWidthChange?() } }
     }
     var onContentWidthChange: (() -> Void)?
+    /// The line moved to another row, or came or went.
+    var onPlaced: (() -> Void)?
     /// The phase the line shows, for the row's spoken label.
     var spokenPhase: (() -> String)?
 

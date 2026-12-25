@@ -13,6 +13,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// headless and the composer talks to it over its socket; the pane runs no terminal
     /// for the session (the bottom shell split is the only Ghostty surface).
     let composer: ComposerSession
+    /// Kept by the transcript below, for the model pill's logo.
+    let headingSight = LiveHeadingSight()
     /// The most recently mounted transcript, so a live peek scrolls this pane's.
     weak var transcriptScrollView: TranscriptScrollView? {
         didSet {

@@ -3831,6 +3831,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring the heading's view in line with the row it stands on.
     private func updateLiveHeading() {
         guard let view = liveHeadingView else { return }
+        defer { liveHeading.onPlaced?() }
         guard let id = liveHeadingID, let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index),
               case .toolGroup(let group) = items[index].payload
         else { return liveHeading.show(nil) }

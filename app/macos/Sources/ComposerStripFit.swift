@@ -8,9 +8,9 @@ import SwiftUI
 /// - `full`: every control with its label.
 /// - `compact`: access, agents, jobs, Side, Thinking and effort shrink to a symbol and a count.
 /// - `tight`: Thinking, an idle Side and healthy MCP servers move into the overflow menu,
-///   and the model drops its provider and paired worker.
+///   and the model keeps only the logo of its provider and drops its paired worker.
 /// - `minimal`: jobs and context go there too, unless they need attention, and the model's
-///   name may truncate. Model, effort, access, agents, plan and Stop always stay.
+///   logo goes and its name may truncate. Model, effort, access, agents, plan and Stop always stay.
 enum ComposerStripDensity: Int, CaseIterable, Comparable {
     case full
     case compact
@@ -22,6 +22,8 @@ enum ComposerStripDensity: Int, CaseIterable, Comparable {
     /// Secondary pills carry words, not just a symbol and a count.
     var showsLabels: Bool { self == .full }
     var showsProvider: Bool { self < .tight }
+    /// The logo outlasts the provider's name: it is also the row's sign of a running turn.
+    var showsLogo: Bool { self < .minimal }
     var hasOverflow: Bool { self >= .tight }
     var showsThinking: Bool { !hasOverflow }
 

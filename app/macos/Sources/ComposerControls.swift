@@ -114,6 +114,10 @@ struct ComposerModelPillLabel: View {
     var effort: String?
     /// What the model is doing, which its logo moves to; nil while idle.
     var activity: ActivityState?
+    /// The session retries, waits on the user or lost its host, which turns the logo amber.
+    var needsAttention = false
+    /// The provider whose logo stays once the row has no room for its name.
+    var logoProvider: String?
 
     static let logoSize: CGFloat = 13
 
@@ -145,10 +149,12 @@ struct ComposerModelPillLabel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
+            if showsLogo, let logo = (display.provider ?? logoProvider).flatMap(ProviderLogo.init(provider:)) {
+                LiveProviderLogo(
+                    logo: logo, size: Self.logoSize, isDark: isDark, activity: activity,
+                    needsAttention: needsAttention)
+            }
             if let provider = display.provider {
-                if showsLogo, let logo = ProviderLogo(provider: provider) {
-                    LiveProviderLogo(logo: logo, size: Self.logoSize, isDark: isDark, activity: activity)
-                }
                 Text(ComposerCompaction.providerLabel(provider))
                     .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -894,6 +900,8 @@ struct ComposerModelPill: View {
     let interactive: Bool
     let isDark: Bool
     let layout: ComposerToolbarLayout
+    @ObservedObject var heading: LiveHeadingSight
+    let showsLogo: Bool
     var aboveEditor = false
     /// The session's effort, nil for a model without one, and how the pill has room to say it.
     var effort: String?
@@ -901,14 +909,18 @@ struct ComposerModelPill: View {
 
     var body: some View {
         if let display {
+            let phase = session.composerStatus.phase
+            let isRunning = session.isTurnRunning && !session.state.isOnlyMCPWork
             let label = ComposerModelPillLabel(
                 display: layout.modelDisplay(display),
                 isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
-                isDark: isDark, aboveEditor: aboveEditor, showsLogo: layout.showsLogo,
+                isDark: isDark, aboveEditor: aboveEditor, showsLogo: showsLogo,
                 effort: effortLabel,
                 activity: LiveProviderLogo.activity(
-                    phase: session.composerStatus.phase, isRunning: session.isTurnRunning && !session.state.isOnlyMCPWork)
+                    phase: phase, isRunning: isRunning, headingInView: heading.isInView),
+                needsAttention: isRunning && ActivityState.isAttention(phase),
+                logoProvider: display.provider
             )
             .frame(maxWidth: layout.tier == .compact ? ComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = NativeSessionPaneContent.modelPillTooltip(

@@ -131,6 +131,7 @@ struct LiveProviderLogo: View {
     let isDark: Bool
     /// Nil while nothing is running or the session waits on the user.
     let activity: ActivityState?
+    var needsAttention = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     /// The strip's hidden copy, which only measures.
@@ -138,17 +139,19 @@ struct LiveProviderLogo: View {
 
     var body: some View {
         LiveProviderLogoRepresentable(
-            logo: logo, isDark: isDark, activity: reduceMotion || measuring ? nil : activity, onScreen: onScreen)
+            logo: logo, isDark: isDark, activity: reduceMotion || measuring ? nil : activity,
+            needsAttention: needsAttention, onScreen: onScreen)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 
     /// What the logo shows for a session's phase. A retry still moves; a failed host, which can
-    /// leave an unsent message behind it, does not.
-    static func activity(phase: String, isRunning: Bool) -> ActivityState? {
+    /// leave an unsent message behind it, does not. While the transcript's own spinner is in
+    /// view the logo keeps to its calmest pace, so the two don't compete.
+    static func activity(phase: String, isRunning: Bool, headingInView: Bool) -> ActivityState? {
         guard isRunning, !ActivityState.needsInput(phase),
               phase != ComposerSession.phaseLabel(.failed("")) else { return nil }
-        return ActivityState.classify(phase)
+        return headingInView ? .waiting : ActivityState.classify(phase)
     }
 }
 
@@ -156,12 +159,14 @@ private struct LiveProviderLogoRepresentable: NSViewRepresentable {
     let logo: ProviderLogo
     let isDark: Bool
     let activity: ActivityState?
+    let needsAttention: Bool
     let onScreen: Bool
 
     func makeNSView(context: Context) -> LiveProviderLogoNSView { LiveProviderLogoNSView() }
 
     func updateNSView(_ view: LiveProviderLogoNSView, context: Context) {
-        view.update(logo: logo, isDark: isDark, activity: activity, onScreen: onScreen)
+        view.update(
+            logo: logo, isDark: isDark, activity: activity, needsAttention: needsAttention, onScreen: onScreen)
     }
 
     static func dismantleNSView(_ view: LiveProviderLogoNSView, coordinator: ()) { view.teardown() }
@@ -174,6 +179,8 @@ final class LiveProviderLogoNSView: NSView {
     private static let margin: CGFloat = 1
 
     private let logoLayer = CALayer()
+    /// The logo's shape in amber, laid over it. Its opacity fades by Core Animation's default.
+    private let attentionLayer = CALayer()
     private var logo: ProviderLogo?
     private var isDark = false
     private var activity: ActivityState?
@@ -195,19 +202,27 @@ final class LiveProviderLogoNSView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
+        attentionLayer.opacity = 0
+        logoLayer.addSublayer(attentionLayer)
         layer?.addSublayer(logoLayer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(logo: ProviderLogo, isDark: Bool, activity: ActivityState?, onScreen: Bool) {
+    var showsAttention: Bool { attentionLayer.opacity > 0 }
+
+    func update(
+        logo: ProviderLogo, isDark: Bool, activity: ActivityState?, needsAttention: Bool = false, onScreen: Bool
+    ) {
         let redraws = logo != self.logo || isDark != self.isDark
         self.logo = logo
         self.isDark = isDark
         self.activity = activity
         self.onScreen = onScreen
         if redraws { redraw() }
+        let opacity: Float = needsAttention ? 1 : 0
+        if attentionLayer.opacity != opacity { attentionLayer.opacity = opacity }
         syncClock()
     }
 
@@ -288,12 +303,22 @@ final class LiveProviderLogoNSView: NSView {
         logoLayer.bounds = CGRect(origin: .zero, size: side)
         logoLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         logoLayer.contentsScale = scale
-        logoLayer.contents = Self.image(logo, size: side, scale: scale, isDark: isDark)
+        // The black-and-white logos take the color of the provider's name beside them.
+        logoLayer.contents = Self.image(logo, size: side, scale: scale, isDark: isDark, templateTint: .secondaryLabelColor)
+        let amber = ActivityState.attentionColors(isLight: !isDark).primary
+        attentionLayer.frame = logoLayer.bounds
+        attentionLayer.contentsScale = scale
+        attentionLayer.contents = Self.image(
+            logo, size: side, scale: scale, isDark: isDark, tint: NSColor(cgColor: amber.cgColor()))
         CATransaction.commit()
         applyPose()
     }
 
-    private static func image(_ logo: ProviderLogo, size: CGSize, scale: CGFloat, isDark: Bool) -> CGImage? {
+    /// `tint` recolors any logo, `templateTint` only one without colors of its own.
+    private static func image(
+        _ logo: ProviderLogo, size: CGSize, scale: CGFloat, isDark: Bool, tint: NSColor? = nil,
+        templateTint: NSColor? = nil
+    ) -> CGImage? {
         guard let art = NSImage(named: logo.assetName), art.size.width > 0, art.size.height > 0,
               let context = CGContext(
                 data: nil, width: Int((size.width * scale).rounded()), height: Int((size.height * scale).rounded()),
@@ -312,11 +337,10 @@ final class LiveProviderLogoNSView: NSView {
         art.draw(in: CGRect(
             x: box.midX - drawn.width / 2, y: box.midY - drawn.height / 2,
             width: drawn.width, height: drawn.height))
-        if art.isTemplate {
-            // The black-and-white logos take the color of the provider's name beside them.
+        if let color = tint ?? (art.isTemplate ? templateTint : nil) {
             NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
                 context.setBlendMode(.sourceIn)
-                context.setFillColor(NSColor.secondaryLabelColor.cgColor)
+                context.setFillColor(color.cgColor)
                 context.fill(whole)
             }
         }
