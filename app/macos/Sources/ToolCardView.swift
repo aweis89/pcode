@@ -1385,6 +1385,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     static func windowGlyph(for entry: ToolGroupEntry, theme: TranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", .pcodeRunning) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
+        if entry.wasStopped { return ("■", theme.secondaryForeground.withAlphaComponent(0.55)) }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
         return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
     }
