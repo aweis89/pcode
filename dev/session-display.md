@@ -31,7 +31,7 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 
 Sub-agents are participants. Delegation adds no rows to the conversation. The editor toolbar shows the team; choosing a worker changes the transcript and editor together. The split opens only on request.
 
-What accumulates during a turn shows where it already lives: the plan in the strip's meter and its drawer over the top of the transcript (lined up with the prose, opened and closed only by the reader), the changes in the title bar, attention in the banner above it, approvals above the composer. A transient footer at the end of the transcript shows the elapsed time, the plan step in flight and the plan's count (`· Fixing the footer · 3/6`). It has one fixed height, so nothing moves as the step changes. Scrolling away offers Latest above the editor in place of the ordinary jump button. Stop stays there independently of the draft and dictation.
+What accumulates during a turn shows where it already lives: the plan in the strip's meter and its drawer over the top of the transcript (lined up with the prose, opened and closed only by the reader), the changes in the title bar, attention in the banner above it, approvals above the composer. A transient footer at the end of the transcript shows the elapsed time, the plan step in flight and the plan's count (`· Fixing the footer · 3/6`). It has one fixed height, so nothing moves as the step changes. Scrolling away, during a turn or after it, offers Latest in the row above the editor, so the control takes no lines from the scrollback; without that row it is a small arrow in the transcript's bottom corner. Stop stays there independently of the draft and dictation.
 
 The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them with the editor. The composer style (`ComposerStyle`, also in Settings → Editor) decides whether that row shares the editor's card, floats above it, or sits under the text.
 
@@ -96,7 +96,7 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 |---|---|
 | Turn ends while you are following live | The answer stays where it is. Follow-ups, if any, appear below it and the view follows them, stopping with their top near the top of the window if they don't fit |
 | Turn ends with an answer taller than the window | The answer's first line stays on screen; follow-ups are below it |
-| Turn ends while you are reading earlier | Nothing moves; "Jump to bottom" leads to the end of the answer |
+| Turn ends while you are reading earlier | Nothing moves; Latest leads to the end of the answer |
 | Open an idle session | Where you left it, or the unread mark; otherwise the end of the transcript, on the latest answer |
 | Open a review notification | The end of the transcript |
 | Open a worker question | That worker's stream and its question |

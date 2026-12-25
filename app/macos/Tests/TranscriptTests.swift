@@ -1817,19 +1817,6 @@ struct TranscriptTests {
         #expect(view.textContentStorage.attributedString?.string == "Hi 😁")
     }
 
-    @Test @MainActor func jumpToBottomPillWidthStaysStableAcrossRepeatedLayouts() {
-        let theme = TranscriptTheme.make(background: .white, foreground: .black)
-        let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
-        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
-        scrollView.layoutSubtreeIfNeeded()
-        let w1 = scrollView.jumpToBottomButton.frame.width
-        scrollView.needsLayout = true
-        scrollView.layoutSubtreeIfNeeded()
-        scrollView.needsLayout = true
-        scrollView.layoutSubtreeIfNeeded()
-        #expect(abs(scrollView.jumpToBottomButton.frame.width - w1) < 0.5)
-    }
-
     @Test func streamingDifferGuardsNestedAndIndentedFencesAndKeepsChunkZeroStable() {
         var differ = StreamingMessageDiffer()
 
@@ -8995,41 +8982,49 @@ extension TranscriptTests {
             .inlineCodePills().isEmpty)
     }
 
-    @Test @MainActor func jumpToBottomFadesTheTextUnderItAndStepsAsideForAToast() {
+    /// The jump control takes no lines from the scrollback: it goes in the row above the
+    /// editor, and without one it is an arrow in the corner.
+    @Test @MainActor func jumpToBottomSitsInTheEditorRowOrTheCorner() {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
         scrollView.bottomContentInset = 80
         scrollView.layoutSubtreeIfNeeded()
         let notify = scrollView.transcriptDocumentView.onJumpToBottomVisibilityChanged
-        #expect(!scrollView.jumpToBottomScrim.isActive)
 
         notify?(true)
         #expect(scrollView.isJumpToBottomVisible)
-        // A scrim behind the pill fades the lines under it, so the pill never sits on legible text.
-        #expect(scrollView.jumpToBottomScrim.isActive)
-        let pill = scrollView.jumpToBottomButton.frame
-        let scrim = scrollView.jumpToBottomScrim.frame
-        #expect(scrim.width == scrollView.bounds.width)
-        #expect(scrim.minY <= pill.minY && scrim.maxY >= pill.maxY)
-        #expect(scrim.height > pill.height + TranscriptScrollView.jumpToBottomGap)
+        #expect(!scrollView.showsLatest)
+        let arrow = scrollView.jumpToBottomButton.frame
+        #expect(arrow.width == TranscriptNavigationButton.side && arrow.height == arrow.width)
+        #expect(arrow.minX > scrollView.bounds.midX && arrow.maxX <= scrollView.bounds.maxX)
+        #expect(arrow.maxY <= scrollView.bounds.maxY - 80)
 
-        // The composer's toast shows in the pill's spot: the pill hides until it goes.
+        // A row above the editor takes the control over, with no turn running too.
+        let pane = SessionPane(
+            composer: ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe1234"),
+            directory: "/tmp", sessionID: "jump")
+        pane.transcriptScrollView = scrollView
+        pane.jumpControlRows = 1
+        #expect(!scrollView.isJumpToBottomVisible)
+        #expect(scrollView.showsLatest)
+        pane.jumpControlRows = 0
+        #expect(scrollView.isJumpToBottomVisible)
+        #expect(!scrollView.showsLatest)
+
+        // The composer's toast can reach the corner: the arrow hides until it goes.
         let toast = PassthroughSubject<String?, Never>()
         scrollView.followComposerToast(toast.eraseToAnyPublisher())
         toast.send("Thinking: off.")
         #expect(!scrollView.isJumpToBottomVisible)
-        #expect(!scrollView.jumpToBottomScrim.isActive)
         toast.send(nil)
         #expect(scrollView.isJumpToBottomVisible)
-        #expect(scrollView.jumpToBottomScrim.isActive)
 
-        // A toast ending never brings back a pill the transcript no longer wants.
+        // A toast ending never brings back an arrow the transcript no longer wants.
         notify?(false)
         toast.send("Copied.")
         toast.send(nil)
         #expect(!scrollView.isJumpToBottomVisible)
-        #expect(!scrollView.jumpToBottomScrim.isActive)
     }
 
     /// Notes right after a failed turn (a sign-in, its outcome) join its block: the turn's

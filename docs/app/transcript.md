@@ -24,7 +24,7 @@ Commands don't appear there on their own. One shows only when the agent attached
 
 Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
 
-If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the end of the answer. A long answer opens at its first line.
+If you have scrolled up when a turn finishes, the view stays where you are; **Latest ↓** above the editor takes you to the end of the answer. A long answer opens at its first line.
 
 ## Native rendering, smooth reveal, and layout stability
 
