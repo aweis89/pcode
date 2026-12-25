@@ -1919,6 +1919,8 @@ struct ConductorEmptyView: View {
     @ObservedObject private var profileStore = ProfileStore.shared
 
     static let columnWidth: CGFloat = 440
+    /// How far a quick action's background extends past the text around it.
+    static let rowInset: CGFloat = 12
     static var keyHints: String {
         [ShortcutAction.toggleConductor.chip("toggle"), ShortcutAction.modelPicker.chip("model"),
          ShortcutAction.effortHint.map { "\($0) effort" }]
@@ -2084,7 +2086,8 @@ struct ConductorEmptyView: View {
                         )
                     }
                 }
-                .padding(.horizontal, -8)
+                // The rows reach the composer's edges, their icons the text's.
+                .padding(.horizontal, -Self.rowInset)
             }
 
             Text(Self.keyHints)
@@ -2095,7 +2098,7 @@ struct ConductorEmptyView: View {
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: Self.columnWidth, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, SideCard.contentInset + Self.rowInset)
         .padding(.vertical, 16)
     }
 }
@@ -2138,7 +2141,7 @@ private struct ConductorQuickActionRow: View {
                         )
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, ConductorEmptyView.rowInset)
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)

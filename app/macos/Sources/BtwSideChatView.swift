@@ -102,7 +102,6 @@ struct BtwSideChatCard: View {
     @AppStorage(ComposerStyle.key) private var composerStyle = ComposerStyle.classic
     /// Drawn as a card over other content, rather than as a panel beside the conversation.
     let floats: Bool
-    let usesOverlayClamp: Bool
     let totalWidth: CGFloat
     let cardWidth: CGFloat
     /// When `/btw` occupies an open split inspector column, dragging its left edge resizes that split.
@@ -771,7 +770,7 @@ struct BtwSideChatCard: View {
             onResizeInspector(fraction)
         } else {
             drawer.sideChatFraction = BtwSideChatLayout.clampedDragFraction(
-                proposed: fraction, in: totalWidth, isOverlay: usesOverlayClamp)
+                proposed: fraction, in: totalWidth, isOverlay: floats)
         }
     }
 

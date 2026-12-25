@@ -548,8 +548,7 @@ struct InspectorSplit<MainContent: View>: View {
             let inspectorVisible = inspectorState.isOpen && !suppressInspector
             // An open `/btw` hides the inspector without closing it (`isOpen` is untouched), so
             // it comes back as it was when `/btw` closes. A split inspector keeps its column so
-            // the transcript doesn't reflow; `/btw` sits in that column on a plain background
-            // instead of over the panel, whose edges would otherwise show around the card.
+            // the transcript doesn't reflow, and `/btw` takes its place there edge for edge.
             let panelShown = inspectorVisible && !btwOpen
             let useOverlay = InspectorState.shouldUseOverlay(containerWidth: totalWidth)
             let isSplit = inspectorVisible && !inspectorState.isExpanded && !useOverlay
@@ -587,8 +586,6 @@ struct InspectorSplit<MainContent: View>: View {
             let btwIsSplit = btwOpen && !isSplit && !btwUseOverlay
             let btwCoversInspector = btwOpen && isSplit
             let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
-            // Over an expanded or slid-over inspector it has no conversation to sit beside.
-            let btwFloats = btwIsFloatingOverlay || isExpanded || isOverlay
             let btwCardWidth = BtwSideChatLayout.cardWidth(
                 in: totalWidth,
                 fraction: btwDrawer.sideChatFraction,
@@ -711,8 +708,7 @@ struct InspectorSplit<MainContent: View>: View {
                             drawer: btwDrawer,
                             model: thread,
                             input: btwSession.btwInput,
-                            floats: btwFloats,
-                            usesOverlayClamp: btwIsFloatingOverlay,
+                            floats: btwIsFloatingOverlay,
                             totalWidth: totalWidth,
                             cardWidth: btwCardWidth,
                             onResizeInspector: btwCoversInspector
@@ -738,7 +734,7 @@ struct InspectorSplit<MainContent: View>: View {
                         .id(ObjectIdentifier(thread))
                         .frame(width: btwCardWidth)
                         .frame(maxHeight: .infinity)
-                        .padding(BtwSideChatLayout.insets(floats: btwFloats))
+                        .padding(BtwSideChatLayout.insets(floats: btwIsFloatingOverlay))
                         .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
