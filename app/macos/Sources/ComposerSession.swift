@@ -1609,6 +1609,19 @@ final class ComposerSession: ObservableObject {
         send(.command(trimmed))
     }
 
+    /// Whether a `/continue` waits for the host to attach.
+    var continueWaiting: Bool {
+        outbox.contains { if case .command("/continue", _) = $0 { return true } else { return false } }
+    }
+
+    /// Continue the failed turn, once however often it is clicked: the session reads as
+    /// running at once, which takes the button away.
+    func continueFailedTurn() {
+        guard !continueWaiting, !state.hasActiveTurn else { return }
+        sendSessionCommand("/continue")
+        if client != nil, connection == .attached { markBusyOptimistically() }
+    }
+
     /// Reset the conversation with `/new`, then submit `rawPrompt` once the host confirms
     /// `conversation_reset` so `/new` never races with `IDLE_COMMANDS`.
     func resetConversationAndSubmit(_ rawPrompt: String) {

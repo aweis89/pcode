@@ -2002,6 +2002,21 @@ struct ComposerTests {
         #expect(session.outbox.filter(\.marksSent).count == 3)
     }
 
+    /// Clicking Continue again before the host attaches must not queue a second one.
+    @Test func continueWaitsOnceForTheHost() {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: "s1",
+            launchHostID: "test-continue-once",
+            seed: SessionSeed())
+        defer { session.stop() }
+        #expect(!session.continueWaiting)
+        session.continueFailedTurn()
+        session.continueFailedTurn()
+        #expect(session.continueWaiting)
+        #expect(session.outbox.count == 1)
+    }
+
     @Test func authFailurePresentationAndActivityStateFolding() {
         #expect(AuthFailurePresentation.title(for: "google-cloud") == "Google Cloud sign-in expired")
         #expect(AuthFailurePresentation.loginCommand(for: "google-cloud") == "/login google-cloud")
