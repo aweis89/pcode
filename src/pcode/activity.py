@@ -238,8 +238,13 @@ class ActivityState:
         if self.autohide_tasks:
             self.tasks_autohidden = True
 
-    def start_prompt(self, text: str, *, kind: str = "user", detail: str = "") -> None:
-        """Show a running row, tagged so system work never looks like typed input."""
+    def start_prompt(
+        self, text: str, *, kind: str = "user", detail: str = "", steering: bool = False
+    ) -> None:
+        """Show a running row, tagged so system work never looks like typed input.
+
+        `steering` joins the turn already running, so its clock keeps going.
+        """
         self.tasks_autohidden = False
         self.thought, self.thought_done = "", True
         self._held = None  # A new turn never opens on the last one's line.
@@ -247,6 +252,7 @@ class ActivityState:
         self.prompt = text
         self.prompt_kind = kind
         self.prompt_detail = detail
-        self.prompt_started = time()  # Before the state, which shows the clock.
+        if not steering:
+            self.prompt_started = time()  # Before the state, which shows the clock.
         self.prompt_state = "running"
         self.failed_auth_provider = ""

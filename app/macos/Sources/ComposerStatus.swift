@@ -59,18 +59,25 @@ struct ComposerStatus: Equatable {
         return String(format: "%dh %02dm", total / 3600, total % 3600 / 60)
     }
 
-    /// How long a phase lasts before the live line names it. Shorter ones change too often
-    /// to read.
-    static let longPhaseSeconds: TimeInterval = 10
+    /// The clock beside a phase's name, once it has lasted long enough to be worth one.
+    static func phaseClock(_ seconds: TimeInterval) -> String? {
+        seconds >= 10 ? liveClock(seconds) : nil
+    }
+}
 
-    /// `· Thinking 45s`, for a wait with nothing else on screen to explain it. Running tools
-    /// have rows with clocks of their own, and an answer being written shows itself.
-    static func longPhaseLabel(_ phase: String, lasting seconds: TimeInterval) -> String? {
-        guard seconds >= longPhaseSeconds, !phase.isEmpty else { return nil }
-        switch ActivityState.classify(phase) {
-        case .responding: return nil
-        case .executing where !ActivityState.isDelegating(phase): return nil
-        default: return "· \(phase) \(liveClock(seconds))"
-        }
+/// When the running turn's prompt started: the host's own time, or when this app first saw
+/// the turn if the host has not said (starting up, or an older pcode).
+struct TurnClock {
+    private(set) var startedAt: Date?
+    private var promptWasRunning = false
+
+    mutating func update(active: Bool, state: HostClientState, at now: Date) {
+        let promptRunning = state.promptState == "running"
+        // A queued prompt starts without the session going idle in between.
+        if promptRunning && !promptWasRunning { startedAt = nil }
+        promptWasRunning = promptRunning
+        // The live line is hidden during MCP work alone, so that time is not the next prompt's.
+        guard active, !state.isOnlyMCPWork else { return startedAt = nil }
+        startedAt = (promptRunning ? state.promptStarted : nil) ?? startedAt ?? now
     }
 }

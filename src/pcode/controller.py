@@ -1986,7 +1986,7 @@ class SessionController:
             # The send time is for the runtime's journal; the view gets text.
             text = str(steer)
             self.queue.steering_shown(steer)
-            self.activity.start_prompt(text)
+            self.activity.start_prompt(text, steering=True)
             if steer.source:
                 self.view.user(text, source=steer.source)
             else:

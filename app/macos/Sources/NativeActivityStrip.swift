@@ -3,23 +3,30 @@ import Combine
 import SwiftUI
 
 /// Live line at the transcript tail, laid out like a tool row (`ToolRowHeader`): spinner on
-/// the prose's edge, text a step in. It reads: time since the prompt, plan step, then the
-/// current wait once it is long. The wait comes last, so nothing before it shifts sideways as
-/// it comes and goes. Keep clock ticks local to the elapsed labels.
+/// the prose's edge, text a step in. It reads: time since the prompt, the phase (with its own
+/// time once that is long), then the plan step. The first clock leads, so a change of phase
+/// never moves it. Keep clock ticks local to the elapsed labels.
 struct TurnPhaseView: View {
     @ObservedObject var session: ComposerSession
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let phase = session.composerStatus.phase
-        HStack(spacing: 6) {
-            StripActivityIndicator(
-                phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
-                isLight: scheme == .light, phaseStabilized: true)
-            if let startedAt = session.turnStartedAt {
-                clock(since: startedAt) { $0 >= 1 ? ComposerStatus.liveClock($0) : nil }
-                    .help("Time since your prompt started")
+        HStack(spacing: 3) {
+            HStack(spacing: 0) {
+                StripActivityIndicator(
+                    phase: session.composerStatus.phase, primary: .pcodeRunning,
+                    secondary: .pcodeRunningTrail, isLight: scheme == .light, phaseStabilized: true,
+                    turnStartedAt: session.turnStartedAt)
+                if let quietSince = session.quietSince {
+                    // Silence says more than how long the phase has lasted, so it takes its place.
+                    LiveClockLabel(startedAt: quietSince) { " · No updates for \(ComposerStatus.liveClock($0))" }
+                        .help("Nothing new has arrived. A long think or a silent command looks the same.")
+                } else if session.state.promptKind == "user", let startedAt = session.phaseStartedAt {
+                    // Work pcode started itself has one phase, its name, for the whole turn.
+                    LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { " \($0)" } }
+                }
             }
+            .layoutPriority(1)
             if let step = PlanProgress.liveLabel(session.state.plan) {
                 Text(step)
                     .font(.system(size: 11).monospacedDigit())
@@ -28,20 +35,18 @@ struct TurnPhaseView: View {
                     .truncationMode(.middle)
                     .help(step)
             }
-            if let quietSince = session.quietSince {
-                // Silence says more than how long the phase has lasted, so it takes its place.
-                clock(since: quietSince) { "· No updates for \(ComposerStatus.liveClock($0))" }
-                    .help("Nothing new has arrived. A long think or a silent command looks the same.")
-            } else if let startedAt = session.phaseStartedAt {
-                clock(since: startedAt) { ComposerStatus.longPhaseLabel(phase, lasting: $0) }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private func clock(
-        since startedAt: Date, text: @escaping (TimeInterval) -> String?
-    ) -> some View {
+/// A clock in the live line, ticking without redrawing the line.
+struct LiveClockLabel: View {
+    let startedAt: Date
+    let text: (TimeInterval) -> String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
         AppKitElapsedLabel(
             startedAt: startedAt, minWidth: 0, alignment: .left, isLightOverride: scheme == .light
         ) { elapsed in

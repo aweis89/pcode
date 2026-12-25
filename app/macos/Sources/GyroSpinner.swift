@@ -810,6 +810,8 @@ struct StripActivityIndicator: View {
     let secondary: Color
     let isLight: Bool
     var phaseStabilized: Bool = false
+    /// When the turn's prompt started, for the clock before the phase.
+    var turnStartedAt: Date?
 
     @AppStorage("pcode.activitySpinnerStyle")
     private var styleRaw: String = ActivitySpinnerStyle.defaultStyle.rawValue
@@ -892,6 +894,10 @@ struct StripActivityIndicator: View {
             .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
             .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
             .padding(.leading, ToolRowHeader.glyphX)
+            if let turnStartedAt {
+                LiveClockLabel(startedAt: turnStartedAt) { "\(ComposerStatus.liveClock($0)) · " }
+                    .help("Time since your prompt")
+            }
             PhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,

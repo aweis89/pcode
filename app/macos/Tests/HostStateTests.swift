@@ -1093,12 +1093,9 @@ struct HostStateTests {
         #expect(ComposerStatus.liveClock(3840) == "1h 04m")
     }
 
-    @Test func theLiveLineNamesOnlyLongUnexplainedWaits() {
-        #expect(ComposerStatus.longPhaseLabel("Thinking", lasting: 9) == nil)
-        #expect(ComposerStatus.longPhaseLabel("Thinking", lasting: 45) == "· Thinking 45s")
-        #expect(ComposerStatus.longPhaseLabel("Working with 2 agents", lasting: 65) == "· Working with 2 agents 1m 05s")
-        #expect(ComposerStatus.longPhaseLabel("Running command", lasting: 45) == nil)
-        #expect(ComposerStatus.longPhaseLabel("Responding", lasting: 45) == nil)
+    @Test func aPhaseGetsItsOwnClockOnlyOnceItIsLong() {
+        #expect(ComposerStatus.phaseClock(9.9) == nil)
+        #expect(ComposerStatus.phaseClock(45) == "45s")
     }
 
     @Test func titleBarLabelsShowOnlyWithRoomToSpare() {

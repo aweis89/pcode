@@ -2055,6 +2055,9 @@ struct ComposerTests {
         #expect(abs(seen.timeIntervalSinceNow) < 60)
         session.receive("state", [["status": "Running command…"]], [:])
         #expect(session.turnStartedAt == seen)
+        session.receive("state", [["prompt_state": "done"]], [:])
+        session.receive("state", [["prompt_state": "running"]], [:])
+        #expect(try #require(session.turnStartedAt) > seen)
     }
 
     @Test @MainActor func clearDraftResetsScrollAndSnapsContentHeightImmediately() throws {
