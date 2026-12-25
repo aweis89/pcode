@@ -80,7 +80,9 @@ FILE_INSTRUCTIONS = (
     "a file picker, or `drop=True` for a drag-and-drop zone) rather than passing "
     "bytes through `execute_js` or a local server. `get_text` and `execute_js` return "
     "their whole result, which the output limits store or trim like any large one. "
-    "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes."
+    "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes. Clicking, typing, "
+    "pressing a key, choosing, hovering and scrolling reply with what changed on the page, "
+    "not all of it."
 )
 
 SUBAGENT_INSTRUCTIONS = (

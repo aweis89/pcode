@@ -46,6 +46,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+from pcode import browser_reply
+
 # A coding agent's usual target is its own dev server on localhost, which the
 # Harness default (an SSRF guard for untrusted deployments) would refuse.
 BLOCK_PRIVATE_ADDRESSES = False
@@ -527,11 +529,14 @@ def _toolset_class():
       image is twice the size of the coordinates `click('x,y')` takes, so a
       point read off the picture missed.
     - `download` and `upload` move files between disk and the logged-in page.
+    - An action waits for the page to settle and replies with what changed on it, and one
+      that timed out says why (see `pcode.browser_reply`).
     """
     import base64
     import mimetypes
 
     from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
     from pydantic_ai import BinaryContent, ToolReturn
     from pydantic_ai_harness.playwright import EgressRequest, PlaywrightBrowserToolset
 
@@ -564,6 +569,8 @@ def _toolset_class():
                     await self.adopt_offered_tab(live)
                     await self.show_live_target(live)  # Whose tab it is decides whose dialogs.
                     await live.begin_action()
+                    # What the user did to the page meanwhile is news too: send all of it.
+                    self.__dict__["_pcode_compare"] = not drove
                     result = await self._in_guarded_operation(action, timeout_ms, body, **kwargs)
                     await self.show_live_target(live)
                     return result
@@ -652,7 +659,16 @@ def _toolset_class():
             async def guarded(page, deadlines):
                 if action in _CREDENTIAL_GATED and await secrets_in(page):
                     return _PENDING_CREDENTIAL
-                result = await body(page, deadlines)
+                if action in browser_reply.ACTIONS:
+                    compare = self.__dict__.pop("_pcode_compare", True)
+                    async with browser_reply.Watch(page, compare=compare) as watch:
+                        self.__dict__["_pcode_watch"] = watch
+                        try:
+                            result = await body(page, deadlines)
+                        finally:
+                            del self.__dict__["_pcode_watch"]
+                else:
+                    result = await body(page, deadlines)
                 if isinstance(result, str):
                     secrets = await secrets_in(page)
                     return _scrub(result, secrets) if secrets else result
@@ -686,6 +702,22 @@ def _toolset_class():
 
         # The tool's description comes from the docstring; keep Harness's.
         type_text.__doc__ = PlaywrightBrowserToolset.type_text.__doc__
+
+        async def _page_text(self, page, timeout_ms: int | None = None) -> str:
+            watch = self.__dict__.get("_pcode_watch")
+            if watch is None or watch.page is not page:
+                return await super()._page_text(page, timeout_ms)
+            await watch.settled()
+            text = await page.inner_text("body", timeout=timeout_ms)
+            frames = await self._frame_text(page, self._frame_budget(timeout_ms))
+            return self._truncate_output("\n\n".join([watch.changes(text), *frames]))
+
+        def _playwright_error(self, action: str, exc, timeout_ms: int) -> str:
+            if isinstance(exc, PlaywrightTimeoutError) and (
+                reason := browser_reply.timeout_reason(exc.message)
+            ):
+                return f"Error: {action} gave up after {timeout_ms}ms. {reason}"
+            return super()._playwright_error(action, exc, timeout_ms)
 
         def _truncate_output(self, text: str) -> str:
             if whole.get():
