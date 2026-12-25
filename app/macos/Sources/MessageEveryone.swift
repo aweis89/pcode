@@ -34,16 +34,18 @@ final class EveryoneMessage: ObservableObject {
 extension SidebarRowFacts {
     /// Whether the session is in a turn, or has commands still going. Not what its row shows:
     /// a flag, a failure or a paused browser tab can be all that is left of a finished turn,
-    /// and a message would start a new one, or can hide commands that still run.
+    /// and a message would start a new one, or can hide commands that still run. Waiting for
+    /// the user isn't enough either: `/login` and `/env set` ask outside a turn, and a turn
+    /// that asks still counts as working.
     func isAtWork(_ row: SidebarRow) -> Bool {
         var host = row.sessionID.flatMap { hosts[$0] }
         if case .pane(let pane) = row {
-            if pane.activity == .running || pane.activity == .waiting { return true }
+            if pane.activity == .running || pane.composer.state.hasActiveTurn { return true }
             host = pane.hostStatus ?? host
         }
         if case .hosted(let hosted) = row { host = hosted.host }
         guard let host else { return activity(for: row) == .running }
-        return host.isWorking || host.waitingForUser || host.runningCommands > 0
+        return host.isWorking || host.runningCommands > 0
     }
 }
 
@@ -61,6 +63,12 @@ extension SidebarStore {
 }
 
 extension Workspace {
+    /// Whether ⌘Return in `pane`'s editor goes to everyone: only in the running grid's focused
+    /// tile, not in Conductor or a Peek card over the grid.
+    func sendsToEveryone(from pane: SessionPane) -> Bool {
+        pane.id == selected && runningGrid?.contains(pane.id) == true
+    }
+
     /// Send the bar's draft to every session at work.
     @MainActor func messageEveryone() {
         if messageEveryone(everyoneMessage.text) { everyoneMessage.draft = "" }

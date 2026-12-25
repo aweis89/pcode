@@ -159,7 +159,7 @@ struct NativeSessionPaneContent: View {
     }
 
     private var editorPlaceholder: String {
-        workspace?.runningGrid == nil ? ownPlaceholder : ComposerSession.gridPlaceholder(ownPlaceholder)
+        workspace?.sendsToEveryone(from: pane) == true ? ComposerSession.gridPlaceholder(ownPlaceholder) : ownPlaceholder
     }
 
     private var ownPlaceholder: String {

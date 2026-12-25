@@ -3614,7 +3614,7 @@ final class Workspace: ObservableObject {
             pane.dismissFailure()
         }
         pane.composer.onSendToEveryone = { [weak self, weak pane] in
-            guard let pane, let self = self?.presentation(for: pane), self.runningGrid != nil else { return false }
+            guard let pane, let self = self?.presentation(for: pane), self.sendsToEveryone(from: pane) else { return false }
             pane.composer.sendDraftToEveryone(through: self)
             return true
         }

@@ -20,6 +20,8 @@ struct MessageEveryoneTests {
         #expect(atWork("idle", commands: 1) && atWork("idle", outcome: "failed", commands: 1))
         // Finished: a message would start a new turn.
         #expect(!atWork("idle") && !atWork("idle", outcome: "failed"))
+        // Asked outside a turn, by `/login` say.
+        #expect(!atWork("idle", waiting: true))
     }
 
     @Test @MainActor func aNoticeForFinishedWorkIsDropped() async throws {
@@ -99,6 +101,15 @@ struct MessageEveryoneTests {
         editor.string = "/compact"
         panes[0].composer.sendDraftToEveryone(through: workspace)
         #expect(editor.string == "/compact" && panes[1].composer.outbox.count == 2)
+
+        // Only the grid's focused tile: not another session peeked at over it.
+        #expect(!workspace.sendsToEveryone(from: panes[0]))
+        var grid = RunningGrid(returnSplit: SessionSplit())
+        grid.update(running: [panes[0].id, panes[1].id], replaceable: [], exists: { _ in true })
+        workspace.runningGrid = grid
+        workspace.selected = panes[0].id
+        #expect(panes.map(workspace.sendsToEveryone) == [true, false, false])
+        workspace.runningGrid = nil
 
         // One in a plain terminal has no host: opening it would fork it.
         let json = #"{"id":"terminal","workspace":"\#(root)","updated":"2026-01-01T00:00:00Z","turns":1}"#
