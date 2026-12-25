@@ -1068,7 +1068,7 @@ extension TranscriptTests {
     @Test func nestingGuidesDropOneSpinePerLevelAndHookTheLastChild() throws {
         func row(_ depth: Int, _ index: Int, card: Bool = false) -> NestingGuides.Row {
             NestingGuides.Row(
-                depth: depth, minY: CGFloat(index) * 30, maxY: CGFloat(index) * 30 + 24, isCard: card)
+                id: "row-\(index)", depth: depth, minY: CGFloat(index) * 30, maxY: CGFloat(index) * 30 + 24, isCard: card)
         }
         func guides(_ rows: [NestingGuides.Row]) -> [NestingGuides.Guide] {
             NestingGuides.guides(rows: rows, glyphMidY: 13, cardInset: 3, spineX: spineX)
@@ -1081,12 +1081,14 @@ extension TranscriptTests {
 
         // Level 1: from under the parent to the last direct child, passing the nested rows.
         let outer = try #require(drawn.first { $0.x == 97 })
+        #expect(outer.id == "1/row-0")
         #expect(outer.top == rows[0].maxY)
         #expect(outer.hookY == rows[5].minY + 13)
         #expect(outer.hookMaxX == 97 + NestingGuides.hookLength)
 
         // Level 2: from under the nested sub-agent to its only child.
         let inner = try #require(drawn.first { $0.x == 113 })
+        #expect(inner.id == "2/row-3")
         #expect(inner.top == rows[3].maxY)
         #expect(inner.hookY == rows[4].minY + 13)
 
@@ -1115,47 +1117,53 @@ extension TranscriptTests {
 
     @Test @MainActor func guidesMoveWithTheRowsTheyJoin() throws {
         let layer = NestingGuideLayer()
-        func show(_ hookY: CGFloat?, top: CGFloat = 20) {
-            layer.show(
-                hookY.map { [.init(x: 11, top: top, hookY: $0, hookMaxX: 18)] } ?? [], color: .black, scale: 2)
+        func guide(_ id: String, top: CGFloat = 20, to hookY: CGFloat) -> NestingGuides.Guide {
+            .init(id: id, x: 11, top: top, hookY: hookY, hookMaxX: 18)
         }
-        func glide(from start: NestingGuideLayer.Drawn?, shift: CGFloat = 0) {
-            layer.removeAllAnimations()
-            layer.glide(from: start, shift: shift, duration: 0.28, timing: Motion.easeOutCubic)
+        func change(to guides: [NestingGuides.Guide], shift: CGFloat? = nil) {
+            let start = layer.drawn
+            layer.lines.values.forEach { $0.removeAllAnimations() }
+            layer.show(guides, color: .black, scale: 2)
+            layer.glide(from: start, shift: shift, limit: 400, duration: 0.28, timing: Motion.easeOutCubic)
         }
-        func movedFrom() -> CGRect? {
-            guard let value = (layer.animation(forKey: "pcode.guides.glide") as? CABasicAnimation)?.fromValue
-            else { return nil }
-            return (value as! CGPath).boundingBoxOfPath
+        func movedFrom(_ id: String) -> CGRect? {
+            let glide = layer.lines[id]?.animation(forKey: NestingGuideLayer.glideKey) as? CABasicAnimation
+            return glide.map { ($0.fromValue as! CGPath).boundingBoxOfPath }
         }
-        #expect(layer.drawn == nil)
+        func fades(_ id: String) -> Bool { layer.lines[id]?.animation(forKey: "pcode.guide.fade") != nil }
 
-        // The first one fades in, a longer one grows from where it ended.
-        show(32)
-        glide(from: nil)
-        #expect(layer.opacity == 1)
-        #expect(layer.animation(forKey: "pcode.guides.fade") != nil)
-        var start = layer.drawn
-        show(56)
-        glide(from: start)
-        #expect(movedFrom()?.maxY == 32.5)
-        #expect(movedFrom()?.minY == 20)
+        // A new line fades in; a longer one grows from where it ended.
+        change(to: [guide("a", to: 32)])
+        #expect(fades("a"))
+        change(to: [guide("a", to: 56)])
+        #expect(!fades("a"))
+        #expect(movedFrom("a")?.maxY == 32.5)
+        #expect(movedFrom("a")?.minY == 20)
 
-        // Scrolled along with its rows, it starts where they do, and stays put if they did.
-        start = layer.drawn
-        show(66, top: 30)
-        glide(from: start, shift: 24)
-        #expect(movedFrom()?.minY == 44)
-        glide(from: layer.drawn)
-        #expect(movedFrom() == nil)
+        // Another line under it comes and goes without it jumping.
+        change(to: [guide("a", to: 80), guide("b", top: 60, to: 70)])
+        #expect(movedFrom("a")?.maxY == 56.5)
+        #expect(fades("b"))
+        change(to: [guide("a", to: 56)])
+        #expect(movedFrom("a")?.maxY == 80.5)
+        #expect(layer.lines["b"] == nil)
 
-        // The last one goes at once, as its rows do.
-        start = layer.drawn
-        show(nil)
-        glide(from: start)
-        #expect(layer.opacity == 0)
-        #expect(layer.drawn == nil)
-        #expect(layer.animationKeys() == nil)
+        // Rows that slide take the line along. Ones that stay put on screen while the document
+        // shifts under them don't, and neither do ones that jump.
+        change(to: [guide("a", top: 30, to: 66)], shift: 24)
+        #expect(movedFrom("a")?.minY == 44)
+        change(to: [guide("a", top: 330, to: 366)])
+        #expect(movedFrom("a") == nil)
+        change(to: [guide("a", top: 340, to: 376)], shift: 500)
+        #expect(movedFrom("a") == nil)
+
+        // The next change isn't hidden behind a glide still on its way.
+        change(to: [guide("a", top: 340, to: 400)])
+        #expect(movedFrom("a") != nil)
+        layer.show([guide("a", top: 340, to: 430)], color: .black, scale: 2)
+        #expect(movedFrom("a") == nil)
+        change(to: [])
+        #expect(layer.lines.isEmpty)
     }
 
     @Test @MainActor func documentDrawsAGuideBesideAnExpandedSubAgentsRowsOnly() throws {

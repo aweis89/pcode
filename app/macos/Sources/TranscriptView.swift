@@ -112,10 +112,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         availableWidth: CGFloat
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
-        var span = columnSpan(for: item, column: column)
-        if let index = indexOfItem(id: item.id), isLiveWork(at: index) {
-            span = (span.x + TranscriptItem.depthIndent, max(1, span.width - TranscriptItem.depthIndent))
-        }
+        let span = columnSpan(for: item, column: column)
         // Collapsible rows start a little left of the column, so their highlight has room
         // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
         guard Self.hangsLeft(item) else { return span }
@@ -132,7 +129,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func columnSpan(for item: TranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
-        let indent = item.leadingIndent(typography: typography)
+        let isLiveWork = indexOfItem(id: item.id).map { $0 >= liveWorkStart } ?? false
+        let indent = item.leadingIndent(typography: typography) + (isLiveWork ? TranscriptItem.depthIndent : 0)
         guard item.usesWideMeasure else {
             return (column.originX + indent, max(1, column.proseWidth - indent))
         }
@@ -2394,7 +2392,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private struct MotionStart {
         /// Each mounted row's frame plus any in-flight shift; empty when rows should not slide.
         var rowFrames: [String: CGRect] = [:]
-        let guides: NestingGuideLayer.Drawn?
+        let guides: NestingGuideLayer.Drawn
         let clipOriginY: CGFloat
         let totalHeight: CGFloat
     }
@@ -2456,7 +2454,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 maxShift: maxShift)
         }
         nestingGuideLayer.glide(
-            from: start.guides, shift: start.rowFrames.isEmpty ? 0 : originShift,
+            from: start.guides, shift: start.rowFrames.isEmpty ? nil : originShift, limit: maxShift,
             duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
         if let expandedGroupID {
             animateExpandedGroupChildren(settledRows(inExpandedGroup: expandedGroupID))
@@ -3591,7 +3589,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Redraw the nesting guides for the mounted rows. Cheap when nothing on screen is
-    /// nested (the usual case): one pass over the mounted range.
+    /// nested: one pass over the mounted range.
     private func updateNestingGuides() {
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let range = lastMountedRange.clamped(to: 0..<items.count)

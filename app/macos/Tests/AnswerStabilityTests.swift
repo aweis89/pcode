@@ -742,6 +742,7 @@ extension TranscriptTests {
             return try #require(doc.shownNestingGuides.first)
         }
         #expect(try line().top == frame(LiveHeading.rowID).maxY)
+        let lineID = try line().id
         #expect(try line().hookY > frame("call-c").minY)
         #expect(try line().hookY < frame("call-c").maxY)
 
@@ -749,7 +750,9 @@ extension TranscriptTests {
         doc.upsertItem(Self.shellRow("call-a", running: false))
         doc.upsertItem(Self.shellRow("call-b", running: false))
         doc.layoutSubtreeIfNeeded()
+        // The heading is another row now, and the line still the same one.
         #expect(doc.liveHeadingID == "tool-group-call-a")
+        #expect(try line().id == lineID)
         #expect(try frame("call-c").minX == stepped)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
         doc.layoutSubtreeIfNeeded()
@@ -763,6 +766,27 @@ extension TranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(try frame("call-c").minX == edge)
         #expect(doc.shownNestingGuides.isEmpty)
+    }
+
+    /// A wide edit slides left of the column where the window is too narrow for it, but not
+    /// off the line that joins it to the heading.
+    @Test @MainActor func aWideEditStaysOnTheLineUnderTheLiveHeading() throws {
+        let (scroll, doc) = Self.liveDoc()
+        scroll.frame.size.width = 1000
+        scroll.layoutSubtreeIfNeeded()
+        let patch = "+" + String(repeating: "wide ", count: 60)
+        let diff = DiffPayload(callID: "edit", path: "test.swift", operation: "edit", patch: patch,
+                               added: 1, removed: 0, isPreview: false, truncated: false, depth: 0)
+        doc.setItems([
+            Self.prose("intro", "Starting."),
+            TranscriptItem(id: "edit", payload: .diff(diff, isExpanded: true)),
+        ], pinToBottom: true)
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        func x() throws -> CGFloat { try doc.rowSpan(at: #require(doc.indexOfItem(id: "edit"))).x }
+        #expect(try x() < column.originX - ToolRowHeader.hang)
+        Self.goLive(doc)
+        #expect(doc.liveHeadingID == LiveHeading.rowID)
+        #expect(try x() == column.originX - ToolRowHeader.hang + TranscriptItem.depthIndent)
     }
 
     @Test @MainActor func streamingTextStandsInForTheLiveHeading() throws {
