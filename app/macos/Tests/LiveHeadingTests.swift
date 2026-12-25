@@ -82,6 +82,15 @@ struct LiveHeadingTests {
         #expect(group.plainSummaryText.isEmpty)
     }
 
+    @Test func aPhaseAsOldAsTheTurnHasNoClockOfItsOwn() {
+        let turn = Date(timeIntervalSince1970: 1000)
+        #expect(LiveHeadingView.phaseClockStart(phase: turn.addingTimeInterval(0.5), turn: turn) == nil)
+        let later = turn.addingTimeInterval(30)
+        #expect(LiveHeadingView.phaseClockStart(phase: later, turn: turn) == later)
+        #expect(LiveHeadingView.phaseClockStart(phase: later, turn: nil) == later)
+        #expect(LiveHeadingView.phaseClockStart(phase: nil, turn: turn) == nil)
+    }
+
     /// A line wider than its host would be centred in it, pushing the spinner off the left.
     @Test func aPhaseTooLongForThePaneStaysInIt() async throws {
         let session = ComposerSession(

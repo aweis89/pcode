@@ -794,6 +794,8 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
     let font: NSFont
     let baseColor: NSColor
     let highlightColor: NSColor
+    /// The edges of the glint.
+    let glintColor: NSColor
     let steadyColor: NSColor
     let isLight: Bool
     let shimmerEnabled: Bool
@@ -806,6 +808,7 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
             font: font,
             baseColor: baseColor,
             highlightColor: highlightColor,
+            glintColor: glintColor,
             steadyColor: steadyColor,
             isLight: isLight,
             shimmerEnabled: shimmerEnabled,
@@ -820,6 +823,7 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
             font: font,
             baseColor: baseColor,
             highlightColor: highlightColor,
+            glintColor: glintColor,
             steadyColor: steadyColor,
             isLight: isLight,
             shimmerEnabled: shimmerEnabled,
@@ -833,7 +837,7 @@ struct ShimmerTextRepresentable: NSViewRepresentable {
 }
 
 final class ShimmerLabelNSView: NSView {
-    private static let period: CFTimeInterval = 2.1
+    private static let period: CFTimeInterval = 2.6
     private static let sweepKey = "pcode.shimmer.sweep"
 
     private let containerLayer = CALayer()
@@ -845,6 +849,7 @@ final class ShimmerLabelNSView: NSView {
     private var currentFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
     private var baseColor: NSColor = .labelColor
     private var highlightColor: NSColor = .white
+    private var glintColor: NSColor?
     private var steadyColor: NSColor = .labelColor
     private var isLight = false
     private var measuredSize: CGSize = .zero
@@ -871,7 +876,7 @@ final class ShimmerLabelNSView: NSView {
         containerLayer.masksToBounds = true
         gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
         gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        gradientLayer.locations = [0.42, 0.50, 0.58]
+        gradientLayer.locations = [0.428, 0.47, 0.50, 0.53, 0.572]
         containerLayer.addSublayer(gradientLayer)
         containerLayer.mask = textMaskLayer
         layer?.addSublayer(containerLayer)
@@ -885,8 +890,9 @@ final class ShimmerLabelNSView: NSView {
                 let width = max(1, self?.bounds.width ?? 1)
                 self?.lastAnimationWidth = width
                 let anim = CABasicAnimation(keyPath: "position.x")
-                anim.fromValue = -0.35 * width
-                anim.toValue = 1.35 * width
+                // Past both ends, so the text rests between sweeps.
+                anim.fromValue = -0.5 * width
+                anim.toValue = 1.7 * width
                 anim.duration = Self.period
                 anim.repeatCount = .infinity
                 anim.isRemovedOnCompletion = false
@@ -921,6 +927,7 @@ final class ShimmerLabelNSView: NSView {
         font nextFont: NSFont,
         baseColor: NSColor,
         highlightColor: NSColor,
+        glintColor: NSColor? = nil,
         steadyColor: NSColor,
         isLight: Bool,
         shimmerEnabled: Bool,
@@ -931,6 +938,7 @@ final class ShimmerLabelNSView: NSView {
         self.currentFont = nextFont
         self.baseColor = baseColor
         self.highlightColor = highlightColor
+        self.glintColor = glintColor
         self.steadyColor = steadyColor
         self.isLight = isLight
         self.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
@@ -969,7 +977,8 @@ final class ShimmerLabelNSView: NSView {
         CATransaction.setDisableActions(true)
         containerLayer.frame = bounds
         textMaskLayer.frame = bounds
-        gradientLayer.bounds = CGRect(x: 0, y: 0, width: max(1, bounds.width * 3), height: max(1, bounds.height))
+        // Wide enough to cover the text wherever the sweep has it.
+        gradientLayer.bounds = CGRect(x: 0, y: 0, width: max(1, bounds.width * 5), height: max(1, bounds.height))
         gradientLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.commit()
 
@@ -983,19 +992,21 @@ final class ShimmerLabelNSView: NSView {
         let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua) ?? effectiveAppearance
         var baseCG = baseColor.cgColor
         var hiCG = highlightColor.cgColor
+        var glintCG = (glintColor ?? highlightColor).cgColor
         var steadyCG = steadyColor.cgColor
         appearance.performAsCurrentDrawingAppearance {
             baseCG = baseColor.cgColor
             hiCG = highlightColor.cgColor
+            glintCG = (glintColor ?? highlightColor).cgColor
             steadyCG = steadyColor.cgColor
         }
         let running = animationController?.isAnimating ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if running {
-            gradientLayer.colors = [baseCG, hiCG, baseCG]
+            gradientLayer.colors = [baseCG, glintCG, hiCG, glintCG, baseCG]
         } else {
-            gradientLayer.colors = [steadyCG, steadyCG, steadyCG]
+            gradientLayer.colors = Array(repeating: steadyCG, count: 5)
             gradientLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         }
         CATransaction.commit()

@@ -112,9 +112,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         availableWidth: CGFloat
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
-        var span = columnSpan(for: item, column: column)
-        let step = liveIndent(for: item)
-        span = (span.x + step, max(1, span.width - step))
+        let span = columnSpan(for: item, column: column)
         // Collapsible rows start a little left of the column, so their highlight has room
         // around a chevron that sits on the prose's left edge (`ToolRowHeader`).
         guard Self.hangsLeft(item) else { return span }
@@ -2676,10 +2674,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             let dy = oldY + originShift - view.frame.minY
             view.layer?.glideRow(from: dy, limit: maxShift, duration: Self.collapseAnimationDuration, timing: timing)
-            if let known = previousRowFrames[id] {
-                view.layer?.stepRow(
-                    from: known.minX - view.frame.minX, duration: Self.collapseAnimationDuration, timing: timing)
-            }
         }
     }
 
@@ -3778,8 +3772,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The row the heading stands on.
     private(set) var liveHeadingID: String?
-    /// The first row stepped in under the heading (`LiveHeading.firstIndentedID`).
-    private(set) var firstLiveIndentedID: String?
     private(set) lazy var liveHeading: LiveHeadingModel = {
         let model = LiveHeadingModel(style: .init(typography: typography, theme: theme))
         // The row's highlight follows the line's width.
@@ -3825,7 +3817,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func placeLiveHeading(in rows: inout [TranscriptItem]) {
         liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
-        firstLiveIndentedID = LiveHeading.firstIndentedID(under: liveHeadingID, in: rows)
     }
 
     /// Bring the heading's view in line with the row it stands on.
@@ -3843,7 +3834,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let column = columnMetrics(forAvailableWidth: availableWidth)
         let span = rowHorizontalSpan(for: items[index], column: column, availableWidth: availableWidth)
         let frame = CGRect(
-            x: span.x, y: layoutEngine.entries[index].yOffset, width: span.width, height: ToolRowHeader.height)
+            x: span.x, y: layoutEngine.entries[index].yOffset, width: span.width, height: LiveHeading.height)
         if view.frame != frame { view.frame = frame }
     }
 

@@ -76,8 +76,9 @@ struct TranscriptHeightEstimator {
         case .tool: return ToolRowHeader.height
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
-            guard rows > 0 else { return ToolGroupCardView.rowHeight }
-            return ToolGroupCardView.windowHeight(rowCount: rows, lineHeight: ToolGroupCardView.lineHeight(typography))
+            let spinnerLine = payload.isLiveHeading ? LiveHeading.spinnerLineHeight : 0
+            guard rows > 0 else { return spinnerLine + ToolGroupCardView.rowHeight }
+            return spinnerLine + ToolGroupCardView.windowHeight(rowCount: rows, lineHeight: ToolGroupCardView.lineHeight(typography))
         case .note(_, let tone) where tone.isHeading:
             return ToolRowHeader.height
         case .note(let text, _):

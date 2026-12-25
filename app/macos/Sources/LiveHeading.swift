@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The live heading: the one line of a running turn that says what is happening now.
+/// The live heading of a running turn, which says what is happening now: the spinner on a line
+/// of its own, and under it the phase and the counts.
 ///
 /// It heads the work in progress, right after the last text and above the running calls, so
 /// what changes is below it: calls fold in under it and it stays where it is. It is the first
@@ -11,6 +12,10 @@ import SwiftUI
 enum LiveHeading {
     /// The heading's own row, while the work in progress has no group to head it.
     static let rowID = "live-heading"
+
+    /// The spinner's line, over the line of text a settled row has.
+    static let spinnerLineHeight: CGFloat = 26
+    static let height: CGFloat = spinnerLineHeight + ToolRowHeader.height
 
     static func isOwnRow(_ item: TranscriptItem) -> Bool { item.id == rowID }
 
@@ -32,13 +37,6 @@ enum LiveHeading {
         }
         rows.insert(ownRow(spacingAfter: spacingAfter(isLast: false)), at: start)
         return rowID
-    }
-
-    /// The first of the rows that step in under the heading at `headingID`; all after it do too.
-    /// An expanded heading's own rows are nested in it already, so they come before.
-    static func firstIndentedID(under headingID: String?, in rows: [TranscriptItem]) -> String? {
-        guard let headingID, let heading = rows.lastIndex(where: { $0.id == headingID }) else { return nil }
-        return rows[(heading + 1)...].first { $0.depth == 0 }?.id
     }
 
     /// Whether a call of the work in progress shows a running clock.
@@ -112,9 +110,8 @@ final class LiveHeadingModel: ObservableObject {
     @Published private(set) var style: Style
     @Published private(set) var isHovered = false
 
-    /// Where the counts start and the line ends, from the row's text edge and left edge.
-    /// Not published: the row below reads them when it takes over or lights up.
-    var summaryOffset: CGFloat = 0
+    /// Where the line of text ends, from the row's left edge. Not published: the row below
+    /// reads it when it lights up.
     var contentWidth: CGFloat = 0 {
         didSet { if abs(contentWidth - oldValue) > 0.5 { onContentWidthChange?() } }
     }
@@ -131,15 +128,13 @@ final class LiveHeadingModel: ObservableObject {
     func hover(_ hovered: Bool) { if isHovered != hovered { isHovered = hovered } }
 }
 
-/// The heading's line, laid out like a tool row (`ToolRowHeader`): spinner on the prose's
-/// edge, then the phase, then the counts of the work so far. It is one view for the whole
-/// turn, drawn over whichever row it heads, so the spinner never restarts.
+/// The heading's two lines, both on the prose's edge: the spinner, then the phase and the counts
+/// of the work so far. It is one view for the whole turn, drawn over whichever row it heads, so
+/// the spinner never restarts.
 struct LiveHeadingView: View {
     @ObservedObject var session: ComposerSession
     @ObservedObject var model: LiveHeadingModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let space = "live-heading"
 
     /// How long the phase takes to go. What replaces it waits that long, so the two are never
     /// drawn over each other.
@@ -171,7 +166,7 @@ struct LiveHeadingView: View {
         let full = ceil((phase as NSString).size(withAttributes: [.font: model.style.font]).width) + 1
         guard availableWidth > 0 else { return full }
         let clock: CGFloat = session.quietSince == nil ? 60 : 150
-        return min(full, max(40, availableWidth - ToolRowHeader.textX - clock))
+        return min(full, max(40, availableWidth - ToolRowHeader.glyphX - clock))
     }
 
     private var phase: String { Self.phase(of: session) }
@@ -183,54 +178,80 @@ struct LiveHeadingView: View {
 
     var body: some View {
         let style = model.style
-        HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             if let row = model.row {
-                glyph(row)
-                    .frame(width: ToolRowHeader.textX - ToolRowHeader.glyphX, alignment: .leading)
+                spinnerLine
+                    // The rest of its line keeps the highlight under it clear of the spinner.
+                    .frame(height: LiveHeading.spinnerLineHeight - 3)
+                    .padding(.bottom, 3)
                     .padding(.leading, ToolRowHeader.glyphX)
                     .transition(leavesFirst)
-                status(row)
-                    .layoutPriority(1)
+                line(row)
+                    .frame(height: ToolRowHeader.height)
                     .transition(leavesFirst)
-                if !row.summary.isEmpty {
-                    counts(row.summary)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .offset(x: -6)),
-                            // The row beneath takes the counts over from where they are.
-                            removal: .identity))
-                }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { model.contentWidth = $0 }
         // Never wider than its host, which would centre it and push the spinner off the left.
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { availableWidth = $0 }
-        .coordinateSpace(.named(Self.space))
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: model.row)
         .animation(reduceMotion ? nil : .smooth(duration: Motion.scaled(0.28)), value: phase)
         .environment(\.colorScheme, style.isDark ? .dark : .light)
         .accessibilityElement(children: .combine)
     }
 
-    /// The spinner, or the chevron while the pointer is on a heading that opens.
-    private func glyph(_ row: LiveHeadingModel.Row) -> some View {
-        let showsChevron = row.canExpand && (model.isHovered || row.isExpanded)
-        return ZStack(alignment: .leading) {
+    /// The spinner, and how long the turn has run: since the reader's message.
+    private var spinnerLine: some View {
+        HStack(spacing: 6) {
             StripActivityIndicator(
                 phase: phase, primary: .pcodeRunning, secondary: .pcodeRunningTrail,
                 isLight: !model.style.isDark, phaseStabilized: true)
-                .opacity(showsChevron ? 0 : 1)
-                .scaleEffect(showsChevron && !reduceMotion ? 0.7 : 1)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color(nsColor: model.style.phase).opacity(0.8))
-                .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
-                .frame(width: ToolRowHeader.chevronSize, height: ToolRowHeader.chevronSize)
-                .offset(x: -ToolRowHeader.chevronOutset)
-                .opacity(showsChevron ? 1 : 0)
+            if let startedAt = session.turnStartedAt {
+                LiveClockLabel(startedAt: startedAt, color: model.style.summary) { ComposerStatus.liveClock($0) }
+                    .transition(.opacity)
+            }
         }
-        .animation(Motion.micro(reduceMotion: reduceMotion), value: showsChevron)
+    }
+
+    /// When the phase began, if that says more than the turn's own clock over it.
+    static func phaseClockStart(phase: Date?, turn: Date?) -> Date? {
+        guard let phase, let turn else { return phase }
+        return phase.timeIntervalSince(turn) < 2 ? nil : phase
+    }
+
+    /// The line of text. It starts where the prose does, so its chevron comes last.
+    private func line(_ row: LiveHeadingModel.Row) -> some View {
+        HStack(spacing: 0) {
+            status(row)
+                .layoutPriority(1)
+            if !row.summary.isEmpty {
+                counts(row.summary)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .offset(x: -6)), removal: leavesFirst))
+            }
+            if row.canExpand {
+                chevron(row)
+                    .layoutPriority(1)
+                    .transition(leavesFirst)
+            }
+        }
+        .padding(.leading, ToolRowHeader.glyphX)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { model.contentWidth = $0 }
+    }
+
+    /// Shown while the pointer is on the line or its work is open. Its room is always kept, so
+    /// the highlight doesn't grow under the pointer.
+    private func chevron(_ row: LiveHeadingModel.Row) -> some View {
+        let isShown = model.isHovered || row.isExpanded
+        return Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Color(nsColor: model.style.phase).opacity(0.8))
+            .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+            .frame(width: ToolRowHeader.chevronSize, height: ToolRowHeader.chevronSize)
+            .padding(.leading, 4)
+            .opacity(isShown ? 1 : 0)
+            .animation(Motion.micro(reduceMotion: reduceMotion), value: isShown)
     }
 
     private func status(_ row: LiveHeadingModel.Row) -> some View {
@@ -254,7 +275,8 @@ struct LiveHeadingView: View {
             if let quietSince = session.quietSince {
                 // Silence says more than how long the phase has lasted, so it takes its place.
                 LiveClockLabel(startedAt: quietSince) { "  No updates for \(ComposerStatus.liveClock($0))" }
-            } else if !row.hasRunningCall, session.state.promptKind == "user", let startedAt = session.phaseStartedAt {
+            } else if !row.hasRunningCall, session.state.promptKind == "user",
+                      let startedAt = Self.phaseClockStart(phase: session.phaseStartedAt, turn: session.turnStartedAt) {
                 // Work pcode started itself has one phase, its name, for the whole turn.
                 LiveClockLabel(startedAt: startedAt) { ComposerStatus.phaseClock($0).map { "  \($0)" } }
             }
@@ -268,11 +290,6 @@ struct LiveHeadingView: View {
                 .foregroundStyle(Color(nsColor: model.style.summary))
                 .monospacedDigit()
                 .contentTransition(reduceMotion ? .identity : .numericText())
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.frame(in: .named(Self.space)).minX
-                } action: {
-                    model.summaryOffset = max(0, $0 - ToolRowHeader.textX)
-                }
         }
         .font(Font(model.style.font))
         .lineLimit(1)
@@ -296,29 +313,6 @@ extension CALayer {
         glide.duration = duration
         glide.timingFunction = timing
         add(glide, forKey: "pcode.row.shift")
-    }
-
-    /// Slide a row that stepped in or out as the live heading came or went above it.
-    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
-        guard abs(shift) == TranscriptItem.depthIndent else { return }
-        let step = CABasicAnimation(keyPath: "transform.translation.x")
-        step.fromValue = shift
-        step.toValue = 0
-        step.duration = duration
-        step.timingFunction = timing
-        add(step, forKey: "pcode.row.step")
-    }
-}
-
-extension TranscriptDocumentView {
-    /// How far `item` is stepped in as work under the live heading: as far as the rows of an
-    /// expanded group, so opening the heading doesn't move the calls running below it. Only
-    /// the layout knows; the row's `depth` still says what it belongs to.
-    func liveIndent(for item: TranscriptItem) -> CGFloat {
-        guard let first = firstLiveIndentedID.flatMap(indexOfItem(id:)),
-              let index = indexOfItem(id: item.id), index >= first
-        else { return 0 }
-        return TranscriptItem.depthIndent
     }
 }
 

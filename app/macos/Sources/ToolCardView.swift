@@ -1498,13 +1498,16 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             textHeight = measuredHeight
             textY = floor((totalHeight - textHeight) * 0.5)
         }
+        // The live heading's spinner has a line of its own above the summary.
+        let summaryY = liveHeading == nil ? 0 : LiveHeading.spinnerLineHeight
         textView.frame = CGRect(
-            x: header.textX, y: textY - header.baselineShift(of: textView, typography: typography),
+            x: header.textX, y: summaryY + textY - header.baselineShift(of: textView, typography: typography),
             width: textWidth, height: textHeight)
         // Controls line up with the summary line, which is the whole row unless windowed.
         let headerHeight = windowRowCount > 0 ? Self.rowHeight : totalHeight
 
         glyphView.frame = header.glyphFrame(headerHeight: headerHeight, typography: typography)
+            .offsetBy(dx: 0, dy: summaryY)
         glyphView.configure(
             status: Self.glyphStatus(for: payload),
             canExpand: true,
@@ -1518,7 +1521,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             liveHeading.hover(lastHovered)
         } else if let wasHeading {
             wasHeading.hover(false)
-            takeOverLine(from: wasHeading)
+            takeOverLine()
         }
 
         // A live group's preview rows below the summary are part of the click target too.
@@ -1530,7 +1533,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             headerHeight: headerHeight,
             blockWidth: windowRowCount > 0 ? header.usedWidth(of: textView, lines: windowRowCount + 1) : nil,
             blockMaxY: windowRowCount > 0 ? textY + textHeight : nil)
-        hugRect = layout.hugRect
+        hugRect = layout.hugRect.offsetBy(dx: 0, dy: summaryY)
 
         if let elapsedText, let frame = layout.durationFrame {
             elapsedLabel.stringValue = elapsedText
@@ -1551,7 +1554,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
                 x: header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth),
-                y: layout.headerMidY - header.controlSize * 0.5,
+                y: summaryY + layout.headerMidY - header.controlSize * 0.5,
                 width: header.controlSize,
                 height: header.controlSize)
             inspectButton.isHidden = !lastHovered
@@ -1571,7 +1574,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             }
             : nil
 
-        tapButton.frame = layout.hugRect
+        tapButton.frame = hugRect
         tapButton.toolTip = nil
         // The live heading's own row has nothing to open.
         tapButton.isHidden = payload.entries.isEmpty
@@ -1593,7 +1596,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         tapButton.setAccessibilityLabel(expandLabel)
 
         applyLayerColors(animated: false)
-        return totalHeight
+        return summaryY + totalHeight
     }
 
     /// The heading's line got longer or shorter: its highlight and click target follow.
@@ -1605,28 +1608,18 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         tapButton.frame = hugRect
     }
 
-    /// The heading has moved on: the counts slide from where it drew them to the row's text
-    /// edge, and the chevron comes up where the spinner was.
-    private func takeOverLine(from heading: LiveHeadingModel) {
+    /// The heading has moved on: the row's own line comes up once the heading's has gone.
+    private func takeOverLine() {
         guard window != nil, !Motion.appKitReduceMotion else { return }
-        if heading.summaryOffset > 1 {
-            let slide = CABasicAnimation(keyPath: "transform.translation.x")
-            slide.fromValue = heading.summaryOffset
-            slide.toValue = 0
-            slide.duration = Motion.scaled(0.28)
-            slide.timingFunction = Motion.easeOutCubic
-            // Not before the phase they would slide over has gone.
-            slide.beginTime = CACurrentMediaTime() + Motion.scaled(LiveHeadingView.leaveDuration)
-            slide.fillMode = .backwards
-            textView.layer?.add(slide, forKey: "pcode.heading.handover")
+        for view in [textView, glyphView] {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = Motion.scaled(0.28)
+            fade.beginTime = CACurrentMediaTime() + Motion.scaled(LiveHeadingView.leaveDuration)
+            fade.fillMode = .backwards
+            view.layer?.add(fade, forKey: "pcode.heading.handover")
         }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = Motion.scaled(0.28)
-        fade.beginTime = CACurrentMediaTime() + Motion.scaled(LiveHeadingView.leaveDuration)
-        fade.fillMode = .backwards
-        glyphView.layer?.add(fade, forKey: "pcode.heading.handover")
     }
 
     /// A layer keeps any `CATransition` under this key whatever key it was added with.

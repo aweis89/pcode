@@ -744,8 +744,11 @@ struct PhaseText: View {
             ShimmerTextRepresentable(
                 text: text,
                 font: font,
-                baseColor: ink.withAlphaComponent(ink.alphaComponent * 0.74),
-                highlightColor: ink.withAlphaComponent(1),
+                baseColor: ink.withAlphaComponent(ink.alphaComponent * (isLight ? 0.66 : 0.78)),
+                // The spinner's color, so the two lines of the heading read as one. On a dark
+                // page it peaks in white, as light does.
+                highlightColor: isLight ? .pcodeRunning : ink.withAlphaComponent(1),
+                glintColor: .pcodeRunning,
                 steadyColor: ink,
                 isLight: isLight,
                 shimmerEnabled: true,
@@ -783,7 +786,7 @@ struct StripActivityIndicator: View {
             )
             // Each style keeps its own engine and integrated phases.
             .id(style)
-            .frame(width: 24, height: 18.5)
+            .frame(width: 28, height: 22)
         } else if style == .adaptive {
             MorphSpinner(
                 phase: phase,
@@ -792,17 +795,15 @@ struct StripActivityIndicator: View {
                 isLight: isLight,
                 phaseStabilized: phaseStabilized
             )
-            .frame(width: 24, height: 18.5)
+            .frame(width: 28, height: 22)
         } else {
             MinimalArcSpinner(primary: primary, secondary: secondary)
                 .frame(width: 12, height: 12)
         }
     }
 
-    /// Fits a canvas style's drawing in the step between a row's glyph edge and its text.
-    static let canvasScale: CGFloat = 0.8
-    /// Blank space left of that drawing, once scaled.
-    static let canvasMargin: CGFloat = 1.5
+    /// Blank space left of a canvas style's drawing.
+    static let canvasMargin: CGFloat = 3
 
     static func showsParallelOverlay(style: ActivitySpinnerStyle, phase: String) -> Bool {
         style.morphs
@@ -819,9 +820,8 @@ struct StripActivityIndicator: View {
                 }
             }
         }
-        // Starts on the prose's edge like a tool row's glyph. The canvases keep a margin
+        // Starts on the prose's edge. The canvases keep a margin
         // around their drawing.
-        .scaleEffect(style == .shimmerArc ? 1 : Self.canvasScale, anchor: .leading)
         .offset(x: style == .shimmerArc ? 0 : -Self.canvasMargin)
         .accessibilityHidden(true)
     }

@@ -470,7 +470,12 @@ struct AnimationLifecycleTests {
         let anim = gradientLayer?.animation(forKey: "pcode.shimmer.sweep") as? CABasicAnimation
         #expect(anim != nil)
         let toVal = (anim?.toValue as? Double) ?? 0
-        #expect(abs(toVal - 1.35 * 120.0) < 1.0)
+        #expect(abs(toVal - 1.7 * 120.0) < 1.0)
+        // The text is only drawn where the gradient is, so it covers it at both ends.
+        let fromVal = (anim?.fromValue as? Double) ?? 0
+        let half = Double(gradientLayer?.bounds.width ?? 0) / 2
+        #expect(toVal - half <= 0)
+        #expect(fromVal + half >= 120)
 
         view.teardown()
         monitor.setStateForTesting(nil)

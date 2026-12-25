@@ -718,7 +718,7 @@ extension TranscriptTests {
         #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
     }
 
-    @Test @MainActor func workStepsInUnderTheLiveHeading() throws {
+    @Test @MainActor func workKeepsItsEdgeUnderTheLiveHeading() throws {
         let (scroll, doc) = Self.liveDoc()
         defer { withExtendedLifetime(scroll) {} }
         doc.setItems([Self.prose("intro", "Starting."), Self.shellRow("old", running: false)], pinToBottom: true)
@@ -731,22 +731,19 @@ extension TranscriptTests {
         Self.goLive(doc)
         for id in ["call-a", "call-b", "call-c"] { doc.upsertItem(Self.shellRow(id, running: true)) }
         doc.layoutSubtreeIfNeeded()
-        let stepped = edge + TranscriptItem.depthIndent
-        for id in ["call-a", "call-b", "call-c"] { #expect(try frame(id).minX == stepped) }
-        // Their clocks stay on the column's right edge, and earlier work stays where it was.
+        for id in ["old", "call-a", "call-b", "call-c"] { #expect(try frame(id).minX == edge) }
         #expect(try frame("call-a").maxX == column.originX + column.proseWidth)
-        #expect(try frame("old").minX == edge)
 
-        // Opening the heading nests its rows as deep, so what runs below doesn't move.
+        // Opening the heading nests its own rows; what runs below doesn't move.
         doc.upsertItem(Self.shellRow("call-a", running: false))
         doc.upsertItem(Self.shellRow("call-b", running: false))
         doc.layoutSubtreeIfNeeded()
         #expect(doc.liveHeadingID == "tool-group-call-a")
-        #expect(try frame("call-c").minX == stepped)
+        #expect(try frame("call-c").minX == edge)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
         doc.layoutSubtreeIfNeeded()
-        #expect(try frame("call-a").minX == stepped)
-        #expect(try frame("call-c").minX == stepped)
+        #expect(try frame("call-a").minX == edge + TranscriptItem.depthIndent)
+        #expect(try frame("call-c").minX == edge)
         doc.toggleExpansionForAccessibility(id: "tool-group-call-a")
 
         doc.setTurnLive(false) { _ in NSView() }
@@ -784,6 +781,39 @@ extension TranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(doc.indexOfItem(id: LiveHeading.rowID) == nil)
         #expect(abs(try #require(Self.screenY(noteID, doc, scroll)) - headingY) < 0.5)
+    }
+
+    /// The spinner has a line of its own, which a group gives back when its heading leaves.
+    @Test @MainActor func aGroupLosesTheSpinnersLineBeforeTextLandsUnderIt() throws {
+        let (scroll, doc) = Self.liveDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.beginStreamingTurn(prompt: "Fix it")
+        Self.goLive(doc)
+        doc.beginStreamingMessage(id: "note")
+        doc.appendStreamingDelta("Looking at the code first.\n\n")
+        for id in ["call-a", "call-b"] { doc.upsertItem(Self.shellRow(id, running: false)) }
+        doc.layoutSubtreeIfNeeded()
+        let group = "tool-group-call-a"
+        #expect(doc.liveHeadingID == group)
+        let row = try #require(doc.mountedRow(forItemID: group) as? ToolGroupCardView)
+        #expect(row.frame.height == LiveHeading.height)
+        #expect(row.hugRect.minY > LiveHeading.spinnerLineHeight)
+        #expect(row.hugRect.maxY <= LiveHeading.height)
+        let noteID = doc.items[try #require(Narration.latestAnswerStart(in: doc.items)).index].id
+        let noteY = try #require(Self.screenY(noteID, doc, scroll))
+
+        doc.beginStreamingMessage(id: "answer")
+        doc.appendStreamingDelta("All done.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.liveHeadingID == nil)
+        #expect(!doc.shrinkHolds.isHolding(group))
+        #expect(doc.mountedRow(forItemID: group)?.frame.height == ToolRowHeader.height)
+        #expect(abs(try #require(Self.screenY(noteID, doc, scroll)) - noteY) < 0.5)
+        let answerID = try #require(doc.items.last?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scroll))
+        doc.appendStreamingDelta("Really.\n\n")
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY(answerID, doc, scroll)) - answerY) < 0.5)
     }
 
     @Test @MainActor func aModelGoneQuietAfterTextGetsItsHeadingBack() async throws {
