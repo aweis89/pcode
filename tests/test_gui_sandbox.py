@@ -323,6 +323,21 @@ def test_host_gui_action_routes_to_the_app_and_waits_only_for_launch():
     assert host.waits == [True]
 
 
+def test_an_action_held_up_by_a_prompt_counts_as_waiting_for_the_user(monkeypatch):
+    monkeypatch.setattr("pcode.host.GUI_PROMPT_SECONDS", 0.01)
+
+    class Slow(_Peer):
+        async def request(self, *args):
+            await asyncio.sleep(0.1)
+            return await super().request(*args)
+
+    host = _Host(_client(Slow({"ok": True})))
+    asyncio.run(HostView(host).gui_action("screenshot"))
+    assert host.waits == [True]
+    asyncio.run(HostView(host).gui_action("record", {"on": False}))
+    assert host.waits == [True]
+
+
 def test_host_gui_action_falls_through_failing_clients_and_reports_no_app():
     good = _Peer({"ok": True})
     host = _Host(

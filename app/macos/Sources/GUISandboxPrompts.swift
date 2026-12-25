@@ -3,6 +3,7 @@ import Foundation
 /// The sandbox's questions, shown as approval prompts in the session's composer.
 extension GUISandboxSession {
     func askInComposer(_ composer: ComposerSession) {
+        isTurnRunning = { [weak composer] in composer?.isTurnRunning ?? false }
         requestActivation = { [weak self, weak composer] decide in
             self?.ask(
                 in: composer, "Let the agent use the GUI Sandbox?",
@@ -13,9 +14,7 @@ extension GUISandboxSession {
             self?.ask(
                 in: composer, "Pcode needs the \(permission.name) permission",
                 "macOS requires it to run the agent's apps on the GUI Sandbox. In System Settings › Privacy & Security › \(permission.paneTitle): \(permission.steps)",
-                detail: permission.appliesWithoutRelaunch
-                    ? "The agent continues once it's granted."
-                    : "macOS may ask you to reopen Pcode afterwards.",
+                detail: permission.appliesWithoutRelaunch ? "The agent continues once it's granted." : "",
                 allow: "Open System Settings", deny: "Not Now", decide: decide)
         }
     }

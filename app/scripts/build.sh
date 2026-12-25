@@ -427,15 +427,15 @@ fi
 [ "$mode" = "install" ] || exit 0
 
 # Sign installed apps with the same certificate every time, so macOS keeps the
-# privacy permissions the user granted across rebuilds.
-if [ -z "${CODESIGN_IDENTITY:-}" ] && [ "$is_ci" = 0 ]; then
+# privacy permissions the user granted across rebuilds. Not with Hardened Runtime:
+# without a Team ID, library validation would refuse the bundled frameworks.
+if [ -z "${CODESIGN_IDENTITY:-}" ] && [ "$is_ci" = 0 ] && [ "${PCODE_HARDENED_RUNTIME:-0}" != 1 ]; then
     CODESIGN_KEYCHAIN="$HOME/Library/Keychains/pcode-signing.keychain-db"
     CODESIGN_IDENTITY=$(app/scripts/local-identity.sh "$CODESIGN_KEYCHAIN") || {
         echo "error: no local signing certificate (CODESIGN_IDENTITY=- signs ad-hoc instead)" >&2
         exit 1
     }
-    export CODESIGN_KEYCHAIN CODESIGN_IDENTITY
-    export PCODE_HARDENED_RUNTIME="${PCODE_HARDENED_RUNTIME:-0}"
+    export CODESIGN_KEYCHAIN CODESIGN_IDENTITY PCODE_HARDENED_RUNTIME=0
 fi
 
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister

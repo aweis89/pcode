@@ -37,7 +37,8 @@ calling app is allowed to act for. On macOS there are two ways to get that permi
 
 Both are **provisioning-profile entitlements**. They need a Developer ID Team ID and an
 App ID with the capability enabled, plus a provisioning profile embedded in the app.
-Pcode is signed ad-hoc locally (`app/scripts/brand.sh`, `CODESIGN_IDENTITY=-`), and its
+Local builds are signed ad-hoc or with a self-signed certificate that has no Team ID
+(`app/scripts/brand.sh`, `app/scripts/local-identity.sh`), and Pcode's
 release signing uses a bare entitlements file. If you add either key to
 `app/macos/Release.entitlements` without a matching profile, AMFI refuses to launch
 the app ("code signature invalid" / "No matching profile found"). That's why it isn't in

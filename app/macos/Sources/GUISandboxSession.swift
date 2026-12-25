@@ -72,8 +72,11 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var requestPermission: ((GUISandboxPermission, @escaping (Bool?) -> Void) -> Void)?
     /// An action is asking for a permission or waiting for its grant; others just fail.
     var askingPermission = false
-    /// Permissions the user answered "Not Now" to: not offered again this session.
-    var refusedPermissions: Set<GUISandboxPermission> = []
+    /// Permissions not offered again this session: the user said "Not Now", or was sent to
+    /// grant one that only shows after a relaunch.
+    var settledPermissions: Set<GUISandboxPermission> = []
+    /// Whether the agent's turn is running: stopping it abandons a wait for a grant.
+    var isTurnRunning: () -> Bool = { false }
     /// Answers (as `requestActivation` does) the prompt it put up, if still showing, and removes it.
     var settlePrompt: ((Bool?) -> Void)?
     /// Actions waiting on the approval prompt that's showing; all get its answer.

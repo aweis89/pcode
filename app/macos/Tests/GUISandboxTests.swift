@@ -578,9 +578,26 @@ struct GUISandboxLifecycleTests {
         var opened = 0
         sandbox.openSettings = { _ in opened += 1 }
         session.requestPermission = { _, decide in decide(true) }
-        let reply = await sandbox.perform("screenshot", params: [:], session: session)
+        for _ in 0..<2 {
+            let reply = await sandbox.perform("screenshot", params: [:], session: session)
+            #expect(reply["permission"] as? String == "screen_recording")
+        }
         #expect(opened == 1)
-        #expect(reply["permission"] as? String == "screen_recording")
+    }
+
+    @Test @MainActor func stoppingTheTurnAbandonsTheWait() async {
+        let sandbox = sandboxMissing(.accessibility)
+        let session = sandbox.session("s", directory: "/tmp")
+        var running = true
+        session.isTurnRunning = { running }
+        session.requestPermission = { _, decide in
+            decide(true)
+            // Stopped, and granted before the next poll: the action must still not run.
+            running = false
+            Task { @MainActor in sandbox.isGranted = { _ in true } }
+        }
+        #expect(await sandbox.perform("tree", params: [:], session: session)["code"] as? String == "permission")
+        #expect(!session.askingPermission)
     }
 
     @Test @MainActor func turningTheSandboxOffTakesThePermissionPromptDown() async {
@@ -591,7 +608,7 @@ struct GUISandboxLifecycleTests {
         async let reply = sandbox.perform("tree", params: [:], session: session)
         for _ in 0..<50 where !session.askingPermission { await Task.yield() }
         sandbox.access = .off
-        #expect(await reply["ok"] as? Bool == false)
+        #expect(await reply["code"] as? String == "disabled")
         #expect(settled == 1)
     }
 

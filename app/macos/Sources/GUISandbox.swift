@@ -330,41 +330,54 @@ final class GUISandbox: ObservableObject {
         var needed: [GUISandboxPermission] = [.accessibility]
         if ["screenshot", "record"].contains(action) { needed.append(.screenRecording) }
         for permission in needed where !isGranted(permission) {
-            guard await askPermission(permission, session: session) else { return Self.permissionFailure(permission) }
+            let granted = await askPermission(permission, session: session)
+            guard isLive(session) else {
+                return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
+            }
+            guard granted else { return Self.permissionFailure(permission) }
         }
         return nil
     }
 
     /// Offer to open System Settings for a missing permission, then wait for the user to
-    /// grant it there, so the agent's action goes on by itself. "Not Now" sticks for the
-    /// session. Polls because macOS doesn't announce a grant.
+    /// grant it there, so the agent's action goes on by itself. Stopping the turn ends the
+    /// wait. Polls because macOS doesn't announce a grant.
     private func askPermission(_ permission: GUISandboxPermission, session: GUISandboxSession) async -> Bool {
         guard let request = session.requestPermission, !session.askingPermission,
-              !session.refusedPermissions.contains(permission) else { return false }
+              !session.settledPermissions.contains(permission) else { return false }
         session.askingPermission = true
         defer { session.askingPermission = false }
         var deadline: ContinuousClock.Instant?
         var finished = false
+        let duringTurn = session.isTurnRunning()
         request(permission) { [weak self, weak session] answer in
             guard let self, !finished else { return }
             switch answer {
             case true?:
                 self.openSettings(permission)
                 deadline = .now + self.grantTimeout
-                finished = !permission.appliesWithoutRelaunch
+                if !permission.appliesWithoutRelaunch {
+                    session?.settledPermissions.insert(permission)
+                    finished = true
+                }
             case false?:
-                session?.refusedPermissions.insert(permission)
+                session?.settledPermissions.insert(permission)
                 finished = true
             case nil: finished = true
             }
         }
+        // Only the prompt just shown: by the time the wait ends, another may be up.
+        let takeDown = finished ? nil : session.settlePrompt
+        var stopped = false
         while !finished, isLive(session), !isGranted(permission), deadline.map({ .now < $0 }) ?? true {
             try? await Task.sleep(for: grantPoll)
+            stopped = duringTurn && !session.isTurnRunning()
+            if stopped { break }
         }
         finished = true
         // Granted in System Settings while the prompt still showed, or the sandbox went off.
-        session.settlePrompt?(nil)
-        return isLive(session) && isGranted(permission)
+        takeDown?(nil)
+        return !stopped && isGranted(permission)
     }
 
     /// Ask once, however many actions arrive while the prompt shows: later callers wait

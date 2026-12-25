@@ -41,7 +41,7 @@ enum GUISandboxPermission: String {
         if self == .accessibility, #available(macOS 27.3, *) {
             return "Click +, choose Pcode under Recently Requested, then Override System Protections (not Choose Apps)."
         }
-        return "Turn on Pcode in the list."
+        return "Turn on Pcode in the list" + (appliesWithoutRelaunch ? "." : ", then quit and reopen Pcode.")
     }
 
     /// Ask macOS, which lists Pcode as wanting it (27.3 shows no prompt of its own for

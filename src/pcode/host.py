@@ -832,6 +832,23 @@ class _Client:
         self.host.continue_when_ready()
 
 
+# A GUI Sandbox action unanswered for this long is waiting on the user.
+GUI_PROMPT_SECONDS = 3.0
+
+
+@contextlib.contextmanager
+def _awaiting_user_after(host: SessionHost, seconds: float):
+    """`host.awaiting_user()`, entered only if the block is still running after `seconds`."""
+    with contextlib.ExitStack() as wait:
+        timer = asyncio.get_running_loop().call_later(
+            seconds, lambda: wait.enter_context(host.awaiting_user())
+        )
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+
 class HostView:
     """The controller's view in a host: calls go to the attached terminals.
 
@@ -1185,8 +1202,15 @@ class HostView:
         error = gui_unavailable()
         if not candidates:
             return error
-        # The first launch may wait on the user's inline approval.
-        wait_ctx = self._host.awaiting_user() if action == "launch" else contextlib.nullcontext()
+        # The first launch may wait on the user's inline approval; any later action on a
+        # permission prompt, which shows only as the reply taking long.
+        # Collecting a recording never asks, but can take that long.
+        if action == "launch":
+            wait_ctx = self._host.awaiting_user()
+        elif action == "record" and not (params or {}).get("on"):
+            wait_ctx = contextlib.nullcontext()
+        else:
+            wait_ctx = _awaiting_user_after(self._host, GUI_PROMPT_SECONDS)
         with wait_ctx:
             for client in candidates:
                 try:
