@@ -628,10 +628,7 @@ struct InspectorSplit<MainContent: View>: View {
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark
                         )
-                        // Around what the Peek drawer leaves in view.
-                        .overlay {
-                            outline.padding(.leading, placement.drawerFillsPanel ? 0 : placement.drawerWidth ?? 0)
-                        }
+                        .overlay { outline }
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)
 
