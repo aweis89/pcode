@@ -742,6 +742,7 @@ final class ComposerSession: ObservableObject {
     ) {
         hostClosingOnRequest = nil
         projectMissing = false
+        hostRefused = false
         connection = .starting
         spawnGeneration += 1
         let generation = spawnGeneration
@@ -791,29 +792,6 @@ final class ComposerSession: ObservableObject {
                 self.spawned(result, generation: generation, recreatedProject: recreateProject)
             }
         }
-    }
-
-    /// Where to run `pcode --spawn-only`. A session worktree can be removed while its
-    /// pane stays open (hibernation, or the host leaving an untouched one), and
-    /// `posix_spawn` cannot `chdir` into a missing directory, so Reopen would fail
-    /// before pcode runs. pcode recreates the worktree itself from the session's
-    /// record; it only needs to start somewhere: the project, else the nearest
-    /// directory still there, else home.
-    static func spawnDirectory(
-        _ directory: String, projectPath: String?, fileManager: FileManager = .default
-    ) -> String {
-        func isDir(_ path: String) -> Bool {
-            var flag: ObjCBool = false
-            return fileManager.fileExists(atPath: path, isDirectory: &flag) && flag.boolValue
-        }
-        if isDir(directory) { return directory }
-        if let projectPath, !projectPath.isEmpty, isDir(projectPath) { return projectPath }
-        var path = directory as NSString
-        while path.length > 1 {
-            path = path.deletingLastPathComponent as NSString
-            if isDir(path as String) { return path as String }
-        }
-        return NSHomeDirectory()
     }
 
     /// How long `--spawn-only` may take (worktree setup runs in the host, not here).
@@ -899,6 +877,9 @@ final class ComposerSession: ObservableObject {
     /// The host failed only because the project folder is gone: reopening can't help,
     /// sending can. Set before `connection`, whose change redraws the notice.
     private(set) var projectMissing = false
+    /// The host is alive but wouldn't take this app (another version, say). Reopening
+    /// stops it, and any turn it is running, so only the Reopen button does that.
+    private var hostRefused = false
 
     /// Whether the user sent something the host hasn't taken yet.
     private var hasUnsentInput: Bool { outbox.contains(where: \.marksSent) }
@@ -907,17 +888,17 @@ final class ComposerSession: ObservableObject {
         // The pane closed while its host was starting, or a newer spawn replaced this
         // one: that host is nobody's now.
         guard !stopped, generation == spawnGeneration else { return Self.abandon(result) }
+        if recreatedProject, case .host = result {
+            showToast("The project folder was deleted. Continuing in a new, empty one at the same path.", seconds: 8)
+        }
         switch result {
-        case .missingProject(let project, let message):
+        case .missingProject(_, let message):
             // Only for something sent: looking at an old session must not create folders.
             guard hasUnsentInput, !recreatedProject else {
                 projectMissing = true
                 connection = .failed(message)
                 return
             }
-            showToast(
-                "\((project as NSString).abbreviatingWithTildeInPath) was deleted. Continuing in a new, empty folder there.",
-                seconds: 8)
             spawn(trust: nil, hostID: Workspace.newHostID(), recreateProject: true)
         case .error(let message):
             connection = .failed(message)
@@ -968,7 +949,9 @@ final class ComposerSession: ObservableObject {
             case .lost(let error): self.connectionLost(error)
             case .refused(let message):
                 // Asking again gets the same answer: say so now, not after the deadline.
-                if !self.stopped { self.connection = .failed(message) }
+                guard !self.stopped else { return }
+                self.hostRefused = true
+                self.connection = .failed(message)
             }
         }
         client.connect(socketPath: socketPath)
@@ -976,6 +959,8 @@ final class ComposerSession: ObservableObject {
 
     private func retryConnect() {
         let alive = hostPID.map { kill($0, 0) == 0 } ?? true
+        // Once it is gone its PID can become another process's, which a reopen would signal.
+        if !alive { hostPID = nil }
         guard alive, Date() < connectDeadline else {
             var wasAttached = false
             if case .reconnecting = connection { wasAttached = true }
@@ -1696,7 +1681,7 @@ final class ComposerSession: ObservableObject {
         if case .submit(let text, _) = item { transcript.showLocalPrompt(text) }
         updatePhaseClock()
         // Nothing else would bring a failed host back: sending is asking for it.
-        if item.marksSent, case .failed = connection { triggerManualReopen() }
+        if item.marksSent, !hostRefused, case .failed = connection { triggerManualReopen() }
     }
 
     /// How a prompt names this pane: its session's title, else its folder.

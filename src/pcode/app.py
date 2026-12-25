@@ -2690,7 +2690,8 @@ def _resume_workspace(info, requested: Path | None) -> Path:
     path nothing can recreate. A deleted session worktree is recreated first.
     """
     from pcode.project_missing import ProjectMissing
-    from pcode.worktree import restore
+    from pcode.sessions import SessionError
+    from pcode.worktree import main_checkout, restore
 
     workspace = Path(info.workspace)
     # An explicit `-C DIR` elsewhere is where the user asked to continue.
@@ -2707,11 +2708,17 @@ def _resume_workspace(info, requested: Path | None) -> Path:
                 file=sys.stderr,
             )
             return candidate
-    raise ProjectMissing(
+    message = (
         f"The session's workspace {workspace} no longer exists, and neither does its "
-        f"project checkout. Continue it elsewhere with `pcode -C DIR --continue {info.id}`.",
-        Path(info.project) if info.project else workspace,
+        f"project checkout. Continue it elsewhere with `pcode -C DIR --continue {info.id}`."
     )
+    if not info.project:
+        # Recreated inside a live repository, a plain folder would take the edits
+        # while git commands there hit that repository's own checkout.
+        parent = next(path for path in workspace.parents if path.is_dir())
+        if main_checkout(parent) is not None:
+            raise SessionError(message)
+    raise ProjectMissing(message, Path(info.project) if info.project else workspace)
 
 
 def _kill_hosts(which: str, entries: list, code: str) -> None:

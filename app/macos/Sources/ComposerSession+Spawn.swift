@@ -37,6 +37,29 @@ extension ComposerSession {
             pid: Int32((obj["pid"] as? Int) ?? 0), existing: (obj["existing"] as? Bool) ?? false)
     }
 
+    /// Where to run `pcode --spawn-only`. A session worktree can be removed while its
+    /// pane stays open (hibernation, or the host leaving an untouched one), and
+    /// `posix_spawn` cannot `chdir` into a missing directory, so Reopen would fail
+    /// before pcode runs. pcode recreates the worktree itself from the session's
+    /// record; it only needs to start somewhere: the project, else the nearest
+    /// directory still there, else home.
+    static func spawnDirectory(
+        _ directory: String, projectPath: String?, fileManager: FileManager = .default
+    ) -> String {
+        func isDir(_ path: String) -> Bool {
+            var flag: ObjCBool = false
+            return fileManager.fileExists(atPath: path, isDirectory: &flag) && flag.boolValue
+        }
+        if isDir(directory) { return directory }
+        if let projectPath, !projectPath.isEmpty, isDir(projectPath) { return projectPath }
+        var path = directory as NSString
+        while path.length > 1 {
+            path = path.deletingLastPathComponent as NSString
+            if isDir(path as String) { return path as String }
+        }
+        return NSHomeDirectory()
+    }
+
     /// The `pcode` arguments for spawning this pane's host.
     static func spawnArguments(
         resume: String?,

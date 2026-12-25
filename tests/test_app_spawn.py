@@ -159,6 +159,22 @@ def test_a_deleted_project_is_recreated_only_when_asked(monkeypatch, capsys, tmp
     assert list(project.iterdir()) == []
 
 
+def test_no_folder_is_recreated_inside_a_live_repository(monkeypatch, capsys, tmp_path, host_dir):
+    """A session without a recorded project: its edits and its git would part ways there."""
+    repo, root = (tmp_path / "repo").resolve(), tmp_path / "sessions"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    gone = repo / ".worktrees" / "feature"
+    saved = SavedSession.create("test:local", gone, root)
+    saved.info.project = None
+    saved.save_info()
+    identity = saved.info.id
+    saved.close()
+    argv = ("--recreate-project", "-c", identity, "--session-dir", str(root))
+    code, reply = run(monkeypatch, capsys, *argv)
+    assert code == 1 and "missing_project" not in reply
+    assert not gone.exists()
+
+
 def test_continue_attaches_to_the_host_already_holding_it(monkeypatch, capsys, host_dir):
     entry = HostEntry(
         id="feedbeef",
