@@ -185,6 +185,7 @@ struct GUIActionTarget {
             return GUISandbox.failure(.badArgs, "Give the text to type.")
         }
         let pid: pid_t
+        var replacing: AXElement?
         if let ref = params["ref"] as? String {
             let node: GUIAXNode
             switch GUIGuards.node(for: ref, refs: session.refs, allows: allows) {
@@ -193,6 +194,7 @@ struct GUIActionTarget {
             }
             if let refusal = GUIGuards.typingRefusal(node) { return refusal.reply }
             (node as? AXElement)?.focus()
+            if node.isSingleLineField, !node.value.isEmpty { replacing = node as? AXElement }
             pid = node.pid
         } else {
             guard let last = session.lastPID ?? session.apps.last?.pid else {
@@ -207,6 +209,9 @@ struct GUIActionTarget {
         let focused = AXElement.application(pid).focusedElement
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
+        }
+        if let replacing, !replacing.selectAllText(), let a = GUIInput.keyCode("a") {
+            GUIInput.press(a, flags: .maskCommand, pid: pid)
         }
         GUIInput.type(text, pid: pid)
         session.recorder?.mark(.typed(text, submit: params["submit"] as? Bool == true))

@@ -109,6 +109,7 @@ final class GUISandbox: ObservableObject {
 
     /// Replaced in tests, which must neither depend on this Mac's grants nor open System Settings.
     var isGranted: (GUISandboxPermission) -> Bool = { $0.isGranted }
+    var isLimitedToChosenApps: (GUISandboxPermission) -> Bool = { $0.isLimitedToChosenApps }
     var openSettings: (GUISandboxPermission) -> Void = { $0.openSettings() }
     /// How long an action waits for the user to finish in System Settings.
     var grantTimeout: Duration = .seconds(180)
@@ -369,10 +370,15 @@ final class GUISandbox: ObservableObject {
         // Only the prompt just shown: by the time the wait ends, another may be up.
         let takeDown = finished ? nil : session.settlePrompt
         var stopped = false
+        var limited = isLimitedToChosenApps(permission)
         while !finished, isLive(session), !isGranted(permission), deadline.map({ .now < $0 }) ?? true {
             try? await Task.sleep(for: grantPoll)
             stopped = duringTurn && !session.isTurnRunning()
             if stopped { break }
+            // They just picked Choose Apps: say now that it isn't enough, not after the timeout.
+            let wasLimited = limited
+            limited = isLimitedToChosenApps(permission)
+            if limited, !wasLimited { break }
         }
         finished = true
         // Granted in System Settings while the prompt still showed, or the sandbox went off.

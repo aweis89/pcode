@@ -211,7 +211,8 @@ def gui_sandbox_capability(pcode: Any):
 
         Args:
             text: The text to type.
-            ref: Element ref from the latest `gui_tree` to focus first.
+            ref: Element ref from the latest `gui_tree` to focus first. A single-line
+                field's old text is replaced; a text area keeps its text.
             submit: Press Return afterwards.
         """
         return await _message("type", "Typed.", text=text, ref=ref, submit=submit)
