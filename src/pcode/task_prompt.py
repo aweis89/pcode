@@ -18,6 +18,8 @@ from rich.style import Style
 from rich.text import Text
 
 from pcode.markdown import Markdown
+from pcode.row_marks import marking, row_mark
+from pcode.smooth_scroll import MARK_TURN
 from pcode.terminal_text import safe_text
 
 MARKDOWN_PROMPT_SOURCES = frozenset({"side", "conductor"})
@@ -152,6 +154,7 @@ class TaskPrompt:
         # On one-column terminals prioritize the text rather than the decoration.
         prefix = "▌ " if options.max_width > 2 else ""
         inner = options.update(width=max(1, options.max_width - len(prefix)))
+        yield from row_mark(MARK_TURN)
         if header:
             header_lines = console.render_lines(
                 Text(header, style=rail_style),
@@ -163,7 +166,9 @@ class TaskPrompt:
                 yield from line
                 yield Segment.line()
         if self.source in MARKDOWN_PROMPT_SOURCES:
-            lines = _render_prompt_markdown(self.text, console, inner, self.code_theme)
+            # The prompt is one stop: code quoted in it is not another.
+            with marking(False):
+                lines = _render_prompt_markdown(self.text, console, inner, self.code_theme)
         else:
             lines = console.render_lines(
                 highlight_inline_backticks(self.text, text_style, code_style),

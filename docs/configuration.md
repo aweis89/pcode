@@ -201,6 +201,8 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `frame_style` | `shaded` | `shaded`, `borders` (falls back to `borders` without 24-bit color; applies immediately) |
 | `tasks_max_height` | unset | Rows (`20`) or screen fraction (`0.5`) cap for editor box + tasks (applies immediately) |
 | `paced_scrollback` | `rows` | `rows`, `typed`, `off` (see [paced scrollback](transcript.md#paced-scrollback)) |
+| `smooth_scroll` | `off` | `auto`, `off` (experimental: new rows glide into view; needs a terminal that supports pcode's smooth-scroll protocol, outside tmux, with `paced_scrollback` not `off`; next launch) |
+| `reader_park` | `off` | `on`, `off` (experimental, same terminals: stop a new answer after its first page so its start stays in view; next launch) |
 | `regenerate_on_resize` | `on` | `on`, `off` (rebuild scrollback after terminal resize; next launch) |
 | `transcript_max_chars` | `2000000` | Retained transcript character budget for redraw and resume (next launch) |
 | `cache_notices` | `on` | `on`, `off` (footer note on prompt-cache drops; see [prompt cache notices](context.md#prompt-cache-notices)) |

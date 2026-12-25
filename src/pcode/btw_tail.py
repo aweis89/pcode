@@ -26,10 +26,10 @@ from pcode.btw_view import Entry, ThreadWriter, entry
 from pcode.conversation_tree import excerpt
 from pcode.drawer import FOCUS, OBSERVER_VERSION, valid_host
 from pcode.host_protocol import LINE_LIMIT, dumps, read_message, socket_path
+from pcode.pacing import ESCAPES, Pacer, QueuedRow, split_rows, typed_prose
 from pcode.popup_hints import Hint, hints, hints_apc
 from pcode.prefix_keys import configured_prefix, shortcut_label
 from pcode.tool_display import literal, plain
-from pcode.ui import ESCAPES, Pacer, QueuedRow, split_rows, typed_prose
 
 # Top of the screen, then the screen and the scrollback cleared: a whole redraw.
 CLEAR = "\x1b[H\x1b[2J\x1b[3J"
