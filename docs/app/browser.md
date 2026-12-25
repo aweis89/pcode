@@ -261,6 +261,19 @@ question ("Delete this?"), it appears over the page and the agent waits for your
 One the agent sets off is dismissed, and the agent is told, so it can accept it on a
 second try.
 
+### Use a browser other than Chrome
+
+If your employer manages Chrome on your Mac, its extensions run in the live browser too, and
+some can read every page. To use another browser there, install one built on the same engine
+and set it in any session:
+
+```text
+/config set live_browser_app /Applications/Microsoft Edge.app
+```
+
+New live browsers use it. Saved logins stay with the browser you saved them in. Edge works
+like Chrome here. Vivaldi doesn't: it draws pages at the wrong size.
+
 ### Keep a project's logins
 
 The browser starts signed out, and its logins are deleted when it closes. To stay signed in

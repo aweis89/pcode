@@ -1055,6 +1055,11 @@ SETTINGS = {
         "",
         description="Profile ID for the global Conductor agent; empty uses the default profile",
     ),
+    "live_browser_app": Setting(
+        None,
+        directory=True,
+        description="Browser the live browser runs instead of Chrome, as an app's path",
+    ),
     "default_projects_dir": Setting(
         "~/Projects",
         directory=True,
@@ -1080,6 +1085,7 @@ USER_ONLY = frozenset(
         "conductor_effort",
         "conductor_profile",
         "default_projects_dir",
+        "live_browser_app",  # a program to run
         "claude_idle_total",  # machine-wide, so one repository would set it for all
         *(key for key in SETTINGS if key.startswith("email_")),
     }

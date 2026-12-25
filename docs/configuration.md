@@ -247,6 +247,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `session_host` | `off` | `on`, `off` (start sessions in a [background host](sessions.md#background-sessions) by default; `--host`/`--no-host` override once) |
 | `session_host_idle_minutes` | `0` | Minutes an idle unattached host stays alive (`0` = 15s, `off` = never stop; see [idle hosts](sessions.md#idle-hosts-stop)) |
 | `spare_host` | `on` | `on`, `off` (keep one warm [spare host](sessions.md#host-processes) for fast startup) |
+| `live_browser_app` | unset | Path of a browser app to use in the [live browser](app/browser.md#use-a-browser-other-than-chrome) instead of Chrome. User-only |
 | `task_board` | `on` | `on`, `off` (Pcode.app: show the Task Board, sidebar Backlog, and `/todo`; also in Settings > General) |
 | `worktree` | `off` | `on`, `off` (start new git sessions in `.worktrees/` worktrees) |
 | `sandbox` | `off` | `on`, `off` (start new sessions sandboxed; `--sandbox`/`--no-sandbox` override once, `/sandbox on|off` toggles live) |

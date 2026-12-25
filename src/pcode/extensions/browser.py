@@ -80,7 +80,9 @@ FILE_INSTRUCTIONS = (
     "a file picker, or `drop=True` for a drag-and-drop zone) rather than passing "
     "bytes through `execute_js` or a local server. `get_text` and `execute_js` return "
     "their whole result, which the output limits store or trim like any large one. "
-    "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes."
+    "Screenshots are in CSS pixels, the coordinates `click('x,y')` takes. Clicking, typing, "
+    "pressing a key, choosing, hovering and scrolling reply with what changed on the page, "
+    "not all of it."
 )
 
 SUBAGENT_INSTRUCTIONS = (
@@ -460,8 +462,9 @@ def setup(pcode) -> None:
         elif argument == "live":
             if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
+            live = LiveBrowser(Path(pcode.workspace))  # Refuses a setting it can't follow.
             turn_on()
-            STATE.live = LiveBrowser(Path(pcode.workspace))
+            STATE.live = live
             STATE.open()
             _spawn(_launch())
         elif argument == "attach":

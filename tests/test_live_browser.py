@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,7 @@ from pcode import live_browser, live_browser_logins, live_chrome, live_passkeys
 from pcode.browser import BrowserState
 from pcode.live_browser import FENCED, Control, LiveBrowser, sweep_stale
 from pcode.live_browser_logins import ProjectLogins
+from pcode.preferences import preferences_path, save_preferences
 
 # Starts like Chrome does: it says where it listens, then stays up.
 FAKE_CHROME = """#!/bin/sh
@@ -569,6 +571,60 @@ async def test_every_tab_and_frame_is_told_it_has_no_passkeys_before_it_runs():
             "Target.setAutoAttach",
             "Runtime.runIfWaitingForDebugger",
         ]
+
+
+@pytest.fixture
+def chosen_browser(monkeypatch, tmp_path):
+    """Another browser, chosen over Chrome in the settings."""
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("PCODE_BROWSER_CHROME", raising=False)
+    app = tmp_path / "Other Browser.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleExecutable": "Other Browser"})
+    )
+    program = app / "Contents" / "MacOS" / "Other Browser"
+    program.write_text("#!/bin/sh\necho Microsoft Edge 159.0.4402.72\n")
+    program.chmod(0o755)
+    save_preferences(live_browser_app=str(app))
+    return program
+
+
+def test_a_chosen_browser_is_never_swapped_for_chrome(chosen_browser, tmp_path):
+    app = live_chrome.browser_app()
+    assert live_chrome.executable(app) == str(chosen_browser)
+    # Chrome may be the one they are avoiding, so nothing falls back to it.
+    (chosen_browser.parents[1] / "Info.plist").write_text("<plist>cut")
+    with pytest.raises(RuntimeError, match="live_browser_app"):
+        live_chrome.executable(app)
+    for broken in ('{"live_browser_app": "/x",}', '{"live_browser_app": 3}'):
+        preferences_path().write_text(broken)
+        with pytest.raises(ValueError):
+            LiveBrowser(tmp_path)
+    preferences_path().write_text('{"live_browser_app": "Microsoft Edge"}')
+    with pytest.raises(RuntimeError, match="isn't a browser"):
+        live_chrome.executable(live_chrome.browser_app())
+
+
+def test_a_running_browser_keeps_to_the_one_it_began_with(chosen_browser, tmp_path):
+    live = LiveBrowser(tmp_path)
+    kept = live.logins.path
+    save_preferences(live_browser_app=f"{chosen_browser.parents[2]}/")
+    assert LiveBrowser(tmp_path).logins.path == kept  # The same app, spelled otherwise.
+    save_preferences(live_browser_app=None)
+    assert live._app and live.logins.path == kept
+    assert LiveBrowser(tmp_path).logins.path != kept
+
+
+def test_a_repository_cannot_choose_the_browser():
+    from pcode.preferences import USER_ONLY
+
+    assert "live_browser_app" in USER_ONLY
+
+
+def test_edge_calls_itself_edge(chosen_browser):
+    agent = live_chrome.user_agent(str(chosen_browser))
+    assert agent.endswith("Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
 
 
 def test_a_projects_worktrees_share_its_logins(tmp_path):

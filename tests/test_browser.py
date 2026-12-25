@@ -857,7 +857,8 @@ def _toolset_on(fresh_state, page):
 
 
 def _fake_page(**overrides):
-    page = SimpleNamespace(**{"url": "https://x/doc", "frames": [], **overrides})
+    quiet = {"on": lambda *_: None, "remove_listener": lambda *_: None}
+    page = SimpleNamespace(**{"url": "https://x/doc", "frames": [], **quiet, **overrides})
     page.frames = page.frames or [page]  # The main frame alone: no child frames.
     return page
 
