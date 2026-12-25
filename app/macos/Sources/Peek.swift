@@ -2014,8 +2014,8 @@ final class PeekController: ObservableObject {
 }
 
 /// A session preview in a drawer out of the sidebar: beside the active conversation when it
-/// fits, otherwise over its leading edge. The drawer lies on the conversation's own panel,
-/// shorter than it, so it never reads as a second column of the split. Without a sidebar to
+/// fits, otherwise over its leading edge. The drawer runs the full height of the conversation's
+/// panel in the window frame's color, so it reads as more of the sidebar. Without a sidebar to
 /// come out of (session search, a hidden sidebar), for board tasks, and while another panel
 /// already floats over the conversation, it is a floating card centered over it, clear of a
 /// split Inspector. A session's card has a
@@ -2042,7 +2042,7 @@ struct PeekOverlay: View {
         return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
-    /// Gap above and below the card or drawer.
+    /// Gap above and below the card. The drawer has none.
     static let cardVerticalInset: CGFloat = 14
 
     @EnvironmentObject var ghostty: Ghostty.App
@@ -2225,7 +2225,7 @@ struct PeekOverlay: View {
                 }
             }
             .overlay(alignment: .trailing) {
-                if drawer {
+                if drawer && !placement.drawerFillsPanel {
                     PeekDrawerEdge(color: surfaceColors.background, isDark: isDark)
                         .offset(x: ChromeStyle.panelCornerRadius)
                 }

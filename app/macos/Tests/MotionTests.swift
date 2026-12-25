@@ -181,6 +181,9 @@ struct MotionTests {
             #expect(!over.isBeside)
             #expect(drawer >= min(width, PeekOverlay.minimumCardWidth))
             #expect(drawer <= width)
+            // The edge hangs past the drawer, so it needs panel left to draw on.
+            #expect(over.drawerFillsPanel || width - drawer >= 2 * ChromeStyle.panelCornerRadius)
+            if drawer == width { #expect(over.drawerFillsPanel) }
             if width >= PeekOverlay.minimumCardWidth + PeekOverlay.cardSideInset {
                 #expect(width - drawer >= PeekOverlay.cardSideInset)
             }
