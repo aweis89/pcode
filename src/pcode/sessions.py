@@ -48,6 +48,9 @@ class SessionInfo(BaseModel):
     name: str | None = None
     # Asked of the model beside the first turn (`session_naming`); `name` wins.
     title: str | None = None
+    # A copy goes by its source's title (or `/rename` name) only until its own first
+    # prompt names it, so the two can be told apart (`SessionNames.start_naming`).
+    title_from_source: bool = False
     # The session this one was copied from (`--fork`, `/fork`); /resume nests it there.
     forked_from: str | None = None
     # The comparison this session belongs to: sessions with the same ID answer the same
@@ -989,6 +992,9 @@ class SavedSession(SessionJournal):
                 "updated": stamp,
                 "packages": versions(),
                 "forked_from": source.name,
+                "name": None,
+                "title": info.name or info.title,
+                "title_from_source": True,
                 # A copy is a new session in use, not part of the archive.
                 "archived_at": None,
             }

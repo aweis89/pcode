@@ -2417,10 +2417,9 @@ class SessionController:
         # prompt alone names it as well as prompt and reply do, and a long turn
         # left the session untitled for minutes. A session that existed already
         # (resumed, or after a first turn that failed) is named from its first
-        # prompt on disk.
-        first_prompt = (
-            prompt if session is None and not (continuing or wake or provider_wake) else None
-        )
+        # prompt on disk, and a fork from the first one sent to it.
+        unnamed = session is None or session.info.title_from_source
+        first_prompt = prompt if unnamed and not (continuing or wake or provider_wake) else None
         if journaled:
             self.names.start_naming(first_prompt)
         try:

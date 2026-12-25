@@ -87,12 +87,21 @@ def prompt_title(prompt: str) -> str:
     return cut.rstrip(" .,;:!?-") + "…"
 
 
-def request_text(prompt: str) -> str:
-    return f"First message from the user:\n{prompt.strip()[:PROMPT_CHARS]}"
+def request_text(prompt: str, source_title: str = "") -> str:
+    message = prompt.strip()[:PROMPT_CHARS]
+    if source_title:
+        return (
+            f'This session was forked from one titled "{source_title}". Name what sets it '
+            f"apart, going by the user's first message in it:\n{message}"
+        )
+    return f"First message from the user:\n{message}"
 
 
-async def suggest_title(model: str, prompt: str, *, workspace=None) -> str:
-    """Ask `model` for a title; raises whatever the request raises, or TimeoutError."""
+async def suggest_title(model: str, prompt: str, *, workspace=None, source_title: str = "") -> str:
+    """Ask `model` for a title; raises whatever the request raises, or TimeoutError.
+
+    `source_title` is what the session a fork came from is called.
+    """
     from pydantic_ai.direct import model_request_stream
     from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -110,7 +119,7 @@ async def suggest_title(model: str, prompt: str, *, workspace=None) -> str:
         if workspace is not None:
             settings[CWD_SETTING] = str(workspace)
     messages = [
-        ModelRequest(parts=[UserPromptPart(request_text(prompt))], instructions=INSTRUCTIONS)
+        ModelRequest(parts=[UserPromptPart(request_text(prompt, source_title))], instructions=INSTRUCTIONS)
     ]
 
     async def ask() -> str:

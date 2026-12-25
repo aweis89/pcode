@@ -493,3 +493,56 @@ def test_tab_title_is_disabled_when_off_or_not_a_terminal():
     finally:
         os.close(reader)
         os.close(writer)
+
+
+@pytest.mark.parametrize("naming", ["on", "off"])
+def test_a_fork_is_named_by_its_own_first_prompt(tmp_path, monkeypatch, naming):
+    save_preferences(session_naming=naming)
+    asked = []
+
+    async def suggest(model, prompt, *, workspace=None, source_title=""):
+        asked.append((prompt, source_title))
+        return "Token rotation"
+
+    monkeypatch.setattr("pcode.session_naming.suggest_title", suggest)
+    app, saved, root = saved_app(tmp_path)
+    app.controller.names.rename("Parser work")
+    saved.close()
+    fork = SavedSession.fork(saved.directory)
+    app.runtime.session = fork
+
+    async def run():
+        names = app.controller.names
+        # Until it is asked something of its own, it goes by the original's name.
+        names.start_naming()
+        assert names.naming_task is None
+        assert app.controller.session_title() == "Parser work"
+        names.start_naming("Try token rotation instead")
+        assert app.controller.session_title() == "Try token rotation instead"
+        if names.naming_task is not None:
+            await names.naming_task
+
+    try:
+        asyncio.run(run())
+        infos = {info.id: info for info in list_sessions(root)}
+        titled = naming == "on"
+        assert asked == ([("Try token rotation instead", "Parser work")] if titled else [])
+        expected = "Token rotation" if titled else "Try token rotation instead"
+        assert infos[fork.info.id].title == expected
+        assert infos[saved.info.id].name == "Parser work"
+    finally:
+        fork.close()
+
+
+def test_a_fork_renamed_before_its_first_prompt_keeps_that_name(tmp_path):
+    app, saved, _root = saved_app(tmp_path)
+    saved.close()
+    fork = SavedSession.fork(saved.directory)
+    app.runtime.session = fork
+    try:
+        app.controller.names.rename("Mine")
+        app.controller.names.start_naming("Something else")
+        assert app.controller.names.naming_task is None
+        assert app.controller.session_title() == "Mine"
+    finally:
+        fork.close()

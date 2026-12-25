@@ -153,16 +153,21 @@ class SessionNames:
         """Ask for a title in the background, once, for a saved session that has none.
 
         `prompt` is the session's first prompt when the caller has it; without
-        one it is read from the journal.
+        one it is read from the journal. A fork waits for a prompt of its own.
         """
         from pcode.models import runs_own_loop
 
         session = getattr(self.runtime, "session", None)
+        source_title = None
+        if session is not None and session.info.title_from_source:
+            if session.info.name or not (prompt and prompt.strip()):
+                return
+            source_title = self._leave_source_title(session, prompt)
         # Antigravity titles its own session (`AgentRuntime.title_notice`).
         if session is None or not self.controller.model or runs_own_loop(self.controller.model):
             return
         info = session.info
-        if info.name or info.title or info.id in self._naming_tried:
+        if info.name or (info.title and source_title is None) or info.id in self._naming_tried:
             return
         if self.naming_task is not None and not self.naming_task.done():
             return
@@ -171,8 +176,25 @@ class SessionNames:
             return
         self._naming_tried.add(info.id)
         self.naming_task = asyncio.create_task(
-            self._name_session(session, self.controller.model, prompt)
+            self._name_session(session, self.controller.model, prompt, source_title or "")
         )
+
+    def _leave_source_title(self, session, prompt: str) -> str:
+        """Call a fork by its own first prompt, until a title comes; returns the source's.
+
+        Without this it falls back to the conversation's first prompt, which is the source's.
+        """
+        from pcode.session_naming import prompt_title
+
+        source_title = session.info.title or ""
+        session.info.title = prompt_title(prompt)
+        session.info.title_from_source = False
+        try:
+            session.save_info(touch=False)
+        except OSError:
+            pass  # Saved with the turn; a title is never worth an error.
+        self.view.session_changed()
+        return source_title
 
     def apply_provider_title(self, title: str) -> None:
         """Save a session title pushed by the model itself (`session_info_update`)."""
@@ -195,7 +217,9 @@ class SessionNames:
         self.view.session_changed()
         self.view.redraw()
 
-    async def _name_session(self, session, model: str, prompt: str | None) -> None:
+    async def _name_session(
+        self, session, model: str, prompt: str | None, source_title: str = ""
+    ) -> None:
         import logging
 
         from pcode.session_naming import suggest_title
@@ -212,7 +236,10 @@ class SessionNames:
                 )
             if not prompt:
                 return
-            title = await suggest_title(model, prompt, workspace=self.controller.workspace)
+            forked = {"source_title": source_title} if source_title else {}
+            title = await suggest_title(
+                model, prompt, workspace=self.controller.workspace, **forked
+            )
         except Exception as error:  # noqa: BLE001 - a title is never worth an error.
             logging.getLogger(__name__).debug("session title failed: %s", error)
             return
