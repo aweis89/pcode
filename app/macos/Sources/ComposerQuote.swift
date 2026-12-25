@@ -1,0 +1,153 @@
+import SwiftUI
+
+/// Transcript text picked with "Ask About This", kept above the editor until the next message
+/// takes it along.
+struct ComposerQuote: Identifiable, Equatable {
+    /// What the text was selected from.
+    enum Origin: Equatable {
+        case reply, prompt, activity, mixed
+    }
+
+    /// Longest text quoted whole. A compaction keeps 6,000 characters of a message, so the
+    /// question, the quote and where it came from all outlast one.
+    static let maxCharacters = 4_000
+    static let maxExcerpt = 80
+
+    let id = UUID()
+    let text: String
+    let origin: Origin
+    /// The prompt whose turn the text is in, shortened; empty when there is none.
+    let turnPrompt: String
+
+    /// Nil when `text` is blank.
+    init?(text: String, origin: Origin, turnPrompt: String = "") {
+        let trimmed = text.trimmingCharacters(in: .newlines)
+        guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.text = Self.clipped(trimmed)
+        self.origin = origin
+        let firstLine = turnPrompt.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        self.turnPrompt = firstLine.count > Self.maxExcerpt
+            ? firstLine.prefix(Self.maxExcerpt).trimmingCharacters(in: .whitespaces) + "…" : firstLine
+    }
+
+    private static func clipped(_ text: String) -> String {
+        guard text.count > maxCharacters else { return text }
+        let half = maxCharacters / 2
+        return "\(text.prefix(half))\n[… \(text.count - 2 * half) characters left out …]\n\(text.suffix(half))"
+    }
+
+    /// Where it came from, for the row above the editor.
+    var label: String {
+        let of = turnPrompt.isEmpty ? "" : ": \(turnPrompt)"
+        switch origin {
+        case .reply: return "From the reply to" + (turnPrompt.isEmpty ? " an earlier message" : of)
+        case .prompt: return "From your message" + of
+        case .activity: return "From the work on" + (turnPrompt.isEmpty ? " an earlier message" : of)
+        case .mixed: return "From the conversation" + of
+        }
+    }
+
+    /// Where it came from, as the model reads it. In words, so it still says which text is
+    /// meant once a compaction has replaced the text itself.
+    private var source: String {
+        let turn = turnPrompt.isEmpty ? "" : " “\(turnPrompt)”"
+        switch origin {
+        case .reply: return turn.isEmpty ? "your earlier reply" : "your reply to\(turn)"
+        case .prompt: return "my earlier message\(turn)"
+        case .activity: return turn.isEmpty ? "your earlier work" : "your work on\(turn)"
+        case .mixed: return turn.isEmpty ? "earlier in this conversation" : "the conversation from\(turn)"
+        }
+    }
+
+    /// `question` followed by what it is about. The question leads, so titles, the
+    /// conversation tree and a `/btw` command read as they would without a quote. All the
+    /// rest is quoted lines, where the host looks for no `$model`, `+effort` or image.
+    static func prompt(_ question: String, about quotes: [ComposerQuote]) -> String {
+        let blocks = quotes.map { quote in
+            let lines = quote.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            return (["From \(quote.source):", ""] + lines)
+                .map { $0.isEmpty ? ">" : "> \($0)" }
+                .joined(separator: "\n")
+        }
+        return ([question.trimmingCharacters(in: .whitespacesAndNewlines)] + blocks).joined(separator: "\n\n")
+    }
+}
+
+extension ComposerSession {
+    /// Put `quote` above the editor and the caret in it, ready for the question.
+    func addQuote(_ quote: ComposerQuote) {
+        if !quotes.contains(where: { $0.text == quote.text }) { quotes.append(quote) }
+        focus()
+    }
+
+    /// Whether `text` is sent as words for a model. A shell line or any command but a
+    /// `/btw` question would misread the quotes, so they wait above the editor.
+    static func canCarryQuotes(_ text: String, catalog: CommandCatalog) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isShellCommand(text) || isBareBtw(text) { return false }
+        return !text.hasPrefix("/") || isBtwCommand(text) || isPathPrompt(text, catalog: catalog)
+    }
+}
+
+/// The quotes the next message asks about, above the editor.
+struct ComposerQuoteList: View {
+    @ObservedObject var session: ComposerSession
+    let accent: Color
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    /// Rows shown at once; the rest scroll.
+    private static let maxHeight: CGFloat = 150
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollView { rows }
+        }
+        .frame(maxHeight: Self.maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 4) {
+            ForEach(session.quotes) { quote in row(quote) }
+        }
+    }
+
+    private func row(_ quote: ComposerQuote) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5).fill(accent.opacity(0.8)).frame(width: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(quote.text.split(whereSeparator: \.isNewline).joined(separator: " "))
+                    .font(.system(size: 12))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.85))
+                    .lineLimit(2)
+                Text(quote.label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.5))
+                    .lineLimit(1)
+            }
+            .help(quote.text)
+            Spacer(minLength: 4)
+            Button {
+                session.quotes.removeAll { $0.id == quote.id }
+                session.focus()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.55))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Remove quote")
+            .accessibilityLabel("Remove quote")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(surfaceColors.foreground.opacity(0.06)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quote")
+    }
+}

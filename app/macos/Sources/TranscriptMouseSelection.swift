@@ -1,0 +1,172 @@
+import AppKit
+
+/// Selecting transcript text with the mouse, and asking about what is selected.
+extension TranscriptDocumentView {
+    override func mouseDown(with event: NSEvent) {
+        rowPeek.cancel()
+        searchMark = nil
+        let wasDwelling = following.mode == .resumingDwell
+        if focusesOnClick { window?.makeFirstResponder(self) }
+        if wasDwelling {
+            unpinFromBottom()
+        }
+        textSelection.press(
+            at: selectionPosition(at: convert(event.locationInWindow, from: nil)),
+            unit: .init(clickCount: event.clickCount),
+            extending: event.modifierFlags.contains(.shift),
+            text: plainTextForCopy(at:))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard textSelection.dragMoved() else { return }
+        if following.isPaused {
+            unpinFromBottom()
+        }
+        if autoscroll(with: event) {
+            unpinFromBottom()
+        }
+        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil)) {
+            textSelection.extend(to: position, text: plainTextForCopy(at:))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            textSelection.release()
+            offerToAsk()
+        }
+        if textSelection.pressIsClick {
+            let point = convert(event.locationInWindow, from: nil)
+            if let url = linkURL(at: point) {
+                openLink(url, disposition: LinkDisposition.forClick(event.modifierFlags))
+            } else {
+                // Plain click with no dragged selection: hand keyboard focus back to the composer.
+                textSelection.select(nil)
+                onReturnFocusToComposer?()
+            }
+        }
+    }
+
+    // MARK: Asking about the selection
+
+    /// The selected text and where it is from, or nil without any.
+    func selectedQuote() -> ComposerQuote? {
+        guard let selection = textSelection.selection, !selection.isEmpty else { return nil }
+        let last = min(selection.upper.itemIndex, items.count - 1)
+        guard selection.lower.itemIndex <= last else { return nil }
+        // A drag often ends at the very start of the next row, which adds no text of it.
+        let rows = (selection.lower.itemIndex...last).filter {
+            selection.localRange(forItem: $0, utf16Length: copyTextLength(at: $0)) != nil
+        }
+        guard let first = rows.first else { return nil }
+        let origins = Set(rows.map { Self.quoteOrigin(of: items[$0]) })
+        return ComposerQuote(
+            text: selectedPlainText(),
+            origin: origins.count == 1 ? origins.first ?? .mixed : .mixed,
+            turnPrompt: TranscriptRowTurn.owning(itemAt: first, in: items)?.promptText ?? "")
+    }
+
+    private static func quoteOrigin(of item: TranscriptItem) -> ComposerQuote.Origin {
+        switch item.payload {
+        // Another agent's prompt is not the user's message.
+        case .prompt: return item.promptSource.isEmpty ? .prompt : .mixed
+        case .prose, .codeBlock, .table, .answerActions, .narration: return .reply
+        case .tool, .toolGroup, .diff, .thinking: return .activity
+        case .note, .status, .continuation: return .mixed
+        }
+    }
+
+    func askAboutSelection() {
+        guard let onAskAbout, let quote = selectedQuote() else { return }
+        textSelection.select(nil)
+        onAskAbout(quote)
+    }
+
+    /// The mouse finished selecting: show the button beside the text.
+    private func offerToAsk() {
+        guard onAskAbout != nil, textSelection.hasSelectedText else { return }
+        if askButton == nil {
+            askButton = SelectionAskButton { [weak self] in self?.askAboutSelection() }
+        }
+        placeAskButton()
+    }
+
+    /// Keep the button by the selection as rows move, and drop it with the selection.
+    func placeAskButton() {
+        guard let button = askButton else { return }
+        guard textSelection.hasSelectedText, !textSelection.isDragging else {
+            button.removeFromSuperview()
+            askButton = nil
+            return
+        }
+        guard let anchor = askAnchor() else {
+            button.isHidden = true
+            return
+        }
+        button.isHidden = false
+        // Rows mounted since are above it otherwise.
+        if subviews.last !== button { addSubview(button) }
+        button.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        button.frame.origin = SelectionAskButton.origin(
+            for: button.frame.size, beside: anchor, in: visibleRect)
+    }
+
+    /// The line the selection ends on, or nil while that is scrolled away.
+    private func askAnchor() -> CGRect? {
+        guard let end = textSelection.selection?.upper, items.indices.contains(end.itemIndex) else { return nil }
+        // An end at the start of a row belongs to the text before it.
+        var index = end.itemIndex
+        var offset = end.utf16Offset
+        while offset == 0, index > 0 {
+            index -= 1
+            offset = copyTextLength(at: index)
+        }
+        guard offset > 0, mountedRow(forItemID: items[index].id) != nil,
+              let line = characterRects(
+                  forItemAt: index, localRange: NSRange(location: offset - 1, length: 1)).last,
+              line.intersects(visibleRect)
+        else { return nil }
+        return line
+    }
+}
+
+/// "Ask About This", floating beside text just selected with the mouse.
+final class SelectionAskButton: NSButton {
+    private static let gap: CGFloat = 6
+    private let onPress: () -> Void
+
+    init(onPress: @escaping () -> Void) {
+        self.onPress = onPress
+        super.init(frame: .zero)
+        title = "Ask About This"
+        image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)
+        imagePosition = .imageLeading
+        bezelStyle = .push
+        controlSize = .small
+        font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        // The keyboard stays with the selection, so Cmd+C still copies it.
+        refusesFirstResponder = true
+        toolTip = "Quote this above the editor and ask about it"
+        target = self
+        action = #selector(pressed)
+        sizeToFit()
+        wantsLayer = true
+        // Over the rows, whose own layers may be raised.
+        layer?.zPosition = 50
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    @objc private func pressed() { onPress() }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+
+    /// Under the end of `line`, or over it where there is no room below; inside `visible`.
+    static func origin(for size: CGSize, beside line: CGRect, in visible: CGRect) -> CGPoint {
+        let below = line.maxY + gap
+        let y = below + size.height <= visible.maxY ? below : line.minY - gap - size.height
+        let x = min(max(visible.minX + gap, line.maxX - size.width / 2), visible.maxX - size.width - gap)
+        return CGPoint(x: x, y: max(visible.minY, y))
+    }
+}

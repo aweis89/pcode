@@ -79,6 +79,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         let setPromptStyle: (PromptStyle) -> Void
         let groupTools: () -> Bool
         let setGroupTools: (Bool) -> Void
+        let askAboutSelection: () -> Void
     }
 
     /// What was under the pointer when the right-click menu opened.
@@ -96,6 +97,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         var table: MarkdownTable?
         var answerMarkdown: String?
         var turn: TranscriptRowTurn?
+        var canAskAboutSelection = false
     }
 
     private final class LinkPayload: NSObject {
@@ -226,6 +228,9 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "")
         copyItem.target = textResponder
         menu.addItem(copyItem)
+        if click.canAskAboutSelection {
+            menu.addItem(makeItem("Ask About This", #selector(askAboutSelectionFromMenu(_:))))
+        }
         if let quote = click.quote {
             menu.addItem(makeItem("Copy Quote", #selector(copyTextFromMenu(_:)), quote))
         }
@@ -364,8 +369,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
             menuItem?.state = view.groupTools() ? .on : .off
             return true
         case #selector(openLinkFromMenu(_:)), #selector(openLinkInDefaultBrowserFromMenu(_:)),
-             #selector(inspectToolGroupFromMenu(_:)):
-            // Only offered over a link or a tool group that can be opened.
+             #selector(inspectToolGroupFromMenu(_:)), #selector(askAboutSelectionFromMenu(_:)):
+            // Only offered where there is a link, a tool group or a selection to act on.
             return true
         default:
             return false
@@ -375,6 +380,10 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     @objc func copyTextFromMenu(_ sender: Any?) {
         guard let text = (sender as? NSMenuItem)?.representedObject as? String else { return }
         view.copyText(text)
+    }
+
+    @objc private func askAboutSelectionFromMenu(_ sender: Any?) {
+        view.askAboutSelection()
     }
 
     @objc private func openLinkFromMenu(_ sender: Any?) {

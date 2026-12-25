@@ -49,6 +49,8 @@ _WRAPPING = "`<([{*_\"'"
 _TRAILING = "`>)]}.,;:!?*_\"'"
 # A fenced block is pasted output or code, whose file names are not requests.
 _FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
+# So is a quoted line, such as Pcode.app's "Ask About This" adds.
+_QUOTE = re.compile(r"^ {0,3}>.*$", re.MULTILINE)
 # Dragging macOS's floating screenshot thumbnail types a path in its own
 # temporary folder, which macOS deletes seconds to minutes later and guards
 # with an ACL that only the app it was dropped on passes. Pcode.app copies it
@@ -91,7 +93,7 @@ class Attached:
 
 def _candidates(text: str):
     """Each path-like token in `text`, unescaped and unwrapped, that ends like an image."""
-    for match in _TOKEN.finditer(_FENCE.sub("", text)):
+    for match in _TOKEN.finditer(_QUOTE.sub("", _FENCE.sub("", text))):
         quoted = match.group(1) or match.group(2)
         token = quoted if quoted is not None else re.sub(r"\\(.)", r"\1", match.group(3))
         token = token.lstrip(_WRAPPING).rstrip(_TRAILING)

@@ -284,6 +284,10 @@ struct LiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onReturnFocusToComposer = {
             paneFor()?.focusInput()
         }
+        scrollView.transcriptDocumentView.onAskAbout = nativePane == nil ? nil : { quote in
+            guard let pane = paneFor() else { return }
+            pane.composer.addQuote(quote)
+        }
         // A file or image dropped on the scrollback goes to this pane's composer.
         scrollView.onDropFiles = nativePane == nil ? nil : { board in
             paneFor()?.composer.pasteImage(from: board) ?? false

@@ -287,6 +287,8 @@ final class ComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: ComposerDraftMode = .normal
+    /// Transcript text the next message asks about, shown above the editor.
+    @Published var quotes: [ComposerQuote] = []
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`BlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
@@ -2312,30 +2314,12 @@ final class ComposerSession: ObservableObject {
                 take(row)
                 return true
             }
-            let text = textView.string
-            isSubmitting = true
-            let sent = submit(text)
-            isSubmitting = false
-            if sent {
-                history.send(text)
-                noteDictationSent(text)
-                clearDraft()
-            }
+            sendDraft()
             return true
         case .submitToEveryone:
             return onSendToEveryone?() ?? false
         case .interruptSubmit:
-            let text = textView.string
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                isSubmitting = true
-                let sent = submit(text, interrupt: true)
-                isSubmitting = false
-                if sent {
-                    history.send(text)
-                    noteDictationSent(text)
-                    clearDraft()
-                }
-            }
+            sendDraft(interrupt: true)
             return true
         case .clearOrCancel:
             // As the terminal editor: never discard a draft and interrupt in one keypress.
@@ -2346,6 +2330,8 @@ final class ComposerSession: ObservableObject {
                 clearDraft(undoable: true)
                 let discarded = unsent ? "Input discarded. ↑ brings it back." : "Input discarded."
                 showToast(isBusy ? "\(discarded) Ctrl+C again interrupts." : discarded)
+            } else if !quotes.isEmpty {
+                quotes = []
             } else if isBusy {
                 cancel()
             }
@@ -2399,6 +2385,24 @@ final class ComposerSession: ObservableObject {
             completion.complete(in: textView)
             return true
         }
+    }
+
+    /// Send what is typed, with the quotes above it when it can carry them.
+    private func sendDraft(interrupt: Bool = false) {
+        let text = editor.textView.string
+        guard BlankPane.hasDraft(text) else {
+            if !quotes.isEmpty { showToast("Type a question about the quote first.") }
+            return
+        }
+        let carriesQuotes = !quotes.isEmpty && Self.canCarryQuotes(text, catalog: completion.catalog)
+        isSubmitting = true
+        let sent = submit(carriesQuotes ? ComposerQuote.prompt(text, about: quotes) : text, interrupt: interrupt)
+        isSubmitting = false
+        guard sent else { return }
+        if carriesQuotes { quotes = [] }
+        history.send(text)
+        noteDictationSent(text)
+        clearDraft()
     }
 
     /// Show or hide the plan's drawer (Cmd+Shift+K or meter click).

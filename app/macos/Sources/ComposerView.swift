@@ -387,6 +387,9 @@ struct NativeSessionPaneContent: View {
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
                     cards(verticalPadding: noticeVerticalPadding)
+                    if workerID == nil, !hideComposer, !session.quotes.isEmpty {
+                        ComposerQuoteList(session: session, accent: Color(nsColor: theme.accent))
+                    }
                     let ownsModel = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
                     let parts = ComposerPlacement(
                         style: style, scale: controlScale, buttonsFit: style.buttonsInToolbar(cardWidth: cardWidth),

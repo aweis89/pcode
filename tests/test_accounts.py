@@ -103,6 +103,14 @@ def test_parse_model_spec(spec, expected):
     assert strip_profile(spec) == f"{expected.provider}:{expected.model_id}"
 
 
+def test_a_target_in_a_quoted_line_is_only_text():
+    quote = "> From your reply to “use +low”:\n>\n> run it with $openai-codex:gpt-5.6-luna+high"
+    assert prompt_target(f"why?\n\n{quote}") == (None, f"why?\n\n{quote}")
+    target, rest = prompt_target(f"why? +high\n\n{quote}")
+    assert target == SideTarget(effort="high")
+    assert rest == f"why?\n\n{quote}"
+
+
 def test_profile_aware_settings_effort_and_inline_prompt_target():
     assert model_settings("openai-codex@work:gpt-5.6-luna") == {
         "openai_reasoning_summary": "detailed"

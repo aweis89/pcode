@@ -16,6 +16,37 @@ final class TranscriptSelectionController {
         let selectedTextChanged: () -> Void
     }
 
+    /// How much text a click takes, by how many times it was clicked.
+    enum Unit {
+        case character, word, line
+
+        init(clickCount: Int) {
+            self = clickCount >= 3 ? .line : clickCount == 2 ? .word : .character
+        }
+
+        /// The word or line at `position` in its row's `text`; empty for a character.
+        func selection(at position: TranscriptSelection.Position, in text: String) -> TranscriptSelection {
+            let range = range(at: position.utf16Offset, in: text)
+            func end(_ offset: Int) -> TranscriptSelection.Position {
+                .init(itemIndex: position.itemIndex, utf16Offset: offset)
+            }
+            return TranscriptSelection(anchor: end(range.location), focus: end(NSMaxRange(range)))
+        }
+
+        private func range(at offset: Int, in text: String) -> NSRange {
+            let string = text as NSString
+            guard self != .character, string.length > 0 else { return NSRange(location: offset, length: 0) }
+            let index = min(max(0, offset), string.length - 1)
+            guard self == .line else {
+                return NSAttributedString(string: text).doubleClick(at: index)
+            }
+            var start = 0, contentsEnd = 0
+            string.getLineStart(
+                &start, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: index, length: 0))
+            return NSRange(location: start, length: contentsEnd - start)
+        }
+    }
+
     private let view: ViewActions
 
     private(set) var selection: TranscriptSelection? {
@@ -32,6 +63,10 @@ final class TranscriptSelectionController {
     private(set) var isDragging = false
     /// The pointer moved since the button went down.
     private var pressMoved = false
+    /// What the press selects and its drag grows by.
+    private var unit = Unit.character
+    /// The word or line a double or triple click chose, which its drag keeps selected.
+    private var pressed: TranscriptSelection?
     /// This press opened a link's preview, so letting go neither clicks nor selects.
     private(set) var pressOpenedPreview = false
 
@@ -63,16 +98,32 @@ final class TranscriptSelectionController {
 
     // MARK: Pressing and dragging
 
-    /// The button went down at `position`, or where there is no row.
-    func press(at position: TranscriptSelection.Position?) {
+    /// The button went down at `position`, or where there is no row. `extending` (Shift) moves
+    /// the end of the selection there is. `text` is a row's text as shown.
+    func press(
+        at position: TranscriptSelection.Position?, unit: Unit = .character, extending: Bool = false,
+        text: (Int) -> String = { _ in "" }
+    ) {
         pressOpenedPreview = false
         pressMoved = false
+        self.unit = .character
         guard let position else {
             select(nil)
             return
         }
         isDragging = true
-        select(TranscriptSelection(anchor: position, focus: position))
+        if extending, hasSelectedText {
+            pressMoved = true
+            extend(to: position)
+            return
+        }
+        let chosen = unit.selection(at: position, in: text(position.itemIndex))
+        if !chosen.isEmpty {
+            pressMoved = true
+            self.unit = unit
+            pressed = chosen
+        }
+        select(chosen)
     }
 
     /// The pointer moved with the button down. False when that selects nothing.
@@ -82,9 +133,16 @@ final class TranscriptSelectionController {
         return true
     }
 
-    func extend(to position: TranscriptSelection.Position) {
+    func extend(to position: TranscriptSelection.Position, text: (Int) -> String = { _ in "" }) {
         guard var extended = selection else { return }
-        extended.focus = position
+        if unit != .character, let pressed {
+            let reached = unit.selection(at: position, in: text(position.itemIndex))
+            extended = reached.lower < pressed.lower
+                ? TranscriptSelection(anchor: pressed.upper, focus: reached.lower)
+                : TranscriptSelection(anchor: pressed.lower, focus: max(pressed.upper, reached.upper))
+        } else {
+            extended.focus = position
+        }
         select(extended)
     }
 
@@ -117,6 +175,8 @@ final class TranscriptSelectionController {
         rowIndex: (String) -> Int?,
         textLength: (Int) -> Int
     ) {
+        // `pressed` counts rows as they were: a drag under way goes on by character.
+        unit = .character
         guard let endpoints else {
             clamp(rowCount: rowCount, textLength: textLength)
             return
@@ -127,6 +187,7 @@ final class TranscriptSelectionController {
     /// Keep the selection inside the rows there are. The caller mounts the rows next, which
     /// draws it.
     func clamp(rowCount: Int, textLength: (Int) -> Int) {
+        unit = .character
         guard let current = selection else { return }
         selection = worthKeeping(current.clamped(rowCount: rowCount, textLength: textLength))
     }

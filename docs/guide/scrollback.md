@@ -12,6 +12,10 @@ panel at the bottom redraw. Everything you already do in a terminal keeps
 working: scroll with the mouse or tmux copy mode, find with your terminal's
 search, select and copy.
 
+Your terminal copies the rows it shows, so a selection of wrapped text has a
+line break at each row. Use `/copy` to copy a reply, quote or code block as it
+was written.
+
 ## Choose what's in scrollback, then change your mind
 
 pcode keeps the transcript it wrote, so it can rewrite your scrollback when you

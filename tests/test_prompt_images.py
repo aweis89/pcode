@@ -78,6 +78,11 @@ def test_a_fenced_block_is_output_not_a_request(work):
     assert len(pictures(attach(text + "compare ./shot.png", work))) == 1
 
 
+def test_a_quoted_line_is_what_the_question_is_about_not_a_request(work):
+    assert attach("why?\n\n> From your reply:\n>\n> see shot.png", work).names == []
+    assert attach("compare shot.png\n\n> old text", work).names == ["shot.png"]
+
+
 def test_a_file_too_large_to_send_is_not_even_read(work, monkeypatch):
     from pathlib import Path
 

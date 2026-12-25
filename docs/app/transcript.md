@@ -81,7 +81,15 @@ Press `⌘F` (even while focus is in the composer) to search across prompts, ans
 
 Selection tracks the transcript content rather than individual views, so dragging across mixed prose, code, and expanded rows survives scrolling offscreen and live streaming at the bottom. Focus never gets trapped in the transcript: `⌘C` copies your transcript selection even after focus returns to the composer (as long as the composer has no selection of its own), and typing any character hands focus straight back to the composer. Selecting across a collapsed mid-turn note copies the entire note.
 
+Copied text keeps the line breaks that were written and never adds one where a line merely wrapped. Double-click selects a word, triple-click a line, and dragging from either grows the selection by words or lines. Shift-click moves the end of a selection.
+
 For formatted copies, use the answer copy button (raw Markdown), **Copy** on blockquotes, code blocks, diffs, and tool cards, or `/copy` for a searchable picker of recent responses, quotes, and code blocks.
+
+### Ask about a passage
+
+Select text with the mouse and click **Ask About This**, or right-click the selection. The passage appears above the editor, and your next message takes it along with a note of where it came from ("your reply to …"). Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Passages over 4,000 characters are shortened in the middle.
+
+Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 
 ## Conversation tree (`⌥⌘T`)
 

@@ -242,12 +242,16 @@ def _split_targets(text: str, limit: int | None = None) -> tuple[list[SideTarget
 
     Each goes with the spaces after it, and punctuation closing it
     (`$openai:gpt-5.`) stays with the text before. A line left holding only
-    spaces goes too; every other line break is kept. Text without a target
-    comes back as it was.
+    spaces goes too; every other line break is kept. Quoted lines (`> `) are
+    what a question is about, so a target in one is only text. Text without a
+    target comes back as it was.
     """
     found: list[SideTarget] = []
     lines = []
     for line in text.splitlines(keepends=True):
+        if line.startswith(">"):
+            lines.append(line)
+            continue
         body = line.rstrip("\r\n")
         out: list[str] = []
         changed = skip_space = False

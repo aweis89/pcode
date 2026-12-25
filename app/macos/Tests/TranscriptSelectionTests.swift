@@ -42,9 +42,12 @@ struct TranscriptSelectionTests {
             return CGPoint(x: rect.minX + 1, y: rect.midY)
         }
 
-        func send(_ type: NSEvent.EventType, _ point: CGPoint, clickCount: Int = 1) throws {
+        func send(
+            _ type: NSEvent.EventType, _ point: CGPoint, clickCount: Int = 1,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws {
             let event = try #require(NSEvent.mouseEvent(
-                with: type, location: doc.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                with: type, location: doc.convert(point, to: nil), modifierFlags: modifiers, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount,
                 pressure: 1))
             switch type {
@@ -135,12 +138,92 @@ struct TranscriptSelectionTests {
         #expect(fixture.focusReturns == 1)
     }
 
-    /// Clicks are not counted: a double or triple click selects no word or line.
-    @Test(arguments: [2, 3]) @MainActor func repeatedClicksSelectNothing(clickCount: Int) throws {
+    @Test(arguments: [(2, "one"), (3, "Row one text")]) @MainActor
+    func repeatedClicksSelectAWordThenTheLine(clickCount: Int, selected: String) throws {
         let fixture = Fixture()
         try fixture.click(fixture.point("one", 5), clickCount: clickCount)
+        #expect(fixture.doc.selectedPlainText() == selected)
+        #expect(fixture.focusReturns == 0)
+    }
+
+    @Test @MainActor func draggingADoubleClickGrowsByWordInEitherDirection() throws {
+        let fixture = Fixture()
+        for (target, selected) in [(("two", 5), "one text\n\nRow two"), (("one", 1), "Row one")] {
+            try fixture.send(.leftMouseDown, fixture.point("one", 5), clickCount: 2)
+            let end = try fixture.point(target.0, target.1)
+            try fixture.send(.leftMouseDragged, end)
+            try fixture.send(.leftMouseUp, end)
+            #expect(fixture.doc.selectedPlainText() == selected)
+        }
+    }
+
+    @Test @MainActor func shiftClickMovesTheEndOfTheSelection() throws {
+        let fixture = Fixture()
+        try fixture.drag(from: fixture.point("one", 4), to: fixture.point("one", 7))
+        let end = try fixture.point("two", 3)
+        try fixture.send(.leftMouseDown, end, modifiers: .shift)
+        try fixture.send(.leftMouseUp, end, modifiers: .shift)
+        #expect(fixture.doc.selectedPlainText() == "one text\n\nRow")
+        #expect(fixture.focusReturns == 0)
+    }
+
+    /// Copied text has the line breaks that were written, never those of the pane's width.
+    @Test @MainActor func copyingWrappedTextAddsNoLineBreaks() throws {
+        let fixture = Fixture()
+        let words = Array(repeating: "wrapping", count: 80).joined(separator: " ")
+        fixture.doc.setItems(
+            [TranscriptItem(
+                id: "p", payload: .prompt(label: "", text: words, isSide: false), spacingAfter: 10, turnID: "p"),
+             TranscriptItem(
+                id: "a", payload: .prose(
+                    markdown: words.replacingOccurrences(of: "wrapping wrapping", with: "wrapping\nwrapping"),
+                    referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 10)],
+            pinToBottom: false)
+        fixture.scrollView.layoutSubtreeIfNeeded()
+        let length = (words as NSString).length
+        let answer = try #require(fixture.doc.indexOfItem(id: "a"))
+        #expect(fixture.doc.characterRects(
+            forItemAt: answer, localRange: NSRange(location: 0, length: length)).count > 1)
+        fixture.doc.selectAll(nil)
+        #expect(fixture.doc.selectedPlainText() == words + "\n\n" + words)
+    }
+
+    // MARK: Asking about the selection
+
+    @Test @MainActor func aMouseSelectionOffersToAskAndHandsOverTheQuote() throws {
+        let fixture = Fixture()
+        var asked: [ComposerQuote] = []
+        fixture.doc.onAskAbout = { asked.append($0) }
+        try fixture.drag(from: fixture.point("one", 4), to: fixture.point("one", 7))
+        let button = try #require(fixture.doc.askButton)
+        #expect(button.superview === fixture.doc && !button.isHidden)
+        // It stays while rows arrive, and is what a click on it reaches.
+        fixture.doc.upsertItem(Self.prose("four"))
+        fixture.scrollView.layoutSubtreeIfNeeded()
+        #expect(button.superview === fixture.doc)
+        #expect(fixture.doc.subviews.last === button)
+
+        button.performClick(nil)
+        #expect(asked.map(\.text) == ["one"])
+        #expect(asked.first?.origin == .reply)
+        #expect(asked.first?.turnPrompt == "A question")
+        #expect(fixture.doc.askButton == nil && button.superview == nil)
         #expect(fixture.doc.selectedPlainText() == "")
-        #expect(fixture.focusReturns == 1)
+    }
+
+    @Test @MainActor func aSelectionOffersNothingWhereNoComposerTakesIt() throws {
+        let fixture = Fixture()
+        try fixture.drag(from: fixture.point("one", 4), to: fixture.point("one", 7))
+        #expect(fixture.doc.askButton == nil)
+    }
+
+    @Test @MainActor func aQuoteSaysWhoseTextItIs() throws {
+        let fixture = Fixture()
+        try fixture.find("p", 2, 8)
+        #expect(fixture.doc.selectedQuote()?.origin == .prompt)
+        fixture.doc.selectAll(nil)
+        #expect(fixture.doc.selectedQuote()?.origin == .mixed)
     }
 
     @Test @MainActor func escapeClearsTheSelectionAndReturnsFocus() throws {

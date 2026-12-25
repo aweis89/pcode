@@ -359,11 +359,18 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Whether the view follows its end, and where that puts the scroll origin.
     let following = ScrollFollowing()
     private(set) lazy var textSelection = TranscriptSelectionController(view: .init(
-        showSelection: { [weak self] in self?.updateMountedSelectionHighlights() },
+        showSelection: { [weak self] in
+            self?.updateMountedSelectionHighlights()
+            self?.placeAskButton()
+        },
         selectedTextChanged: { [weak self] in
             guard let self, window != nil else { return }
             NSAccessibility.post(element: self, notification: .selectedTextChanged)
         }))
+    /// Puts selected text above the composer to ask about it; nil where no composer takes it.
+    var onAskAbout: ((ComposerQuote) -> Void)?
+    /// Offers that beside a selection made with the mouse, while there is one.
+    var askButton: SelectionAskButton?
     let find = TranscriptFind()
     var accessibilityRowProxies: [String: TranscriptAccessibilityRowElement] = [:]
     /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
@@ -618,7 +625,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// The `appearanceGeneration` the guides were last coloured for.
     private var nestingGuideAppearance: UInt64?
     /// The session search match whose words are marked, until the reader clicks.
-    private(set) var searchMark: SearchMatch? {
+    var searchMark: SearchMatch? {
         didSet {
             guard searchMark != oldValue else { return }
             lastMountedState = nil
@@ -672,7 +679,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         promptStyle: { [weak self] in self?.promptStyle ?? TranscriptPreferences.shared.promptStyle },
         setPromptStyle: { [weak self] style in self?.promptStyle = style },
         groupTools: { [weak self] in self?.groupTools ?? TranscriptPreferences.shared.groupTools },
-        setGroupTools: { [weak self] grouped in self?.groupTools = grouped }))
+        setGroupTools: { [weak self] grouped in self?.groupTools = grouped },
+        askAboutSelection: { [weak self] in self?.askAboutSelection() }))
     /// True while either the reveal queue or the 120Hz smooth-scroll conveyor has active work.
     var isStreamingAnimationActive: Bool {
         reveals.isActive || following.isGliding
@@ -4714,6 +4722,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // Rows may have moved or been re-configured: a peek must not outlive its row's look.
         defer { if pass == 0 { validateRowPeek() } }
         defer { if pass == 0 { pinTableHeaders() } }
+        defer { if pass == 0 { placeAskButton() } }
         let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
         defer { if pass == 0 { positionNewDivider() } }
@@ -6043,44 +6052,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    override func mouseDown(with event: NSEvent) {
-        rowPeek.cancel()
-        searchMark = nil
-        let wasDwelling = following.mode == .resumingDwell
-        if focusesOnClick { window?.makeFirstResponder(self) }
-        if wasDwelling {
-            unpinFromBottom()
-        }
-        textSelection.press(at: selectionPosition(at: convert(event.locationInWindow, from: nil)))
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard textSelection.dragMoved() else { return }
-        if following.isPaused {
-            unpinFromBottom()
-        }
-        if autoscroll(with: event) {
-            unpinFromBottom()
-        }
-        if let position = selectionPosition(at: convert(event.locationInWindow, from: nil)) {
-            textSelection.extend(to: position)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        defer { textSelection.release() }
-        if textSelection.pressIsClick {
-            let point = convert(event.locationInWindow, from: nil)
-            if let url = linkURL(at: point) {
-                openLink(url, disposition: LinkDisposition.forClick(event.modifierFlags))
-            } else {
-                // Plain click with no dragged selection: hand keyboard focus back to the composer.
-                textSelection.select(nil)
-                onReturnFocusToComposer?()
-            }
-        }
-    }
-
     override func keyDown(with event: NSEvent) {
         rowPeek.cancel()
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -6259,6 +6230,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         var click = TranscriptMenus.Click()
+        click.canAskAboutSelection = onAskAbout != nil && textSelection.hasSelectedText
         if let url = linkURL(at: point), BrowserLinkTarget.isWebLink(url) {
             click.link = .init(url: url, opensInPcode: webLinks.enabled(), hasSession: webLinks.session != nil)
         }
@@ -6391,7 +6363,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return rowView.linkURL(at: rowView.convert(docPoint, from: self))
     }
 
-    private func openLink(_ url: URL, disposition: LinkDisposition? = nil) {
+    func openLink(_ url: URL, disposition: LinkDisposition? = nil) {
         if let taskID = TaskLink.taskID(from: url) {
             onOpenTask?(taskID)
         } else if let hash = CommitLink.hash(from: url) {
